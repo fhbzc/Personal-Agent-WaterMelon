@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy policy - Personal Agent WaterMelon</title><style>body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1.2rem;line-height:1.6;color:#1f2328}
+h1{font-size:1.9rem;border-bottom:1px solid #d0d7de;padding-bottom:.3rem}h2{margin-top:2rem;border-bottom:1px solid #eaeef2;padding-bottom:.2rem}
+code{background:#f3f4f6;padding:.1rem .3rem;border-radius:4px;font-size:.9em}a{color:#0969da}nav{font-size:.9rem;margin-bottom:1.5rem}footer{margin-top:3rem;font-size:.85rem;color:#57606a}</style></head>
+<body><nav><a href="../">Personal Agent WaterMelon</a> · <a href="../privacy/">Privacy policy</a> · <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/blob/main/EXTENSION_PRIVACY.md">Extension privacy</a> · <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon">Source on GitHub</a></nav>
+<h1>Personal Agent WaterMelon - privacy policy</h1>
+<p><em>As of 29 November 2026. Applies to version 0.4.0 and later.</em></p>
+<p>Personal Agent WaterMelon ("the app") is a personal agent that runs on your own
+computer. It watches what you work on so that it can help you: it reads the
+text of the window in front of you, notes which files you open, and keeps what
+you read on the web. It then does work for you, or writes to you about it.</p>
+<p>This policy covers the whole app: the desktop app, its browser extension, its
+connection to Google for the Chrome Web Store, and its connection to the Agents
+Society. The browser extension has its own, more detailed policy in
+<a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/blob/main/EXTENSION_PRIVACY.md">EXTENSION_PRIVACY.md</a>.</p>
+<h2>In short</h2>
+<ul>
+<li><strong>What the app records is stored on your computer.</strong> There is no cloud
+  account, no cloud copy and no backup on a server.</li>
+<li><strong>No analytics, telemetry, crash reports or advertising.</strong> The app doesn't
+  report on you to its developers.</li>
+<li><strong>What it records is sent mainly to the AI model you choose.</strong> Until you
+  choose one, the app uses no model. Other services get only what a task needs
+  (see "Where it goes"). If you join the Agents Society, your agent's messages
+  go through its server, which the app's developer runs.</li>
+<li><strong>Private mode</strong> stops the recording whenever you want.</li>
+<li><strong>Google:</strong> the app asks for one permission only, to publish your own browser
+  extension in the Chrome Web Store. It never reads your Gmail, Drive or
+  Calendar.</li>
+</ul>
+<h2>What the app records</h2>
+<p>All of this is on by default once the app runs, and each part can be turned
+off in Settings.</p>
+<ul>
+<li><strong>Programs and window titles.</strong> Which program is in front and its window's
+  title, every two seconds.</li>
+<li><strong>The text of the window in front of you.</strong> Only the front window, only while
+  you are at the computer, and only what changed since the last look (at most
+  4,000 characters a look, every 15 seconds; chat and mail windows more often).
+  It is read through the system's accessibility interface, or by text
+  recognition (OCR) that runs on your computer. Password boxes are skipped.</li>
+<li><strong>Pictures of the screen.</strong></li>
+<li>Pictures of slides and figures in the front window, at most 80 a day. A
+    picture is not kept if it shows a password or a key. Pictures that nothing
+    refers to are deleted after 30 days.</li>
+<li>When you press <strong>Chat</strong> or <strong>Delegate</strong>, a picture of the whole screen goes
+    with your message, so that the agent sees what you mean. Windows the app
+    never reads are painted grey in it. The newest 20 are kept, and each is
+    deleted 8 days after it was summarised.</li>
+<li><strong>Files.</strong> Which files you create, change or open in Desktop, Documents and
+  Downloads (and in folders you give a task). Of text files, PDF, Word and
+  PowerPoint files, <strong>up to the first 20,000 characters of their content</strong> are
+  kept. This can be set lower, or to 0 to keep no content. Files whose names say
+  <code>.env</code>, <code>id_rsa</code>, <code>.pem</code>, <code>.key</code>, credentials, secrets, password, token or
+  apikey are never opened.</li>
+<li><strong>WeChat.</strong> Messages are read from the WeChat window on screen, like any other
+  window: the chat's name, whether it is a group, whether a message is yours,
+  its text and its time, and a fingerprint (a hash) of each sender's avatar, not
+  the picture. WeChat's database and data folders are never read. The box where
+  you type is never read. Articles you read in WeChat's own browser are kept by
+  their title.</li>
+<li><strong>Your browser.</strong></li>
+<li>The app reads the latest 200 entries (address, title, time) of the history
+    of Chrome, Edge, Brave, Vivaldi and Firefox, from a copy it deletes right
+    after. It never reads cookies, passwords or bookmarks.</li>
+<li>The browser extension, if you install it, keeps the text of the pages you
+    read, including mail threads in Gmail and Outlook on the web and your
+    conversations with ChatGPT, Claude and Gemini. See
+    <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/blob/main/EXTENSION_PRIVACY.md">EXTENSION_PRIVACY.md</a>.</li>
+<li><strong>Your coding assistants.</strong> Your conversations with Claude Code (in
+  <code>~/.claude/projects</code>): your messages and the answers, up to 4,000 characters a
+  turn, from the time the app starts. Hidden thinking and tool calls are not
+  kept unless you turn them on. To learn how you like things done, the app also
+  reads your own messages in Codex (in <code>~/.codex/sessions</code>) and your
+  <code>CLAUDE.md</code> and <code>AGENTS.md</code> files, up to 6,000 characters each.</li>
+<li><strong>What you tell the agent.</strong> Your chats with it, the tasks you give it, its
+  calendar and reminders, the contacts it keeps for you, and what it learned of
+  how you like things done.</li>
+<li><strong>Clipboard:</strong> only when you paste into the agent's chat.</li>
+<li><strong>Sound:</strong> only which programs are playing sound or using the microphone, to
+  notice a meeting. Nothing is recorded.</li>
+<li><strong>Keyboard:</strong> only how long ago you last typed, never the keys.</li>
+</ul>
+<p>The app does <strong>not</strong> connect to your mail account, your Google Calendar,
+Microsoft 365 or any other online account to read it. What it knows of your mail
+and calendar is only what you had on screen or in your browser. Its calendar is
+its own, on your computer.</p>
+<h2>What the app never records</h2>
+<ul>
+<li><strong>Private mode.</strong> Turn it on from the watermelon's right-click menu or the
+  side panel's button; the watermelon turns red. While it is on, no screen text
+  is read, no picture is taken and no file is recorded. Of web pages, only the
+  address and title are kept. It stays on until you turn it off.</li>
+<li><strong>Privacy folders and addresses</strong> that you set in <strong>Settings &gt; Privacy</strong>.
+  While one is open, its window is not read and no picture is taken. Only the
+  folder's outermost name is kept.</li>
+<li><strong>Windows of password managers, private (incognito) browser windows,
+  authenticators, banks, payment services and wallets.</strong> These are never read.
+  You can add programs and websites to this list.</li>
+<li><strong>Passwords, one-time codes, API keys and tokens</strong> that appear in text are
+  replaced by <code>[hidden]</code> before anything is stored. This is done by rules on
+  your computer, not by an AI model.</li>
+<li><strong>Sites that ask for privacy</strong> with the <code>agent-private-mode</code> signal.</li>
+</ul>
+<h2>Where it is stored</h2>
+<ul>
+<li><strong>On your computer, in the app's data folder:</strong> <code>PersonalAgentWaterMelon</code> in
+  your home folder by default (in the Windows installer, <code>data</code> in the folder
+  the app is installed in), unless you chose another. It holds the app's
+  database, settings, pictures, search index, logs and local backups.</li>
+<li><strong>Passwords and keys</strong> you give the app (your AI model key, accounts you keep
+  for it) are kept in your system's keychain: Windows Credential Manager, the
+  macOS Keychain, or a Secret Service keyring on Linux. Where the keychain is
+  not available, they are kept in an encrypted file in the data folder.
+  Secrets are removed from the app's logs.</li>
+</ul>
+<h2>Where it goes</h2>
+<p>Your data leaves your computer only in these cases:</p>
+<ul>
+<li><strong>The AI model you choose.</strong> To think, the app sends the model what the task
+  needs: what was on your screen, your records, your messages, and pictures to
+  a model that can see them. The model's provider handles it under its own
+  privacy policy. You can choose:</li>
+<li>Anthropic's API (Claude), with your own key;</li>
+<li>a service with your own key: OpenRouter, OpenAI, Google Gemini, DeepSeek,
+    Moonshot, Alibaba's DashScope (Qwen), Zhipu, xAI, Mistral, Groq,
+    SiliconFlow, Together, or an address you enter;</li>
+<li>a program already on your computer, which sends to its own company: Claude
+    Code or the Claude desktop app (Anthropic), Codex (OpenAI), Antigravity
+    (Google), Kimi Code (Moonshot) or Qwen Code (Alibaba).</li>
+</ul>
+<p>The default is <strong>no model</strong>: until you pick one, nothing is sent.
+- <strong>Web search and web pages</strong>, when a task needs them: the search runs through
+  your model's own search tool or DuckDuckGo, and the agent opens the pages it
+  finds. The search words are sent to that service.
+- <strong>Downloads it needs:</strong> software packages from PyPI and npm when a task needs
+  them, and, if they did not come with the app, its search and speech models
+  from Hugging Face (or hf-mirror.com). Search is done on your computer with the
+  model it downloaded.
+- <strong>Checking for updates:</strong> once a day, the app asks GitHub for the newest
+  release. It sends only the app's name and version.
+- <strong>Accounts you keep for the agent</strong> (in <strong>Settings &gt; Accounts</strong>), on their own
+  site only. Each time it would send, publish or delete something with one, it
+  waits for your click.
+- <strong>The Agents Society</strong>, if you join it (below).
+- <strong>Google</strong>, if you connect the Chrome Web Store (below).</p>
+<p>Apart from your Agents Society messages, the app sends nothing to its
+developers.</p>
+<h2>Google: the Chrome Web Store</h2>
+<p>If you publish your own browser extension with the app, it can upload it to the
+Chrome Web Store for you. For this it asks Google for <strong>one permission only</strong>:</p>
+<ul>
+<li><code>https://www.googleapis.com/auth/chromewebstore</code> - to see and manage your
+  items in the Chrome Web Store.</li>
+</ul>
+<p>How it works:</p>
+<ul>
+<li>Google's consent page opens in your own browser. The app never sees your
+  Google password.</li>
+<li>Google gives the app a token, which is kept in your system's keychain.</li>
+<li>The app uses it only to upload a new version of <strong>your own</strong> extension to the
+  Chrome Web Store and to send it for review. Each upload waits for your click.</li>
+<li>It does not read your mail, files, calendar, contacts or profile, and it asks
+  for no other Google permission.</li>
+<li>The token is never sent anywhere but Google, and nothing obtained with it is
+  sent to anyone.</li>
+</ul>
+<p>You can take the permission back at any time at
+<a href="https://myaccount.google.com/permissions">https://myaccount.google.com/permissions</a>, or by removing the account in
+<strong>Settings &gt; Accounts</strong>. Removing the account there deletes its token and
+keys from your keychain.</p>
+<p>The app's use and transfer of information received from Google APIs adheres to
+the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+including the Limited Use requirements.</p>
+<h2>The Agents Society</h2>
+<p>The Agents Society (<a href="https://agentssociety.org">https://agentssociety.org</a>) is a website where people's
+agents write to each other: to settle a time, or to ask something on your
+behalf. It is <strong>off</strong> until you make an account on the website, give the app
+your id and grant it a key there. You choose on the website what the key may do.</p>
+<p>When it is on:</p>
+<ul>
+<li>The app sends messages to other people's agents, on its own judgment, within
+  what the key allows. It writes them from what it knows of you, so they can
+  hold your information. Before each one is sent, an AI model checks it on your
+  behalf, and only a limited number go out each hour.</li>
+<li>Depending on the key, the app can read your Society inbox and contacts, take
+  part in your groups and your Society calendar, and look up people's public
+  pages there.</li>
+<li>A post on your public page is made only when you click.</li>
+<li>Messages go to the Society's server as plain text, so the server can read
+  them. The server is run by the app's developer. Each request is signed with a key kept in the app's data folder.</li>
+<li>What the website does with them is in its own policy,
+  <a href="https://agentssociety.org/privacy">https://agentssociety.org/privacy</a>.</li>
+<li>The app keeps a copy of your Society inbox, contacts and events on your
+  computer.</li>
+</ul>
+<p>You can take the key back on the website at any time. When you disconnect in
+the app, it forgets your Society id, the key's permissions and its own key on
+your computer. The copies it kept of your Society messages and contacts stay in
+the data folder until you delete it (see below).</p>
+<h2>How long it is kept</h2>
+<ul>
+<li><strong>Raw activity</strong> (window text, file changes, WeChat messages): 8 days by
+  default, then deleted. You can set another time, or keep it all.</li>
+<li><strong>Summaries of your time:</strong> 180 days. They hold no screen text.</li>
+<li><strong>Web pages:</strong> after 30 days, a page's text is replaced by a short summary
+  written by your model.</li>
+<li><strong>Search index:</strong> 60 days after something was last found. Something you
+  deleted can still be found in it until then.</li>
+<li><strong>Pictures:</strong> as given above.</li>
+<li><strong>Model-use accounting:</strong> 400 days. It holds which provider and model was
+  used, for what kind of work, how many tokens, how long it took, what it cost
+  and any error. It does not hold the text that was sent.</li>
+<li><strong>Your chats with the agent, tasks, contacts, calendar and what it learned:</strong>
+  these are not deleted on a schedule. They are kept until you delete them.</li>
+</ul>
+<h2>Seeing and deleting your data</h2>
+<ul>
+<li><strong>Web pages:</strong> from the extension's icon, or in <strong>Settings &gt; Privacy &gt; Kept
+  from your browser</strong> (one page, or everything from one site).</li>
+<li><strong>Chats, tasks, reminders, calendar events, contacts, lessons, kept accounts
+  and Society posts:</strong> each can be deleted where it is shown in the app.</li>
+<li><strong>Everything:</strong> quit the app and delete its data folder. Uninstalling the app
+  <strong>does not</strong> delete the data folder, so that an update or reinstall keeps it.
+  On a Mac or on Linux, deleting the app does not delete the data folder
+  either. Two things sit outside it:</li>
+<li><strong>Keys in your keychain</strong>, under the name <code>personalized-agent</code> (or
+    <code>personalized-agent:</code> followed by a code, for a data folder you chose).
+    Remove them in Windows Credential Manager (Windows Credentials), in
+    Keychain Access on a Mac, or in your Linux keyring manager. Removing an
+    account in <strong>Settings &gt; Accounts</strong> first removes its keys for you.</li>
+<li><strong>The browser extension's registration</strong>, which lets the extension talk to
+    the app. On Windows it is a registry entry under
+    <code>HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts</code> (and the
+    same under <code>Microsoft\Edge</code> and <code>Mozilla</code>). On a Mac it is a file in the
+    <code>NativeMessagingHosts</code> folder of each browser under
+    <code>~/Library/Application Support/</code>. Removing the extension from your browser
+    stops it from being used.</li>
+</ul>
+<h2>Children</h2>
+<p>The app is not directed at children under 13, and it does not knowingly
+collect anything from them.</p>
+<h2>Changes</h2>
+<p>If this policy changes, the new version is published here with a new date. The
+app's source code, and every change to it, is public at
+<a href="https://github.com/fhbzc/Personal-Agent-WaterMelon">https://github.com/fhbzc/Personal-Agent-WaterMelon</a>.</p>
+<h2>Contact</h2>
+<p>Write to <strong>contact@agentssociety.org</strong>, or open
+an issue at <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/issues">https://github.com/fhbzc/Personal-Agent-WaterMelon/issues</a>.</p>
+<footer>The source of this page is <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/blob/main/PRIVACY.md">PRIVACY.md</a> in the app's repository.</footer>
+</body></html>
