@@ -1,6 +1,8 @@
 # Personal Agent WaterMelon - privacy policy
 
-*As of 29 November 2026. Applies to version 0.4.0 and later.*
+*Last updated 29 November 2026. This policy describes the current version of
+the app. Where it describes a feature that your version does not have yet,
+that part does not apply to you.*
 
 Personal Agent WaterMelon ("the app") is a personal agent that runs on your own
 computer. It watches what you work on so that it can help you: it reads the
@@ -255,7 +257,7 @@ collect anything from them.
 ## Changes
 
 If this policy changes, the new version is published here with a new date. The
-app's source code, and every change to it, is public at
+source code of each released version of the app is public at
 <https://github.com/fhbzc/Personal-Agent-WaterMelon>.
 
 ## Contact
