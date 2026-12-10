@@ -1,12 +1,13 @@
 # Personal Agent WaterMelon - browser extension privacy policy
 
-*As of 29 November 2026 (extension version 0.0.11).*
+*As of 10 December 2026 (extension version 0.0.15).*
 
 The Personal Agent WaterMelon browser extension (Chrome, Firefox) connects your
 browser to the Personal Agent WaterMelon app on the same computer. It keeps what
 you read and write on the web for your own agent, so that the agent knows what
 you are working on. It reads and fills a form when you ask the agent to in its
-chat. It also fits a page beside the app's side panel. It has no right-click
+chat, and changes a passage you are writing when you ask for that. It also fits
+a page beside the app's side panel. It has no right-click
 menu: you give the app work in its own chat.
 
 ## What it reads, and when
@@ -18,6 +19,10 @@ the part on screen:
 - **Mail in Gmail and Outlook on the web:** the open thread's subject, and each
   mail's sender, time and full text. It reads the names of attachments, not the
   attachments themselves.
+- **Mail lists** (an inbox, a folder or a search) in Gmail (from 0.0.14), and in
+  Outlook, QQ Mail, 163, 126, yeah.net and Yahoo (from 0.0.15): each mail's
+  sender, subject, opening words and time, and whether it is unread. From 0.0.15
+  the sender's email address is read too.
 - **ChatGPT, Claude and Gemini:** the whole conversation, your messages and the
   answers. It reads it once each answer has finished.
 - **GitHub, Notion and Slack on the web:** the main text, its comments and its
@@ -34,8 +39,19 @@ the part on screen:
 - **Overleaf (from 0.0.10):** the project's name, the file you have open, that
   file's outline, and the text of the compiled PDF preview. It **never** reads the
   editor where you type the LaTeX source.
+- **Google Forms (from 0.0.15):** the form's text as the page shows it, each
+  question with its options, and which option you chose. What you type in its
+  boxes is not kept.
 - **Any other page:** its main text, after you have had the page in view for ten
-  seconds.
+  seconds. From 0.0.15, a page you reached from another page of the same site,
+  such as the next page of a form or the page after you submit it, is read when
+  you leave it, if it was on screen for at least a second.
+- **Choices on a form (from 0.0.15):** which option is chosen on a form or
+  elsewhere on a page, such as a radio button, a checkbox or a list, with the
+  question it answers, by the page's own words. The page is read as soon as you
+  choose, without waiting ten seconds. What you type is never kept.
+- **What was on your screen (from 0.0.14):** as you scroll, which part of the
+  page's text was in view.
 
 When a page changes, only the new or changed part is read again. The same part
 is never sent twice.
@@ -57,7 +73,10 @@ is never sent twice.
 ## What it never keeps
 
 - **Anything typed in a box:** a password, a search, or a message or mail you are
-  still writing. Boxes are not read at all.
+  still writing. When the extension reads a page, it leaves its boxes out. On a
+  form, only the options chosen are kept, as above. Boxes are looked at only when
+  you ask the agent in its chat to fill in a form or change a passage (both
+  below).
 - **Card numbers, ID numbers, passwords and one-time codes.** If any of these
   appear in a page's text, they are cut out before the text is sent.
 
@@ -76,6 +95,20 @@ When you ask the agent in its chat to fill in a form:
   pages.
 - It **never** presses the final submit, send, pay or delete button. It never
   fills a password, a card number or an ID number.
+
+## Changing a passage you are writing, from the app's chat (from 0.0.12)
+
+When you ask the agent in its chat to change some words you are writing on a web
+page, such as a sentence in an email draft:
+
+- The extension looks for those exact words in the text boxes of the page in
+  front of you, and types the new words over them. Ctrl+Z undoes it.
+- It tells the app what it did: the name of the box, and the words just before
+  and after the change.
+- If the words are in no box, in more than one, or more than once, it changes
+  nothing and tells the app why, with the names of the page's boxes.
+- It only types. It **never** presses a button, sends or submits. It never
+  touches a password box, a private window or a site that asks for privacy.
 
 ## Seeing and deleting what was kept
 
