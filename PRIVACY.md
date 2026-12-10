@@ -1,6 +1,6 @@
 # Personal Agent WaterMelon - privacy policy
 
-*Last updated 29 November 2026. This policy describes the current version of
+*Last updated 10 December 2026. This policy describes the current version of
 the app. Where it describes a feature that your version does not have yet,
 that part does not apply to you.*
 
@@ -66,8 +66,9 @@ off in Settings.
     of Chrome, Edge, Brave, Vivaldi and Firefox, from a copy it deletes right
     after. It never reads cookies, passwords or bookmarks.
   - The browser extension, if you install it, keeps the text of the pages you
-    read, including mail threads in Gmail and Outlook on the web and your
-    conversations with ChatGPT, Claude and Gemini. See
+    read, including mail threads and mail lists (with the senders' addresses) in
+    webmail, and your conversations with ChatGPT, Claude and Gemini. On a form it
+    keeps which options you chose, never what you type. See
     [EXTENSION_PRIVACY.md](https://github.com/fhbzc/Personal-Agent-WaterMelon/blob/main/EXTENSION_PRIVACY.md).
 - **Your coding assistants.** Your conversations with Claude Code (in
   `~/.claude/projects`): your messages and the answers, up to 4,000 characters a
