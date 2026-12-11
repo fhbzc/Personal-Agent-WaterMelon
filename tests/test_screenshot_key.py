@@ -80,7 +80,7 @@ class TheScreenshotKeyTests(unittest.TestCase):
         layers = inspect.getsource(snip._Layers)
         self.assertIn("one.withdraw()", inspect.getsource(snip._Layers.finish), "hidden, kept for the next")
         self.assertNotIn("destroy", inspect.getsource(snip._Layers.finish))
-        self.assertIn("self.picture = self.shot = None", layers, "the picture let go between presses")
+        self.assertIn("self.picture = self.shot = self.lens_picture = None", layers, "the picture let go between presses")
         self.assertIn('self.mask.geometry(f"{size[0]}x{size[1]}+{left}+{top}")', inspect.getsource(snip._Layers.run),
                       "sized to the screens as they are now")
         self.assertIn("one = tk.Toplevel(self.host)", layers)

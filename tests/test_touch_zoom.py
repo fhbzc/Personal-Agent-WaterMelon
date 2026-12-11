@@ -247,8 +247,9 @@ class TheReportInTheAppsWindowTests(unittest.TestCase):
         app = agent.app
         route = build_routes(app)[("GET", "/api/page/wants")]
         ask = SimpleNamespace(get=lambda *_a: None)
-        app.page_wants = {"tab": "report", "at": time.time()}
-        self.assertEqual(route(ask), {"tab": "report"})
+        asked = time.time()
+        app.page_wants = {"tab": "report", "at": asked}
+        self.assertEqual(route(ask), {"tab": "report", "at": asked}, "and when: a tab pressed since wins (2026-12-05)")
         self.assertEqual(route(ask), {"tab": ""}, "once")
         app.page_wants = {"tab": "report", "at": time.time() - 120}
         self.assertEqual(route(ask), {"tab": ""}, "not a minute later")

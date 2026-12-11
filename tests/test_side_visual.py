@@ -117,6 +117,46 @@ class ThePageReadsItTests(unittest.TestCase):
         self.assertEqual(said[1], {"words": "Just words.", "view": None})
         self.assertEqual(said[2:], [None, None, True], "unreadable or unknown: no picture, the words whole")
 
+    def test_the_quick_replies_after_the_block_leave_it_a_picture(self) -> None:
+        """2026-12-10: "为什么会有view: 什么什么的" - the block, then the line of quick replies: shown as it was written."""
+        notes = (WEB / "notes.js").read_text(encoding="utf-8")
+        replies = notes[notes.index("function sideRepliesOf(words)"):notes.index("function sideReplyHtml(")]
+        said = self.run_js(
+            replies + "const a = sideViewOf('Six hours.\\n\\n```view\\n{\"kind\": \"stat\", \"value\": \"6 h\"}\\n```\\n\\n"
+            "Quick replies: And last week? | Thanks');"
+            "const b = sideViewOf('Odd.\\n```view\\n{\"kind\": \"pie\"}\\n```\\nQuick replies: Yes | No');"
+            "const c = sideViewOf('Open.\\n```view\\n{\"kind\": \"stat\"');"
+            "process.stdout.write(JSON.stringify([a.view, sideRepliesOf(a.words), b.view, c]));")
+        self.assertEqual(said[0], {"kind": "stat", "value": "6 h"})
+        self.assertEqual(said[1], {"words": "Six hours.", "replies": ["And last week?", "Thanks"]})
+        self.assertIsNone(said[2])
+        self.assertEqual(said[3], {"words": "Open.\n```view\n{\"kind\": \"stat\"", "view": None})
+
+    def test_a_bars_values_are_said_beside_it_at_any_zoom(self) -> None:
+        """2026-12-10: "这个bar的label在太上面了", "不是应该就在bar的旁边吗" - the panel zoomed, they stood far above it."""
+        said = self.run_js(
+            "const size = {width: 120, height: 60}, room = {width: 480, height: 1000};"
+            "const put = (beside, zoom) => { const at = sideTipPlace(beside, size, room, zoom);"
+            " return [at.left * zoom, at.top * zoom].map(Math.round); };"
+            "process.stdout.write(JSON.stringify([put({left: 100, right: 130, top: 800}, 1),"
+            " put({left: 100, right: 130, top: 800}, 0.7), put({left: 400, right: 430, top: 800}, 0.7),"
+            " put({left: 100, right: 390, top: 800}, 1), put({left: 100, right: 130, top: 990}, 1)]));")
+        self.assertEqual(said[0], [138, 800], "right of it, at its top")
+        self.assertEqual(said[1], [138, 800], "the same place on the screen, zoomed out")
+        self.assertEqual(said[2], [272, 800], "no room on the right: left of it")
+        self.assertEqual(said[3], [185, 732], "none on either side: over it")
+        self.assertEqual(said[4], [138, 932], "never past the window's end")
+
+    def test_labels_that_differ_at_their_end_are_told_apart(self) -> None:
+        said = self.run_js(
+            "process.stdout.write(JSON.stringify([sideAxisLines('Pier 100条', 32), sideAxisLines('Mon', 32),"
+            " sideAxisLines('Harbourside', 32), sideAxisLines('the north pier', 60), sideAxisLines('', 32)]));")
+        self.assertEqual(said, [["Pier", "100条"], ["Mon"], ["Har…"], ["the north", "pier"], [""]])
+
+    def test_a_picture_in_the_chat_has_its_colours(self) -> None:
+        css = (WEB / "styles.css").read_text(encoding="utf-8")
+        self.assertEqual(css.count(".side-board, .side-msg-viz { --viz-1:"), 2, "light and dark")
+
     def test_an_axis_has_round_steps_from_zero_past_the_most(self) -> None:
         said = self.run_js("process.stdout.write(JSON.stringify([sideTicks(0, 14), sideTicks(0, 0.7), "
                            "sideTicks(-3, 9)]));")

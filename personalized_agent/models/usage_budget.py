@@ -873,7 +873,8 @@ class UsageBudget:
         except (ValueError, AttributeError):
             return {}
         moment = time.time() if now is None else float(now)
-        if not said.get("features") or not 0 <= moment - at.timestamp() <= RESUMED_SHOWN_SECONDS:
+        # (a second's leeway: the time kept is rounded to the microsecond, and can come out just after the one asked at)
+        if not said.get("features") or not -1 <= moment - at.timestamp() <= RESUMED_SHOWN_SECONDS:
             return {}
         return {"at": said["at"], "features": list(said["features"])}
 

@@ -4663,10 +4663,12 @@ body.notes-solo .side-chat-log { padding-left: 40px; }
    in light the third and fourth are under 3:1 on white, so every chart has its table a press away and says
    each value under the pointer. */
 .side-visual { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; background: var(--panel); }
-.side-board { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; }
+/* (and an answer's own picture in the chat, .side-msg-viz: drawn there since 2026-11-22 with no colours set - every series
+   black, the key's squares unseen; the user's chart, 2026-12-10) */
+.side-board, .side-msg-viz { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; }
 @media (prefers-color-scheme: dark) {
   .side-visual { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
-  .side-board { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
+  .side-board, .side-msg-viz { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
 }
 .side-visual[hidden] { display: none !important; }
 body.notes-solo.side-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -5,7 +5,8 @@
    a "table", a "timeline", one number ("stat"). Every chart has its table a press away and says each value
    under the pointer; colours from the panel's own four (light and dark, each checked against its surface). */
 
-const SIDE_VIEW_BLOCK = /```view[^\n]*\n([\s\S]*?)```\s*$/;
+/* Read from its own start; what may come after it: the answer's last line, its quick replies (two_speed.py REPLIES_NOTE). */
+const SIDE_VIEW_BLOCK = /^```view[^\n]*\n([\s\S]*?)```[ \t]*(?=\n|$)/;
 const SIDE_VIEW_KINDS = new Set(["bar", "line", "table", "timeline", "stat"]);
 /* Not a drawing of its own: marks the agent puts on a copy of a picture in the small screen, or a name it gives one
    (side-board.js). */
@@ -13,17 +14,21 @@ const SIDE_VIEW_EDITS = new Set(["marks", "name"]);
 const SIDE_SERIES_MOST = 4;
 
 /* An answer's words and its picture, the block taken out of the words. A block that is not readable, or not
-   one of the kinds, is no picture - and the words are shown whole. */
+   one of the kinds, is no picture - and the words are shown whole. WHAT STANDS AFTER THE BLOCK IS KEPT (the user,
+   2026-12-10: "为什么会有view: 什么什么的" - both the picture and the quick replies are asked for at the end, the block was
+   looked for at the very end alone, and the line after it left it in the words as it was written). */
 function sideViewOf(text) {
   const words = String(text || "");
-  const found = words.match(SIDE_VIEW_BLOCK);
+  const at = words.lastIndexOf("```view");
+  const found = at >= 0 ? words.slice(at).match(SIDE_VIEW_BLOCK) : null;
   if (!found) return { words, view: null };
   let view = null;
   try { view = JSON.parse(found[1]); } catch (_err) { return { words, view: null }; }
   if (!view || typeof view !== "object" || !(SIDE_VIEW_KINDS.has(view.kind) || SIDE_VIEW_EDITS.has(view.kind))) {
     return { words, view: null };
   }
-  return { words: words.slice(0, found.index).trimEnd(), view };
+  const after = words.slice(at + found[0].length).trim();
+  return { words: words.slice(0, at).trimEnd() + (after ? `\n\n${after}` : ""), view };
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -70,15 +75,31 @@ function sideSeries(view) {
   return { x, series };
 }
 
+/* WHERE ITS VALUE IS SAID: BESIDE WHAT IT IS OF (the user, 2026-12-10: "这个bar的label在太上面了", "不是应该就在bar的旁边吗").
+   `beside` {left, right, top}, the words' own `size` and the window's `room`, all as they are on the screen: right of
+   it, else left of it, else over it. Given back in the page's own pixels - the panel zoomed (html's zoom), what is
+   measured is zoomed and what is set is zoomed again: not divided, it stood the further off the lower it was. */
+function sideTipPlace(beside, size, room, zoom = 1) {
+  const gap = 8;
+  let left = beside.right + gap, top = beside.top;
+  if (left + size.width > room.width - gap) left = beside.left - gap - size.width;
+  if (left < gap) {                                        // no room on either side: over it
+    left = Math.max(gap, Math.min((beside.left + beside.right - size.width) / 2, room.width - gap - size.width));
+    top = beside.top - gap - size.height;
+  }
+  top = Math.max(gap, Math.min(top, room.height - gap - size.height));
+  return { left: left / zoom, top: top / zoom };
+}
+
 let sideTip = null;
-function sideTipShow(event, lines) {
+function sideTipShow(beside, lines) {
   if (!sideTip) { sideTip = sideEl("div", "side-viz-tip"); document.body.appendChild(sideTip); }
   sideTip.replaceChildren(...lines.map((line) => sideEl("div", "", line)));
   sideTip.hidden = false;
-  const room = document.documentElement.clientWidth;
-  const x = Math.min(event.clientX + 14, room - sideTip.offsetWidth - 8);
-  sideTip.style.left = `${Math.max(8, x)}px`;
-  sideTip.style.top = `${Math.max(8, event.clientY - sideTip.offsetHeight - 10)}px`;
+  const at = sideTipPlace(beside, sideTip.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight },
+    parseFloat(getComputedStyle(document.documentElement).zoom) || 1);
+  sideTip.style.left = `${at.left}px`;
+  sideTip.style.top = `${at.top}px`;
 }
 function sideTipHide() { if (sideTip) sideTip.hidden = true; }
 
@@ -101,13 +122,38 @@ function sideBarPath(x, y, w, h, up) {
   return `M${x},${y}V${y + h - r}Q${x},${y + h} ${x + r},${y + h}H${x + w - r}Q${x + w},${y + h} ${x + w},${y + h - r}V${y}Z`;
 }
 
+/* A label under its band: whole on one line, else over two, broken at a space; what is too long still, cut (the user's
+   chart, 2026-12-10: "Pier 100条" and "Pier 250条" both read "Pier …"). A Chinese character is about two letters wide. */
+function sideAxisLines(label, room) {
+  const wide = (text) => [...text].reduce((sum, c) => sum + (c > "\u2e7f" ? 11 : 6.5), 0);
+  const cut = (text) => {
+    if (wide(text) <= room) return text;
+    let kept = "";
+    for (const c of text) { if (wide(`${kept}${c}…`) > room) break; kept += c; }
+    return `${kept || [...text][0]}…`;
+  };
+  const words = String(label).split(/\s+/).filter(Boolean);
+  if (words.length < 2 || wide(words.join(" ")) <= room) return [cut(words.join(" "))];
+  let first = words.shift();
+  while (words.length > 1 && wide(`${first} ${words[0]}`) <= room) first += ` ${words.shift()}`;
+  return [cut(first), cut(words.join(" "))];
+}
+
 function sideChart(view, room) {
   const { x, series } = sideSeries(view);
   const values = series.flatMap((one) => one.values.filter(Number.isFinite));
   if (!x.length || !values.length) return null;
   const width = Math.max(260, room), height = 240;
   const pad = { left: 44, right: 12, top: 10, bottom: 30 };
-  const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
+  const plotW = width - pad.left - pad.right;
+  // EVERY LABEL WHILE THERE IS ROOM FOR ONE (2026-11-16, looked at: four of four, seven of seven fitted, and every
+  // other one was left out): a label each band, on two lines or cut to the band's width; only a band too narrow for any
+  // word shows every second or third.
+  const band = plotW / x.length;
+  const every = band >= 28 ? 1 : Math.ceil(28 / band);
+  const under = x.map((label, i) => (i % every ? [] : sideAxisLines(label, Math.max(20, band * every - 2))));
+  if (under.some((lines) => lines.length > 1)) pad.bottom += 13;
+  const plotH = height - pad.top - pad.bottom;
   const ticks = sideTicks(Math.min(0, ...values), Math.max(0, ...values));
   const least = ticks[0], most = ticks[ticks.length - 1];
   const yOf = (v) => pad.top + plotH - ((v - least) / (most - least || 1)) * plotH;
@@ -120,18 +166,16 @@ function sideChart(view, room) {
     const label = svgOf("text", { x: pad.left - 6, y: y + 4, "text-anchor": "end", class: "side-viz-axis" }, grid);
     label.textContent = sideNumber(tick);
   });
-  const band = plotW / x.length;
-  // EVERY LABEL WHILE THERE IS ROOM FOR ONE (2026-11-16, looked at: four of four, seven of seven fitted, and every
-  // other one was left out): a label each band, cut to the band's width; only a band too narrow for any word
-  // shows every second or third.
-  const every = band >= 28 ? 1 : Math.ceil(28 / band);
-  const fits = Math.max(3, Math.floor(band * every / 6.5));
-  x.forEach((label, i) => {
-    if (i % every) return;
-    const text = svgOf("text", { x: pad.left + band * (i + 0.5), y: height - 10, "text-anchor": "middle",
-      class: "side-viz-axis" }, svg);
-    text.textContent = label.length > fits ? `${label.slice(0, fits - 1)}…` : label;
-  });
+  under.forEach((lines, i) => lines.forEach((line, n) => {
+    const text = svgOf("text", { x: pad.left + band * (i + 0.5), y: height - pad.bottom + 20 + 13 * n,
+      "text-anchor": "middle", class: "side-viz-axis" }, svg);
+    text.textContent = line;
+  }));
+  // Where the marks of one label are on the screen, from `x0` to `x1` and their top, in the drawing's own units.
+  const besideOf = (x0, x1, y) => {
+    const box = svg.getBoundingClientRect(), scale = box.width / width;
+    return { left: box.left + x0 * scale, right: box.left + x1 * scale, top: box.top + y * scale };
+  };
   const unit = String(view.unit || "");
   if (view.kind === "bar") {
     const group = Math.min(band * 0.72, 56 * series.length);
@@ -155,7 +199,9 @@ function sideChart(view, room) {
           bar.dataset.y = String((top + foot) / 2);
         }
         const said = series.map((s) => `${s.name ? `${s.name}: ` : ""}${sideNumber(s.values[i], unit)}`);
-        hit.addEventListener("pointermove", (event) => sideTipShow(event, [label, ...said]));
+        const from = pad.left + band * i + (band - group) / 2;
+        const high = yOf(Math.max(0, ...series.map((s) => s.values[i]).filter(Number.isFinite)));
+        hit.addEventListener("pointermove", () => sideTipShow(besideOf(from, from + group, high), [label, ...said]));
         hit.addEventListener("pointerleave", sideTipHide);
         bar.dataset.value = String(v);
         if (series.length === 1 && v === peak) {           // the one number said on the chart: the most
@@ -196,7 +242,8 @@ function sideChart(view, room) {
         dots[k].setAttribute("visibility", Number.isFinite(v) ? "visible" : "hidden");
         if (Number.isFinite(v)) { dots[k].setAttribute("cx", xOf(i)); dots[k].setAttribute("cy", yOf(v)); }
       });
-      sideTipShow(event, [x[i], ...series.map((s) => `${s.name ? `${s.name}: ` : ""}${sideNumber(s.values[i], unit)}`)]);
+      const high = yOf(Math.max(...series.map((s) => s.values[i]).filter(Number.isFinite), least));
+      sideTipShow(besideOf(xOf(i) - 5, xOf(i) + 5, high), [x[i], ...series.map((s) => `${s.name ? `${s.name}: ` : ""}${sideNumber(s.values[i], unit)}`)]);
     });
     hit.addEventListener("pointerleave", () => {
       cross.setAttribute("visibility", "hidden");

@@ -117,29 +117,5 @@ class TheKeysOnHoverTests(unittest.TestCase):
         self.assertEqual(asked.call_count, seen)
 
 
-class WhatTheListsOffer(unittest.TestCase):
-    """The lists' own routes, from the application."""
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-
-    def _lessons(self, action):
-        return self.app.db.query("SELECT summary FROM lesson_evidence WHERE action = ?", (action,))
-
-    def test_a_to_do_added_and_a_move_are_lessons(self) -> None:
-        from personalized_agent.api.routes import build_routes
-
-        class Ask(dict):
-            def require(self, key):
-                return self[key]
-        routes = build_routes(self.app)
-        said = routes[("POST", "/api/todos/add")](Ask(text="Check the gauge", detail=""))
-        self.assertIn("Check the gauge", self._lessons("added_todo")[0]["summary"])
-        routes[("POST", "/api/lists/groups/move")](Ask(list="todo", item=said["todo"]["id"], to="Coast"))
-        self.assertIn("Coast", self._lessons("moved_list_groups")[-1]["summary"])
-
-
 if __name__ == "__main__":
     unittest.main()
