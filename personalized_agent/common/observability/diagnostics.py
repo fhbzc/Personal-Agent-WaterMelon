@@ -125,10 +125,6 @@ class DiagnosticRegistry:
     def add(self, **kwargs: Any) -> DiagnosticTest:
         return self.register(DiagnosticTest(**kwargs))
 
-    def unregister(self, test_id: str) -> None:
-        with self._lock:
-            self._tests.pop(test_id, None)
-
     # -- lookup -------------------------------------------------------------
     def get(self, test_id: str) -> Optional[DiagnosticTest]:
         with self._lock:

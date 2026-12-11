@@ -36,34 +36,20 @@ class AResumePointAfterEachRoundThatAdvancedTests(_RunsBase):
         store = VersionStore(folder / "runs" / run["id"])
         self.assertEqual(store.resume_points(), {}, "a version saved since leaves it behind")
 
-    def test_cut_off_goes_on_from_the_latest_round_that_advanced(self) -> None:
-        from personalized_agent.agent.work.runner import INTERRUPTED
+    def test_cut_off_goes_on_in_place_nothing_undone(self) -> None:
+        """The user, 2026-11-30: "如果work就相当于在操纵claude cli, 那退出了就相当于claude cli用一半关机了呗，之后重新捡起来继续干不就行
+        了" - nothing goes back to a save point any more."""
+        from personalized_agent.agent.work.runner import GOES_BACK, INTERRUPTED
+        self.assertEqual(GOES_BACK, ())
         run, folder = self._run(_TwoAgents(rounds_to_complete=99, full_review="never"),
                                 limits={"calls": 14, "minutes": 0, "tokens": 0})
-        advanced = [one for one in run["plan"].get("rounds") or []
-                    if one.get("progress") == "advanced"]
-        self.assertTrue(advanced, run["log"][-6:])
-        store = VersionStore(folder / "runs" / run["id"])
-        point = store.resume_point()
-        self.assertIsNotNone(point)
-        self.assertEqual(point["round"], advanced[-1]["n"])
-        # The application closed in the middle of the next round: its half
-        # written changes in the folder, the run marked interrupted.
+        # The application closed in the middle of the next round: its changes in the folder, the run interrupted.
         (folder / "notes.md").write_text("half of a round", encoding="utf-8")
-        (folder / "stray.md").write_text("never reviewed", encoding="utf-8")
-        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?",
-                            (INTERRUPTED, run["id"]))
-        entry = self.app.work.runs(self.unit["id"])[0]
-        self.assertEqual(entry["milestone"]["resume"], True)
-        self.assertIn(f"after round {advanced[-1]['n']}", entry["milestone"]["label"])
+        (folder / "stray.md").write_text("written before it was cut off", encoding="utf-8")
+        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?", (INTERRUPTED, run["id"]))
         said, _after = self._continue(run["id"], _Fails())
-        rolled = said["rolled_back"]
-        self.assertTrue(rolled["resume_point"])
-        self.assertEqual(rolled["round"], advanced[-1]["n"])
-        self.assertEqual((folder / "notes.md").read_text(encoding="utf-8"), "hello")
-        self.assertFalse((folder / "stray.md").exists())
-        self.assertEqual(self._versions(run["id"])["head"], "v1", "the head and its line stay")
-
+        self.assertNotIn("rolled_back", said, "nothing undone")
+        self.assertEqual((folder / "stray.md").read_text(encoding="utf-8"), "written before it was cut off")
 
 
 class AProgressPointEveryTenMinutesOfWorkTests(_RunsBase):
@@ -152,25 +138,27 @@ class AProgressPointEveryTenMinutesOfWorkTests(_RunsBase):
                           store.put_json(state), {"round": done, "in_round": done + 1})
         return done
 
-    def test_cut_off_goes_on_from_it_and_is_told_what_it_had_done(self) -> None:
-        from personalized_agent.agent.work.runner import INTERRUPTED
+    def test_cut_off_it_is_told_the_last_steps_it_took_from_its_own_record(self) -> None:
+        from personalized_agent.agent.work.runner import INTERRUPTED, _cut_off_steps
         run, folder = self._run(_TwoAgents(rounds_to_complete=99, full_review="never"),
                                 limits={"calls": 14, "minutes": 0, "tokens": 0})
-        done = self._cut_off_midway(run, folder, ["read_file(notes.md)", "write_file(notes.md)"])
-        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?",
-                            (INTERRUPTED, run["id"]))
-        entry = self.app.work.runs(self.unit["id"])[0]
-        self.assertEqual(entry["milestone"]["label"], f"in round {done + 1}, at 10:00")
+        done = int(run["plan"].get("round") or 0)
+        steps = _cut_off_steps(run)
+        self.assertEqual(steps["round"], done + 1)
+        self.assertTrue(steps["in_place"])
+        self.assertTrue(steps["did"] and all("(" in one and "->" in one for one in steps["did"]), steps)
+        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?", (INTERRUPTED, run["id"]))
         agents = _TwoAgents(rounds_to_complete=1)
         said, after = self._continue(run["id"], agents)
-        self.assertTrue(said["rolled_back"]["resume_point"])
-        # Each turn of a round carries the round's first message again.
+        self.assertNotIn("rolled_back", said)
         told = {str(request.messages[0]["content"]) for request in agents.asked
-                if "THIS ROUND WAS CUT OFF IN ITS MIDDLE" in str(request.messages[0]["content"])}
-        self.assertEqual(len(told), 1, "told once, in the round it was cut off in")
-        self.assertIn("write_file(notes.md)", told.pop())
-        self.assertEqual(min(one["n"] for one in after["plan"]["rounds"] if one["n"] > done),
-                         done + 1, "that round, begun again")
+                if "YOU WERE CUT OFF IN THE MIDDLE OF THIS ROUND" in str(request.messages[0]["content"])}
+        self.assertEqual(len(told), 1, "told once, in the round it goes on with")
+        text = told.pop()
+        self.assertIn("nothing was undone", text)
+        self.assertIn(steps["did"][-1], text, "its last step, with what came of it")
+        self.assertIn("Never do again what is done", text)
+        self.assertEqual(min(one["n"] for one in after["plan"]["rounds"] if one["n"] > done), done + 1)
 
     def test_a_stopped_run_continued_from_it_by_choice(self) -> None:
         run, folder = self._run(_TwoAgents(rounds_to_complete=99, full_review="never"),
@@ -210,11 +198,9 @@ class _EndsInRoundTwo(_TwoAgents):
         return super().invoke(request, role)
 
 
-class WhatDidNotStopCleanlyGoesBackTests(_RunsBase):
-    """THE USER'S RULE (2026-10-26): a run that stopped cleanly - wrapped up at
-    Stop or at a limit - goes on from where it stopped; one that did not -
-    stopped at once, failed, or cut off by the application closing - goes
-    back to its last save point, and what came after is given up."""
+class WhatDidNotStopCleanlyGoesOnInPlaceTests(_RunsBase):
+    """A run that did not stop cleanly - stopped at once, failed, or cut off by the application closing - goes on IN
+    PLACE, as one that did (the user, 2026-11-30; from 2026-10-26 it went back to its last save point)."""
 
     def _ends_in_round_two(self, at_once):
         run, folder = self._run(_EndsInRoundTwo(self.app.work, at_once),
@@ -223,23 +209,22 @@ class WhatDidNotStopCleanlyGoesBackTests(_RunsBase):
         self.assertIsNotNone(point, run["log"][-6:])
         return run, folder, point
 
-    def test_stopped_at_once_in_a_call_is_not_failed_and_goes_back(self) -> None:
+    def test_stopped_at_once_in_a_call_is_not_failed_and_goes_on_in_place(self) -> None:
         run, folder, point = self._ends_in_round_two(at_once=True)
         self.assertEqual(run["status"], "stopped at once", run["log"][-4:])
         entry = self.app.work.runs(self.unit["id"])[0]
         self.assertTrue(entry["continuable"], "it can be resumed")
         (folder / "stray.md").write_text("after the save point", encoding="utf-8")
         said, _after = self._continue(run["id"], _Fails())
-        self.assertTrue(said["rolled_back"]["resume_point"])
-        self.assertEqual(said["rolled_back"]["round"], point["round"])
-        self.assertFalse((folder / "stray.md").exists(), "what came after is given up")
+        self.assertNotIn("rolled_back", said)
+        self.assertTrue((folder / "stray.md").exists(), "nothing given up")
 
-    def test_failed_goes_back_too(self) -> None:
+    def test_failed_goes_on_in_place_too(self) -> None:
         run, folder, point = self._ends_in_round_two(at_once=False)
         self.assertEqual(run["status"], "failed", run["log"][-4:])
         self.assertTrue(self.app.work.runs(self.unit["id"])[0]["continuable"])
         said, _after = self._continue(run["id"], _Fails())
-        self.assertTrue(said["rolled_back"]["resume_point"])
+        self.assertNotIn("rolled_back", said)
 
     def test_a_clean_stop_goes_on_from_where_it_stopped(self) -> None:
         from personalized_agent.agent.work.runner import GOES_BACK, NOT_FINISHED

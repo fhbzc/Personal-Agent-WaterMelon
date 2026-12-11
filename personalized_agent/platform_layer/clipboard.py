@@ -33,6 +33,7 @@ import logging
 import re
 import shutil
 import subprocess
+import os
 import sys
 import time
 import urllib.parse
@@ -112,6 +113,135 @@ def _windows(text: str) -> bool:
             kernel32.GlobalFree(handle)              # still ours when it was refused
             return False
         return True                                  # the clipboard's now
+    finally:
+        user32.CloseClipboard()
+
+
+def copy_picture(png: bytes, file: Any = None) -> bool:
+    """A PICTURE ON THE CLIPBOARD (the screenshot's, ui/desktop.py): on Windows as a bitmap every program pastes, as PNG
+    besides for those that take it, and - `file`, where it is kept - AS THAT FILE TOO, as a copy from a chat's picture is
+    (the user, 2026-11-30: copied from WeChat's chat, Ctrl+V put it in Claude's CLI - the terminal pastes a file as its
+    path, never a bitmap alone); on a Mac as PNG. Whether it is there now."""
+    if not png:
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            return _windows_picture(png, str(file) if file else "")
+        if sys.platform == "darwin":
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as held:
+                held.write(png)
+            try:
+                return _run(["osascript", "-e", f'set the clipboard to (read (POSIX file "{held.name}") as «class PNGf»)'],
+                            "")
+            finally:
+                try:
+                    os.unlink(held.name)
+                except OSError:
+                    pass
+    except Exception:
+        log.info("the picture could not be put on the clipboard", exc_info=True)
+    return False
+
+
+def _windows_picture(png: bytes, file: str = "") -> bool:
+    import ctypes
+    import io
+    from ctypes import wintypes
+    from PIL import Image
+    picture = Image.open(io.BytesIO(png)).convert("RGB")
+    bmp = io.BytesIO()
+    picture.save(bmp, "BMP")
+    dib = bmp.getvalue()[14:]                         # the bitmap without its file header: CF_DIB
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterClipboardFormatW.restype = wintypes.UINT
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    CF_DIB, CF_HDROP, GMEM_MOVEABLE = 8, 15, 0x0002
+    # THE FILE, AS A FILE IS COPIED: DROPFILES (where its names begin, wide) and its name, twice ended
+    import struct
+    drop = (struct.pack("<IiiII", 20, 0, 0, 0, 1) + (file + "\0\0").encode("utf-16-le")) if file else b""
+    as_copy = struct.pack("<I", 1)                   # Preferred DropEffect: a copy, never a move
+    for _ in range(TRIES):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(BETWEEN)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        put = False
+        formats = [(CF_DIB, dib), (user32.RegisterClipboardFormatW("PNG"), png)]
+        if drop:
+            formats += [(CF_HDROP, drop), (user32.RegisterClipboardFormatW("Preferred DropEffect"), as_copy)]
+        for kind, data in formats:
+            if not kind:
+                continue
+            handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+            if not handle:
+                continue
+            at = kernel32.GlobalLock(handle)
+            if not at:
+                kernel32.GlobalFree(handle)
+                continue
+            ctypes.memmove(at, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            if user32.SetClipboardData(kind, handle):
+                put = put or kind == CF_DIB
+            else:
+                kernel32.GlobalFree(handle)
+        return put
+    finally:
+        user32.CloseClipboard()
+
+
+def text_on_it() -> str:
+    """THE WORDS ON THE CLIPBOARD (a box's right-click Paste in the agent's own windows; the user, 2026-12-06: "message you
+    agent怎么右键没有copy/past什么的") - "" when there are none or it cannot be read."""
+    try:
+        if sys.platform.startswith("win"):
+            return _windows_text()
+        if sys.platform == "darwin":
+            from AppKit import NSPasteboard
+            return str(NSPasteboard.generalPasteboard().stringForType_("public.utf8-plain-text") or "")
+    except Exception:
+        log.info("the clipboard's words could not be read", exc_info=True)
+    return ""
+
+
+def _windows_text() -> str:
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    for _ in range(TRIES):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(BETWEEN)
+    else:
+        return ""
+    try:
+        handle = user32.GetClipboardData(13)              # CF_UNICODETEXT
+        at = kernel32.GlobalLock(handle) if handle else None
+        if not at:
+            return ""
+        try:
+            return ctypes.wstring_at(at)
+        finally:
+            kernel32.GlobalUnlock(handle)
     finally:
         user32.CloseClipboard()
 
@@ -266,4 +396,4 @@ def _read_mac(with_text: bool) -> List[Any]:
     return found or pictures
 
 
-__all__ = ["copy", "files_on_it", "as_picture", "pictures_in_html"]
+__all__ = ["copy", "copy_picture", "files_on_it", "as_picture", "pictures_in_html"]

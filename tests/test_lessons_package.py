@@ -563,8 +563,8 @@ class LessonsPackageOverviewPanelTests(unittest.TestCase):
 
     def test_the_card_shows_the_last_packaging_and_the_last_load(self) -> None:
         result = self._run(self.STATE)
-        self.assertIn("Package all lessons", result["buttons"])
-        self.assertIn("Load lessons", result["buttons"])
+        self.assertIn("Package everything learned", result["buttons"])
+        self.assertIn("Load a learning package", result["buttons"])
         self.assertIn("Open package folder", result["buttons"])
         self.assertIn("2 model calls", result["last"])
         self.assertIn("tokens in 210", result["last"])

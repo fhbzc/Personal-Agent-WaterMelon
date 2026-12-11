@@ -62,30 +62,7 @@ class LaterWritesTests(unittest.TestCase):
         self.assertEqual(written, ["good"])
 
 
-class TheBubblesDraftTests(unittest.TestCase):
-    def test_the_draft_is_kept_while_the_database_is_held_and_written_after(self) -> None:
-        from personalized_agent.ui.desktop import DesktopAgent
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        desk = SimpleNamespace(app=agent.app)
-        held, let_go = threading.Event(), threading.Event()
-
-        def hold():
-            with agent.app.db.write():
-                held.set()
-                let_go.wait(10)
-        holder = threading.Thread(target=hold, daemon=True)
-        holder.start()
-        self.assertTrue(held.wait(5))
-        began = time.monotonic()
-        DesktopAgent._keep_chat_draft(desk, "Half a thought")
-        self.assertLess(time.monotonic() - began, 0.2, "the window did not wait for the database")
-        self.assertEqual(DesktopAgent._chat_draft(desk), "Half a thought", "read back from what waits")
-        let_go.set()
-        holder.join(5)
-        self.assertTrue(desk._later.flush(5))
-        self.assertEqual(DesktopAgent._chat_draft(SimpleNamespace(app=agent.app)), "Half a thought")
-
+class TheWindowsWritesTests(unittest.TestCase):
     def test_no_write_is_left_on_the_windows_thread(self) -> None:
         import inspect
 

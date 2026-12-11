@@ -26,7 +26,7 @@ class OnlyTheFullAgentOfTheSidePanelIsToldTests(unittest.TestCase):
         quick_fronts, jobs = [], []
         speed._quick = lambda text, earlier, files, front="", seen=None: (
             quick_fronts.append(front) or {"reply": "On it.", "run": True})
-        speed._begin = lambda conversation, job: jobs.append(job)
+        speed._begin = lambda conversation, job, **_kw: jobs.append(job)
         speed.send("How many hours went on the garden this week?", visual=visual)
         return quick_fronts, jobs
 

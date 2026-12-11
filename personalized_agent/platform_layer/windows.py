@@ -584,6 +584,12 @@ class WindowsActivityProvider(PlatformActivityProvider):
             return ""
         return {2: "fullscreen", 3: "fullscreen", 4: "presentation"}.get(state.value, "")
 
+    def media_playing_in_front(self, window: ActiveWindow) -> Optional[bool]:
+        """The program in front making sound, from Windows' audio sessions - a video being
+        watched (windows_audio.py)."""
+        from .windows_audio import front_is_making_sound
+        return front_is_making_sound(window.executable or window.application)
+
     def microphone_users(self) -> list:
         """From what Windows keeps for its own microphone indicator - only read:
         a program started on it and not stopped has it now."""
@@ -654,17 +660,36 @@ class WindowsActivityProvider(PlatformActivityProvider):
                     break
         return {name: path for name, path in candidates.items() if path.exists()}
 
-    def text_in_front(self) -> Optional[Any]:
+    #: The listener may ask for only what is in view of a document (window_text.py; the user, 2026-12-02).
+    reads_what_is_in_view = True
+
+    def text_in_front_allowed(self, allowed: Any) -> Optional[Any]:
+        """THE WINDOW IN FRONT, ASKED ABOUT BEFORE IT IS READ (as on macOS and Linux; the user,
+        2026-12-02: "读之前先拿到最前面窗口的进程号，是自己的窗口就不读" - "可以"): the listener's
+        `allowed` - its own windows, the ones not to read - answered from the window's application,
+        title and process alone; only one it allows is read, what is in view of it
+        (`reads_what_is_in_view`). The agent's own panel in front was read whole, four to six
+        seconds each time, every click in it waiting meanwhile (measured), and let go after."""
+        from .window_text import text_in_front as read
+
+        try:
+            return read(visible=True, allowed=allowed)
+        except Exception as exc:                 # pragma: no cover - COM
+            self._window_text_error = str(exc)[:200]
+            return None
+
+    def text_in_front(self, visible: bool = False) -> Optional[Any]:
         """What the window in front is showing, through UI Automation.
 
         Measured on one machine: a terminal answers in 88 ms with 18,000
         characters, a browser in 334 ms with the one tab that is visible -
         the eleven open behind it are in the tree too and are left there.
+        `visible`: of a document only what is in view (window_text.py).
         """
         from .window_text import text_in_front as read
 
         try:
-            return read()
+            return read(visible=visible)
         except Exception as exc:                 # pragma: no cover - COM
             self._window_text_error = str(exc)[:200]
             return None

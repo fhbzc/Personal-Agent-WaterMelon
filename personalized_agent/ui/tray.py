@@ -2,8 +2,10 @@
 
 While the agent runs it sits there, as a chat or sync application's does:
 its face - the idle frame of the character the user chose - and a menu.
-A click opens the dashboard; the menu opens a chat, shows or hides the
-character on screen, pauses monitoring, opens the workspace, and quits.
+A click brings the side panel in (the main panel where there is none); the
+menu is MAIN PANEL AND QUIT ONLY (the user, 2026-11-23: "右键只有退出按钮和Main panel
+按钮(进入那个overview), 其它都取消" - the avatar, never shown now, had them; they are here).
+On a Mac it is the menu bar's icon, with the same two.
 
 Optional, like everything that needs a package: without pystray (or on a
 desktop with no notification area) the agent runs as before, without it,
@@ -117,37 +119,20 @@ class Tray:
             self.desktop.queue.put(("call", work))
         return run
 
-    def _character_shown(self, _item: Any = None) -> bool:
-        """As the desktop keeps it - never asked of Tk from this thread."""
-        return not bool(getattr(self.desktop, "character_hidden", False))
-
-    def refresh_menu(self) -> None:
-        """The menu's words built again: Windows builds them only when told."""
-        if self.icon is None:
-            return
-        try:
-            self.icon.update_menu()
-        except Exception:      # pragma: no cover - the icon has gone
-            log.debug("could not rebuild the tray menu", exc_info=True)
-
     def _menu(self) -> Any:
         item, menu = pystray.MenuItem, pystray.Menu
         desktop = self.desktop
-        # THE SAME AS THE AVATAR'S MENU: the chat, To do, Collections, the Overview (what a
-        # click on the icon does), the avatar hidden or shown - by how it is
-        # now - and quitting.
-        # In the display language, read each time the menu opens.
+        # MAIN PANEL AND QUIT, NOTHING ELSE (the user, 2026-11-23): the main panel - the app's window at the Overview,
+        # as the avatar's menu's Overview opened it - and the app's normal quit. In the display language, read each
+        # time the menu opens.
+        # A CLICK ON THE ICON ITSELF: the side panel in, or brought back - the main panel where there is none
+        # (DesktopAgent.open_from_the_tray) - by an item never shown, the one a click does (pystray's default). On a
+        # Mac's menu bar, and on a Linux tray that hands no clicks over, a click opens the menu instead.
         say = getattr(desktop, "_words", None) or (lambda text: text)
         return menu(
-            item(lambda _item: say("Chat"), self._later(desktop.open_chat)),
-            item(lambda _item: say("To do"), self._later(lambda: desktop._quick_panel("todo"))),
-            item(lambda _item: say("Collections"),
-                 self._later(lambda: desktop._quick_panel("collection"))),
-            item(lambda _item: say("Overview"), self._later(lambda: desktop.open_url("/#overview")),
-                 default=True),
-            item(lambda _item: say("Hide avatar" if self._character_shown() else "Show avatar"),
-                 self._later(desktop.toggle_character)),
-            menu.SEPARATOR,
+            item(lambda _item: say("Side panel"), self._later(desktop.open_from_the_tray),
+                 default=True, visible=False),
+            item(lambda _item: say("Main panel"), self._later(desktop.open_main_panel)),
             item(lambda _item: say("Quit"), self._later(desktop.quit)),
         )
 

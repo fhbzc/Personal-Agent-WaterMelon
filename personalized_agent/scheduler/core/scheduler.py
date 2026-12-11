@@ -23,9 +23,10 @@ from ..storage.store import SchedulerStore
 
 log = logging.getLogger(__name__)
 
-#: What the scheduler runs: notifications, and nothing else. A task of any
-#: other kind is settled without running (`run_task`).
-RUNS = ("notification",)
+#: What the scheduler runs: notifications - and ROUTINES, asked for by the user or a work and said to them
+#: (agent/routines.py; the user, 2026-11-26: "你需要有一个natural的scheduler结构，到点就被call"). A task of any other
+#: kind - a script, an agent or model task, a check - is settled without running (`run_task`).
+RUNS = ("notification", "routine")
 NOT_RUN = ("not run: only notifications are run - nothing on the calendar "
            "executes anything")
 
@@ -144,7 +145,8 @@ class Scheduler:
             inputs={"title": task.title, "type": task.execution_type},
             metadata={"kind": "scheduled_task", "execution_type": task.execution_type},
         ) as span:
-            outcome: ExecutionOutcome = self.executor.execute(task)
+            # An occurrence given its own title or words is told with them (series.this_run).
+            outcome: ExecutionOutcome = self.executor.execute(series.this_run(task))
             span.output_summary = outcome.result[:160]
             if not outcome.ok:
                 span.status = "error"
@@ -351,6 +353,18 @@ class Scheduler:
         if not task.recurrence:
             return status
         runs = task.runs + 1
+        if series.SERIES_ANCHOR in (task.metadata or {}):
+            # ONE OCCURRENCE DELETED, MOVED OR RETITLED: the next run is the series' grid's, not a step from the last
+            # time (series.next_on_grid) - "runs" is the index of the run now waiting.
+            index, upcoming = series.next_on_grid(task, runs, utcnow())
+            if upcoming is None:
+                self.store.update(task.id, runs=runs)
+                log.info("task %s stopped repeating: no occurrence left", task.id)
+                return "completed"
+            self.store.update(task.id, runs=index, scheduled_at=upcoming,
+                              status="pending", attempts=0, lease_token=None)
+            log.info("task %s repeats, next at %s (on its grid)", task.id, upcoming.isoformat())
+            return "repeated"
         upcoming, why = next_occurrence(task.recurrence, task.scheduled_at, runs)
         if upcoming is None:
             self.store.update(task.id, runs=runs)
@@ -404,6 +418,65 @@ class Scheduler:
             self.bus.publish("scheduler.occurrence_skipped",
                              {"task_id": task_id, "occurrence_index": index})
         return updated
+
+    def end_series_before(self, task_id: str, index: int):
+        """THIS AND THE ONES AFTER, DELETED (as every calendar offers): the series ends before occurrence `index` -
+        its count cut there, what was changed of later ones let go. From the run now waiting on, nothing is left, and
+        it is deleted. The task, or None when it was deleted or is not there."""
+        task = self.store.get(task_id)
+        if task is None:
+            return None
+        index = int(index)
+        if not task.recurrence or index <= int(task.runs or 0):
+            self.delete(task_id)
+            return None
+        metadata = dict(task.metadata or {})
+        if series.SERIES_ANCHOR not in metadata:
+            anchor = series.anchor_of(task)
+            if anchor is not None:
+                metadata[series.SERIES_ANCHOR] = anchor.isoformat()
+        kept = {key: entry for key, entry in series.overrides_of(task).items()
+                if str(key).isdigit() and int(key) < index}
+        metadata[series.OVERRIDES] = kept
+        rule = dict(task.recurrence)
+        rule["count"] = index if rule.get("count") is None else min(int(rule["count"]), index)
+        return self.update_task(task_id, recurrence=rule, metadata=metadata)
+
+    def split_series(self, task_id: str, index: int):
+        """THIS AND THE ONES AFTER, EDITED: the series ends before occurrence `index` and a new one, alike in all but
+        its start, begins at that occurrence's time - its runs still to come, what was changed of them carried over.
+        The new task, for the edit to be made to; the task itself when `index` is the run now waiting (the edit is
+        then to all that is left); None when it is not there."""
+        task = self.store.get(task_id)
+        if task is None:
+            return None
+        index = int(index)
+        if not task.recurrence or index <= int(task.runs or 0):
+            return task
+        moment = (parse_iso(series.override_for(task, index).get("scheduled_at"))
+                  or series.grid_moment(task, index))
+        if moment is None:
+            return task
+        rule = dict(task.recurrence)
+        if rule.get("count") is not None:
+            rule["count"] = max(1, int(rule["count"]) - index)
+        metadata = {key: value for key, value in (task.metadata or {}).items()
+                    if key not in (series.SERIES_ANCHOR, series.OVERRIDES, editing.EDITED)}
+        later = {str(int(key) - index): entry for key, entry in series.overrides_of(task).items()
+                 if str(key).isdigit() and int(key) >= index}
+        if later:
+            metadata[series.OVERRIDES] = later
+            metadata[series.SERIES_ANCHOR] = (series.grid_moment(task, index) or moment).isoformat()
+        metadata["split_from"] = task.id
+        after = ScheduledTask(
+            title=task.title, scheduled_at=moment, execution_type=task.execution_type,
+            description=task.description, timezone_name=task.timezone_name,
+            status=task.status if task.status in ("pending", "disabled") else "pending",
+            model_config=dict(task.model_config or {}), task_payload=dict(task.task_payload or {}),
+            retry_policy=dict(task.retry_policy or {}), metadata=metadata, recurrence=rule,
+            created_by=task.created_by, reason=task.reason)
+        self.end_series_before(task_id, index)
+        return self.create_task(after)
 
     def override_occurrence(self, task_id: str, index: Optional[int],
                             changes: Dict[str, Any]):
@@ -626,6 +699,45 @@ class Scheduler:
                          "cancelled_reason": (reason or "no reason given")[:1000],
                          "cancelled_at": utcnow().isoformat()})
         return self.update_task(task_id, status="cancelled", lease_token=None,
+                                metadata=metadata)
+
+    #: How an event is closed (the user, 2026-11-23: "不能直接删，只能close"): called off, done, or no longer so.
+    CLOSE_HOW = ("cancelled", "done", "no longer so")
+
+    def close(self, task_id: str, how: str, why: str,
+              by: str = "") -> Optional[ScheduledTask]:
+        """CLOSED, NEVER DELETED (the user, 2026-11-23: "我的work agent是不是允许
+        close calender event ... 不能直接删，只能close, 这样可以时刻maintain自己的
+        calender"): it stays on the calendar, struck through, saying how
+        (cancelled / done / no longer so), why, by whom and when - and it is
+        not reminded about, since only what is pending runs. The user can open
+        it again (`reopen`)."""
+        task = self.store.get(task_id)
+        if task is None:
+            return None
+        metadata = dict(task.metadata or {})
+        metadata.update({"closed_by": by or "unknown",
+                         "closed_how": how if how in self.CLOSE_HOW else "no longer so",
+                         "closed_reason": (why or "no reason given")[:1000],
+                         "closed_at": utcnow().isoformat()})
+        return self.update_task(task_id, status="closed", lease_token=None,
+                                metadata=metadata)
+
+    def reopen(self, task_id: str, by: str = "you") -> Optional[ScheduledTask]:
+        """A CLOSED (or cancelled) EVENT OPENED AGAIN - by the user, from its
+        card: waiting again at its time; what closed it kept beside, in
+        `reopened`."""
+        task = self.store.get(task_id)
+        if task is None:
+            return None
+        if task.status not in ("closed", "cancelled"):
+            return task
+        metadata = dict(task.metadata or {})
+        was = {key: metadata.pop(key) for key in list(metadata)
+               if key.startswith(("closed_", "cancelled_"))}
+        metadata["reopened"] = [*list(metadata.get("reopened") or [])[-9:], {
+            "at": utcnow().isoformat(), "by": by or "you", "was": task.status, **was}]
+        return self.update_task(task_id, status="pending", lease_token=None,
                                 metadata=metadata)
 
     def disable(self, task_id: str) -> Optional[ScheduledTask]:

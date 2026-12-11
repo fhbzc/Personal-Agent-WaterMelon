@@ -50,8 +50,8 @@ class _Agent:
                                     {"role": "assistant", "content": "Done - I moved it to Friday."}]
 
 
-APPROVE = [{"key": "agenda:a1", "title": "Message Ada to set the review", "why": "drafted",
-            "due": "2026-11-20 18:00", "batch": True, "source": "agenda"}]
+APPROVE = [{"key": "society:a1", "title": "Message Ada to set the review", "why": "drafted",
+            "due": "2026-11-20 18:00", "batch": True, "source": "society"}]
 DONE = [{"key": "did:d1", "title": "Wrote to Ada: review time", "why": "she asked", "at": "x",
          "source": "society"}]
 MINE = [{"key": "todo:t1", "title": "Read the survey draft", "why": "", "due": "",
@@ -162,19 +162,6 @@ class EventsTests(unittest.TestCase):
         self.assertEqual([one["id"] for one in tabs["yours"]], [event["id"]], "judged done, still theirs")
         self.assertEqual(tabs["done"], [])
 
-    def test_its_time_gone_by_the_agents_part_is_not_being_prepared(self) -> None:
-        from personalized_agent.agent.reports import Report
-        report = Report.__new__(Report)
-        report.db = self.db
-        thing = {"id": "s1", "title": "Seminar", "triage": {"who": "human", "agent_part": "Write a brief",
-                                                            "deadline": "2026-11-12 13:00"}}
-        report.app = SimpleNamespace(config=None, agenda=SimpleNamespace(things=lambda: [thing], latest=lambda: None),
-                                     agenda_executor=SimpleNamespace(started_for=lambda ident: "", _kv=lambda key: ""))
-        report._looked = None
-        prep = report._prep_now({"kind": "mine", "ref": "todo:s1"})
-        self.assertEqual(prep["state"], "ready")
-        self.assertIn("time has passed", prep["note"])
-
     def test_kept_up_to_date_by_itself_the_whole_look_every_two_hours(self) -> None:
         """2026-11-13: "report上的定时变成通知时间"; "改成每2小时一次整理吧"."""
         from personalized_agent.agent import reports as rp
@@ -212,7 +199,7 @@ class EventsTests(unittest.TestCase):
         self.assertEqual(review["title"], "The project review with Ada")
         self.assertEqual([one["kind"] for one in review["items"]], ["approve", "done"],
                          "what waits and what was done, one event - waiting first")
-        self.assertEqual(review["items"][0]["ref"], "agenda:a1", "answered by its own key")
+        self.assertEqual(review["items"][0]["ref"], "society:a1", "answered by its own key")
         self.assertEqual(review["due"], "2026-11-20 18:00")
         [survey] = tabs["yours"]
         self.assertEqual(survey["title"], "The survey")
@@ -257,27 +244,25 @@ class EventsTests(unittest.TestCase):
     def test_its_titles_follow_what_the_agent_made(self) -> None:
         """2026-11-15: "这个extension的title 还是0.0.3版本，但是content已经是0.0.6了 ... 不是应该让他title也进行更新吗" -
         what the agent made is given with each entry, and the titles that no longer fit are written again."""
-        made = [dict(APPROVE[0], key="agenda:agenda_abc123", title="Upload the seed app 0.0.3",
+        made = [dict(APPROVE[0], key="held:ap_seed", title="Upload the seed app 0.0.3",
                      deliverables=[{"title": "Seed app 0.0.6 packages"}, {"title": "Store update to 0.0.6"}])]
 
         def progress(request):
             events = json.loads(request.messages[0]["content"])["events"]
             return json.dumps({"events": [{"id": one["id"], "status": "needs_you", "progress": "Ready to upload.",
                                            "title": "Seed app 0.0.6 release",
-                                           "titles": [{"key": "approve:agenda:agenda_abc123",
+                                           "titles": [{"key": "approve:held:ap_seed",
                                                        "title": "Upload the seed app 0.0.6"}]}
                                           for one in events]})
         events = self._events({"report_progress": progress})
-        self.db.execute("INSERT INTO agenda_items (id, source, ref_id, title, status, created_at, updated_at) VALUES "
-                        "('agenda_abc123', 'step', 'p1:t1', 'Upload the seed app 0.0.3', 'open', 'x', 'x')")
         again = events.update_progress(events.tabs(made, [], []))
         [event] = again["needs_you"]
         self.assertEqual(event["title"], "Seed app 0.0.6 release")
         self.assertEqual(event["items"][0]["title"], "Upload the seed app 0.0.6")
         self.assertEqual(self.db.query_one("SELECT title FROM report_events WHERE id = ?", (event["id"],))["title"],
                          "Seed app 0.0.6 release")
-        self.assertEqual(self.db.query_one("SELECT title FROM agenda_items WHERE id = 'agenda_abc123'")["title"],
-                         "Upload the seed app 0.0.6", "where it is shown from too: not 0.0.3 again next time")
+        self.assertEqual(self.db.query_one("SELECT title FROM report_event_items WHERE key = 'approve:held:ap_seed'")
+                         ["title"], "Upload the seed app 0.0.6", "kept: not 0.0.3 again next time")
         asked = [one for one in self.app.models.asked if one.task == "report_progress"][-1]
         handed = json.loads(asked.messages[0]["content"])["events"][0]["in_it"][0]
         self.assertIn("0.0.6", handed["made"], "what the agent made, given with the entry")
@@ -289,21 +274,15 @@ class EventsTests(unittest.TestCase):
         self.app.agent.conversations.add_message = lambda conv, role, content, metadata=None:             self.app.agent.said.setdefault(conv, []).append({"role": role, "content": content})
         event = events.tabs(APPROVE, [], [])["needs_you"][0]
         asked = []
-        said = events.reply_to_work(event["id"], "Make it Tuesday instead.", "agenda", "run_7",
+        said = events.reply_to_work(event["id"], "Make it Tuesday instead.", "society", "",
                                     lambda: asked.append(1) or {"done": True})
         self.assertTrue(said["done"])
         self.assertEqual(asked, [1], "given to the thing's own work")
         thread = events.thread(event["id"])["messages"]
         self.assertEqual(thread[0], {"who": "you", "text": "Make it Tuesday instead.", "at": ""})
-        self.assertIn("doing it again in its own work", thread[1]["text"])
-        events.work_done("run_7", "Lanternfish chat", ["EMAIL - Reply to Ysolde"])
-        last = events.thread(event["id"])["messages"][-1]["text"]
-        self.assertIn("Done again as you said: Lanternfish chat.", last)
-        self.assertIn("EMAIL - Reply to Ysolde", last)
-        events.work_done("run_7", "again", [])
-        self.assertEqual(len(events.thread(event["id"])["messages"]), 3, "told once")
-        failed = events.reply_to_work(event["id"], "Hm", "agenda", "", lambda: {"done": False,
-                                                                                "said": "gone"})
+        self.assertIn("Written again as you said", thread[1]["text"])
+        failed = events.reply_to_work(event["id"], "Hm", "society", "", lambda: {"done": False,
+                                                                                 "said": "gone"})
         self.assertFalse(failed["done"])
 
     def test_a_quick_answer_is_a_message_and_the_agent_answers_what_it_did(self) -> None:
@@ -314,12 +293,12 @@ class EventsTests(unittest.TestCase):
         self.app.agent.conversations.add_message = lambda conv, role, content, metadata=None:             self.app.agent.said.setdefault(conv, []).append({"role": role, "content": content})
         event = events.tabs(APPROVE, [], [])["needs_you"][0]
         item = {"title": "Take off: Meet Ada on Monday",
-                "asks": {"lead": "Approving takes it off your plate", "steps": []}}
+                "asks": {"lead": "Approving takes it off your to-do list", "steps": []}}
         said = events.answer(event["id"], "Approve", lambda: {"done": True}, done_said(item, "yes"))
         self.assertTrue(said["done"])
         thread = [(one["who"], one["text"]) for one in events.thread(event["id"])["messages"]]
         self.assertEqual(thread, [("you", "Approve"),
-                                  ("agent", "Taken off your plate: Take off: Meet Ada on Monday.")])
+                                  ("agent", "Taken off your to-do list: Take off: Meet Ada on Monday.")])
         failed = events.answer(event["id"], "Already done", lambda: {"done": False, "said": "gone"},
                                done_said(item, "already"))
         self.assertFalse(failed["done"])
@@ -333,43 +312,40 @@ class EventsTests(unittest.TestCase):
         """2026-11-13: "我不是说一个item有整个chat, 而是每个to do (比如这个approve)有单独的chat"."""
         events = self._events({})
         self.app.agent.conversations.add_message = lambda conv, role, content, metadata=None:             self.app.agent.said.setdefault(conv, []).append({"role": role, "content": content})
-        two = APPROVE + [{"key": "agenda:a2", "title": "Book the room", "why": "", "due": "",
-                          "batch": True, "source": "agenda"}]
+        two = APPROVE + [{"key": "society:a2", "title": "Book the room", "why": "", "due": "",
+                          "batch": True, "source": "society"}]
         events._ask_join = lambda open_events, entries: {}      # each its own event, then joined below
         tabs = events.tabs(two, [], MINE)
         first = next(one for tab in tabs.values() for one in tab if one["items"])
         # Both things in one event, as a model would join them.
-        for one in ("approve:agenda:a2", "mine:t1"):
+        for one in ("approve:society:a2", "mine:t1"):
             self.db.execute("UPDATE report_event_items SET event_id = ? WHERE key = ?", (first["id"], one))
         event = first["id"]
-        events.answer(event, "Approve", lambda: {"done": True}, "Done.", item="approve:agenda:a1")
+        events.answer(event, "Approve", lambda: {"done": True}, "Done.", item="approve:society:a1")
         events.answer(event, "I already did this", lambda: {"done": True}, "Noted.", item="mine:t1")
-        self.assertEqual([one["text"] for one in events.thread(event, "approve:agenda:a1")["messages"]],
+        self.assertEqual([one["text"] for one in events.thread(event, "approve:society:a1")["messages"]],
                          ["Approve", "Done."])
         self.assertEqual([one["text"] for one in events.thread(event, "mine:t1")["messages"]],
                          ["I already did this", "Noted."])
         self.assertEqual(events.thread(event)["messages"], [], "nothing said in the event's own")
         made = {row["key"]: row["conversation_id"] for row in self.db.query(
             "SELECT key, conversation_id FROM report_event_items")}
-        self.assertNotEqual(made["mine:t1"], made["approve:agenda:a1"], "each its own")
-        self.assertEqual(made["approve:agenda:a2"], "", "none until something is said in it")
+        self.assertNotEqual(made["mine:t1"], made["approve:society:a1"], "each its own")
+        self.assertEqual(made["approve:society:a2"], "", "none until something is said in it")
         conversation = self.db.query_one("SELECT conversation_id FROM report_event_items WHERE key = ?",
                                          ("mine:t1",))["conversation_id"]
         self.assertEqual(events.of_conversation(conversation)["item"], "mine:t1",
                          "its acts reviewed as the event's")
-        # Said by the agent about one thing: in that thing's own.
-        self.assertTrue(events.say_about("agenda:a2", "Booked."))
-        self.assertEqual(events.thread(event, "approve:agenda:a2")["messages"][-1]["text"], "Booked.")
         # The words under it, to the chat agent - in its own conversation.
-        events.reply(event, "Make it Tuesday.", [], about="Book the room", item="approve:agenda:a2")
+        events.reply(event, "Make it Tuesday.", [], about="Book the room", item="approve:society:a2")
         for _ in range(50):
-            if not events.thread(event, "approve:agenda:a2")["going"]:
+            if not events.thread(event, "approve:society:a2")["going"]:
                 break
             time.sleep(0.05)
         turn = self.app.agent.turns[-1]
         self.assertEqual(turn[1], self.db.query_one(
             "SELECT conversation_id FROM report_event_items WHERE key = ?",
-            ("approve:agenda:a2",))["conversation_id"])
+            ("approve:society:a2",))["conversation_id"])
         with self.assertRaises(ValueError):
             events.thread(event, "mine:nothing")
 
@@ -382,8 +358,8 @@ class EventsTests(unittest.TestCase):
         from personalized_agent.common.languages import display_instruction
         chinese = type("C", (), {"get": lambda self, key, default=None:
                                  "zh" if key in ("display_language", "interface_language") else default})()
-        item = {"title": "周一的会", "asks": {"lead": "Approving takes it off your plate", "steps": []}}
-        self.assertEqual(done_said(item, "yes", chinese), "已从你的待办事项中拿掉：周一的会。")
+        item = {"title": "周一的会", "asks": {"lead": "Approving takes it off your to-do list", "steps": []}}
+        self.assertEqual(done_said(item, "yes", chinese), "已从你的 to-do 中移除：周一的会。")
         self.assertEqual(done_said(item, "no", chinese), "保持原样，没有做：周一的会。在这里告诉我你想怎么改。")
         table = json.loads((_Path(approvals.__file__).resolve().parents[1] / "api" / "web" / "lang"
                             / "zh.json").read_text("utf-8"))
@@ -393,51 +369,31 @@ class EventsTests(unittest.TestCase):
         self.assertIn("If the user has asked, in their own words, for another language",
                       display_instruction(chinese))
 
-    def _plate(self) -> None:
-        """What the entries are about, made here: a thing held, a check of it, what the agent did."""
-        from personalized_agent.agent import approvals, checks
-        from personalized_agent.agent.reports import _ready
-        _ready(self.db)
-        with self.db.write() as conn:
-            conn.executescript(approvals.SCHEMA)
-            conn.executescript(checks.SCHEMA)
-        for ident, kind, title in (("ap_put_away", "agenda_clean_up", "Take off: Evening call with the tide club"),
-                                   ("ap_asked", "check_happened", "Did it happen? Evening call with the tide club")):
-            self.db.execute("INSERT INTO approvals_held (id, at, kind, title, payload) VALUES (?, 'x', ?, ?, ?)",
-                            (ident, kind, title, json.dumps({"item": "agenda_0000000000e1"})))
-        self.db.execute("INSERT INTO agent_checks (id, item, due_at, made_at) VALUES "
-                        "('ck_tide', 'agenda_0000000000e1', 'x', 'x')")
-        self.db.execute("INSERT INTO agent_did (id, at, kind, title, ref, source) VALUES "
-                        "('did_checked', 'x', 'check_done', 'Checked ck_tide: nothing shows it happened', "
-                        "'ck_tide', 'plan')")
-
     def test_one_thing_one_event_even_once_it_was_closed(self) -> None:
         """2026-11-14: "同一件事只留一条：同一个事项只对应一条 report 事件，关掉旧的时不再生出新的" - an evening call
-        on the plate was three events: put away, checked, asked again, each made new by the model."""
-        self._plate()
+        on the plate was three events: put away, checked, asked again, each made new by the model. (Now a to-do: the
+        day's plan's things, and its checks of them, went with it - the user, 2026-11-23.)"""
         names = iter(["Evening call", "Evening call, contact unknown", "Evening call again", "Garden plan"])
 
         def join(request):
             new = json.loads(request.messages[0]["content"])["new_entries"]
             return json.dumps({"join": [{"key": one["key"], "new": next(names)} for one in new]})
         events = self._events({"report_events": join})
-        put_away = [{"key": "held:ap_put_away", "title": "Take off: Evening call with the tide club", "why": ""}]
-        first = events.tabs(put_away, [], [])
+        suggested = [{"key": "todo:t1", "title": "Mark done: Evening call with the tide club", "why": ""}]
+        first = events.tabs(suggested, [], [])
         [event] = first["needs_you"]
         self.assertEqual(event["title"], "Evening call")
         events.close([event["id"]])
         asked = len(self.app.models.asked)
-        checked = [{"key": "did:did_checked", "title": "Checked ck_tide: nothing shows it happened", "why": ""}]
-        again = events.tabs([], checked, [])
-        self.assertEqual([one["id"] for one in again["done"]], [event["id"]], "the same event, opened again")
+        theirs = [{"key": "todo:t1", "title": "Evening call with the tide club", "why": ""}]
+        again = events.tabs([], [], theirs)
+        self.assertEqual([one["id"] for one in again["yours"]], [event["id"]], "the same event, opened again")
         self.assertEqual(self.db.query_one("SELECT closed_at FROM report_events WHERE id = ?",
                                            (event["id"],))["closed_at"], "")
         self.assertEqual([one.task for one in self.app.models.asked[asked:]], [], "nothing asked of the model")
         # Asked again, with something else new beside it: that one alone goes to the model.
-        asked_again = [{"key": "held:ap_asked", "title": "Did it happen? Evening call with the tide club",
-                        "why": ""}]
         garden = [{"key": "todo:g1", "title": "Plant the beans", "why": ""}]
-        third = events.tabs(asked_again, [], garden)
+        third = events.tabs(suggested, [], garden)
         self.assertEqual([one["id"] for one in third["needs_you"]], [event["id"]])
         self.assertEqual([one["title"] for one in third["yours"]], ["Evening call, contact unknown"],
                          "the model's next name went to the garden, the only one it was asked about")
@@ -453,19 +409,16 @@ class EventsTests(unittest.TestCase):
         first = events._new_event("Seminar brief")
         second = events._new_event("Seminar, the room")
         other = events._new_event("Garden plan")
-        for key, event in (("approve:agenda:agenda_00000000005e", first), ("mine:agenda_00000000005e", second),
-                           ("mine:g1", other)):
+        for key, event in (("approve:todo:t5", first), ("mine:t5", second), ("mine:g1", other)):
             self.db.execute("INSERT INTO report_event_items (key, event_id, title, added_at) VALUES (?, ?, ?, 'x')",
                             (key, event, key))
-        self.db.execute("INSERT INTO agenda_items (id, source, ref_id, title, created_at, updated_at) VALUES "
-                        "('agenda_00000000005e', 'x', 'r1', 'Seminar', 'x', 'x')")
         self.db.execute("DELETE FROM kv WHERE key = 'events.things_kept'")
         events = self._events({})                 # made again: the things of what was there worked out
         done = events.merge_open()
         self.assertEqual([(one["into"], one["from"]) for one in done], [(first, [second])])
         self.assertEqual(events.merged_into(second), first)
         self.assertEqual(self.db.query_one("SELECT event_id FROM report_event_items WHERE key = ?",
-                                           ("mine:agenda_00000000005e",))["event_id"], first)
+                                           ("mine:t5",))["event_id"], first)
         self.assertEqual(self.db.query_one("SELECT closed_at FROM report_events WHERE id = ?", (other,))["closed_at"],
                          "", "another thing stays its own")
         self.assertEqual([one.task for one in self.app.models.asked], ["report_merge"],
@@ -519,11 +472,11 @@ class TheIssuesTests(unittest.TestCase):
         said = []
         # TOLD THROUGH THE MONITOR'S "YOUR REPORT" (2026-11-13: "所有的通知必须在monitor里").
         app = SimpleNamespace(db=self.db, models=None, config=None,
-                              monitor=SimpleNamespace(relay=lambda builtin, *a, **k: said.append(
+                              delivery=SimpleNamespace(send=lambda builtin, *a, **k: said.append(
                                   (builtin, a, k)) or {"id": "n1"}),
                               approvals=SimpleNamespace(items=lambda: list(waiting), times=lambda: ["08:00"],
                                                         next_time=lambda: None, let_go=lambda: []),
-                              agent=None, todos=None, agenda=None)
+                              agent=None, todos=None)
         app.events = Events(app)
         report = Report(app)
         report.tell()
@@ -554,10 +507,10 @@ class TheIssuesTests(unittest.TestCase):
         said = []
         opened = []
         app = SimpleNamespace(db=self.db, models=None, config=None, api_base_url="http://127.0.0.1:8756",
-                              monitor=SimpleNamespace(relay=lambda builtin, *a, **k: said.append(a) or {"id": "n1"}),
+                              delivery=SimpleNamespace(send=lambda builtin, *a, **k: said.append(a) or {"id": "n1"}),
                               approvals=SimpleNamespace(items=lambda: list(APPROVE), times=lambda: ["08:00"],
                                                         next_time=lambda: None, let_go=lambda: []),
-                              agent=None, todos=None, agenda=None, report_wanted=None,
+                              agent=None, todos=None, report_wanted=None,
                               open_report_window=lambda: opened.append(1) or True)
         app.events = Events(app)
         Report(app).tell()
@@ -569,7 +522,7 @@ class TheIssuesTests(unittest.TestCase):
         # the words and as the groups the page draws.
         self.assertTrue(message.startswith(f"Need your look (1)\n- New · [{event['title']}]("), message)
         relayed = []
-        app.monitor = SimpleNamespace(relay=lambda builtin, *a, **k: relayed.append(k) or {"id": "n2"})
+        app.delivery = SimpleNamespace(send=lambda builtin, *a, **k: relayed.append(k) or {"id": "n2"})
         from personalized_agent.agent import reports as rp
         Report(app)._set(rp.TOLD_KEYS, "[]")
         Report(app).tell()
@@ -591,6 +544,18 @@ class TheIssuesTests(unittest.TestCase):
         self.assertEqual(app.report_wanted["place"], {"event": event["id"]})
         self.assertEqual(routes[("GET", "/api/page/wants")](SimpleNamespace(get=lambda *_a: None))["report"],
                          {"event": event["id"]}, "the page asks, and is turned to it")
+        # WHEN IT WAS ASKED FOR, said back (2026-12-05: "main panel打开 ... 直接切换别的panel, 过一下又会切回overview"): a
+        # tab the user pressed since wins over it in the page (app.js tabPressedSince).
+        import time as _time
+        app.page_wants = {"tab": "overview", "at": _time.time() - 2, "hash": "show=overview||||"}
+        said = routes[("GET", "/api/page/wants")](SimpleNamespace(get=lambda *_a: None))
+        self.assertEqual((said["tab"], said["hash"]), ("overview", "show=overview||||"))
+        self.assertAlmostEqual(said["at"], _time.time() - 2, delta=1)
+        script = (Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web" / "app.js").read_text(
+            encoding="utf-8")
+        self.assertIn("if (tabPressedSince(askedAt)) return;", script)
+        self.assertIn("if (event.isTrusted) tabPressedByUserAt = Date.now();", script)
+        self.assertIn('if (typeof tabPressedSince === "function" && tabPressedSince(since)) return;', script)
 
     def test_ok_on_a_thing_done_by_the_agent_and_it_is_not_shown_again(self) -> None:
         """2026-11-13: "done by agents, 需要快速按钮有ok, ok了之后就不再出现done by agents里"; and each event's last
@@ -600,10 +565,10 @@ class TheIssuesTests(unittest.TestCase):
                               notifications=SimpleNamespace(notify=lambda *a, **k: {"id": "n1"}),
                               approvals=SimpleNamespace(items=lambda: [], times=lambda: [],
                                                         next_time=lambda: None, let_go=lambda: []),
-                              agent=None, todos=None, agenda=None)
+                              agent=None, todos=None)
         app.events = Events(app)
         report = Report(app)
-        did(self.db, "work_done", "Done by your agent: sort the seed list", "", source="agenda", ref="a1")
+        did(self.db, "work_done", "Done by your agent: sort the seed list", "", source="work", ref="a1")
         report.make_issue("x")
         [event] = report.latest_issue()["tabs"]["done"]
         [item] = event["items"]
@@ -627,19 +592,19 @@ class TheIssuesTests(unittest.TestCase):
         """2026-11-13: "report不要多个issue, 而是只保留most recent issue, 然后上个issue的event没结束继续保留到这个
         （并且保留我的conversation)"."""
         from personalized_agent.agent.reports import Report
-        first = {"key": "agenda:a1", "title": "Message Ada to set the review", "why": "", "due": "",
-                 "batch": True, "source": "agenda"}
-        second = dict(first, key="agenda:a2", title="Book the room for the review")
+        first = {"key": "society:a1", "title": "Message Ada to set the review", "why": "", "due": "",
+                 "batch": True, "source": "society"}
+        second = dict(first, key="society:a2", title="Book the room for the review")
         waiting = [first, second]
         app = SimpleNamespace(db=self.db, models=None, config=None,
                               notifications=SimpleNamespace(notify=lambda *a, **k: {"id": "n1"}),
                               approvals=SimpleNamespace(items=lambda: list(waiting), times=lambda: [],
                                                         next_time=lambda: None, let_go=lambda: []),
-                              agent=None, todos=None, agenda=None)
+                              agent=None, todos=None)
         app.events = Events(app)
         # Both in one event, the first with its own conversation.
         event = app.events._new_event("The review")
-        for key, conversation in (("approve:agenda:a1", "conv_a1"), ("approve:agenda:a2", "")):
+        for key, conversation in (("approve:society:a1", "conv_a1"), ("approve:society:a2", "")):
             self.db.execute("INSERT INTO report_event_items (key, event_id, title, added_at, conversation_id) "
                             "VALUES (?, ?, 'x', 'x', ?)", (key, event, conversation))
         report = Report(app)
@@ -651,10 +616,10 @@ class TheIssuesTests(unittest.TestCase):
         [held] = shown["tabs"]["needs_you"]
         self.assertEqual(held["id"], event)
         states = {one["key"]: one["state"] for one in held["items"]}
-        self.assertEqual(states, {"approve:agenda:a1": "done", "approve:agenda:a2": "open"},
+        self.assertEqual(states, {"approve:society:a1": "done", "approve:society:a2": "open"},
                          "what was answered in it carried on, with what is done")
         row = self.db.query_one("SELECT conversation_id FROM report_event_items WHERE key = ?",
-                                ("approve:agenda:a1",))
+                                ("approve:society:a1",))
         self.assertEqual(row["conversation_id"], "conv_a1", "its conversation kept with it")
         # Over: not carried into the next one.
         waiting.clear()
@@ -668,11 +633,10 @@ class TheIssuesTests(unittest.TestCase):
         gone = {"t1": {"id": "t1", "deleted_at": "x"}, "t2": {"id": "t2", "deleted_at": "", "done_at": ""}}
         report = Report.__new__(Report)
         report.app = SimpleNamespace(config=None, todos=SimpleNamespace(get=gone.get))
-        plate = {"a1": {"status": "closed"}, "a2": {"status": "open"}}
-        report.db = SimpleNamespace(query_one=lambda sql, args: plate.get(args[0]))
+        report.db = SimpleNamespace(query_one=lambda sql, args: self.fail("no plate read"))
         state = lambda ref: Report._state_now(report, {"kind": "mine", "ref": ref})[0]  # noqa: E731
-        self.assertEqual([state("todo:a1"), state("todo:a2"), state("todo:t1"), state("todo:t2"),
-                          state("todo:none")], ["done", "open", "done", "open", "done"])
+        # The to-do list went (the user, 2026-11-28): a to-do of an old report is done.
+        self.assertEqual([state("todo:t1"), state("todo:t2"), state("todo:none")], ["done", "done", "done"])
         self.assertEqual(Report._state_now(report, {"kind": "done"})[0], "done")
 
 
@@ -680,11 +644,9 @@ class TheReportTests(unittest.TestCase):
     def test_wired(self) -> None:
         source = (ROOT / "personalized_agent" / "app.py").read_text("utf-8")
         self.assertIn("self.events = Events(self)", source)
-        self.assertIn('self.agenda_feedback.apply(ident, "done", by="agent_did_it")', source)
         routes = (ROOT / "personalized_agent" / "api" / "routes.py").read_text("utf-8")
         for words in ('"/api/report"', '"/api/report/event"', '"/api/report/event/reply"'):
             self.assertIn(words, routes)
-
 
 
 class YoursToDoTests(unittest.TestCase):
@@ -695,10 +657,6 @@ class YoursToDoTests(unittest.TestCase):
         from personalized_agent.agent.reports import Report
         made = [{"n": 0, "kind": "file", "title": "Survey notes", "how": "", "check": [], "where": "x.md"}]
         app = SimpleNamespace(
-            agenda=SimpleNamespace(things=lambda: [{"id": "a1", "title": "Read the survey draft",
-                                                    "triage": {"who": "human"}}],
-                                   latest=lambda: None),
-            agenda_executor=SimpleNamespace(started_for=lambda ident: "run_7" if ident == "a1" else ""),
             todos=SimpleNamespace(open=lambda: [{"id": "t2", "text": "Book the room"},
                                                 {"id": "t3", "text": "Water the beds"}]),
             drafts=SimpleNamespace(of_todos=lambda: {"t2": {"versions": [{"run": "run_1"},
@@ -707,15 +665,12 @@ class YoursToDoTests(unittest.TestCase):
                 "run_7", "run_2") else []}))
         report = Report.__new__(Report)
         report.app = app
-        said = {one["key"]: one for one in Report.to_do(report)}
-        self.assertEqual((said["todo:a1"]["run"], said["todo:a1"]["deliverables"]), ("run_7", made))
-        self.assertEqual(said["todo:t2"]["run"], "run_2", "the latest version's")
-        self.assertNotIn("run", said["todo:t3"], "nothing made: no link")
+        # Nothing listed: the to-do list went (the user, 2026-11-28: "这些待办都可以删掉").
+        self.assertEqual(Report.to_do(report), [])
 
-    def test_the_plan_keeps_the_works_draft_its_run_is_the_drafts_and_done_work_has_its_files(self) -> None:
-        """The plan keeps the draft a thing was handed to, not its run (a draft's id taken for a run's,
-        nothing it made was found); and 2026-11-13: "done by agent ... 如果有文件也要让我看 ... 让我看是让我看看
-        完整版，而不是需要我批准"."""
+    def test_done_work_has_its_files_by_the_run_it_names(self) -> None:
+        """2026-11-13: "done by agent ... 如果有文件也要让我看 ... 让我看是让我看看完整版，而不是需要我批准" - by the run
+        named; a thing of the day's plan is read no more (the user, 2026-11-23)."""
         import tempfile
         from personalized_agent.agent.reports import Report, _ready, did
         from personalized_agent.data_manage.storage.database import Database
@@ -728,17 +683,16 @@ class YoursToDoTests(unittest.TestCase):
         report = Report.__new__(Report)
         report.db = db
         report.app = SimpleNamespace(
-            agenda_executor=SimpleNamespace(started_for=lambda ident: {"a1": "draft_3"}.get(ident, "")),
-            drafts=SimpleNamespace(get=lambda ident: {"draft_3": {"run_id": "run_9"}}.get(ident)),
             approvals=SimpleNamespace(_material=lambda run: {"deliverables": made if run == "run_9" else []}),
             config=None)
-        self.assertEqual(report._plan_run("a1"), "run_9")
-        self.assertEqual(report._plan_run("a2"), "")
-        did(db, "work_done", "Done: sort the survey notes", "", source="agenda", ref="a1")
+        did(db, "work_done", "Done: sort the survey notes", "", source="work", ref="run_9")
+        did(db, "work_done", "Done: an old thing of the plan", "", source="agenda", ref="agenda_abc123")
         did(db, "check_set", "Set check ck_1", "", source="plan", ref="ck_1")
-        shown = {one["record"]["what"]: one for one in report.done(since="")}
-        self.assertEqual((shown["work_done"]["run"], shown["work_done"]["deliverables"]), ("run_9", made))
-        self.assertNotIn("deliverables", shown["check_set"])
+        shown = {one["title"]: one for one in report.done(since="")}
+        self.assertEqual((shown["Done: sort the survey notes"]["run"],
+                          shown["Done: sort the survey notes"]["deliverables"]), ("run_9", made))
+        self.assertNotIn("deliverables", shown["Done: an old thing of the plan"])
+        self.assertNotIn("deliverables", shown["Set check ck_1"])
 
     def test_drawn_with_a_reply_and_what_was_made_to_open(self) -> None:
         import shutil
@@ -841,7 +795,8 @@ class YoursToDoTests(unittest.TestCase):
         self.assertNotIn("Read the draft", drawn["prepFirst"], "folded at first")
         self.assertIn("Summarise it", drawn["prepOpen"])
         self.assertIn("today 14:25-14:55", drawn["prepOpen"])
-        self.assertIn("data-report-prep-now", drawn["prepOpen"], "told to do it now")
+        # "Prepare it now" went with the old daily agenda (the user, 2026-11-23: "好的").
+        self.assertNotIn("data-report-prep-now", drawn["prepOpen"])
 
     def test_i_already_did_this_marks_it_done_and_says_so_in_its_thread(self) -> None:
         from support import TemporaryAgent
@@ -849,14 +804,9 @@ class YoursToDoTests(unittest.TestCase):
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         app = agent.app
-        todo = app.todos.add("Book the meeting room")
-        self.assertEqual(app.yours_done(todo["id"]), {"done": True})
-        self.assertTrue(app.todos.get(todo["id"])["deleted_at"], "done, and gone from the list")
-        self.assertNotIn(todo["id"], [one["id"] for one in app.todos.open()])
-        self.assertIn("settled", app.yours_done(todo["id"]), "again: said it was settled already")
-        # Through the report: the quick word said in the thread, and done.
-        other = app.todos.add("Water the beds")
-        item = {"key": "mine:" + other["id"], "ref": "todo:" + other["id"], "kind": "mine",
+        # Through the report: the quick word said in the thread, and done (the to-do list it marked went, the
+        # user, 2026-11-28).
+        item = {"key": "mine:td_1", "ref": "todo:td_1", "kind": "mine",
                 "title": "Water the beds"}
         event = {"id": "ev_1", "title": "The garden", "items": [item]}
         app.reports.latest_issue = lambda: {"tabs": {"yours": [event]}}
@@ -868,7 +818,6 @@ class YoursToDoTests(unittest.TestCase):
         [(ev, words, decided, done)] = said
         self.assertEqual((ev, words, decided), ("ev_1", "I already did this", {"done": True}))
         self.assertIn("Water the beds", done)
-        self.assertTrue(app.todos.get(other["id"])["done_at"])
 
 if __name__ == "__main__":
     unittest.main()

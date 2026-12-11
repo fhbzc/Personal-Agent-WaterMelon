@@ -8,8 +8,9 @@ A REGION is a block of the world with one style, chosen by the agent from six se
   biome (the land), layout (how its rooms stand and its roads run), palette (its light and colour), architecture (what
   its walls are made of), theme (what stands about outdoors) and landmark (the one big thing at its heart).
 Everyone starts in the same STARTING VILLAGE; once the agent knows enough of the user (LEAVE_*), it opens the first
-region beyond it in a style of its own choosing; a great change in what the user does opens another (CHANGE_DAYS
-apart at least). Regions never move nor change once made; the ground between two blends from one to the other
+region beyond it in a style of its own choosing; a change of the main theme of their life opens another - looked at
+once every fifteen days of it (playmuse.LAND_CHECK_DAYS; the user, 2026-11-24: "only significant topic change 才变
+land"), never here. Regions never move nor change once made; the ground between two blends from one to the other
 (api/web/play.js), and a road joins each to the one it was opened from.
 
 Laid out here: where a region is and which of its cells a room takes next. Drawn in the page.
@@ -24,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 BIOMES = ("meadow", "autumn", "enchanted", "desert", "seaside", "forest", "highland", "snow", "city", "farmland",
           "cavern", "lakeside", "toytown", "underwater", "skycity", "space", "scifi", "zoo", "ruins", "graveyard", "christmas", "newyear", "halloween",
           "valentine", "funfair", "botanical", "primeval",
-          "castle", "chinese")             # castles and towers, old China (the user, 2026-11-21)
+          "castle", "chinese", "wasteland")             # castles and towers, old China (the user, 2026-11-21)
 LAYOUTS = ("village", "grid", "plaza", "river", "islands", "scattered")
 PALETTES = ("day", "dawn", "dusk", "night", "spring", "summer", "autumn", "winter", "pastel", "sepia", "misty")
 ARCHITECTURES = ("sandstone", "stone", "marble", "timber")
@@ -32,10 +33,10 @@ THEMES = ("scholar", "maker", "traveller", "carer", "performer", "athlete", "dre
           "quiet")
 LANDMARKS = ("fountain", "statue", "great_tree", "camp", "station", "stones", "pond", "market", "crystals", "giant_pet",
              "rocket", "ancient_ruins", "mausoleum", "fair", "greenhouse", "christmas_tree", "lantern_gate", "giant_heart", "skyline",
-             "castle_keep", "candy_garden", "chinese_garden")
+             "castle_keep", "candy_garden", "chinese_garden", "broken_skyline")
 #: Its sky (api/web/play-sky.js): changing by its land's chances, always one weather, or an eternal season or hour.
-WEATHERS = ("changing", "fair", "rainy", "snowy", "foggy", "eternal_night", "eternal_winter", "eternal_dusk",
-            "eternal_spring")
+WEATHERS = ("changing", "fair", "rainy", "snowy", "foggy", "stormy", "windy", "dusty", "eternal_night", "eternal_winter",
+            "eternal_dusk", "eternal_spring")      # stormy, windy, dusty: thunderstorms, gales, sandstorms (2026-11-21)
 #: Its street lights (api/web/play-regions.js): a lamp, a gas lamp, a torch, a brazier - else its land's own.
 LIGHTS = ("lamp", "gaslamp", "torch", "brazier", "stone")          # "stone": a stone lantern
 SETTINGS = {"biome": BIOMES, "layout": LAYOUTS, "palette": PALETTES, "architecture": ARCHITECTURES,
@@ -51,8 +52,6 @@ SPAN, BAND = 5, 14
 ROOMS_MOST = 12
 #: Leaving the starting village: at least this many things made and days drawn first.
 LEAVE_ITEMS, LEAVE_DAYS = 12, 28
-#: Another region, for a great change: at least this many days drawn after the last one opened.
-CHANGE_DAYS = 30
 
 
 def region_cells(count: int) -> List[Tuple[int, int]]:
@@ -121,7 +120,8 @@ def room_order(region: Dict[str, Any]) -> List[Tuple[int, int]]:
 LANDMARK_LANDS = {"skyline": ("city", "scifi", "space", "skycity"), "rocket": ("space", "scifi", "city"),
                   "mausoleum": ("graveyard", "halloween", "ruins"), "christmas_tree": ("christmas", "snow"),
                   "lantern_gate": ("newyear",), "giant_heart": ("valentine",), "fair": ("funfair", "toytown", "city"),
-                  "castle_keep": ("castle",), "candy_garden": ("toytown",), "chinese_garden": ("chinese", "newyear")}
+                  "castle_keep": ("castle",), "candy_garden": ("toytown",), "chinese_garden": ("chinese", "newyear"),
+                  "broken_skyline": ("wasteland",)}
 
 
 def fitting_landmark(landmark: str, biome: str) -> str:
@@ -212,6 +212,33 @@ def open_region(world: Dict[str, Any], style: Dict[str, str], name: str, why: st
     return region
 
 
+def spread_fits(world: Dict[str, Any], region: Dict[str, Any], cell: Tuple[int, int], spread: Tuple[int, int]) -> bool:
+    """Whether a land at `cell`, over `spread` region cells, would stand on no other land's cells and beside no land
+    of another area (A LAND NEVER OVER ANOTHER, NONE MOVED - the user, 2026-11-22: "我觉得可以")."""
+    mine = {(cell[0] + i, cell[1] + j) for j in range(spread[1]) for i in range(spread[0])}
+    others = [one for one in world.get("regions") or [] if one is not region and one.get("id") != region.get("id")]
+    if mine & {c for one in others for c in cells_of(one)}:
+        return False
+    apart = {(x + dx, y + dy) for one in others if area_of(one) != area_of(region) for x, y in cells_of(one)
+             for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    return not mine & apart
+
+
+def cell_for(world: Dict[str, Any], region: Dict[str, Any], spread: Tuple[int, int]) -> Optional[Tuple[int, int]]:
+    """Where a land with nothing on it yet may stand over `spread` cells: the free cell nearest where it is, beside
+    its own area's lands if one is free there, else the nearest free one (spread_fits). None when none is near."""
+    taken = {c for one in world.get("regions") or [] if one is not region for c in cells_of(one)}
+    own = {c for one in world.get("regions") or [] if one is not region and area_of(one) == area_of(region)
+           for c in cells_of(one)}
+    here = tuple(region.get("cell") or (0, 0))
+    found = [one for one in region_cells(len(taken) * 9 + 60 + 9 * spread[0] * spread[1])
+             if spread_fits(world, region, one, spread)]
+    found.sort(key=lambda one: (abs(one[0] - here[0]) + abs(one[1] - here[1]), one))
+    beside = [one for one in found if any((one[0] + i + dx, one[1] + j + dy) in own for i in range(spread[0])
+                                          for j in range(spread[1]) for dx in (-1, 0, 1) for dy in (-1, 0, 1))]
+    return (beside or found or [None])[0]
+
+
 #: What a place apart is: an island in the sea, or a cave alone in the dark - reached only by a portal.
 APART = {"island": {"biome": "seaside", "layout": "islands"}, "cave": {"biome": "cavern", "layout": "scattered"}}
 
@@ -252,8 +279,10 @@ def full(world: Dict[str, Any], region: Dict[str, Any]) -> bool:
 
 
 def may_leave(world: Dict[str, Any], drawn_days: int) -> Optional[str]:
-    """Whether a new region may be opened now, and why ("leave" the starting village, "change" for a great change,
-    "full" the current one has no room) - None when not."""
+    """Whether a new region may be opened now for the land's own sake, and why ("leave" the starting village, "full"
+    the current one has no room and could not grow wider) - None when not. A new main theme of their life is not
+    here: it is found at the fifteen-day look alone (PlayWorld._land_check; the user, 2026-11-24 - it was "change",
+    CHANGE_DAYS 30 after the last land, whenever the growth said its content switched)."""
     regions = world.get("regions") or []
     if not regions:
         return None
@@ -262,16 +291,9 @@ def may_leave(world: Dict[str, Any], drawn_days: int) -> Optional[str]:
         return "full"
     if current.get("starter"):
         return "leave" if len(world.get("items") or []) >= LEAVE_ITEMS and drawn_days >= LEAVE_DAYS else None
-    since = str((current.get("days") or ["", ""])[1] or current.get("made") or "")[:10]
-    caught = str(world.get("caught_up") or "")[:10]
-    try:
-        from datetime import date
-        apart = (date.fromisoformat(caught) - date.fromisoformat(since)).days
-    except ValueError:
-        return None
-    return "change" if apart >= CHANGE_DAYS else None
+    return None
 
 
 __all__ = ["area_cells", "spread_of", "cells_of", "LIGHTS", "WEATHERS", "BIOMES", "LAYOUTS", "PALETTES", "ARCHITECTURES", "THEMES", "LANDMARKS", "SETTINGS", "STARTER", "SPAN",
            "BAND", "ROOMS_MOST", "region_cells", "origin", "room_order", "chosen", "migrate", "open_region",
-           "free_cell", "may_leave"]
+           "free_cell", "may_leave", "spread_fits", "cell_for"]

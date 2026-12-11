@@ -125,7 +125,7 @@ class AFolderIsAProjectTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.xp = self.app.state_heartbeat.experience
+        self.xp = self.app.experience
         self.root = _repo(Path(tempfile.mkdtemp()))
 
     def tearDown(self) -> None:
@@ -292,7 +292,7 @@ class AFolderAnswerCutOffTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.xp = self.app.state_heartbeat.experience
+        self.xp = self.app.experience
         self.root = _repo(Path(tempfile.mkdtemp()))
 
     def tearDown(self) -> None:
@@ -329,7 +329,7 @@ class AProjectTheUserMadeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.xp = self.app.state_heartbeat.experience
+        self.xp = self.app.experience
         self.root = _repo(Path(tempfile.mkdtemp()))
 
     def tearDown(self) -> None:
@@ -429,7 +429,7 @@ class WhichFoldersAreAProjectsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.xp = self.app.state_heartbeat.experience
+        self.xp = self.app.experience
         # Long form: the places the tasks keep are, and a folder in Windows's
         # short form is the same folder spelt differently.
         self.home = Path(tempfile.mkdtemp()).resolve()
@@ -532,9 +532,3 @@ class PathsInASentenceTests(unittest.TestCase):
     def test_a_home_relative_path_is_a_path(self) -> None:
         self.assertEqual(self._files("me@cluster:~/tide_tables/run.py"),
                          ["/home/~/tide_tables/run.py"])
-
-    def test_an_absolute_paths_folders_are_absolute(self) -> None:
-        from personalized_agent.heartbeat.states import workspace
-        self.assertEqual(workspace.ancestors("/home/me/agentpedia/x.py"),
-                         ["/home/me/agentpedia", "/home/me", "/home"])
-        self.assertEqual(workspace.ancestors("c:/work/a/b.md"), ["c:/work/a", "c:/work", "c:"])

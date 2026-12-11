@@ -14,22 +14,16 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from ...common.times import shown as time_shown
 
 #: How the step is told of them, and what it may answer about them.
-INSTRUCTION = """AND WHAT IS WAITING FOR A TIME.
-
-Something the user agreed to whose time is not known - "the time works for
-me", and the message with the time is not on the screen; a meeting agreed,
-its day still to be set - is written as WAITING (under "pending"): what it
-is, with whom, and what in the activity shows it. Never a notification at a
-guessed time.
-
-Every one already waiting is listed. When the activity gives its time - an
-invitation, a message with the date - ADD the notification for it as any
-other, and RESOLVE the waiting one (under "pending_resolved"), saying where
-the time came from. When it is called off, or turns out not to happen, DROP
-it (under "pending_dropped"), saying why. One already listed is not written
-again."""
+INSTRUCTION = """WAITING FOR A TIME. Something agreed whose time is not known yet ("the time
+works for me", and the message with the time is not there; a meeting agreed,
+its day to be set) goes under "pending" - what, with whom, what shows it -
+never a notification at a guessed time. When a listed one's time comes, ADD
+its notification and put it under "pending_resolved", saying where the time
+came from; called off, under "pending_dropped", saying why. One listed is not
+written again."""
 
 RETURNS = {
     "pending": [{"title": "short: what is waiting for a time, and with whom",
@@ -56,7 +50,7 @@ class PendingStore:
     def add(self, title: str, detail: str = "", people: Optional[List[str]] = None,
             evidence: Optional[List[str]] = None, by: str = "agent") -> Optional[str]:
         from ...common.events.models import new_id
-        title = " ".join(str(title or "").split())[:200]
+        title = " ".join(str(title or "").split())          # as written (2026-12-02: no cuts)
         if not title:
             return None
         # Not twice: one open with the same words is the same thing.
@@ -68,9 +62,9 @@ class PendingStore:
             "INSERT INTO pending_confirmations (id, title, detail, people, evidence, status, "
             "by, created_at, updated_at, closed_why, task_id) VALUES (?, ?, ?, ?, ?, 'open', ?, "
             "?, ?, '', '')",
-            (ident, title, str(detail or "")[:800],
-             json.dumps([str(p)[:80] for p in people or []][:8], ensure_ascii=False),
-             json.dumps([str(e)[:80] for e in evidence or []][:12]), by, _now(), _now()))
+            (ident, title, str(detail or ""),
+             json.dumps([str(p) for p in people or []], ensure_ascii=False),
+             json.dumps([str(e) for e in evidence or []]), by, _now(), _now()))
         return ident
 
     def close(self, ident: str, status: str, why: str = "", task_id: str = "") -> bool:
@@ -82,7 +76,7 @@ class PendingStore:
             return False
         self.db.execute("UPDATE pending_confirmations SET status = ?, closed_why = ?, task_id = ?, "
                         "updated_at = ? WHERE id = ?",
-                        (status, str(why or "")[:600], str(task_id or ""), _now(), str(ident)))
+                        (status, str(why or ""), str(task_id or ""), _now(), str(ident)))
         return True
 
     def edit(self, ident: str, title: str = "", detail: Optional[str] = None) -> bool:
@@ -91,8 +85,8 @@ class PendingStore:
             return False
         self.db.execute("UPDATE pending_confirmations SET title = ?, detail = ?, updated_at = ? "
                         "WHERE id = ?",
-                        ((title or row["title"])[:200],
-                         row["detail"] if detail is None else str(detail)[:800], _now(),
+                        ((title or row["title"]),
+                         row["detail"] if detail is None else str(detail), _now(),
                          str(ident)))
         return True
 
@@ -118,7 +112,7 @@ class PendingStore:
         """Each open one as the step reads it."""
         return [f"[{one['id']}] {one['title']}" + (f" - {one['detail']}" if one["detail"] else "")
                 + (f" (with {', '.join(one['people'])})" if one["people"] else "")
-                + f" - waiting since {one['created_at'][:16]}" for one in self.open()]
+                + f" - waiting since {time_shown(one['created_at'])}" for one in self.open()]
 
     def apply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """What the step said of them: new ones, resolved, dropped."""

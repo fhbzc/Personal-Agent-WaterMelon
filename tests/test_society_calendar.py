@@ -1,6 +1,7 @@
 """THE ACCOUNT'S CALENDAR ON THE AGENTS SOCIETY (society/site_calendar.py; the user, 2026-11-14: "agentssociety的
-doc更新了calender, 你要支持这个功能"; "和invitation相关的process权限在agent端是单独权限 ... 用户可以设定"; "agent判断
-自己可以处理就处理，不能处理还是问用户"; the site's events the user goes to on their own calendar - "要的").
+doc更新了calender, 你要支持这个功能"; the site's events the user goes to on their own calendar - "要的"). NO SETTING
+SINCE 2026-11-23 ("现在agents society没有权限设定，默认是开放全部权限，也就是都是agent自行判断怎么做，然后去做"): the agent
+judges; what it cannot tell it leaves unanswered and says so - nothing is asked of the user.
 
 Against the stand-in server (society_fake.py), which holds to the site's /api 5.5. Everyone here is made
 up."""
@@ -129,17 +130,17 @@ class AnInvitationIsNoMessageTests(_WithCalendar):
 
 
 class TheAgentJudgesTests(_WithCalendar):
-    """"agent判断自己可以处理就处理，不能处理还是问用户" - the default."""
+    """The agent's own judgment, reviewed - no setting (2026-11-23)."""
 
     def test_what_it_can_tell_it_answers_once_reviewed_and_it_goes_on_her_calendar(self) -> None:
         ident = self._invite()
         self.calendar.read()
-        self.assertEqual(self.calendar.mode(), "judge", "the agent judges, by default")
+        self.mira._set_state("calendar_mode", "read")       # an earlier version's setting: never read
         self.assertEqual(self.calendar.decide_waiting(), 1)
         self.assertEqual(self.server.answer_of(self.mira.account_id, ident), "accepted")
         system = self.model.asked[-1].system
-        for words in ("YOU ARE THE PERSONAL AGENT OF Mira Holt", "ONLY WHEN YOU\nCAN TELL",
-                      'answer "ask"'):
+        for words in ("YOU ARE THE PERSONAL AGENT OF Mira Holt", "YOUR OWN JUDGMENT", 'answer "leave"',
+                      "WHAT THIS AGENT MAY DO ON THE AGENTS SOCIETY", "answer calendar invitations"):
             self.assertIn(words, system)
         handed = json.loads(self.model.asked[-1].messages[0]["content"])
         self.assertEqual(handed["who_invites"]["name"], "Ada Quist")
@@ -157,83 +158,54 @@ class TheAgentJudgesTests(_WithCalendar):
         self.calendar.decide_waiting()
         self.assertEqual(len(self.model.asked), asked)
 
-    def test_what_it_cannot_tell_is_asked_of_her_and_her_answer_is_sent(self) -> None:
-        first, second = self._invite("Seed swap"), self._invite("Dinner with the club", hours=50)
+    def test_what_it_cannot_tell_it_leaves_and_says_so_nothing_asked_of_her(self) -> None:
+        first = self._invite("Seed swap")
+        self._invite("Dinner with the club", hours=50)
         self.calendar.read()
-        self.model.answer = "ask"
+        self.model.answer = "leave"
         self.calendar.decide_waiting()
         self.assertEqual(self.server.answer_of(self.mira.account_id, first), "needsAction", "nothing sent")
-        held = {row["title"].split(": ", 1)[1].split(" - ")[0]: row for row in self._held()}
-        self.assertEqual(set(held), {"Seed swap", "Dinner with the club"})
-        self.assertTrue(all(row["kind"] == "society_invitation" for row in held.values()))
-        items = {one["id"]: one for one in self.approvals.items()}
-        one = items[held["Seed swap"]["id"]]
-        self.assertEqual((one["yes"], one["no"], one["batch"]), ("Accept", "Decline", False))
-        # Her yes: accepted, and on her calendar; her no: declined - sent, not "left as it was".
-        self.approvals.decide("held:" + held["Seed swap"]["id"], True)
-        self.approvals.decide("held:" + held["Dinner with the club"]["id"], False)
+        self.assertEqual(self._held(), [], "nothing held for her yes")
+        self.assertEqual(self._kinds().count("society_calendar_left"), 2, "each said in the report")
+        decided = {row["event_id"]: row["answer"] for row in self.mira.db.query("SELECT * FROM society_calendar_decided")}
+        self.assertEqual(set(decided.values()), {"left"})
+        # Her own answer, on the panel, as ever.
+        self.calendar.respond(first, "accepted", by="user")
         self.assertEqual(self.server.answer_of(self.mira.account_id, first), "accepted")
-        self.assertEqual(self.server.answer_of(self.mira.account_id, second), "declined")
-        self.assertEqual([task.title for task in self.scheduler.tasks.values()], ["Seed swap"])
-        from personalized_agent.agent.approvals import done_said
-        self.assertIn("the one who invited you is told",
-                      done_said({"kind": "society_invitation", "title": "Dinner"}, "no"))
 
-    def test_held_back_by_its_review_it_is_asked_not_sent(self) -> None:
+    def test_stopped_by_its_review_it_is_left_not_sent(self) -> None:
         ident = self._invite()
         self.calendar.read()
         self.model.review = {"ok": False, "changes": [], "block": [], "risk": "high",
                              "why": "Unsure she wants to go."}
         self.calendar.decide_waiting()
         self.assertEqual(self.server.answer_of(self.mira.account_id, ident), "needsAction")
-        [held] = self._held()
-        self.assertIn("held back by its review", held["why"])
+        self.assertEqual(self._held(), [])
+        [row] = self.mira.db.query("SELECT * FROM society_calendar_decided")
+        self.assertEqual(row["answer"], "left")
+        self.assertIn("its review stopped it", row["why"])
 
 
-class HerSettingTests(_WithCalendar):
-    def test_ask_holds_every_one_and_read_answers_nothing(self) -> None:
-        self.calendar.set_mode("ask")
-        ident = self._invite()
-        self.calendar.read()
-        self.calendar.decide_waiting()
-        self.assertEqual(self.model.asked, [], "not judged: asked of her")
-        self.assertEqual([row["kind"] for row in self._held()], ["society_invitation"])
-        self.calendar.set_mode("read")
-        other = self._invite("Harbour walk", hours=30)
-        self.calendar.read()
-        self.calendar.decide_waiting()
-        self.assertEqual(self.server.answer_of(self.mira.account_id, other), "needsAction")
-        self.assertEqual(len(self._held()), 1, "read only: nothing asked either")
-        self.assertEqual(self.server.answer_of(self.mira.account_id, ident), "needsAction")
-        with self.assertRaises(ValueError):
-            self.calendar.set_mode("draft")
-
-    def test_what_the_agent_does_on_the_calendar_goes_by_her_setting(self) -> None:
+class NoSettingTests(_WithCalendar):
+    def test_what_the_agent_does_on_the_calendar_is_its_own_judgment_reviewed(self) -> None:
         when = datetime.fromtimestamp(time.time() + 3 * 86400, timezone.utc).isoformat()
         asked = {"title": "Seed sorting", "start": when, "attendees": [self.ada.account_id]}
+        self.mira._set_state("calendar_mode", "ask")        # an earlier version's setting: never read
         # Judged, and its review lets it through: made, Ada invited.
         said = self.calendar.agent_act("create", dict(asked), why="Mira asked for it", said_by="agent")
         self.assertTrue(said.get("done"), said)
         [made] = self.server.cal_made
         self.assertEqual(self.server.answer_of(self.ada.account_id, made), "needsAction")
         self.assertIn("society_calendar_made", self._kinds())
-        # Not let through: held for her yes - then made.
+        # Not let through: not done, said why - nothing held for her yes.
         self.model.review = {"ok": False, "changes": [], "block": [], "risk": "high", "why": "Unsure."}
         said = self.calendar.agent_act("create", dict(asked, title="Bulb planting"), why="x", said_by="agent")
-        self.assertIn("held", said)
-        [held] = self._held()
-        self.assertEqual(held["kind"], "society_calendar_action")
-        self.approvals.decide("held:" + held["id"], True)
-        self.assertEqual(len(self.server.cal_made), 2)
-        # Ask: held without a review; read: not at all.
-        self.calendar.set_mode("ask")
-        self.model.review = {"ok": True, "changes": [], "block": [], "risk": "none", "why": "Fine."}
-        reviews = len(self.model.reviewed)
-        self.assertIn("held", self.calendar.agent_act("cancel", {"id": made}, why="x"))
-        self.assertEqual(len(self.model.reviewed), reviews)
-        self.calendar.set_mode("read")
-        self.assertIn("read only", self.calendar.agent_act("cancel", {"id": made}, why="x")["error"])
+        self.assertIn("the review on your user's behalf stopped it: Unsure.", said["error"])
+        self.assertEqual(self._held(), [])
+        self.assertEqual(len(self.server.cal_made), 1)
         self.assertIn("not 'delete'", self.calendar.agent_act("delete", {"id": made})["error"])
+        self.assertFalse(hasattr(self.calendar, "set_mode"))
+        self.assertNotIn("mode", self.calendar.shown())
 
 
 class HerOwnCalendarFollowsTests(_WithCalendar):
@@ -283,9 +255,13 @@ class ThePanelTests(unittest.TestCase):
         routes = (ROOT / "personalized_agent" / "api" / "routes.py").read_text("utf-8")
         self.assertIn('data-society-view="calendar"', page)
         self.assertIn('id="society-view-calendar"', page)
-        for words in ("/api/society/calendar/mode", "/api/society/calendar/respond", "/api/society/calendar/do"):
+        for words in ("/api/society/calendar/respond", "/api/society/calendar/do"):
             self.assertIn(words, script)
             self.assertIn(words, routes)
+        # NO SETTING (2026-11-23): its route and its choice gone from the page.
+        for words in ("/api/society/calendar/mode", "society-cal-mode"):
+            self.assertNotIn(words, script)
+            self.assertNotIn(words, routes)
         table = json.loads((web / "lang" / "zh.json").read_text("utf-8"))
         from personalized_agent.agent import approvals
         for words in (approvals.HELD_ASKS["society_invitation"], approvals.HELD_ASKS["society_calendar_action"],

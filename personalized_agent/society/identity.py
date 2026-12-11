@@ -105,9 +105,6 @@ class Identity:
     def sign(self, data: bytes) -> bytes:
         return self.signing.sign(data)
 
-    def enc_key_sig(self) -> bytes:
-        return self.sign(b"pa-enc-key-v1\n" + self.enc_key)
-
     def _private(self) -> Dict[str, str]:
         return {"sign": b64(_raw(self.signing)), "seal": b64(_raw(self.sealing))}
 

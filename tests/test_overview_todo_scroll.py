@@ -27,7 +27,7 @@ def _function(source: str, name: str) -> str:
 def GROUPS(source: str, stamp: bool = True) -> str:
     """The lists' groups (list_groups.py), none given here: the list as it is. `stamp`: the page's
     own localStamp, where the harness has none of its own."""
-    return ("let activeTab='overview';const renderCollections=()=>{};const ovMarkOpening=()=>{};"
+    return ("let activeTab='overview';const ovMarkOpening=()=>{};"
             + _function(source, "ovPartOf") + _function(source, "ovTodoSuggested")
             + (_function(source, "localStamp") if stamp else "")
             + _function(source, "ovMadeAt")
@@ -453,7 +453,8 @@ process.stdout.write(JSON.stringify({lit, kind: heard[0][0], after: classes.has(
 
     def test_each_delegate_work_press_sweeps(self) -> None:
         source = (WEB / "app.js").read_text(encoding="utf-8")
-        for pressed in (".pj-whole-delegate", ".pj-step-delegate", ".ov-todo-delegate"):
+        # (A project's step and its whole, handed over, went with task_plan.py's steps - 2026-11-23.)
+        for pressed in (".ov-todo-delegate",):
             at = source.index(f'closest("{pressed}")')
             handler = source[at:source.index("\n});", at)]
             self.assertIn("delegateSweep(", handler, pressed)

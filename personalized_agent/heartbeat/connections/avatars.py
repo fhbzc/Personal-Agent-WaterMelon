@@ -87,65 +87,6 @@ def page_picture(text: str, base: str) -> Optional[str]:
     return None
 
 
-#: A path that names a full-size copy, beside one cut down or cropped.
-_FULL_WORDS = ("hires", "original", "orig", "full", "large", "master", "raw")
-_SMALL_WORDS = ("tmb", "thumb", "thumbnail", "small", "preview")
-_ATTRS = re.compile(r'([\w:-]+)\s*=\s*["\']([^"\']+)["\']')
-_SIZE_SUFFIX = re.compile(r"-\d{2,4}x\d{2,4}(?=\.\w{3,4}(?:$|\?))")
-
-
-def fuller_picture(text: str, picture: str, base: str) -> Optional[str]:
-    """THE SAME PICTURE, WHOLE. A page shows a picture cut to fit - "800a",
-    "-800x530", a thumbnail - and names the whole one beside it: in the
-    srcset, in the gallery that opens it larger (data-src, an <a> around
-    it), or under another path with the same file name ("hires"). That
-    one; None when the page names none."""
-    if not text or not picture:
-        return None
-    path = urllib.parse.urlsplit(picture).path
-    name = path.rsplit("/", 1)[-1]
-    if not name or "." not in name:
-        return None
-    stem = _SIZE_SUFFIX.sub("", name)
-
-    def score(url: str) -> int:
-        """How whole a copy looks: a full-size path, no size cut into its name."""
-        lowered = urllib.parse.urlsplit(url).path.lower()
-        tail = lowered.rsplit("/", 1)[-1]
-        return (2 if any(f"/{word}" in lowered for word in _FULL_WORDS) else 0) \
-            + (1 if tail == stem.lower() else 0)
-
-    found: List[Tuple[int, str]] = []
-    for raw in re.findall(r"""["'\s,]((?:https?:)?//[^"'\s,]+|/[^"'\s,]+)""", text):
-        url = urllib.parse.urljoin(base, html.unescape(raw))
-        tail = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
-        if url == picture or _SIZE_SUFFIX.sub("", tail) != stem:
-            continue
-        lowered = urllib.parse.urlsplit(url).path.lower()
-        if any(f"/{word}/" in lowered for word in _SMALL_WORDS):
-            continue
-        found.append((score(url), url))
-    # The srcset of the picture itself: its widest, which is as whole as it gets.
-    for tag in re.findall(r"<img\b[^>]*>", text, re.I):
-        attrs = {key.lower(): value for key, value in _ATTRS.findall(tag)}
-        if urllib.parse.urljoin(base, html.unescape(attrs.get("src", ""))) != picture:
-            continue
-        widest, url = 0, ""
-        for part in html.unescape(attrs.get("srcset", "")).split(","):
-            bits = part.split()
-            if len(bits) == 2 and bits[1].endswith("w") and bits[1][:-1].isdigit() \
-                    and int(bits[1][:-1]) > widest:
-                widest, url = int(bits[1][:-1]), urllib.parse.urljoin(base, bits[0])
-        if url and url != picture:
-            found.append((9, url))
-    # Only a copy that looks whole-r than the one chosen.
-    own = score(picture)
-    found = [(rank, url) for rank, url in found if _public(url) and rank > own]
-    if not found:
-        return None
-    return max(found, key=lambda one: one[0])[1]
-
-
 def fetch_avatar(store: ConnectionsStore, person_id: str,
                  get: Callable[[str], Tuple[bytes, str]] = download) -> Dict[str, Any]:
     """Look for a person's picture and keep the first one found. What came

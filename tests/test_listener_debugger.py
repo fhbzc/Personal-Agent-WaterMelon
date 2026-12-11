@@ -82,7 +82,8 @@ class ListenerDebuggerTests(unittest.TestCase):
                                        'focus_check_seconds': 1.0, 'fast': fast})
         self.app.listener.register(provider)
         settings = snapshot(self.app)['settings']
-        self.assertEqual(settings['screen_interval_seconds'], 15)
+        # The screen read every 5 seconds (524f917), no longer every 15.
+        self.assertEqual(settings['screen_interval_seconds'], 5)
         self.assertEqual(settings['focus_check_seconds'], 1.0)
         self.assertTrue(settings['wechat_immediate_write'])
         self.assertEqual(settings['fast']['fastest_seconds'], 3.0)

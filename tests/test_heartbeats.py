@@ -26,6 +26,17 @@ from personalized_agent.models.base import (
     ModelAvailability,
 )
 
+# THE NOTIFICATIONS STEP IS NOT RUN ANY MORE (the user, 2026-12-03: "你直接切换" - agent/things/notices.py): its code is
+# kept to go back to, and tested here as it would run - the pause lifted while these tests run.
+def setUpModule() -> None:
+    global _PAUSED_BEFORE
+    _PAUSED_BEFORE = _heartbeat_module.PAUSED_STEPS
+    _heartbeat_module.PAUSED_STEPS = tuple(one for one in _heartbeat_module.PAUSED_STEPS if one != "step_notify")
+
+
+def tearDownModule() -> None:
+    _heartbeat_module.PAUSED_STEPS = _PAUSED_BEFORE
+
 
 def unavailable(state: AvailabilityState, failure: FailureClass) -> ModelAvailability:
     return ModelAvailability(available=False, state=state, reason=f"simulated {state.value}",
@@ -55,20 +66,6 @@ class QuittingDoesNotWaitForARoundTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.agent.cleanup()
 
-
-    def test_a_state_round_is_not_started_while_the_agent_is_closing(
-            self) -> None:
-        """It runs on the agent round's own thread.
-
-        A state round is one model call per task - minutes of work on a
-        busy folder - so starting one as the user quits would hold the
-        way out for as long as it took.
-        """
-        agent_beat = self.app.heartbeat
-        agent_beat._stop.set()
-        said = agent_beat._state_round_if_due()
-        self.assertFalse(said["run"], said.get("why"))
-        self.assertIn("closing", said["why"])
 
     def test_no_listener_is_waited_out_on_the_way_to_the_door(self) -> None:
         """Measured on a real quit, after the instrumentation went in:
@@ -157,8 +154,10 @@ class AgentHeartbeatTests(unittest.TestCase):
         self.assertEqual([i.text for i in checklist.items()], DEFAULT_ITEMS)
 
     def test_every_step_says_what_it_is_for(self) -> None:
+        # THE DETAILS EMPTIED (2026-12-02, the trimmed prompts): each step's own instruction says it; the
+        # checklist keeps what each step is for, in its text.
         for step in STEPS:
-            self.assertTrue(step.detail, f"{step.text} explains nothing")
+            self.assertTrue(step.text.strip(), "a step says what it is for")
             self.assertTrue(step.founding)
 
     def test_the_first_step_states_its_output_format(self) -> None:
@@ -168,8 +167,7 @@ class AgentHeartbeatTests(unittest.TestCase):
         # is the window - "long term" and "short term" were a pair of
         # labels it had no evidence to choose between.
         first = STEPS[0].detail
-        for word in ("the window in front of it", "already on the calendar",
-                     "never executed", "came from"):
+        for word in ("never executed", "came from"):
             self.assertIn(word, first)
 
     def test_conversation_cannot_trigger_the_heartbeat(self) -> None:
@@ -196,33 +194,13 @@ class AgentHeartbeatTests(unittest.TestCase):
         # Each its own: one step's changes are not another's.
         self.assertEqual(len({id(one) for one in steps}), len(steps))
 
-    def test_the_round_asks_whether_a_state_round_is_due(self) -> None:
-        """Where the grouping is triggered from, and it SAYS so either way.
-
-        The grouping is one model call per task - minutes on a busy folder
-        - so it is not on a timer of its own; it is asked for when this
-        round ends. "It did not run" and "it ran and found nothing" look
-        identical from outside, so the decision goes in this report.
-        """
-        asked = []
-        beat = self.app.state_heartbeat
-        beat.run_if_due = lambda **kw: asked.append(kw) or {
-            "run": False, "ran": False, "why": "0.1 hours since the last."}
+    def test_the_round_never_runs_the_grouping(self) -> None:
+        """v4-light (the user, 2026-11-25: "取消grouping"; 2026-11-28: "那你要把旧的停掉呀"): the states are grouped
+        into tasks and projects no more - not even asked at the end of the agent round."""
+        self.assertFalse(hasattr(self.app, "state_heartbeat"), "it went with the grouping")
         report = self.app.heartbeat.run_once(trigger="manual_debug")
-        self.assertIn("state_round", report)
-        self.assertEqual(report["state_round"]["why"],
-                         "0.1 hours since the last.")
-        self.assertEqual(asked, [{"trigger": "agent_heartbeat"}])
-
-    def test_and_a_failing_state_round_is_not_this_round_failing(self) -> None:
-        """The states are written by now; grouping them can wait."""
-        def boom(**_kw):
-            raise RuntimeError("the grouping fell over")
-
-        self.app.state_heartbeat.run_if_due = boom
-        report = self.app.heartbeat.run_once(trigger="manual_debug")
-        self.assertIn("finished_at", report, "the agent round did not finish")
-        self.assertIn("could not be asked", report["state_round"]["why"])
+        self.assertIn("finished_at", report)
+        self.assertNotIn("state_round", report)
 
 
 if __name__ == "__main__":
@@ -365,11 +343,6 @@ class StateCalendarTests(unittest.TestCase):
         self.states.close(state.id, reason="done")
         self.assertNotIn("write the summary", [s.title for s in self.states.covering()])
         self.assertEqual(self.states.get(state.id).metadata["closed_because"], "done")
-
-    def test_states_that_have_run_out_are_offered_for_review(self) -> None:
-        self._add("ended yesterday", hours_back=48, hours_on=-24)
-        self.assertIn("ended yesterday",
-                      [s.title for s in self.states.needing_review()])
 
     def test_a_state_is_never_executed(self) -> None:
         # The scheduler runs things; the calendar only shows them.
@@ -737,12 +710,7 @@ class ChangingAnIntervalTakesEffectNowTests(unittest.TestCase):
     def test_each_loop_watches_only_its_own(self) -> None:
         self.assertEqual(self.app.heartbeat.WAKES_ON,
                          ("heartbeat_interval_seconds", "heartbeat_enabled"))
-        self.assertEqual(self.app.state_heartbeat.WAKES_ON,
-                         ("state_heartbeat_every_hours", "state_heartbeat_enabled"))
-        self.app.state_heartbeat._watch_the_interval()
-        self.app.state_heartbeat._interval_changed.clear()
-        self.app.config.set("heartbeat_interval_seconds", 120)
-        self.assertFalse(self.app.state_heartbeat._interval_changed.is_set())
+        # (The state heartbeat's own loop went - the user, 2026-11-28.)
 
     def test_stopping_still_stops(self) -> None:
         loop = self.app.heartbeat
@@ -993,15 +961,9 @@ class StoppingDoesNotWaitOutTheIntervalTests(unittest.TestCase):
         self.assertLess(spent, 1.0, f"stopping took {spent:.1f}s")
 
 
-    def test_and_so_does_the_one_that_groups_states(self) -> None:
-        spent, woke = self._stop_while_sleeping(self.app.state_heartbeat)
-        self.assertTrue(woke, "the loop slept through being stopped")
-        self.assertLess(spent, 1.0, f"stopping took {spent:.1f}s")
-
     def test_a_loop_that_was_never_started_stops_anyway(self) -> None:
         """Quitting before the agent finished starting is an ordinary way
         to quit."""
-        self.app.state_heartbeat.stop()
         self.app.heartbeat.stop()
 
 
@@ -1151,8 +1113,8 @@ class OneCallPerStepTests(unittest.TestCase):
     #: of a list - so a prompt is told apart by its subject, which is what a
     #: reader would have used anyway.
     SUBJECTS = {"step_state": "ANALYSE THE USER'S STATE",
-                "step_people": "FIND THE PEOPLE IN THIS WINDOW",
-                "step_notify": "DECIDE WHICH NOTIFICATIONS NEED TO BE ADDED"}
+                "step_people": "KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES",
+                "step_notify": "DECIDE WHICH NOTIFICATIONS TO ADD"}
 
     def test_each_prompt_carries_its_own_question(self) -> None:
         _report, steps = self._steps()
@@ -1244,18 +1206,21 @@ class OneCallPerStepTests(unittest.TestCase):
             self.assertNotRegex(prompt, r"[Ss]tep \d", name)
             self.assertNotIn("four fixed steps", prompt, name)
 
-    def test_the_raw_activity_goes_only_where_it_is_evidence(self) -> None:
-        """Every question - what the user is doing, who is around them and
-        what to tell them - is read off their activity, so every step
-        carries it as its floor."""
+    def test_the_raw_activity_goes_only_to_step_one(self) -> None:
+        """Step one reads the screen; the steps after it read what it wrote, whole (the people step
+        since 2026-11-25, the notifications step since 2026-12-01)."""
         _report, steps = self._steps()
-        for name in ("step_state", "step_people", "step_notify"):
-            self.assertIn("WHAT THE USER DID", steps[name]["prompt"], name)
+        self.assertIn("WHAT THE USER DID", steps["step_state"]["prompt"])
+        for name in ("step_people", "step_notify"):
+            self.assertNotIn("WHAT THE USER DID", steps[name]["prompt"], name)
+        self.assertIn("THE PEOPLE IN THE STATES", steps["step_people"]["prompt"])
 
     def test_each_step_is_asked_for_its_own_shape_only(self) -> None:
         _report, steps = self._steps()
-        self.assertIn("state_analysis", steps["step_state"]["prompt"])
-        self.assertNotIn("state_analysis", steps["step_notify"]["prompt"])
+        # NO state_analysis (the user, 2026-12-01: "没啥用"): asked of no step.
+        self.assertIn('"states"', steps["step_state"]["prompt"])
+        for name in ("step_state", "step_notify"):
+            self.assertNotIn("state_analysis", steps[name]["prompt"], name)
         self.assertIn('"notifications"', steps["step_notify"]["prompt"])
         self.assertNotIn('"notifications"', steps["step_state"]["prompt"])
 
@@ -1279,7 +1244,10 @@ class OneCallPerStepTests(unittest.TestCase):
         finally:
             self.agent.app.models.invoke = original
         self.assertTrue(report.get("blocked"))
-        self.assertEqual(len(calls), 1, f"asked once, not four times: {calls}")
+        # THE HEARTBEAT'S OWN STEPS (2026-11-22: the agenda's thread, started beside the round, was counted too - its
+        # "agenda_build" fell inside the window once the state round took another path): one asked, not four.
+        steps = [one for one in calls if str(one["task"]).startswith("heartbeat:")]
+        self.assertEqual(len(steps), 1, f"asked once, not four times: {calls}")
 
     def test_a_blocked_run_still_shows_what_every_step_gathered(self) -> None:
         def refuse(request, role=""):
@@ -1604,8 +1572,10 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         """
         from personalized_agent.heartbeat.core.heartbeat import STATE_TOOLS
 
+        # Reading by id, and the user's contacts looked up whole (the user, 2026-11-24: the
+        # people step is given in full only the contacts its window names) - nothing to widen.
         self.assertEqual([spec.name for spec in STATE_TOOLS],
-                         ["open_by_id"])
+                         ["open_by_id", "look_up_contacts"])
 
 
     # -- the loop ----------------------------------------------------------
@@ -1685,8 +1655,9 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         self._model()
         asked = [row for row in self._step_one()["trail"]
                  if row["did"] == "asked"]
+        # The same tools for every step (the user, 2026-11-24: the contacts looked up whole too).
         self.assertEqual([tool["name"] for tool in asked[0]["tools"]],
-                         ["open_by_id"])
+                         ["open_by_id", "look_up_contacts"])
 
     def test_with_what_each_one_takes(self) -> None:
         self._model()
@@ -1715,7 +1686,9 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         self._model()
         sent = [row for row in self._step_one()["trail"]
                 if row["did"] == "asked"][0]["sent"]
-        ending = sent[-2000:]
+        # The two options and the answer's shape after them: 2500 since the shape gained the
+        # items and people (2026-11-25) - it was 1700 characters, now 1900.
+        ending = sent[-2500:]
         self.assertIn("CALL A TOOL", ending)
         self.assertIn("open_by_id", ending)
         self.assertNotIn("\nReturn ONLY this JSON object:", ending)
@@ -1996,13 +1969,10 @@ class WhatWasOnTheScreenReachesTheStepTests(unittest.TestCase):
         self.assertIn("arxiv.org/abs/2401.00001", text)
         self.assertIn("Retrieval-augmented generation", text)
 
-    def test_one_long_reading_is_cut_rather_than_carried_whole(self) -> None:
+    def test_one_long_reading_is_carried_whole(self) -> None:
+        """The user, 2026-12-02: the cuts taken out - a reading shown whole, a safety bound only."""
         self._seen("x" * 9000)
-        floor = self.heartbeat._state_floor("t")
-        # The reading is cut to its ceiling; the rest is the context's own
-        # framing - the time, the interval, the key to the entries.
-        self.assertLess(len(floor.context_text()),
-                        self.heartbeat.READING_CEILING + 2500)
+        self.assertIn("x" * 9000, self.heartbeat._state_floor("t").context_text())
 
     def test_and_the_budget_reaches_every_reading(self) -> None:
         """A busy window is many readings.
@@ -2012,6 +1982,7 @@ class WhatWasOnTheScreenReachesTheStepTests(unittest.TestCase):
         reading gets an equal share instead, so the whole window is there,
         in the order it happened.
         """
+        self.heartbeat.CONTENT_BUDGET = 20000                    # past the safety bound (2026-12-02)
         for index in range(80):
             self._seen(f"reading number {index} " + "y" * 800)
         text = self.heartbeat._state_floor("t").context_text()
@@ -2021,11 +1992,12 @@ class WhatWasOnTheScreenReachesTheStepTests(unittest.TestCase):
                         text.index("reading number 79 "))
 
     def test_a_reading_that_was_shortened_says_so(self) -> None:
-        # Rather than looking like all there was.
+        # Rather than looking like all there was - only past the safety bound, and saying where the rest is.
+        self.heartbeat.CONTENT_BUDGET = 20000
         for index in range(80):
             self._seen(f"reading {index} " + "z" * 800)
         text = self.heartbeat._state_floor("t").context_text()
-        self.assertIn("…", text)
+        self.assertIn("… (the rest: open_by_id event_", text)
 
 
 class TheToolsAreWhatAProviderReadsTests(unittest.TestCase):
@@ -2543,7 +2515,16 @@ class TheDebuggerRunsTheRealHeartbeatTests(unittest.TestCase):
         # Every step due by the clock too (each has its own pace: test_heartbeat_step_pace.py).
         self.heartbeat.config.set("heartbeat_step_minutes", {
             "step_notify": 0, "step_people": 0}, internal=True)
+        # Something in each window: an empty one is not asked by the clock (the user, 2026-11-24:
+        # "这个可以做"; test_heartbeat_nothing_new.py) while a run by hand asks every step - the same
+        # work is what has the same shape.
+        def something(text):
+            self.agent.app.raw_store.add_event(ListenerEvent(
+                event_type="screen.text", source="screen", timestamp=utcnow(),
+                application="Code.exe", data={"text": text}))
+        something("Lighthouse logbook: the spring pages")
         by_hand = self.heartbeat.run_once(trigger="manual_debug")
+        something("Lighthouse logbook: the summer pages")
         by_timer = self.heartbeat.run_once(trigger="timer")
         self.assertEqual(sorted(by_hand), sorted(by_timer))
         self.assertEqual([s["id"] for s in by_hand["steps"]],
@@ -3011,7 +2992,8 @@ class AStateSaysWhatStretchItWasReadFromTests(unittest.TestCase):
         said = STEP_PROMPTS["step_state"]["instruction"]
         self.assertIn("BEING AT THE DESK IS NOT A STATE", said)
         self.assertIn("Back at the desk", said)
-        self.assertIn("goes in `state_analysis` and nowhere else", said)
+        self.assertIn("whether\nthey were there is written nowhere", said)
+        self.assertNotIn("state_analysis", said)
 
     def test_what_the_model_says_about_it_is_ignored(self) -> None:
         """Even when it volunteers one."""
@@ -3248,20 +3230,6 @@ class TheStateStepIsToldWhatAStateLooksLikeTests(unittest.TestCase):
         self.assertIn("The detail does NOT say how long it", self._prompt())
 
 
-class TheConfidenceScaleHasSevenPointsTests(unittest.TestCase):
-    """It runs 1 to 7, and a record takes any point on it.
-
-    (The prompt that explained each point was the nature step's, which is
-    gone; the scale itself is still what a record is clamped to.)
-    """
-
-    def test_and_the_record_takes_any_of_them(self) -> None:
-        from personalized_agent.heartbeat.core.heartbeat import _confidence
-
-        for number in range(1, 8):
-            self.assertEqual(_confidence(number), number)
-
-
 class TheReviewReadsWhatEachPageWasAboutTests(unittest.TestCase):
     """The review was given titles: "Inbox", "New chat", a video's name.
     A title says which page and not what was on it. Every place the agent
@@ -3456,14 +3424,14 @@ class StepThreeAddsNotificationsTests(unittest.TestCase):
         return [task for task in self.app.scheduler.store.list(status="pending")
                 if task.execution_type == "notification"]
 
-    def test_it_is_given_the_activity_the_states_and_what_is_scheduled(self) -> None:
+    def test_it_is_given_the_states_whole_and_what_is_scheduled_not_the_screen(self) -> None:
         report = self._run([])
         steps = {step["id"]: step for step in report["steps"]}
         prompt = steps["step_notify"]["prompt"]
-        # The activity is at the end of the system prompt, which every step of the round
-        # shares (the user, 2026-11-11); the message says so where it was.
-        self.assertIn("revised manuscript is due Friday", steps["step_notify"]["system"])
-        self.assertIn("given above, in the system prompt", prompt)
+        # THE STATES, NOT THE SCREEN (the user, 2026-12-01): what was on it reaches this step only as
+        # the states step one wrote of it.
+        self.assertNotIn("revised manuscript is due Friday", prompt)
+        self.assertNotIn("revised manuscript is due Friday", steps["step_notify"]["system"])
         self.assertIn("Revising the manuscript", prompt)
         self.assertIn("NOTIFICATIONS ALREADY SCHEDULED", prompt)
         self.assertNotIn("NOTIFICATIONS ALREADY SCHEDULED",
@@ -3631,7 +3599,7 @@ class OneWindowIsOneEntryTests(unittest.TestCase):
         text = floor.context_text()
         self.assertIn("What each entry is:", text)
         for kind in ("window -", "browser.navigation", "assistant.message",
-                     "filesystem.opened"):
+                     "filesystem.*"):
             self.assertIn(kind, text)
 
 
@@ -3643,8 +3611,8 @@ class TheNotifyStepIsShownExamplesTests(unittest.TestCase):
         from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
 
         text = STEP_PROMPTS["step_notify"]["instruction"]
-        self.assertIn("EXAMPLES. Worth", text)
-        self.assertIn("Not worth", text)
+        self.assertIn("EXAMPLES worth adding", text)
+        self.assertIn("NOT worth adding", text)
         self.assertIn('"type": "notice"', text)
         self.assertIn('"type": "reminder"', text)
 
@@ -3844,7 +3812,7 @@ class StepThreeDisablesWhatIsAlreadyDoneTests(unittest.TestCase):
         self.assertEqual(self.app.scheduler.store.get(shown.id).description,
                          "Finish the reply you started.")
         from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
-        self.assertIn("AND COMPLETE WHAT HAS NEW DETAILS",
+        self.assertIn("UPDATE WHAT HAS NEW DETAILS",
                       STEP_PROMPTS["step_notify"]["instruction"])
         self.assertIn('"updated"', STEP_PROMPTS["step_notify"]["returns"])
 
@@ -3855,11 +3823,12 @@ class StepThreeDisablesWhatIsAlreadyDoneTests(unittest.TestCase):
 
         said = STEP_PROMPTS["step_notify"]["instruction"]
         returns = STEP_PROMPTS["step_notify"]["returns"]
-        self.assertIn("DO NOT ADD WHAT IS ALREADY THERE", said)
-        self.assertIn("AND DISABLE WHAT IS ALREADY DONE", said)
-        self.assertIn("Reading is not replying", said)
-        # And it can read more of its window, by id, for both halves.
-        self.assertIn("YOU CAN READ MORE OF THIS WINDOW", said)
+        self.assertIn("NEVER ADD WHAT IS ALREADY THERE", said)
+        self.assertIn("DISABLE WHAT IS ALREADY DONE", said)
+        self.assertIn("reading is not replying", said)
+        # And it can read what a state rests on, by id - not given the activity itself.
+        self.assertIn("Not the activity itself", said)
+        self.assertIn("An invitation or post they only read", said)
         self.assertNotIn("search_memory", said)
         self.assertIn("open_by_id", said)
         self.assertIn('"notifications"', returns)
@@ -3934,7 +3903,10 @@ class WhatEachStepWritesSaysWhoWroteItTests(unittest.TestCase):
              "starts_at": now.isoformat(),
              "ends_at": (now + timedelta(minutes=10)).isoformat()}]})
         steps = {step["id"]: step for step in report["steps"]}
-        self.assertIn("[state 1, not written yet]", steps["step_notify"]["prompt"])
+        # Written before the later steps are asked (2026-12-01): by its id, marked as this round's.
+        self.assertRegex(steps["step_notify"]["prompt"],
+                         r"\[state_\w+\] [^\n]*\(written from this window, just now\)  Rebuilding the replication package")
+        self.assertNotIn("not written yet", steps["step_notify"]["prompt"])
 
 
 
@@ -3951,7 +3923,7 @@ class ThereIsNoNatureStepTests(unittest.TestCase):
 
     def test_there_is_no_step_nature(self) -> None:
         self.assertNotIn("step_nature", _heartbeat_module.STEP_PROMPTS)
-        self.assertEqual(_heartbeat_module.PAUSED_STEPS, ())
+        self.assertNotIn("step_nature", _heartbeat_module.PAUSED_STEPS)
         self.assertEqual([step.id for step in STEPS],
                          ["step_state", "step_people", "step_notify"])
 

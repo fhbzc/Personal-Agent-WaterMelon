@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...common.events.models import ListenerEvent
 from ...platform_layer import get_platform
+from ...platform_layer.base import attention_clock
 from ...version import names_the_agent
 from ..core.manager import STOPPING_GRACE_SECONDS
 from ..core.provider import ListenerProvider, PluginManifest
@@ -265,8 +266,7 @@ class ScreenshotProvider(ListenerProvider):
         return self._somebody_is_here()
 
     def _somebody_is_here(self) -> bool:
-        ask = getattr(getattr(self.platform, "activity", None),
-                      "seconds_since_input", None)
+        ask = attention_clock(getattr(self.platform, "activity", None))
         try:
             idle = ask() if ask else None
         except Exception:
@@ -300,6 +300,12 @@ class ScreenshotProvider(ListenerProvider):
         front = activity.get_active_window()
         application, title = front.application or "", front.title or ""
         if not title or not self._allowed(application, title, front.pid):
+            self._window = None
+            return None
+        from ...common import web_covered
+        if web_covered.no_picture(title):
+            # A PLATFORM'S HOME OR FEED (the user, 2026-12-04: "平台首页不读细节"): what it recommends is no detail
+            # to keep, in words or in a picture.
             self._window = None
             return None
         now = time.time()

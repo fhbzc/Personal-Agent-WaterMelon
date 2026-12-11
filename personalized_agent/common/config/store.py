@@ -77,6 +77,8 @@ class ConfigStore:
                 if key in self.RETIRED:
                     log.info("setting %s no longer exists and was dropped", key)
                     continue
+                if key in schema.CHOSEN_BY_CODE:
+                    continue                   # the code's choice, not the file's (schema.CHOSEN_BY_CODE)
                 try:
                     self._values[key] = schema.coerce(key, value)
                 except (TypeError, ValueError):
@@ -103,15 +105,16 @@ class ConfigStore:
             # applies. ONCE: the move is remembered (MOVED_MARK), so the old
             # value chosen again later, in Settings, is kept.
             moved = list(stored.get(self.MOVED_MARK) or [])
-            for key, was in self.MOVED_DEFAULTS.items():
-                if key in moved:
+            for key, was in [*self.MOVED_DEFAULTS.items(), *self.MOVED_AGAIN.items()]:
+                mark = key if key in self.MOVED_DEFAULTS and self.MOVED_DEFAULTS[key] == was else f"{key}@{was:g}"
+                if mark in moved:
                     continue
                 if (key in stored and self._values.get(key) == was
                         and key not in self._user_defaults):
                     self._values[key] = schema.SCHEMA_BY_KEY[key].default
                     log.info("%s was the old default (%s); now %s", key, was,
                              self._values[key])
-                moved.append(key)
+                moved.append(mark)
             if moved != list(stored.get(self.MOVED_MARK) or []):
                 self._values[self.MOVED_MARK] = moved
                 self._save()
@@ -126,8 +129,12 @@ class ConfigStore:
     #: hours.
     #: ``state_first_round_states`` was 100, which kept a new installation's
     #: Overview empty for a day or two of use; it is 20.
+    #: ``listener_screen_max_chars`` was 4000, a regular cut of what was read; it is a safety bound only now,
+    #: 40000 (the user, 2026-12-02: "上限字数截断...统一删掉").
     MOVED_DEFAULTS = {"raw_activity_keep_days": 14, "state_heartbeat_every_hours": 6.0,
-                      "state_first_round_states": 100}
+                      "state_first_round_states": 100, "listener_screen_max_chars": 4000}
+    #: A default moved a second time - marked "key@old" (the user, 2026-11-22: "改成4小时更新一次"): from 12 hours to 4.
+    MOVED_AGAIN = {"state_heartbeat_every_hours": 12.0}
     #: The settings whose moved default has been applied, kept in the file.
     MOVED_MARK = "defaults_moved"
 
@@ -258,7 +265,15 @@ class ConfigStore:
     RETIRED = ("listener_only_what_is_on_screen",
                "listener_website_integrations_enabled",
                # Delegate work is always there: not a setting (the user, 2026-10-14).
-               "delegate_in_explorer", "delegate_beside_selection")
+               "delegate_in_explorer", "delegate_beside_selection",
+               # Delegate work from outside the chat is gone - its shortcut and the button beside
+               # selected text (the user, 2026-11-23: "Remove them all").
+               "shortcut_delegate_work", "delegate_selection_button",
+               # How often the screen is read is the code's, every 5 seconds (the user, 2026-12-02:
+               # "默认值改成5秒。不要作为用户设置（删掉这个），就写死").
+               "listener_screen_interval_seconds",
+               # A coding assistant's turn is kept whole (the user, 2026-12-02: "claude的回复和我的打的话要全读").
+               "listener_assistant_max_chars")
 
     def _save(self) -> None:
         # THE WRITE AND THE MOVE UNDER THE LOCK, not only the reading of the
@@ -289,6 +304,8 @@ class ConfigStore:
         for key, value in stored.items():
             if key not in schema.SCHEMA_BY_KEY:
                 continue                       # a setting this version dropped
+            if key in schema.CHOSEN_BY_CODE:
+                continue                       # never the user's (schema.CHOSEN_BY_CODE)
             try:
                 self._user_defaults[key] = schema.coerce(key, value)
             except (TypeError, ValueError):
@@ -317,13 +334,6 @@ class ConfigStore:
         merged = self.builtin_defaults()
         merged.update(self.user_defaults())
         return merged
-
-    def default_for(self, key: str) -> Any:
-        with self._lock:
-            if key in self._user_defaults:
-                return self._user_defaults[key]
-        field = schema.SCHEMA_BY_KEY.get(key)
-        return field.default if field is not None else None
 
     def reset(self, key: str) -> Any:
         """Return a setting to the value the program ships with.
@@ -404,7 +414,7 @@ class ConfigStore:
             # Section 12.1: a value the user chose is their default from now on.
             # Derived values are not a choice, so they are not remembered.
             remember = not (field is not None
-                            and (field.readonly or field.fixed)) and not internal
+                            and (field.readonly or field.fixed)) and not internal and key not in schema.CHOSEN_BY_CODE
             if remember and self._user_defaults.get(key) != coerced:
                 self._user_defaults[key] = coerced
                 changed_default = True

@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-import zipfile
 import base64
 import io
 from pathlib import Path
@@ -70,18 +69,11 @@ def drawn_live(package: Any) -> Any:
 
 
 try:
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     PIL_AVAILABLE = True
 except Exception:  # pragma: no cover - optional dependency
     PIL_AVAILABLE = False
-
-PALETTE = {
-    "idle": ((92, 140, 230), (60, 100, 190)),
-    "talking": ((94, 190, 150), (60, 150, 115)),
-    "thinking": ((160, 140, 230), (120, 100, 190)),
-    "notification": ((235, 165, 90), (200, 125, 60)),
-}
 
 
 class CharacterManager:
@@ -144,43 +136,6 @@ class CharacterManager:
             "frames": frames,
         }
 
-    # -- installation -------------------------------------------------------
-    def install_package(self, archive_path: Path) -> Dict[str, Any]:
-        """Install a character package from a zip archive, member by member.
-
-        Packages are installed into the internal data directory; the packaged
-        application resources stay read-only (section 112).
-        """
-        archive = Path(archive_path)
-        if not zipfile.is_zipfile(archive):
-            raise ValueError("character packages must be zip archives")
-        root = self.installed_dir.resolve()
-        with zipfile.ZipFile(archive) as zf:
-            names = [n for n in zf.namelist() if n.strip()]
-            top = {Path(n).parts[0] for n in names}
-            if len(top) != 1:
-                raise ValueError("the archive must contain exactly one character directory")
-            package_name = top.pop()
-            for name in names:
-                destination = (self.installed_dir / name).resolve()
-                if root not in destination.parents and destination != root:
-                    raise ValueError(f"archive member escapes the character directory: {name}")
-            target = (self.installed_dir / package_name).resolve()
-            if target.exists():
-                shutil.rmtree(target)
-            zf.extractall(self.installed_dir)
-        if not (self.installed_dir / package_name / "manifest.json").exists():
-            shutil.rmtree(self.installed_dir / package_name, ignore_errors=True)
-            raise ValueError("the package has no manifest.json")
-        return self.get(package_name) or {}
-
-    def remove_package(self, name: str) -> bool:
-        target = self.installed_dir / name
-        if not (target / "manifest.json").exists():
-            return False
-        shutil.rmtree(target, ignore_errors=True)
-        return True
-
     def create_avatar(self, image_data: str, name: str = "custom-avatar",
                       pixel_art: bool = False) -> Dict[str, Any]:
         """Create (or replace) an installed avatar from a browser image data URL.
@@ -229,6 +184,7 @@ class CharacterManager:
             manifest = {
                 "name": name,
                 "display_name": "Custom avatar",
+                "description": "Made from a picture of your own.",
                 "version": "1.0.0",
                 "author": "You",
                 "states": list(STATES),
@@ -253,6 +209,9 @@ class CharacterManager:
             return None
         out = {"name": package["name"],
                "display_name": package.get("display_name") or package["name"],
+               # WHICH ONE, AND WHAT IT IS LIKE (the Overview's avatars; the user, 2026-12-03: "每个avatar有一个description")
+               "label": package.get("label") or package.get("display_name") or package["name"],
+               "description": str(package.get("description") or ""),
                "preview": self.preview(package["name"])}
         if package.get("rig"):
             out["rig"] = package["rig"]
@@ -297,56 +256,3 @@ def generate_default_package(target_dir: Path) -> Path:
         raise RuntimeError("Pillow is required to generate character assets")
     from .watermelon import write_package
     return write_package(Path(target_dir))
-
-
-def _generate_round_package(target_dir: Path) -> Path:
-    """The round placeholder that came before Watermelon - kept for the
-    record, no longer built."""
-    if not PIL_AVAILABLE:
-        raise RuntimeError("Pillow is required to generate character assets")
-    target_dir = Path(target_dir)
-    for state in STATES:
-        (target_dir / state).mkdir(parents=True, exist_ok=True)
-    (target_dir / "assets").mkdir(parents=True, exist_ok=True)
-    manifest = {
-        "name": "default",
-        "display_name": "Aria (default)",
-        "version": "1.0.0",
-        "author": "Personal Agent WaterMelon",
-        "states": list(STATES),
-        "size": [128, 128],
-        "fallback": "vector",
-    }
-    (target_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
-    size = 128
-    for state, (body, outline) in PALETTE.items():
-        for frame in range(2):
-            image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(image)
-            bob = 3 if frame else 0
-            draw.ellipse((14, 20 + bob, 114, 116 + bob), fill=body + (255,),
-                         outline=outline + (255,), width=3)
-            eye_y = 52 + bob
-            if state == "thinking" and frame:
-                draw.line((44, eye_y, 56, eye_y), fill=(255, 255, 255, 255), width=5)
-                draw.line((72, eye_y, 84, eye_y), fill=(255, 255, 255, 255), width=5)
-            else:
-                draw.ellipse((44, eye_y - 6, 56, eye_y + 6), fill=(255, 255, 255, 255))
-                draw.ellipse((72, eye_y - 6, 84, eye_y + 6), fill=(255, 255, 255, 255))
-                draw.ellipse((48, eye_y - 2, 53, eye_y + 3), fill=(30, 40, 60, 255))
-                draw.ellipse((76, eye_y - 2, 81, eye_y + 3), fill=(30, 40, 60, 255))
-            mouth_top = 74 + bob
-            if state == "talking":
-                height = 14 if frame else 7
-                draw.ellipse((52, mouth_top, 78, mouth_top + height), fill=(40, 50, 70, 255))
-            else:
-                draw.arc((50, mouth_top - 6, 80, mouth_top + 12), start=10, end=170,
-                         fill=(40, 50, 70, 255), width=4)
-            if state == "notification":
-                draw.ellipse((92, 12, 118, 38), fill=(230, 70, 70, 255),
-                             outline=(255, 255, 255, 255), width=2)
-                draw.line((105, 19, 105, 28), fill=(255, 255, 255, 255), width=3)
-                draw.ellipse((103, 30, 107, 34), fill=(255, 255, 255, 255))
-            image.save(target_dir / state / f"frame_{frame:02d}.png")
-    return target_dir

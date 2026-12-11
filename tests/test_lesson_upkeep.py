@@ -282,15 +282,17 @@ class RetakeTests(_Base):
         self.engine.upkeep(KIND)
         self.assertEqual(self.model.count("RETAKE"), 1, "once each")
 
-    def test_the_round_takes_them_up(self) -> None:
+    def test_the_round_keeps_only_the_kind_still_learned(self) -> None:
+        """The user, 2026-11-22: the only learning kept is the work's - the round's upkeep takes
+        up no notification lesson; asked for by itself, it still does."""
         self._unlinked("The user deleted a made-up reminder to feed the fish", keywords=("fish",))
         self.model.handlers["RETAKE"] = lambda prompt: {"records": [
             {"record": one, "decision": "none", "why": "nothing general"}
             for one in re.findall(r"RECORD \[(evi_[0-9a-f]+)\]", prompt)]}
         said = self.engine.learn_due()
-        self.assertEqual(said[KIND]["upkeep"]["retaken"], 1)
-        self.engine.learn_due()
-        self.assertEqual(self.model.count("RETAKE"), 1)
+        self.assertNotIn(KIND, said)
+        self.assertEqual(self.model.count("RETAKE"), 0)
+        self.assertEqual(self.engine.upkeep(KIND)["retaken"], 1)
 
 
 class DuplicatesTests(_Base):
@@ -334,7 +336,8 @@ class BlameTests(_Base):
         self.model.handlers["BLAME"] = lambda prompt: {"caused": [b], "why": "the hour was wrong"}
         self.assertEqual(self.engine.outcome(KIND, "task_1", "moved it to the evening"), 1)
         self.assertEqual((self._against(a), self._against(b)), ([], []), "not on the click")
-        self.assertIn(KIND, self.engine.due())
+        # No round learns this kind now (only the work's, 2026-11-22): asked for here.
+        self.assertNotIn(KIND, self.engine.due())
         self.engine.learn(KIND)
         [asked] = [one for one in self.model.asked if BLAME in one]
         self.assertIn(a, asked)

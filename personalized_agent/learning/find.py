@@ -44,10 +44,10 @@ The reviewer may open more (`open_case`, `open_reason`) and search the
 files themselves. A case is expanded once in a run; after, its id is
 enough. Nothing here is learned.
 
-WHAT THE LEARNING LIST BROUGHT (items.py) is given as what it is: a case of
-someone else's work says so, with what of it the user endorses; a reason
-ADOPTED from it says where it comes from - so the reviewer knows which is
-the user's own and which they endorse, and weighs them itself.
+WHAT THE LEARNING LIST BROUGHT IS GIVEN NO MORE (the user, 2026-11-22: "现在那个active
+learning的功能直接取消" - learning only from their own work): its units are held
+back whole (store.held_units), and a reason ADOPTED from someone else's work
+rests on nothing given.
 
 LEFT OUT (leave_out.py): a run may be given nothing of some folders - a
 Work debugger project's own, and those the user names for it. A case of
@@ -184,35 +184,10 @@ class Finder:
         self.vocab = Vocabulary(db)
         #: Cases expanded already in this run.
         self.expanded: set = set()
-        # What the user turned off in the learning list, and what waits for
-        # them to look at its first reading, is given to no run.
+        # What the user turned off, and what the learning list brought before it went, is
+        # given to no run.
         self.leave_out = (leave_out or LeaveOut()).holding(self.store.held_units())
         self._out: Optional[Tuple[set, set]] = None
-        self._items: Dict[str, Optional[Dict[str, Any]]] = {}
-
-    def item_of_case(self, case: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """The learning list's item a case was read from, if it was."""
-        unit_id = str(case.get("unit_id") or "")
-        if not unit_id.startswith("item:"):
-            return None
-        if unit_id not in self._items:
-            from .items import item_of_unit
-            self._items[unit_id] = item_of_unit(self.db, unit_id)
-        return self._items[unit_id]
-
-    def _endorsed(self, item: Dict[str, Any]) -> str:
-        angle = " ".join(str(item.get("angle") or "").split())[:200]
-        return (f"someone else's work the user endorses: {item.get('title', '')}"
-                + (f" - for: {angle}" if angle else ""))
-
-    def adopted_from(self, reason: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """The item a reason adopted from someone else's work rests on."""
-        for one in self.store.evidence(reason["id"]):
-            case = self.store.case(one["case_id"]) or {}
-            item = self.item_of_case(case)
-            if item is not None:
-                return item
-        return None
 
     def _parts_out(self) -> Tuple[set, set]:
         """(cases, judgments) left out of this run - found once, at its first ask."""
@@ -267,7 +242,8 @@ class Finder:
             return False
         supports = self._supports(reason["id"])
         if reason["source"] == "adopted":
-            # From someone else's work the user endorses: while that rests here.
+            # From someone else's work the learning list held: while that rests here - it does
+            # not, now the list is gone (store.held_units).
             return bool(supports)
         if reason["source"] == "stated":
             # Said by the user - but not when all it rests on is left out.
@@ -379,9 +355,6 @@ class Finder:
         out = self.out()
         for case in self.store.cases():
             if case["id"] in out:
-                continue
-            item = self.item_of_case(case)
-            if item is not None and not ({"cases", "reference"} & set(item.get("learn") or [])):
                 continue
             score = share(facets, case.get("facets") or {}, self.vocab, terms)
             if score <= 0:
@@ -505,11 +478,6 @@ class Finder:
         if mark:
             self.expanded.add(case["id"])
         lines = [f"CASE {case['id']}: {case.get('title', '')}", f"  terms: {terms}"]
-        item = self.item_of_case(case)
-        if item is not None:
-            lines.append("  NOT THE USER'S OWN WORK - " + self._endorsed(item)
-                         if item["whose"] == "others" else
-                         f"  the user's own work, from their learning list: {item['source'] or item['title']}")
         places = [one for one in case.get("locations") or []
                   if not self.leave_out.location_out(one)]
         if places:
@@ -662,7 +630,8 @@ class Finder:
 
         pointer = ("  No reason learned answers this outright. What the user used and did before is in "
                    "the cases below - what each looks like and how it was made ({}); "
-                   "what this machine and project have, find out (search_files, read_file, run_python).")
+                   "what this machine and project have, find out (find_in_files, find_files, read_file, "
+                   "run_python).")
         pointed = ("  No reason learned answers this outright - see under QUESTION "
                    f"{facts_asked[0]}; the cases for it: {{}}." if facts_asked else "")
 
@@ -694,8 +663,8 @@ class Finder:
             tail = []
             if any(q.get("kind") == "fact" for q in questions) or facts_asked:
                 tail.append("\n== FOR THE FACTS OF THIS PROJECT: what the cases below say they "
-                            "were made with and how; and search its files (search_files, "
-                            "read_file). ==")
+                            "were made with and how; and search its files (find_in_files, "
+                            "find_files, read_file). ==")
             if detailed:
                 tail.append("\n== THE CASES MOST LIKE THIS JOB (in full) ==")
                 tail += [f"CASE {case['id']}: {case.get('title', '')} - given above, in full"
@@ -773,9 +742,7 @@ class Finder:
         tag = "said by the user" if reason["source"] == "stated" else \
             f"inferred, confidence {confidence:.1f}"
         if reason["source"] == "adopted":
-            item = self.adopted_from(reason)
-            tag = "adopted from " + (self._endorsed(item) if item else
-                                     "someone else's work the user endorses")
+            tag = "adopted from someone else's work the user endorses"
         lines = [f"{reason['id']} [{tag}] {reason['statement']}",
                  f"    when: {cond.get('text', '')}"
                  + (f" - except {dumps(cond.get('excluded'))}" if cond.get("excluded") else "")]

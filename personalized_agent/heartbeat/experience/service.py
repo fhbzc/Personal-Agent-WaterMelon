@@ -33,10 +33,6 @@ def scoped_key(scope: str, name: str) -> str:
     return name.replace("experience_", f"experience_{scope}_", 1)
 
 
-def datetime_now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat()
-
 log = logging.getLogger(__name__)
 
 #: Patterns are worked out again when this many nature records have arrived

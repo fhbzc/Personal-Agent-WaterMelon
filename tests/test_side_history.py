@@ -69,6 +69,48 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("line 7 about beans", words)
         self.assertEqual(words[-1], "line 9", "up to what is shown already")
 
+    def test_the_notifications_searched_too_each_hit_saying_whose(self) -> None:
+        """2026-12-08: "sidebar的整体search, 是不是只对main chat有效，对notification无效。能不能都有效"."""
+        notes = self.app.notes_conversation()
+        told = self.app.conversations.add_message(notes, "assistant", "Heads-up: the bean market moved to Friday")
+        self.app.db.execute("UPDATE messages SET created_at = ? WHERE id = ?", ("2026-11-20T08:00:00+00:00", told["id"]))
+        found = self.routes[("GET", "/api/side/search")](_asked(q="bean"))["hits"]
+        self.assertEqual([(one["id"], one["view"]) for one in found],
+                         [(told["id"], "notes"), (self.said[7]["id"], "chat")], "both, the newest first")
+        around = self.history(view="notes", around=told["id"])
+        self.assertIn(told["id"], [one["id"] for one in around["messages"]], "brought in among the notifications")
+
+
+class AHitAmongTheNotificationsTests(unittest.TestCase):
+    """2026-12-08: "能不能都有效" - pressed, the notifications pulled down at it."""
+
+    def test_pressed_they_are_pulled_down_at_it(self) -> None:
+        js = (support.ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        self.assertIn('data-hit-view="${one.view === "notes" ? "notes" : "chat"}"', js)
+        self.assertIn('if (hit && hit.dataset.hitView === "notes") sideJumpToNote(hit.dataset.hit);', js)
+        start = js.index("async function sideJumpToNote(")
+        jump = js[start:js.index("\n}\n", start)]
+        self.assertIn('if (!sideNotesDrop.open) sideNotesOpen(true, "a search\'s hit");', jump)
+        self.assertIn("await sideNotesLoad();", jump, "their history in first")
+        self.assertIn("/api/side/conversation?view=notes&around=", jump)
+        self.assertIn('sideLineView = "notes";', jump, "drawn among the notifications, not the chat")
+        self.assertIn("sideNotesPinUntil = 0;", jump, "never taken to their end meanwhile")
+        self.assertIn("if (sideChat.notesLoading) return sideNotesLoad.now;", js, "a load going waited for")
+        self.assertIn('placeholder="${escapeHtml("Search the chat and notifications")}"', js)
+
+    def test_ctrl_f_opens_it(self) -> None:
+        """2026-12-08: "side panel 也是ctrl + F 弹出搜索框"."""
+        js = (support.ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        start = js.index("// CTRL+F (⌘F) OPENS THE SEARCH")
+        part = js[start:js.index("}, true);", start)]
+        self.assertIn('if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;', part)
+        self.assertIn('String(event.key || "").toLowerCase() !== "f"', part)
+        self.assertIn("event.preventDefault();", part, "never the page's own find")
+        self.assertIn('if (!SIDE_DRAWER_PAGE && !$("#side-search").hidden) { sideSearchOpen(false); return; }', part,
+                      "pressed again, it shuts (2026-12-08)")
+        self.assertIn("if (!SIDE_DRAWER_PAGE) sideSearchOpen(true);", part)
+        self.assertIn('document.querySelector(".side-work-search input")', part, "the Work list's in its window")
+
 
 class AskAboutWhatWasToldTests(unittest.TestCase):
     def test_a_notification_asked_about_by_its_message(self) -> None:
@@ -78,7 +120,7 @@ class AskAboutWhatWasToldTests(unittest.TestCase):
         app = agent.app
         made = app.notifications.notify("A bean guide", "How to keep beans dry. https://example.org/beans",
                                         kind="proactive")
-        told = [one for one in app.conversations.messages(app.side_conversation(), limit=None)
+        told = [one for one in app.conversations.messages(app.notes_conversation(), limit=None)
                 if (one.get("metadata") or {}).get("notification_id") == made.id]
         self.assertTrue(told, "the notification said in the side panel's conversation")
         with mock.patch.object(app.agent, "follow_up", return_value={"id": "fu1"}) as asked:

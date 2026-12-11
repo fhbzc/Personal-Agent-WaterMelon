@@ -104,14 +104,23 @@ class TemporaryAgent:
         # processes, and a round that gets no vectors draws no line and reads differently
         # after it: that is what a slow machine costs a user's round, not what a test is about.
         # A real model is never asked behind a test's back: tests of it call `run` themselves.
-        self.app.after_todo.allowed = lambda: False
+        # THE PROJECT PICTURES' ROUNDS (heartbeat/pictures/) never behind a test's back either - not even in one
+        # that starts the application: their tests call `run_round` themselves (test_project_pictures).
+        self.app.project_pictures.begin = lambda: None
+        # THE WORK STAGE'S LOOK AND ROUNDS (agent/work_stage/) never behind a test's back: its tests call `run_round`
+        # and `look` themselves (test_work_stage).
+        self.app.work_stage.begin = lambda: None
+        # THE SOCIETY CHECKER'S LOOK (society/checker.py) never behind a test's back: its tests call `look` themselves
+        # (test_society_checker).
+        self.app.society_checker.begin = lambda: None
+        # THE QUESTION AGENT'S LOOK (agent/question_agent/) never behind a test's back: its tests call `look` and `run`
+        # themselves (test_question_agent).
+        self.app.question_agent.begin = lambda: None
         # THE REVIEW of what the heartbeat and its triggers change on the calendar (2026-11-12) is
         # test_outside_review's - which holds that the application sets it: the models these tests
         # give answer the steps, not a reviewer.
         self.app.heartbeat.reviewer = None
-        self.app.state_heartbeat.reviewer = None
-        self.app.after_todo.reviewer = None
-        embedder =getattr(self.app.state_heartbeat, "embedder", None)
+        embedder = None             # (the state heartbeat and its embedder went, 2026-11-28)
         if embedder is not None:
             embedder.ANSWER_SECONDS = 600
         # ROOM FOR EVERY RUN: whether one waits its turn is the tests' of
@@ -127,9 +136,8 @@ class TemporaryAgent:
         # open here, for the tests of it; test_work_quick_alone tests it off.
         self.app.work.thorough_open = True
         self.app.executor.runtime = self.app.runtime
-        # NO PLACE OF THIS COMPUTER'S TO LEARN FROM: never set, the learning's places would be
-        # Claude Code's and Codex's real records (learning/places.py, `default_places`).
-        self.app.config.set("learning_places", [], internal=True)
+        # (No place of this computer's to keep the learning from: it lists none of its own any
+        # more - only the user's Work projects' tasks' directories, none here: 2026-11-22.)
         # The work runner reads its boundary from here too. Left as built, it
         # would be the real one - the user's whole home readable - and its
         # children, isolated by the operating system, would be granted read
@@ -154,11 +162,6 @@ class TemporaryAgent:
         # a state the tests write records no window, so it counts one of
         # fifteen minutes, and a task holds more than an hour - five.
         self.app.config.set("state_task_min_hours", 1.0)
-        # The grouping tests were written for the scheme before tasks and
-        # projects were made per run (section 37, as amended 2026-10-18),
-        # which stays behind its switch; the per-run scheme has its own
-        # tests (test_task_projects.py), which turn it on.
-        self.app.config.set("state_projects_enabled", False)
 
     @property
     def workspace(self) -> Path:
@@ -171,11 +174,22 @@ class TemporaryAgent:
     def cleanup(self) -> None:
         # What would go on after the folder is gone - a list's grouping waiting its seconds, the side
         # panel's lines - stopped first: else it ran on into a database no longer there, in another test.
-        for name in ("list_groups", "side_events"):
+        for name in ("list_groups", "side_events", "briefing"):
             try:
                 getattr(self.app, name).stop()
             except Exception:
                 pass
+        handovers = self.app.__dict__.get("_handovers_stopped")   # the works' hand-overs' beat (app.py)
+        if handovers is not None:
+            handovers.set()
+        resuming = getattr(self.app, "_resuming", None)     # what was left unanswered, looked for 20s after the start
+        if resuming is not None:
+            resuming.cancel()
+        try:
+            # The local search's own file (v4-light): closed, so its folder can go.
+            self.app.search_index.close()
+        except Exception:
+            pass
         try:
             self.app.db.close()
         except Exception:

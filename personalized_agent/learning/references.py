@@ -82,36 +82,13 @@ def _newest_first(places: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def candidates(finder: Any, facets: Dict[str, List[str]],
                readable: Callable[[str], bool]) -> List[Dict[str, Any]]:
     """Where the deliverables of the cases most like this job are, that the
-    work agent may read - most alike first. Of the learning list's items
-    (items.py) kept as a reference: a web page by its address (the reviewer
-    and the work agent read it on the web), a passage the user kept by its
-    words; one not kept as a reference is none."""
+    work agent may read - most alike first. (The learning list's web pages
+    and passages are candidates no more: the list is gone, 2026-11-22.)"""
     out: List[Dict[str, Any]] = []
     seen = set()
     for case in finder.similar_cases(facets):
         places = [one for one in case.get("locations") or [] if isinstance(one, dict)
                   and not finder.leave_out.location_out(one)]
-        item = finder.item_of_case(case) if hasattr(finder, "item_of_case") else None
-        if item is not None:
-            if "reference" not in (item.get("learn") or []) and item["whose"] == "others":
-                continue
-            if item["kind"] in ("url", "text"):
-                path = item["source"] if item["kind"] == "url" else f"text:{item['id']}"
-                if path.lower() in seen:
-                    continue
-                seen.add(path.lower())
-                place = next((one for one in places if one.get("path") == path), {})
-                out.append({"path": path, "what": str(place.get("what") or (
-                    "someone else's work, which the user endorses" if item["whose"] == "others"
-                    else "the user's own, on the web")), "at": str(place.get("at") or "")[:10],
-                    "case": case["id"], "project": str(item.get("title") or case.get("title") or ""),
-                    "web": item["kind"] == "url",
-                    "passage": item["text"][:PASSAGE] if item["kind"] == "text" else "",
-                    "kept": next((one.get("kept") for one in (item.get("fetched") or {}).values()
-                                  if one.get("kept")), "")})
-                if len(out) >= CANDIDATES:
-                    return out
-                continue
         taken = 0
         for one in _newest_first(places):
             path = Path(str(one.get("path") or "")).expanduser()

@@ -111,17 +111,17 @@ class AgentCoreTests(unittest.TestCase):
 
         call = {"title": "Call with the Denver office", "description": "The call.",
                 "notify": "notify", "at_local": f"{utcnow().year + 1}-07-06 15:00",
-                "zone": "EST"}
-        # "EST" is UTC-05:00 all year: refused, saying why and what is
+                "zone": "CST"}
+        # "CST" is more than one place's clock: refused, saying why and what is
         # accepted, and nothing made.
         refused = self.app.agent.tools.call("schedule_task", call)
-        self.assertIn("old short name", refused["error"])
+        self.assertIn("more than one place", refused["error"])
         self.assertIn(zones.PLACE_RULE, refused["error"])
         self.assertNotIn("task_id", refused)
         # Refused again: the user's own time, and said - never dropped.
         made = self.app.agent.tools.call("schedule_task", call)
         task = self.app.scheduler_store.get(made["task_id"])
-        self.assertEqual(task.metadata["time"]["zone_unread"], "EST")
+        self.assertEqual(task.metadata["time"]["zone_unread"], "CST")
         self.assertEqual(task.metadata["time"]["zone"], zones.here())
         self.assertIn("tell the user", made["zone_unread"])
 
@@ -197,28 +197,8 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(said, {"opened": True})
             self.assertEqual(opened[0][0], ["/opt/bin/claude", "auth", "login"])
             attention = self.get("/api/models/attention")
-        self.assertEqual(set(attention), {"offline", "first", "claude_installed", "claude_signed_in"})
-
-    def test_the_monitor_panel_edits_and_names_one(self) -> None:
-        """The user, 2026-11-07: the user edits a Monitor and gives it a display name."""
-        built_in = next(one for one in self.get("/api/monitor")["activators"]
-                        if one["builtin"] == "spam_risk")
-        with self.assertRaises(urllib.error.HTTPError) as fixed:     # fixed: on or off alone
-            self.post("/api/monitor/edit", {"id": built_in["id"], "changes": {"cooldown_minutes": 75}})
-        self.assertEqual(fixed.exception.code, 400)
-        ident, _w = self.app.monitor.store.add({"name": "Tide watch", "group": "other", "purpose": "the tide tables, when back",
-            "when": {"event": "back"},
-            "then": [{"do": "notify", "title": "Tides", "message": "New tables"}]}, "user", "the user's own")
-        spam = self.app.monitor.store.get(ident)
-        said = self.post("/api/monitor/edit", {"id": spam["id"], "display_name": "Scam watch",
-                                               "changes": {"cooldown_minutes": 75}})
-        self.assertEqual(said["activator"]["display_name"], "Scam watch")
-        self.assertEqual(said["activator"]["cooldown_minutes"], 75)
-        self.assertEqual(said["activator"]["name"], spam["name"])
-        with self.assertRaises(urllib.error.HTTPError) as refused:
-            self.post("/api/monitor/edit", {"id": spam["id"],
-                                            "changes": {"when": {"signal": "no_such"}}})
-        self.assertEqual(refused.exception.code, 400)
+        self.assertEqual(set(attention), {"offline", "first", "claude_installed", "claude_signed_in", "plan", "antigravity", "client"})
+        self.assertIsNone(attention["plan"], "no subscription said apart - none refused here")
 
     def test_projects_are_learned_from_the_api(self) -> None:
         """Learning is started from the page, project by project; there is
@@ -235,7 +215,7 @@ class ApiTests(unittest.TestCase):
         """A nature, opened from the page: each lesson it was learned from or
         linked to is one of its examples, newest first, with its history."""
         from personalized_agent.heartbeat.experience.stage_natures import write_nature
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         store = experience.store
         stages = [store.add_stage({"task_id": "task-a", "kind": "evaluation",
                                    "summary": f"lesson {n}", "states": [],
@@ -269,13 +249,13 @@ class ApiTests(unittest.TestCase):
     def test_an_unchanged_answer_is_not_sent_again(self) -> None:
         """A page following a round's report - megabytes, four times a
         second - is told when what it has is still the answer."""
-        with urllib.request.urlopen(keyed(self.app, f"{self.base}/api/state_heartbeat/progress"),
+        with urllib.request.urlopen(keyed(self.app, f"{self.base}/api/work/limits"),
                                     timeout=30) as response:
             tag = response.headers["ETag"]
             first = response.read()
         self.assertTrue(tag)
         request = urllib.request.Request(
-            f"{self.base}/api/state_heartbeat/progress",
+            f"{self.base}/api/work/limits",
             headers={"If-None-Match": tag})
         with self.assertRaises(urllib.error.HTTPError) as said:
             urllib.request.urlopen(keyed(self.app, request), timeout=30)
@@ -283,7 +263,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(said.exception.read(), b"")
         # A tag that is not the answer's gets the whole answer.
         request = urllib.request.Request(
-            f"{self.base}/api/state_heartbeat/progress",
+            f"{self.base}/api/work/limits",
             headers={"If-None-Match": '"stale"'})
         with urllib.request.urlopen(keyed(self.app, request), timeout=30) as response:
             self.assertEqual(response.read(), first)

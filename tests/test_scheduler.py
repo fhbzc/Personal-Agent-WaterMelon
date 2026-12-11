@@ -247,12 +247,15 @@ class TaskDetailIsForTheUserTests(unittest.TestCase):
         self.assertIn("WEST", task.metadata["rationale"])
 
     def test_the_agent_is_told_the_difference(self) -> None:
-        # The heartbeat's notifications: what the user reads, and apart from
-        # it, the reasoning, shown only if they ask.
+        # The heartbeat's notifications: what the user reads - and, since the
+        # notify step was made shorter (524f917), "why" is shown under it, so
+        # it is written to the user too, short, never about the agent's steps.
         from personalized_agent.heartbeat.core.heartbeat import SYSTEM_PROMPT
 
-        self.assertIn("Write it for the user", SYSTEM_PROMPT)
-        self.assertIn('Your evidence and reasoning go in "why"', SYSTEM_PROMPT)
+        self.assertIn("WRITTEN FOR THE USER", SYSTEM_PROMPT)
+        self.assertIn('"why" is REQUIRED', SYSTEM_PROMPT)
+        self.assertIn("so it is written to them too: AT MOST 40 WORDS", SYSTEM_PROMPT)
+        self.assertIn("never how the\nagent's records, steps or scheduler handled it", SYSTEM_PROMPT)
 
 
 class TaskNotificationBackfillTests(unittest.TestCase):
@@ -832,7 +835,7 @@ class InterruptionAsksIfItWasWorthItTests(unittest.TestCase):
         self.app.scheduler.tick()
         question = self.app.questions.pending_for(task.id, "review")
         self.assertIsNotNone(question)
-        self.assertEqual(question.answers, ("acknowledged", "delay", "to_todo"))
+        self.assertEqual(question.answers, ("acknowledged", "delay"))
 
     def test_wrong_moment_is_an_answer_and_never_again_is_the_calendars(self) -> None:
         # Most of what an agent gets wrong is timing, and collecting that as
@@ -1117,7 +1120,8 @@ class TaskMustSayWhatItIsTests(unittest.TestCase):
     def test_the_detail_is_shown_even_when_it_is_missing(self) -> None:
         # An empty detail rendering as empty space is invisible, which is
         # exactly how a task with nothing to say went unnoticed.
-        script = (ROOT / "personalized_agent" / "api" / "web" / "app.js").read_text(
+        # (On the side panel's calendar now - the Calendar tab is gone, 2026-12-03.)
+        script = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(
             encoding="utf-8")
         self.assertIn("No detail was written for this task", script)
 
@@ -1436,7 +1440,7 @@ class AnInterruptionCanBeAnsweredTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0].kind, REMINDER)
         self.assertEqual([o["key"] for o in pending[0].options],
-                         ["acknowledged", "delay", "to_todo"])
+                         ["acknowledged", "delay"])
 
     def test_a_passive_notice_offers_only_ok(self) -> None:
         from personalized_agent.agent.feedback.templates import PASSIVE
@@ -1444,7 +1448,7 @@ class AnInterruptionCanBeAnsweredTests(unittest.TestCase):
         self._raise(template=PASSIVE, question={"task_id": "task_note"})
         pending = self._questions()
         # OK, or onto the to-do list - each saying what happens.
-        self.assertEqual([o["key"] for o in pending[0].options], ["ok", "to_todo"])
+        self.assertEqual([o["key"] for o in pending[0].options], ["ok"])
         self.assertIn("no more notifications", pending[0].options[0]["label"])
 
     def test_the_notification_records_which_template_it_is(self) -> None:
@@ -1505,7 +1509,7 @@ class AnInterruptionCanBeAnsweredTests(unittest.TestCase):
         question = self.app.questions.get(question_id)
         self.assertIsNotNone(question)
         # what the bubble puts on its buttons
-        self.assertEqual([o["key"] for o in question.options], ["ok", "to_todo"])
+        self.assertEqual([o["key"] for o in question.options], ["ok"])
 
     def test_a_second_notification_points_at_the_standing_question(self) -> None:
         # One interruption asks one question, but the later notification is
@@ -1580,10 +1584,9 @@ class EveryQuestionComesFromATemplateTests(unittest.TestCase):
             DELAY, REMINDER, TO_CHECK, answers_for, effect_of)
 
         # And onto the to-do list: no more notifications, kept to be done.
-        self.assertEqual(answers_for(REMINDER), ("acknowledged", "delay", "to_todo"))
+        self.assertEqual(answers_for(REMINDER), ("acknowledged", "delay"))
         self.assertEqual(effect_of(REMINDER, "acknowledged"), TO_CHECK)
         self.assertEqual(effect_of(REMINDER, "delay"), DELAY)
-        self.assertEqual(effect_of(REMINDER, "to_todo"), TO_CHECK)
         self.assertIsNone(effect_of(REMINDER, "stop_asking"))
 
     def test_a_permission_offers_four(self) -> None:
@@ -1591,7 +1594,7 @@ class EveryQuestionComesFromATemplateTests(unittest.TestCase):
             COMPLETE, DELAY, PERMISSION, RUN, answers_for, effect_of)
 
         self.assertEqual(answers_for(PERMISSION),
-                         ("allow", "deny", "delay", "stop_asking", "to_todo"))
+                         ("allow", "deny", "delay", "stop_asking"))
         self.assertEqual(effect_of(PERMISSION, "allow"), RUN)
         self.assertEqual(effect_of(PERMISSION, "deny"), COMPLETE)
         self.assertEqual(effect_of(PERMISSION, "delay"), DELAY)
@@ -1607,7 +1610,7 @@ class EveryQuestionComesFromATemplateTests(unittest.TestCase):
         from personalized_agent.agent.feedback.templates import (
             COMPLETE, PASSIVE, answers_for, effect_of, options_for)
 
-        self.assertEqual(answers_for(PASSIVE), ("ok", "to_todo"))
+        self.assertEqual(answers_for(PASSIVE), ("ok",))
         self.assertEqual(effect_of(PASSIVE, "ok"), COMPLETE)
         self.assertEqual([o.label for o in options_for(PASSIVE)][0],
                          "OK (no more notifications)")
@@ -1771,7 +1774,7 @@ class EveryQuestionComesFromATemplateTests(unittest.TestCase):
 
         revived = self.app.questions.get(question.id)
         self.assertEqual(revived.answers,
-                         ("allow", "deny", "delay", "stop_asking", "to_todo"))
+                         ("allow", "deny", "delay", "stop_asking"))
         self.assertIsNotNone(self.app.questions.pending_for(task.id, KIND_PERMISSION),
                              "the old row is invisible to the new name")
 
@@ -2248,16 +2251,6 @@ class StatesAreInternalTests(unittest.TestCase):
         self.assertIn(("GET", "/api/debugger/states"), routes)
         self.assertNotIn(("GET", "/api/states"), routes,
                          "states must not be on the ordinary surface")
-
-    def test_the_calendar_page_does_not_draw_them(self) -> None:
-        from personalized_agent.common.paths import resource_path
-
-        app_js = resource_path("api", "web", "app.js").read_text(encoding="utf-8")
-        surface = app_js[app_js.index("async function loadCalendar"):
-                         app_js.index("function openPopover")]
-        self.assertNotIn("/api/states", surface)
-        self.assertNotIn("statesOn(", surface,
-                         "the calendar still has state-drawing code in it")
 
     # -- a build without the debugger has none of it ------------------------
     def test_a_build_without_the_debugger_serves_none_of_it(self) -> None:

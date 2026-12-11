@@ -135,11 +135,15 @@ function showConversation(conversation) {
       continue;
     }
     const el = appendMessage(message.role, message.content, reply ? message.id : "");
+    // Each one found by its id - a search's message shown where it was said (chat-navigation.js showFound).
+    if (el && message.id) el.dataset.said = String(message.id);
     if (reply && asked.has(message.id)) restoreFollowUps(el, asked.get(message.id));
     drawAttached(el, meta.attachments);
     if (meta.layer === "fast") el.classList.add("layer-fast");
-    // A reply that came whole (no quick one): what it did, under it.
-    if (reply && !meta.layer) chatSaid(el, null, meta.actions || [], meta.did || {});
+    // A reply that came whole (no quick one, or the full agent's as the one answer): what it did, under it.
+    if (reply && (!meta.layer || meta.layer === "full")) chatSaid(el, null, meta.actions || [], meta.did || {});
+    if (reply) chatNoted(el, meta.noted);
+    if (reply) chatTook(el, meta.took_seconds);
     quick = meta.layer === "fast" ? el : null;
   }
   layoutFollowUps();
@@ -403,7 +407,17 @@ function chatInputFit() {
   if (!box || box.tagName !== "TEXTAREA") return;
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight}px`;
+  if (!box.value) chatRowFit();
 }
+/* THE "+" AND SEND AS TALL AS THE BOX ON ONE LINE (the user, 2026-12-06: "你这个+ 和输入框的高度也不一致"): measured
+   while it is empty and shown - the buttons' height (styles.css, --chat-row) - and kept as it grows (they stay at its foot). */
+function chatRowFit() {
+  const box = $("#chat-input"), form = $("#chat-form");
+  if (!box || !form || box.value) return;
+  const high = box.offsetHeight;
+  if (high > 0) form.style.setProperty("--chat-row", `${high}px`);
+}
+requestAnimationFrame(chatRowFit);
 $("#chat-input").addEventListener("input", chatInputFit);
 $("#chat-input").addEventListener("keydown", (event) => {
   // A word being chosen in an input method (Chinese, Japanese): not sent - on a Mac, Safari's engine says so by key code
@@ -504,7 +518,8 @@ function chatSaid(where, after, actions, did) {
   const lines = [...(actions || [])];
   // An older answer, kept before its actions were: what it changed, as its fold said it.
   if (!lines.length) lines.push(...chatDid(did));
-  if (lines.length || did?.changes?.length) {
+  // (The Undo of the Monitor's rules a turn changed went with the Monitor, 2026-11-23.)
+  if (lines.length) {
     const done = document.createElement("div");
     done.className = "chat-actions";
     for (const one of lines) {
@@ -513,35 +528,123 @@ function chatSaid(where, after, actions, did) {
       line.textContent = one;
       done.append(line);
     }
-    if (did?.changes?.length) {
-      const undo = document.createElement("button");
-      undo.type = "button";
-      undo.classList.add("secondary", "chat-fold-undo");
-      undo.textContent = "Undo";
-      undo.addEventListener("click", async (event) => {
-        event.preventDefault();
-        undo.disabled = true;
-        await api.post("/api/monitor/undo", { ids: did.changes });
-        undo.textContent = "Undone";
-      });
-      done.append(undo);
-    }
     after ? after.after(done) : where.append(done);
   }
 }
 
-/* A message's answer drawn: the quick reply, a question it asks, and the full agent's under it. */
-function chatShown(result, progress) {
-  progress.finish();
+/* EVERY ANSWER WITH THE TIME IT TOOK (the user, 2026-11-22: "每个回答都显示总用时"): from the message sent to the
+   answer whole, a small grey line under it - kept with it, so shown again when the conversation is opened again. */
+function chatSeconds(seconds) {
+  const n = Math.max(0, Number(seconds) || 0);
+  return n < 10 ? n.toFixed(1) : String(Math.round(n));
+}
+
+/* WHAT THE USER SAID, WRITTEN WHERE IT BELONGS (agent/chat_writes.py; the user, 2026-11-22: the reply shows "updated
+   work.md"): a small grey line each under the answer, in the display language - looked at after the answer, in the
+   background, so asked after it a little while ("noting"), and kept with it for when the conversation is opened again. */
+function chatNoted(message, lines) {
+  if (!message || !Array.isArray(lines) || !lines.length) return;
+  const drawn = new Set([...message.querySelectorAll(".chat-noted")].map((one) => one.textContent));
+  const fresh = lines.map(String).filter((words) => words && !drawn.has(words));
+  if (!fresh.length) return;
+  const done = document.createElement("div");
+  done.className = "chat-actions";
+  for (const words of fresh) {
+    const line = document.createElement("div");
+    line.className = "chat-action chat-noted";
+    line.textContent = words;
+    done.append(line);
+  }
+  const took = message.querySelector(".chat-took");
+  took ? took.before(done) : message.append(done);
+}
+
+async function chatNotedLater(message, turn, state) {
+  if (state.noted) { chatNoted(message, state.noted); return; }
+  for (let tries = 0; state.noting && tries < 40; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      state = await fetch(`/api/chat/turn?id=${encodeURIComponent(turn)}`,
+                          { headers: { Accept: "application/json" } }).then((r) => r.json());
+    } catch (err) {
+      continue;                          // a moment's trouble: asked again
+    }
+  }
+  chatNoted(message, state.noted);
+}
+
+function chatTook(message, seconds) {
+  if (!message || seconds === undefined || seconds === null || seconds === "") return;
+  const took = document.createElement("div");
+  took.className = "chat-took";
+  took.textContent = `Took ${chatSeconds(seconds)} s`;
+  message.append(took);
+}
+
+/* WHILE NOTHING IS SHOWN, IT IS THINKING - AND FOR HOW LONG (the user, 2026-11-22): the seconds since the message was
+   sent, under the box, until its answer comes. One at a time: a later message's takes its place. */
+let chatTicking = null;
+function chatThinking() {
+  chatTicking?.stop();
+  const started = Date.now();
+  const say = () => { $("#chat-meta").textContent = `Thinking… ${Math.floor((Date.now() - started) / 1000)}s`; };
+  say();
+  const every = setInterval(say, 1000);
+  const ticking = {
+    stop() {
+      clearInterval(every);
+      if (chatTicking === ticking) { chatTicking = null; $("#chat-meta").textContent = ""; }
+    },
+  };
+  chatTicking = ticking;
+  return ticking;
+}
+
+/* A message's answer drawn - ONE (the user, 2026-11-22: "快慢两个同时开始"): the quick voice's when it answered alone,
+   else the full agent's when it comes; an answer with a turn still to come (from before) with the turn's under it. */
+function chatShown(result, progress, thinking) {
   conversationId = result.conversation_id;
   chatNavigation?.recordConversation(conversationId);
+  if (result.turn && !result.answer) {
+    chatAnswer(result.turn, progress, thinking);
+    return;
+  }
+  progress.finish();
+  thinking?.stop();
   const quick = result.answer ? appendMessage("assistant", result.answer, result.message_id) : null;
   if (result.layer === "fast") quick?.classList.add("layer-fast");
   if (quick && !result.layer) chatSaid(quick, null, result.actions || [], {});
-  $("#chat-meta").textContent = result.layer ? "" :
+  chatTook(quick, result.took_seconds);
+  $("#chat-meta").textContent = result.layer || result.turn ? "" :
     `${result.classification} · ${(result.tool_calls || []).length} tool call(s) · ` +
     `${result.duration_seconds}s`;
   if (result.turn) chatFollow(quick, result.turn);
+}
+
+/* THE FULL AGENT'S ANSWER AS THE ANSWER ITSELF: thinking, with its seconds and its steps, till it is whole - then
+   drawn as any answer, what it did under it. Taken up with a later message, nothing is drawn here. */
+async function chatAnswer(turn, progress, thinking) {
+  let state = { state: "running" };
+  while (state.state === "running") {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      state = await fetch(`/api/chat/turn?id=${encodeURIComponent(turn)}`,
+                          { headers: { Accept: "application/json" } }).then((r) => r.json());
+    } catch (err) {
+      state = { state: "running" };      // a moment's trouble: asked again
+    }
+  }
+  progress.finish();
+  thinking?.stop();
+  if (state.state === "done" && state.error) {
+    chatTook(appendMessage("assistant", `Error: ${state.error}`), state.took_seconds);
+  } else if (state.state === "done" && (state.answer || (state.actions || []).length)) {
+    const said = appendMessage("assistant", state.answer || "", state.message_id);
+    chatSaid(said, null, state.actions || [], state.did || {});
+    chatTook(said, state.took_seconds);
+    chatNotedLater(said, turn, state);
+  }
+  if (typeof chatWhoAnswers === "function") chatWhoAnswers();   // who answered, as it is now
 }
 
 async function chatFollow(quick, turn) {
@@ -603,15 +706,16 @@ $("#chat-form").addEventListener("submit", async (event) => {
   $("#chat-form button[type=submit]").disabled = true;
   drawAttached(appendMessage("user", text), sent);
   input.value = "";
-  $("#chat-meta").textContent = "thinking…";
+  const thinking = chatThinking();
   const progress = progressPanel($("#chat-log"));
   try {
     if (chatNavigation) conversationId = await chatNavigation.prepareConversation();
     const result = await api.post("/api/chat/turn", { message: text, conversation_id: conversationId,
       attachments: sent.map((one) => one.id), mentions: mentioned });
-    chatShown(result, progress);
+    chatShown(result, progress, thinking);
   } catch (err) {
     progress.finish();
+    thinking.stop();
     appendMessage("assistant", `Error: ${err.message}`);
     $("#chat-meta").textContent = "";
   } finally {
@@ -625,7 +729,7 @@ $("#chat-form").addEventListener("submit", async (event) => {
 
 /* A LINK IN A REPLY (a classmate's, 2026-11-05: `[words](address)` as it was written): as a model
    writes one, or an address alone, opened in a tab of its own. Web pages only; what ends a
-   sentence is not part of an address. As ui/chat_bubble.py reads them, one without its https://
+   sentence is not part of an address. As ui/window_parts.py reads them, one without its https://
    among them: a site's name, of the endings sites have, with a path after it. */
 const CHAT_LINK = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)|(?<![\w@./\-])((?:[a-z0-9\-]+\.)+(?:com|org|net|edu|gov|io|ai|co|us|uk|cn|app|dev)\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)/gi;
 
@@ -653,6 +757,8 @@ function writeWithLinks(element, text) {
     at = found.index + found[0].length;
   }
   words(String(text).slice(at));
+  // A PLACE OF THE APP NAMED, OPENED WITH A PRESS (goto.js; 2026-12-03)
+  if (typeof gotoLinkifyElement === "function") gotoLinkifyElement(element);
 }
 
 function appendMessage(role, text, messageId = "") {
@@ -1058,13 +1164,12 @@ chatWhoAnswers();
 setInterval(chatWhoAnswers, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) chatWhoAnswers(); });
 
-/* FROM THE CHAT, TWO THINGS MADE OF WHAT WAS SAID (the user, 2026-11-03, from
+/* FROM THE CHAT, A DOCUMENT MADE OF WHAT WAS SAID (the user, 2026-11-03, from
    PR #8): a SUMMARY DOCUMENT of answers ticked - in this
    conversation or others - organised by the model from them alone, then
-   previewed and saved as PDF or PNG pages; and a NEWSPAPER SPECIAL ISSUE,
-   its brief made clear here with the agent, which hands it to the newspaper
-   (make_special_issue). Messages are named by their ids: the server reads
-   what was said. */
+   previewed and saved as PDF or PNG pages. (The Newspaper's special issue
+   went with the Newspaper, 2026-11-22.) Messages are named by their ids: the
+   server reads what was said. */
 (function chatDocuments() {
   // Just above the box written in, at its left (the user, 2026-11-03).
   const form = document.querySelector("#chat-form");
@@ -1076,26 +1181,18 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
   summaryButton.className = "small secondary";
   summaryButton.textContent = "Summary document";
   summaryButton.title = "Organise answers you tick into a document to save";
-  const specialButton = document.createElement("button");
-  specialButton.type = "button";
-  specialButton.className = "small secondary";
-  specialButton.textContent = "Newspaper special issue";
-  specialButton.title = "Make a newspaper issue about what these conversations are about";
-  actions.append(summaryButton, specialButton);
+  actions.append(summaryButton);
   form.before(actions);
-  summaryButton.addEventListener("click", () => openSelection(true));
-  specialButton.addEventListener("click", () => openSelection(false));
+  summaryButton.addEventListener("click", () => openSelection());
 
-  async function openSelection(summaryMode) {
+  async function openSelection() {
     if (chatSending) return;
     const dialog = document.createElement("dialog");
     dialog.className = "chat-doc-dialog";
     dialog.innerHTML = `<form method="dialog">
-      <h2 data-doc-head>${escapeHtml(summaryMode ? "A summary document of answers"
-        : "A newspaper special issue")}</h2>
-      <p data-doc-lead>${escapeHtml(summaryMode
-        ? "Tick the answers to organise into a document. Only what you tick is used - nothing is looked up or added."
-        : "Tick the messages it is to be about, write what you want, then talk it over in the chat: the agent hands the brief to the newspaper.")}</p>
+      <h2 data-doc-head>${escapeHtml("A summary document of answers")}</h2>
+      <p data-doc-lead>${escapeHtml(
+        "Tick the answers to organise into a document. Only what you tick is used - nothing is looked up or added.")}</p>
       <div class="chat-doc-conversations">
         <label>${escapeHtml("Find a conversation")}<input type="search" data-doc-conversation-search
           placeholder="${escapeHtml("Search conversation titles")}"></label>
@@ -1113,17 +1210,15 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
       <div class="chat-doc-messages"></div>
       <div class="chat-doc-brief">
         <label>${escapeHtml("Title (optional)")}<input data-doc-title maxlength="160" placeholder="${
-          escapeHtml(summaryMode ? "Chosen for you if left empty" : "The newspaper chooses one if left empty")}"></label>
-        ${summaryMode ? `<label>${escapeHtml("Style")}<select data-doc-style>
+          escapeHtml("Chosen for you if left empty")}"></label>
+        <label>${escapeHtml("Style")}<select data-doc-style>
             <option value="plain">${escapeHtml("Plain - text and sections")}</option>
             <option value="enriched">${escapeHtml("Enriched - highlights, headings and small diagrams")}</option>
-          </select><span class="muted">${escapeHtml("Diagrams show only sequences the answers themselves describe.")}</span></label>`
-          : `<label>${escapeHtml("What you want")}<textarea rows="2" data-doc-requirements placeholder="${
-            escapeHtml("Audience, depth, time range, sources…")}"></textarea></label>`}
+          </select><span class="muted">${escapeHtml("Diagrams show only sequences the answers themselves describe.")}</span></label>
       </div>
       <p class="chat-doc-error" role="alert"></p>
       <div class="chat-doc-actions">
-        <button type="button" data-doc-go>${escapeHtml(summaryMode ? "Make the summary" : "Talk it over in the chat")}</button>
+        <button type="button" data-doc-go>${escapeHtml("Make the summary")}</button>
         <button value="cancel" class="secondary">${escapeHtml("Cancel")}</button></div></form>`;
     const choices = dialog.querySelector(".chat-doc-messages");
     const error = dialog.querySelector(".chat-doc-error");
@@ -1182,7 +1277,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
       let any = false;
       for (const message of messages) {
         if (!["user", "assistant"].includes(message.role)) continue;
-        if (summaryMode && message.role !== "assistant") continue;
+        if (message.role !== "assistant") continue;
         any = true;
         const text = String(message.content || "");
         const who = message.role === "assistant" ? "Agent" : "You";
@@ -1193,7 +1288,6 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
         const box = document.createElement("input");
         box.type = "checkbox";
         box.dataset.id = String(message.id || "");
-        box.dataset.context = `${title} - ${who}: ${text}`;
         const preview = document.createElement("span");
         preview.textContent = `${who}: ${text.length > 260 ? `${text.slice(0, 260)}…` : text}`;
         label.append(box, preview);
@@ -1212,7 +1306,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
       if (!any) {
         const empty = document.createElement("p");
         empty.className = "muted";
-        empty.textContent = summaryMode ? "No answers in this conversation yet." : "No messages in this conversation yet.";
+        empty.textContent = "No answers in this conversation yet.";
         pane.append(empty);
       }
       choices.append(group);
@@ -1251,29 +1345,15 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chat
       const ticked = [...choices.querySelectorAll("input:checked")];
       const title = dialog.querySelector("[data-doc-title]").value.trim();
       error.textContent = "";
-      if (summaryMode) {
-        if (!ticked.length) { error.textContent = "Tick at least one answer."; return; }
-        event.target.disabled = true;
-        event.target.textContent = "Organising the answers…";
-        try {
-          const made = await api.post("/api/chat/summary", { ids: ticked.map((one) => one.dataset.id),
-            title, style: dialog.querySelector("[data-doc-style]").value });
-          if (dialog.isConnected) { dialog.close(); showDocument(made); }
-        } catch (err) { error.textContent = err.message; }
-        finally { event.target.disabled = false; event.target.textContent = "Make the summary"; }
-        return;
-      }
-      const wanted = dialog.querySelector("[data-doc-requirements]").value.trim();
-      if (!ticked.length && !wanted) { error.textContent = "Tick some messages, or say what it is to be about."; return; }
-      // TALKED OVER IN THE CHAT: the brief as a message of the user's; the
-      // agent asks what is unclear, then hands it to the newspaper.
-      $("#chat-input").value = "I would like a newspaper special issue.\n"
-        + (ticked.length ? `What it is about, from these messages:\n${ticked.map((one) => one.dataset.context).join("\n\n")}\n\n` : "")
-        + `What I want: ${wanted || "Help me make the brief clear."}\n`
-        + (title ? `Its title: ${title}\n` : "The newspaper may choose its title.\n")
-        + "Ask me what is unclear, then hand it to the newspaper to make. Use the messages as its subjects, not as its stories.";
-      dialog.close();
-      $("#chat-form").requestSubmit();
+      if (!ticked.length) { error.textContent = "Tick at least one answer."; return; }
+      event.target.disabled = true;
+      event.target.textContent = "Organising the answers…";
+      try {
+        const made = await api.post("/api/chat/summary", { ids: ticked.map((one) => one.dataset.id),
+          title, style: dialog.querySelector("[data-doc-style]").value });
+        if (dialog.isConnected) { dialog.close(); showDocument(made); }
+      } catch (err) { error.textContent = err.message; }
+      finally { event.target.disabled = false; event.target.textContent = "Make the summary"; }
     });
 
     dialog.addEventListener("close", () => dialog.remove());
@@ -1442,6 +1522,7 @@ return {
   async activate() {
     if (chatNavigation) await chatNavigation.activate();
     layoutFollowUps();
+    chatRowFit();                                  // shown now: the box measured
   },
   layoutFollowUps,
   progressPanel,

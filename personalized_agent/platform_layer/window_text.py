@@ -50,6 +50,16 @@ wrongly is asked again within a week (the user, 2026-11-01). A window
 already not answering before it is read is busy of its own accord: read
 within bounds that once, and not counted. Every other program is read exactly as before.
 
+WHAT IS IN VIEW, FOR THE LISTENER (the user, 2026-12-02: "改成读屏幕上看得到的文字 我觉得这个是
+合理的，不然你每个网页读的不都是整个内容了吗"). A document's text pattern answers with the WHOLE document
+from its top - a long page read every few seconds as all of it, the part the user is at lost in the
+rest. The listener asks for what is in view (`read(..., visible=True)`): the text pattern's visible
+ranges (GetVisibleRanges), each joined to the one before as it is where they touch, on a new line
+where they do not. Probed on Firefox (2026-12-02, counts only): a 13,225-character page gave 2,754
+in view in 149 ranges, 123 of them touching the one before, in 59 ms, and the part in view follows
+the scroll. A window whose pattern cannot say what is in view is read whole, as before; everything
+else that reads a window (the chat's look at the screen, a trigger's) still reads it whole.
+
 Nothing here decides what is worth recording or keeps anything. It reads, and
 hands back what it read.
 """
@@ -58,6 +68,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import sys
 import threading
 import time
@@ -69,9 +80,94 @@ from typing import Any, Callable, Dict, List, Optional, Set
 log = logging.getLogger(__name__)
 
 
+def _a_browser(program: str) -> bool:
+    """A browser, as the screen's listener knows them (listener/providers/screen.py is_a_browser) - read late, as that
+    module reads this one."""
+    try:
+        from ..listener.providers.screen import is_a_browser
+    except Exception:                                   # pragma: no cover - the listener not there
+        return False
+    return is_a_browser(program)
+
+
+def _the_extension_reads(application: str, title: str) -> bool:
+    """A browser's page the extension said lately what is in view of (common/web_covered.py)."""
+    if not _a_browser(application):
+        return False
+    try:
+        from ..common import web_covered
+        return web_covered.covers(title)
+    except Exception:                                   # pragma: no cover
+        return False
+
+
+#: A VIDEO'S PAGE BY ITS WINDOW'S TITLE, never read off the screen (the user, 2026-12-04: "B 站视频页不让读屏读文字" -
+#: "这个可以"; "弹幕是肯定不要读的"): its danmaku, its player and what is recommended beside it change every few seconds and
+#: say nothing. Its words come from the extension (title, uploader, description - capture.js VIDEO_SITES), or its title
+#: alone; a picture of it is the screenshot's rule's to take. Only titles no other page of the site has.
+VIDEO_PAGE_TITLES = (
+    re.compile(r"_哔哩哔哩_bilibili\s*$"),          # Bilibili's video pages: "<title>_哔哩哔哩_bilibili"
+)
+#: What a browser puts after a page's title in its window's ("... - Google Chrome - <profile>", "... — Mozilla Firefox").
+BROWSER_SUFFIX = re.compile(r"\s+[-–—]\s+(Google Chrome|Mozilla Firefox|Microsoft\W{0,2}Edge|Brave|Opera|Vivaldi|Arc)\b.*$")
+
+
+def a_video_page(application: str, title: str) -> bool:
+    """A browser window showing a video's page (VIDEO_PAGE_TITLES) - read by its title alone."""
+    if not _a_browser(application):
+        return False
+    bare = BROWSER_SUFFIX.sub("", str(title or ""))
+    return any(one.search(bare) for one in VIDEO_PAGE_TITLES)
+
+
+#: A BROWSER'S OWN SMALL WINDOW (the user, 2026-12-04: "这里，这种extension的信息是什么，这个可以不读吗" - "记下来，可以的";
+#: "继续做"): the extensions menu ("Pin X", "More options for X"), downloads, bookmarks, a profile's menu - the same
+#: button names every time; its title alone says it was opened. Known by a title without the browser's name after it,
+#: in a window the browser's own owns or one too small to hold a page - an installed web app's window (no name after
+#: its title either) is neither, and is read as a page is. Only browsers that put their name after a page's title.
+NAMED_BROWSERS = ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe")
+POPUP_MOST = (700, 640)            # (width, height) in pixels: smaller than both, too small to hold a page
+
+
+def _owned_or_small(handle: int) -> bool:
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        if user32.GetWindow(wintypes.HWND(int(handle)), 4):              # GW_OWNER: a window of another's
+            return True
+        box = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(int(handle)), ctypes.byref(box)):
+            return False
+        return box.right - box.left < POPUP_MOST[0] and box.bottom - box.top < POPUP_MOST[1]
+    except Exception:
+        return False
+
+
+def a_browser_popup(handle: int, application: str, title: str) -> bool:
+    """A browser's own small window (NAMED_BROWSERS) - read by its title alone."""
+    if (application or "").strip().lower() not in NAMED_BROWSERS or not (title or "").strip():
+        return False
+    if BROWSER_SUFFIX.search(title):
+        return False
+    return _owned_or_small(handle)
+
+
 def is_wechat_application(application: str) -> bool:
     return (application or '').strip().lower() in {
         'wechat', 'weixin', '微信', 'wechat.exe', 'weixin.exe'}
+
+
+#: A DOCUMENT OF WECHAT'S IS ASKED FOR ITS WHOLE TEXT, NEVER FOR WHAT IS IN VIEW (the user, 2026-12-06: "一起改"): an
+#: article's page in WeChat or its own browser took 1.8 s to say which of its ranges were in view once scrolled to its
+#: comments - 30 ranges, each read in a few ms after - and once 63 s, WeChat not answering the whole time; asked for its
+#: whole text, as before 2026-12-02 (524f917), no reading of one took more than 0.6 s (11-28..12-02). Moments are no
+#: document: each post is an element's name, read by the walk as before.
+WHOLE_TEXT_PROGRAMS = frozenset({"wechatappex", "wechatappex.exe"})
+
+
+def whole_text_only(application: str) -> bool:
+    """Whether this program's documents are asked for their whole text alone (WHOLE_TEXT_PROGRAMS)."""
+    return is_wechat_application(application) or (application or "").strip().lower() in WHOLE_TEXT_PROGRAMS
 
 
 
@@ -98,6 +194,14 @@ class WindowText:
     #: was taken, which is the reading's moment.
     finish: Any = None
     captured_at: str = ""
+    #: THE WHOLE DOCUMENT, when only what is in view was asked for (`text`; module docstring): kept apart by
+    #: the listener as before (the user, 2026-11-29: "要改存整页全文"). "" when it is no more than `text`.
+    whole: str = ""
+    #: WHERE A READING'S TIME WENT (the user, 2026-12-06: WeChat's Moments stuttered while scrolled, each reading
+    #: 0.7-1.6 s though read within bounds - "先做3", measured before anything is changed): milliseconds per part of
+    #: the reading, and how many texts were asked one by one. Said in a Debugger build's log of a slow reading
+    #: (listener/providers/screen.py `_slow_read_said`); never kept with the reading (`to_dict`).
+    phases: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"application": self.application, "title": self.title,
@@ -235,6 +339,7 @@ class WindowTextReader:
     ENOUGH = 200
 
     def __init__(self) -> None:
+        self._asked = threading.local()
         self.last_error: str = ""
         self._automation: Any = None
         self._uia: Any = None
@@ -374,12 +479,41 @@ class WindowTextReader:
                 log.debug("UI Automation could not be made again; the one there is kept", exc_info=True)
 
     # -- reading ------------------------------------------------------------
-    def read(self, handle: int, program: str = "") -> Optional[WindowText]:
+    def read(self, handle: int, program: str = "", visible: bool = False) -> Optional[WindowText]:
         """Everything that window will say about what it is showing.
         `program` - its executable's name - is what is remembered when it
-        stands still while read (module docstring)."""
+        stands still while read (module docstring). `visible`: only what is
+        in view of a document (module docstring) - the listener's reading."""
         if not self.available or not handle:
             return None
+        self._asked.visible = bool(visible) and not whole_text_only(program)
+        self._asked.wholes = []
+        self._asked.phases = {}
+        try:
+            got = self._read(handle, program)
+            if got is not None and visible:
+                whole = self._tidied(self._asked.wholes)
+                got.whole = whole if len(whole) > len(got.text or "") else ""
+            if got is not None:
+                got.phases = dict(self._asked.phases)
+            return got
+        finally:
+            self._asked.visible = False
+            self._asked.wholes = []
+            self._asked.phases = {}
+
+    def _timed(self, part: str, began: float) -> None:
+        """The milliseconds since `began` added to this reading's `part` (`WindowText.phases`)."""
+        phases = getattr(self._asked, "phases", None)
+        if phases is not None:
+            phases[part] = phases.get(part, 0.0) + (time.perf_counter() - began) * 1000
+
+    def _route(self, route: str) -> None:
+        phases = getattr(self._asked, "phases", None)
+        if phases is not None:
+            phases["route"] = route
+
+    def _read(self, handle: int, program: str) -> Optional[WindowText]:
         began = time.perf_counter()
         got = WindowText(handle=int(handle))
         try:
@@ -387,19 +521,38 @@ class WindowTextReader:
         except Exception as exc:
             self.last_error = str(exc)[:200]
             return None
+        # A BROWSER: ITS PAGE'S DOCUMENT TEXT AND NOTHING MORE (the user, 2026-12-04: "浏览器里文字很少的页面...不再走整窗口
+        # 遍历...可以的"): a game, a video or a drawing on a canvas has little text, and walking the window for more took
+        # six to nine seconds a reading, every five - the browser kept answering the whole time, and slowed. Little text
+        # found is little text kept.
+        if _a_browser(program):
+            self._route("browser")
+            watch = _Watch(handle)
+            if not watch.answers():
+                body, how, elements = "", "nothing", 0          # busy of its own accord: not asked now
+            else:
+                with watch:
+                    body, how, elements = self._ask_a_browser(element, watch.still.is_set)
         # A window holding a long list of the old kind, or of a program seen
         # standing still while read, is walked within bounds; any other is
         # asked as it always was, watched (module docstring).
-        if (program or "").lower() in self.stands_still or has_a_long_list(handle):
+        elif (program or "").lower() in self.stands_still:
+            self._route("within bounds, seen standing still")
+            body, how, elements = self._ask_bounded(element)
+        elif has_a_long_list(handle):
+            self._route("within bounds, a long list")
             body, how, elements = self._ask_bounded(element)
         else:
             watch = _Watch(handle)
             if not watch.answers():
+                self._route("within bounds, busy before")
                 body, how, elements = self._ask_bounded(element)   # busy of its own accord
             else:
+                self._route("as always")
                 with watch:
                     body, how, elements = self._ask_the_window(element, watch.still.is_set)
                 if watch.still.is_set():
+                    self._route("as always, stood still")
                     self._stood_still(program)
                 else:
                     self._answered(program)
@@ -520,14 +673,18 @@ class WindowTextReader:
                         still: Callable[[], bool] = lambda: False) -> tuple:
         """The window asked the ordinary way; once `still` says it has stood
         still, the rest within bounds (module docstring)."""
+        began = time.perf_counter()
         body = self._text_of(element)
+        self._timed("its own text", began)
         if len(body.strip()) >= self.ENOUGH:
             return body, "window", 1
         for control, label in ((_DOCUMENT, "document"), (_EDIT, "edit"),
                                (_TEXT, "text")):
             if still():
                 return self._rest_bounded(element, body)
+            began = time.perf_counter()
             found, count = self._of_type(element, control, still)
+            self._timed(f"each {label}", began)
             if len(found.strip()) > len(body.strip()):
                 body, how, elements = found, f"{label}", count
                 if len(body.strip()) >= self.ENOUGH:
@@ -536,9 +693,21 @@ class WindowTextReader:
             return body, "pattern", 1
         if still():
             return self._rest_bounded(element, body)
+        began = time.perf_counter()
         walked, count = self._walk(element, still)
+        self._timed("the walk", began)
         if len(walked.strip()) > len(body.strip()):
             return walked, "walk", count
+        return body, "pattern" if body.strip() else "nothing", 1
+
+    def _ask_a_browser(self, element: Any, still: Callable[[], bool] = lambda: False) -> tuple:
+        """A browser's window: its own text, else its pages' documents - never a walk of the window (`_read`)."""
+        body = self._text_of(element)
+        if len(body.strip()) >= self.ENOUGH or still():
+            return body, "window" if body.strip() else "nothing", 1
+        found, count = self._of_type(element, _DOCUMENT, still)
+        if len(found.strip()) > len(body.strip()):
+            return found, "document", count
         return body, "pattern" if body.strip() else "nothing", 1
 
     def _rest_bounded(self, element: Any, body: str) -> tuple:
@@ -554,7 +723,9 @@ class WindowTextReader:
         try:
             condition = self._automation.CreatePropertyCondition(
                 _CONTROL_TYPE_PROPERTY, control)
+            began = time.perf_counter()
             found = element.FindAll(_DESCENDANTS, condition)
+            self._timed("of which FindAll", began)
         except Exception:
             return "", 0
         pieces: List[str] = []
@@ -577,8 +748,10 @@ class WindowTextReader:
         not one text pattern between them.
         """
         try:
+            began = time.perf_counter()
             found = element.FindAll(_DESCENDANTS,
                                     self._automation.CreateTrueCondition())
+            self._timed("of which FindAll", began)
         except Exception:
             return "", 0
         pieces: List[str] = []
@@ -600,25 +773,41 @@ class WindowTextReader:
         every name the walk met. A file manager is the case for the names:
         its list of files is a hundred names and not one text pattern
         between them."""
+        began = time.perf_counter()
         body = self._text_of(element)
+        self._timed("its own text", began)
         if len(body.strip()) >= self.ENOUGH:
             return body, "window", 1
+        began = time.perf_counter()
         visited = self._visit(element)
+        self._timed("the bounded walk", began)
         shown = [one for one in visited
                  if not self._cached(one, _IS_PASSWORD_PROPERTY)
                  and not self._cached(one, _IS_OFFSCREEN_PROPERTY)]
+        # EACH ELEMENT'S TEXT ASKED ONCE A READING (the user, 2026-12-06: "一起改"): a document asked among the documents
+        # was asked again among all the walk met - a WeChat article's page, 0.9 s each time, twice a reading.
+        said: Dict[int, str] = {}
+
+        def text_once(one: Any) -> str:
+            if id(one) not in said:
+                said[id(one)] = self._cached_text(one)
+            return said[id(one)]
         for control, label in ((_DOCUMENT, "document"), (_EDIT, "edit"),
                                (_TEXT, "text")):
             of_type = [one for one in shown
                        if self._cached(one, _CONTROL_TYPE_PROPERTY) == control][:40]
-            found = self._tidied([self._cached_text(one) for one in of_type])
+            began = time.perf_counter()
+            found = self._tidied([text_once(one) for one in of_type])
+            self._timed(f"texts of each {label}", began)
             if len(found.strip()) > len(body.strip()):
                 body = found
                 if len(body.strip()) >= self.ENOUGH:
                     return body, label, len(of_type)
-        walked = self._tidied([self._cached_text(one)
+        began = time.perf_counter()
+        walked = self._tidied([text_once(one)
                                or str(self._cached(one, _NAME_PROPERTY) or "")
                                for one in shown])
+        self._timed("texts of all it met", began)
         if len(walked.strip()) > len(body.strip()):
             return walked, "walk", len(visited)
         return body, "pattern" if body.strip() else "nothing", 1
@@ -680,6 +869,9 @@ class WindowTextReader:
         return ""
 
     def _text_of(self, element: Any) -> str:
+        phases = getattr(self._asked, "phases", None)
+        if phases is not None:
+            phases["texts asked"] = phases.get("texts asked", 0) + 1
         for pattern_id, interface in (
                 (10014, "IUIAutomationTextPattern"),
                 (10002, "IUIAutomationValuePattern")):
@@ -689,11 +881,64 @@ class WindowTextReader:
                     continue
                 typed = pattern.QueryInterface(getattr(self._uia, interface))
                 if pattern_id == 10014:
-                    return typed.DocumentRange.GetText(-1) or ""
+                    whole = typed.DocumentRange.GetText(-1) or ""
+                    if getattr(self._asked, "visible", False):
+                        began = time.perf_counter()
+                        shown = self._in_view(typed)
+                        self._timed("of which what is in view", began)
+                        if shown is not None:
+                            self._asked.wholes.append(whole)        # kept apart (`WindowText.whole`)
+                            return shown
+                    return whole
                 return typed.CurrentValue or ""
             except Exception:
                 continue
         return ""
+
+    #: More visible ranges than this and the document is read whole: a performance guard, each
+    #: range is a question of its own (149 took 59 ms on Firefox).
+    RANGES_AT_MOST = 2000
+
+    def _in_view(self, pattern: Any) -> Optional[str]:
+        """The text of a document that is in view (module docstring): its visible ranges, joined
+        where they touch, a new line where they do not. None when the pattern cannot say."""
+        try:
+            # Where its time goes, a part each (`WindowText.phases`; the user, 2026-12-06: a WeChat article's in view took
+            # 63 s - "你这个可以先加。我要弄清楚情况"): asking which ranges are in view, how many, reading them one by one.
+            began = time.perf_counter()
+            ranges = pattern.GetVisibleRanges()
+            count = int(ranges.Length)
+            self._timed("of which asking which ranges are in view", began)
+            phases = getattr(self._asked, "phases", None)
+            if phases is not None:
+                phases["ranges in view"] = phases.get("ranges in view", 0) + count
+            if count > self.RANGES_AT_MOST:
+                return None
+            began = time.perf_counter()
+            try:
+                return self._ranges_joined(ranges, count)
+            finally:
+                self._timed("of which reading each range", began)
+        except Exception:
+            return None
+
+    def _ranges_joined(self, ranges: Any, count: int) -> str:
+        """The ranges' texts, joined where they touch, a new line where they do not (`_in_view`)."""
+        pieces: List[str] = []
+        before = None
+        for index in range(count):
+            one = ranges.GetElement(index)
+            text = one.GetText(-1) or ""
+            if before is not None and pieces:
+                try:
+                    touching = before.CompareEndpoints(1, one, 0) == 0      # its end, this start
+                except Exception:
+                    touching = False
+                if not touching and not pieces[-1].endswith((chr(10), chr(13))):
+                    pieces.append(chr(10))
+            pieces.append(text)
+            before = one
+        return "".join(pieces)
 
     @staticmethod
     def _tidied(pieces: List[str]) -> str:
@@ -800,6 +1045,37 @@ def front_window() -> tuple:
     return int(handle), buffer.value, int(pid.value)
 
 
+#: A GAME IN FRONT: ITS TITLE, NOTHING READ (the user, 2026-12-04: "有可能用户真的打开游戏了，也要面向游戏的优化。比如就读个窗口
+#: 就行了"): a game draws itself and says nothing to the accessibility interface worth reading, and asking it every five
+#: seconds costs it frames. Known by its engine's window class or by where it is installed - a game in a browser is
+#: a page like any other ("浏览器游戏不用按照游戏模式来"), read as a browser's page is (`_ask_a_browser`).
+GAME_WINDOW_CLASSES = ("UnityWndClass", "UnrealWindow", "LaunchUnrealUWindowsClient", "SDL_app", "GLFW30", "Valve001",
+                       "CryENGINE", "LWJGL", "Godot_Engine", "GameMaker", "SFML_Window", "GxWindowClass", "RiotWindowClass",
+                       "TankWindowClass", "OgreD3D11Wnd", "Respawn001")
+GAME_FOLDERS = re.compile(r"[\\/](steamapps|epic games|riot games|gog galaxy[\\/]games|wegameapps|battle\.net|xboxgames"
+                          r"|hoyoplay|mihoyo|genshin impact|star rail|blizzard|ea games|ubisoft game launcher[\\/]games"
+                          r"|minecraft)[\\/]", re.I)
+
+
+def a_game_in_front(handle: int, pid: int, application: str, title: str) -> bool:
+    """Whether the window in front is an installed game (GAME_WINDOW_CLASSES, GAME_FOLDERS) - never a browser."""
+    if _a_browser(application):
+        return False
+    if sys.platform == "win32" and handle:
+        try:
+            buffer = ctypes.create_unicode_buffer(256)
+            ctypes.windll.user32.GetClassNameW(int(handle), buffer, 256)
+            if buffer.value in GAME_WINDOW_CLASSES:
+                return True
+        except Exception:
+            pass
+    try:
+        import psutil
+        return bool(GAME_FOLDERS.search(psutil.Process(pid).exe() or ""))
+    except Exception:
+        return False
+
+
 _reader: Optional[WindowTextReader] = None
 _reader_lock = threading.Lock()
 
@@ -813,8 +1089,13 @@ def reader() -> WindowTextReader:
     return _reader
 
 
-def text_in_front() -> Optional[WindowText]:
-    """What the window in front is showing, or nothing if it will not say."""
+def text_in_front(visible: bool = False, allowed: Optional[Callable[[Any], bool]] = None) -> Optional[WindowText]:
+    """What the window in front is showing, or nothing if it will not say. `visible`: of a
+    document only what is in view (module docstring) - the listener's reading. `allowed`: asked
+    of the window - its application, title, process and handle - BEFORE a word of it is read;
+    None when it says no (the user, 2026-12-02: the agent's own panel in front was read whole,
+    four to six seconds each time, before it was known to be its own and let go - every click in
+    it waiting meanwhile: "读之前先拿到最前面窗口的进程号，是自己的窗口就不读" - "可以")."""
     handle, title, pid = front_window()
     if not handle:
         return None
@@ -824,11 +1105,29 @@ def text_in_front() -> Optional[WindowText]:
         application = psutil.Process(pid).name()
     except Exception:
         application = ""
+    if allowed is not None and not allowed(WindowText(application=application, title=title,
+                                                      pid=pid, handle=int(handle))):
+        return None
     got = None
-    if is_wechat_application(application):
+    tried_as_a_chat = None
+    if a_game_in_front(handle, pid, application, title):
+        got = WindowText(handle=int(handle), text="", how="game", elements=0, milliseconds=0.0)
+    elif a_video_page(application, title):
+        got = WindowText(handle=int(handle), text="", how="video", elements=0, milliseconds=0.0)
+    elif a_browser_popup(handle, application, title):
+        got = WindowText(handle=int(handle), text="", how="popup", elements=0, milliseconds=0.0)
+    elif _the_extension_reads(application, title):
+        # A PAGE THE BROWSER'S EXTENSION SAYS WHAT IS IN VIEW OF (common/web_covered.py): its title, the window not
+        # asked at all (the user, 2026-12-04: "改成先判断...就直接不读屏，只记标题" - "可以的") - asked first and let go
+        # after, the browser paid for a reading nobody kept.
+        got = WindowText(handle=int(handle), text="", how="extension", elements=0, milliseconds=0.0)
+    elif is_wechat_application(application):
         # WeChat: its messages one by one, whose each is (wechat_items.py).
         began = time.perf_counter()
         found = reader().wechat_frame(handle)
+        # Its picture and its search for a chat's message list, before a page that is no chat is read as any other:
+        # not in the reading's milliseconds, said apart (`WindowText.phases`).
+        tried_as_a_chat = (time.perf_counter() - began) * 1000
         if found is not None:
             text, capture, elements = found
             got = WindowText(handle=int(handle), text=text, how="windows_wechat_messages",
@@ -836,9 +1135,12 @@ def text_in_front() -> Optional[WindowText]:
                              wechat_capture=capture,
                              milliseconds=(time.perf_counter() - began) * 1000)
     if got is None:
-        got = reader().read(handle, application)
+        got = reader().read(handle, application, visible=visible)
     if got is None:
         return None
+    if tried_as_a_chat is not None and got.how != "windows_wechat_messages" \
+            and isinstance(getattr(got, "phases", None), dict):
+        got.phases["tried as a chat first"] = tried_as_a_chat
     got.title = title
     got.pid = pid
     got.application = application

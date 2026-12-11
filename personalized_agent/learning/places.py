@@ -1,41 +1,48 @@
-"""WHERE LEARNING READS - and the local index searches: ONE list.
+"""WHERE LEARNING READS - and where Play looks for a project's files by name
+(agent/playworld.py `files_by_name`): THE USER'S OWN WORK, as the state
+heartbeat wrote it down.
 
-The user lists PLACES in Work's Learning panel: folders, and, with one
-click, their Claude Code or Codex records. Each brings the other along:
+The user, 2026-11-22: "所有的learning只从user自己的work (就是开始存heartbeat 数据里的
+task)和对应directory的代码学习，不允许用户自己指定directory." No place is listed by the
+user any more - no folder, no record folder, nothing handed over.
 
-  - a FOLDER brings every conversation with a coding agent that worked in
-    it (started there, or reading and editing its files);
-  - a RECORD FOLDER brings every project folder its conversations worked
-    in: where a session was started - or, when that was a folder holding
-    everything (the home folder, the desktop), the project folders of the
-    files it read and edited. Each is listed as found through it, and the
-    user may leave one out.
+THE USER'S RECENT WORK (2026-11-28: the state heartbeat's projects and tasks went
+with the grouping - "那你要把旧的停掉呀"): ITS FOLDERS ARE THOSE OF THE FILES THEIR
+OWN STATES OF THE LAST DAYS REST ON, and the folders they gave a piece of work
+(`work_projects`, `recent_folders`), taken up to the root of its piece of work
+(`project_root`) - never a page, never a folder that holds everything (the home
+folder, the desktop). With each
+folder come the conversations with coding agents that worked in it - started
+there, or reading and editing its files (`sessions_in`; "对话记录 ... 算进来").
 
-Beside them, the user's WORK PROJECTS (the state heartbeat's projects of
-the work kind) are read by themselves, with their own folders - fixed
-units, never regrouped by the folder map.
-
-Never the application's own folders: its data, and the agent's workspace
-(its own runs are not the user's work).
+Never the application's own folders: its data, and the agent's workspace (its
+own runs are not the user's work); never what the user deleted from the
+learning (the never list, never.py).
 """
 
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+import re
 from pathlib import Path
-import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import records
+from .never import NeverList
 
-PLACES = "learning_places"
-EXCLUDED = "learning_excluded"
-KINDS = ("folder", "claude", "codex")
 #: What marks a folder as a project's own root (beside the experience's).
 ROOT_MARKS = (".git", ".claude", "CLAUDE.md", "AGENTS.md", "README.md", "README.txt",
               "README", "pyproject.toml", "setup.py", "package.json", ".Rproj.user",
               "renv.lock", "Makefile", ".vscode", "main.tex")
+#: A task's resources whose FILE stands for its folder: a file of code, data or a document is
+#: in the folder of its work. A file of another kind (a chat, a page, "other") says nothing of one.
+FILE_KINDS = ("code", "data", "document")
+#: The tasks of a project its folders are read from, newest first, at most.
+TASKS_READ = 200
+#: THE USER'S RECENT WORK (`work_projects`, 2026-11-28): the days of their states read for its folders, at most so
+#: many states, and the one entry's id.
+RECENT_DAYS, RECENT_STATES, RECENT_WORK = 30, 2000, "recent_work"
+_URL = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
 
 
 def _norm(path: Any) -> str:
@@ -65,92 +72,48 @@ def project_root(path: Path) -> Path:
     return here
 
 
+def on_disk(where: Any) -> Optional[Path]:
+    """A place as a task or a project keeps it - as written, or in the tasks' lower case with
+    forward slashes - found on this computer; None for a page, or what is not there."""
+    text = str(where or "").strip()
+    if not text or _URL.match(text):
+        return None
+    try:
+        path = Path(text).expanduser()
+        if path.is_absolute() and path.exists():
+            return path
+    except (OSError, ValueError):
+        pass
+    try:
+        from ..heartbeat.experience.workspace import real_path
+        found = real_path(text.replace("\\", "/").lower())
+    except Exception:                          # pragma: no cover - not found, then
+        return None
+    try:
+        return found if found is not None and found.exists() else None
+    except OSError:
+        return None
+
+
 class Places:
     def __init__(self, config: Any, never: Sequence[Any] = ()) -> None:
         self.config = config
         self.never = [_norm(one) for one in never if one]
-        #: The folders of the projects the user made in Work (app.py), read
-        #: and searched as places of theirs; none here.
-        self.work_tab_folders = lambda: []
-        #: What the record folders bring, worked out at most once a minute
-        #: (the panel asks every few seconds while an update goes): (when,
-        #: what).
-        self._found: Optional[Tuple[float, List[Dict[str, Any]]]] = None
-        self._finding: Any = None
 
-    # -- the list -------------------------------------------------------------
-    def listed(self) -> List[Dict[str, Any]]:
-        value = self.config.get(PLACES, None)
-        if value is None:
-            # NEVER SET, THE DEFAULT (the user, 2026-11-08: "default是没有directory (default可以加上codex
-            # 和claude的directory)"): Claude Code's and Codex's records, where this computer has them.
-            # Every lesson is learned from whatever is listed: that needs no place.
-            value = self.default_places()
-        return [dict(one) for one in (value or []) if isinstance(one, dict) and one.get("path")]
-
-    def default_places(self) -> List[Dict[str, Any]]:
-        out = []
-        for kind, root in (("claude", records.claude_sessions_root),
-                           ("codex", records.codex_sessions_root)):
-            try:
-                path = Path(str(root())).expanduser()
-            except Exception:                    # pragma: no cover - not on this system
-                continue
-            if path.is_dir() and not self.is_never(path):
-                out.append({"path": str(path), "kind": kind, "added_at": "", "default": True})
-        return out
-
+    # -- what is never read -----------------------------------------------------
     def excluded(self) -> List[str]:
-        return [str(one) for one in (self.config.get(EXCLUDED, []) or [])]
+        """What the user deleted from the learning (the never list, never.py)."""
+        return NeverList(self.config).never() if self.config is not None else []
 
     def is_never(self, path: Any) -> bool:
+        """One of the application's own folders."""
         return any(records.is_within(str(path), one) for one in self.never)
-
-    def add(self, path: Any, kind: str = "folder") -> Dict[str, Any]:
-        """Add a place; raises ValueError saying why it cannot be."""
-        if kind not in KINDS:
-            raise ValueError("a place is a folder, or Claude Code's or Codex's records")
-        if kind == "claude":
-            path = records.claude_sessions_root()
-        elif kind == "codex":
-            path = records.codex_sessions_root()
-        path = Path(str(path)).expanduser()
-        if not path.is_dir():
-            raise ValueError(f"{path} is not a folder on this computer")
-        if self.is_never(path):
-            raise ValueError("the application's own folders are never read")
-        listed = self.listed()
-        if any(_norm(one["path"]) == _norm(path) for one in listed):
-            return {"path": str(path), "kind": kind}
-        one = {"path": str(path), "kind": kind,
-               "added_at": datetime.now(timezone.utc).isoformat()}
-        self.config.set(PLACES, listed + [one], internal=True)
-        self._found = None
-        return one
-
-    def remove(self, path: Any) -> bool:
-        listed = self.listed()
-        kept = [one for one in listed if _norm(one["path"]) != _norm(path)]
-        if len(kept) == len(listed):
-            return False
-        self.config.set(PLACES, kept, internal=True)
-        self._found = None
-        return True
-
-    def set_excluded(self, path: Any, out: bool) -> None:
-        current = self.excluded()
-        others = [one for one in current if _norm(one) != _norm(path)]
-        self.config.set(EXCLUDED, others + ([str(path)] if out else []), internal=True)
-        self._found = None
 
     def _left_out(self, path: Any) -> bool:
         return self.is_never(path) or any(records.is_within(str(path), one)
                                           for one in self.excluded())
 
-    # -- what each brings -----------------------------------------------------
-    def record_tools(self) -> List[str]:
-        return [one["kind"] for one in self.listed() if one["kind"] in ("claude", "codex")]
-
+    # -- the conversations with coding agents ---------------------------------------
     def sessions(self, tools: Sequence[str] = ("claude", "codex")) -> List[records.Session]:
         """Every conversation of the user's with these agents - never one a
         program started (this application, any copy of it, a test, a
@@ -159,84 +122,6 @@ class Places:
         return [one for one in records.all_sessions(tools)
                 if not one.by_program
                 and not (one.cwd and (self.is_never(one.cwd) or records.in_temp(one.cwd)))]
-
-    def session_folders(self, session: records.Session) -> List[str]:
-        """The project folders a session worked in."""
-        out: List[str] = []
-        start = Path(session.cwd) if session.cwd else None
-        if start is not None and start.exists() and not _is_container(start):
-            out.append(str(project_root(start)))
-        else:
-            for file in session.touched:
-                folder = Path(file).parent
-                if folder.exists() and not _is_container(folder):
-                    root = str(project_root(folder))
-                    if root not in out:
-                        out.append(root)
-        return [one for one in out if not self._left_out(one) and not records.in_temp(one)]
-
-    def found_folders(self, wait: bool = True) -> List[Dict[str, Any]]:
-        """The folders the listed record folders bring: each with the
-        conversations that worked in it and which agent's they were.
-        `wait=False` (the panel): what was worked out last, and - when it is
-        old or there is none - worked out again behind, not waited for: the
-        first reading of every conversation can take a while."""
-        tools = self.record_tools()
-        if not tools:
-            return []
-        if self._found is not None and time.monotonic() - self._found[0] < 60:
-            return [dict(one) for one in self._found[1]]
-        if not wait:
-            if self._finding is None or not self._finding.is_alive():
-                import threading
-                self._finding = threading.Thread(target=self.found_folders, name="learning-found",
-                                                 daemon=True)
-                self._finding.start()
-            return [dict(one) for one in (self._found[1] if self._found else [])]
-        by_folder: Dict[str, Dict[str, Any]] = {}
-        for session in self.sessions(tools):
-            for folder in self.session_folders(session):
-                key = _norm(folder)
-                one = by_folder.setdefault(key, {"path": folder, "via": set(),
-                                                 "sessions": []})
-                one["via"].add(session.tool)
-                one["sessions"].append(session.path)
-        listed = {_norm(one["path"]) for one in self.listed()}
-        out = []
-        for key, one in sorted(by_folder.items()):
-            if key in listed:
-                continue
-            out.append({"path": one["path"], "via": sorted(one["via"]),
-                        "sessions": sorted(set(one["sessions"]))})
-        self._found = (time.monotonic(), out)
-        return [dict(one) for one in out]
-
-    def work_tab(self) -> List[Dict[str, Any]]:
-        """The folders of the user's projects in Work, not within a listed
-        place (that one maps them) nor left out."""
-        listed = [one["path"] for one in self.listed() if one["kind"] == "folder"]
-        out = []
-        try:
-            given = list(self.work_tab_folders() or [])
-        except Exception:                      # pragma: no cover - none then
-            given = []
-        for one in given:
-            path = str(one.get("path") or "")
-            if not path or not Path(path).is_dir() or self._left_out(path):
-                continue
-            if any(records.is_within(path, place) for place in listed):
-                continue
-            out.append({"path": path, "project": one.get("project", "")})
-        return out
-
-    def folders(self, wait: bool = True) -> List[Dict[str, Any]]:
-        """Every folder learning reads, listed or found, not left out."""
-        out = [{"path": one["path"], "why": "listed"} for one in self.listed()
-               if one["kind"] == "folder" and not self._left_out(one["path"])]
-        out += [{"path": one["path"], "why": "found", "via": one["via"]}
-                for one in self.found_folders(wait)]
-        out += [{"path": one["path"], "why": "work"} for one in self.work_tab()]
-        return out
 
     def sessions_in(self, folder: Any, sessions: Optional[Sequence[records.Session]] = None
                     ) -> List[records.Session]:
@@ -252,59 +137,93 @@ class Places:
                 out.append(session)
         return out
 
-    # -- the user's Work projects ---------------------------------------------
-    @staticmethod
-    def work_projects(db: Any) -> List[Dict[str, Any]]:
-        """The state heartbeat's projects of the work kind, not ended, each
-        with its folders as they are on disk."""
+    # -- the user's Work projects -----------------------------------------------------
+    def _folder(self, path: Optional[Path], out: List[str]) -> None:
+        """A folder of the user's work kept once - the root of its piece of work - never one
+        that holds everything, one of the application's own, nor one deleted."""
+        if path is None or self._left_out(path):
+            return
         try:
-            from ..heartbeat.states.project_round import is_scheme_row, project_view
-            from ..heartbeat.states.tasks import Kept
-            from ..heartbeat.experience.workspace import real_path
-        except Exception:                      # pragma: no cover - import
+            if not path.is_dir() or _is_container(path):
+                return
+            root = str(project_root(path))
+        except OSError:
+            return
+        # The root it is lifted to as well (what is within it of the application's own is never
+        # walked into: reading.py `_walk_files`).
+        if self._left_out(root):
+            return
+        if all(_norm(one) != _norm(root) for one in out):
+            out.append(root)
+
+    def task_folders(self, tasks: Sequence[Dict[str, Any]]) -> List[str]:
+        """THE DIRECTORIES THE TASKS NAME (the user, 2026-11-22): each resource of theirs that is
+        a folder, or a file of code, data or a document - its folder - as it is on disk. Not a
+        page, nor a folder within another one kept."""
+        from ..heartbeat.states.task_projects import resources_of
+        out: List[str] = []
+        for one in resources_of(tasks, most=10_000):
+            path = on_disk(one.get("where"))
+            if path is None:
+                continue
+            try:
+                if path.is_file():
+                    if str(one.get("kind") or "") not in FILE_KINDS:
+                        continue
+                    path = path.parent
+            except OSError:
+                continue
+            self._folder(path, out)
+        return [one for one in out
+                if not any(other != one and records.is_within(one, other) for other in out)]
+
+    def work_projects(self, db: Any, folders: bool = True) -> List[Dict[str, Any]]:
+        """THE USER'S RECENT WORK, AS ONE (the user, 2026-11-28 - the state heartbeat's projects and tasks went with
+        the grouping): its folders those of the files the user's own states of the last RECENT_DAYS days rest on,
+        and the folders the user gave a piece of work (`recent_folders`). `folders` False: nothing looked for on
+        disk. One entry, as the projects were given - [] when there is no database."""
+        if db is None:
             return []
-        out = []
-        for row in Kept(db, "live").all(limit=5000):
-            if not is_scheme_row(row) or getattr(row, "retired_at", ""):
+        return [{"id": RECENT_WORK, "title": "Recent work", "summary": "",
+                 "folders": self.recent_folders(db) if folders else [], "last_seen": ""}]
+
+    def recent_folders(self, db: Any, days: float = None) -> List[str]:
+        """WHERE THE USER HAS BEEN WORKING: the folder of each file their own states of the last `days` days rest on
+        (their sources and evidence - heartbeat/states/task_projects.py `state_places`; never the agent's own
+        states, nor a retired one), then each folder the user gave a piece of work (work_folders) - each lifted to
+        the root of its piece of work, never a folder that holds everything, one of the application's own, nor one
+        deleted from the learning (`_folder`). A folder within another kept is left out."""
+        import json
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from ..heartbeat.states.task_projects import state_places
+        since = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS if days is None else days)).isoformat()
+        places: List[str] = []
+        try:
+            rows = db.query("SELECT metadata FROM states WHERE about = 'user' AND status != 'retired' "
+                            "AND created_at >= ? ORDER BY created_at DESC LIMIT ?", (since, RECENT_STATES))
+        except Exception:
+            rows = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
                 continue
-            view = project_view(row)
-            if view.get("kind") != "work":
+            places += state_places(SimpleNamespace(metadata=metadata if isinstance(metadata, dict) else {}))
+        try:
+            places += [str(row["path"]) for row in db.query("SELECT path FROM work_folders ORDER BY added_at DESC")]
+        except Exception:
+            pass
+        out: List[str] = []
+        for where in dict.fromkeys(places):
+            path = on_disk(where)
+            if path is None:
                 continue
-            folders = []
-            for place in view.get("directories") or []:
-                place = place.get("path") if isinstance(place, dict) else place
-                found = real_path(str(place or ""))
-                if found is not None and found.is_dir() and not _is_container(found):
-                    root = str(project_root(found))
-                    if root not in folders:
-                        folders.append(root)
-            out.append({"id": view["id"], "title": view.get("title", ""),
-                        "summary": view.get("what_it_is") or view.get("summary", ""),
-                        "folders": folders, "last_seen": view.get("last_seen", "")})
-        return out
-
-    # -- what the local index reads ------------------------------------------
-    def index_roots(self, db: Any = None, wait: bool = True) -> List[Dict[str, Any]]:
-        """The same places, for the local index: every folder learning
-        reads, the Work projects' folders, and the record folders listed."""
-        out: List[Dict[str, Any]] = []
-        seen = set()
-
-        def add(path: str, why: str, sessions: bool = False, **extra: Any) -> None:
-            key = _norm(path)
-            # Never one the user deleted from the learning (the never list).
-            if key and key not in seen and not self.is_never(path) and not (
-                    why != "sessions" and self._left_out(path)):
-                seen.add(key)
-                out.append({"path": path, "why": why, "sessions": sessions, **extra})
-
-        if db is not None:
-            for project in self.work_projects(db):
-                for folder in project["folders"]:
-                    add(folder, "project", project=project["title"])
-        for one in self.folders(wait):
-            add(one["path"], {"listed": "added", "work": "project"}.get(one["why"], "found"))
-        for one in self.listed():
-            if one["kind"] in ("claude", "codex"):
-                add(one["path"], "sessions", sessions=True, tool=one["kind"])
-        return out
+            try:
+                if path.is_file():
+                    path = path.parent
+            except OSError:
+                continue
+            self._folder(path, out)
+        return [one for one in out
+                if not any(other != one and records.is_within(one, other) for other in out)]

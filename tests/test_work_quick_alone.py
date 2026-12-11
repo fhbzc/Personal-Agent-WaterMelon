@@ -126,8 +126,9 @@ class TheMonitorTests(_Base):
         self.assertTrue(tools <= set(rn.MONITOR_TOOLS), tools)
         self.assertNotIn("write_file", tools)
         # The user's contacts, to look people up in - the monitor and the agent alike.
-        self.assertTrue({"search_people", "open_person"} <= tools, tools)
-        self.assertTrue({"search_people", "open_person"}
+        # (Found with the one search of their record now - the user, 2026-11-28: "我觉得应该收拢search".)
+        self.assertTrue({"search_context", "open_person"} <= tools, tools)
+        self.assertTrue({"search_context", "open_person"}
                         <= {spec.name for spec in models.quick[0].tools or []})
         # What it was shown: the work, and what the agent did.
         shown = models.monitor[0].messages[0]["content"]
@@ -189,6 +190,42 @@ class TheMonitorTests(_Base):
         self.assertEqual(modules.TASK_MODULE["work_monitor"], "manual_work")
         self.assertEqual(rn.CHECK_TASKS["monitor"], "work_monitor")
 
+
+
+class TheMonitorLooksWhenSomethingIsMadeTests(unittest.TestCase):
+    """The user, 2026-11-25 ("好的"): 430 looks in two weeks, 57 reminders, every one about what was written or handed
+    over - looked at only then; a turn's report kept for the next look."""
+
+    def _monitor(self):
+        import threading
+        monitor = rn._Monitor.__new__(rn._Monitor)
+        monitor.stopped, monitor._due, monitor._turn = False, False, None
+        from types import SimpleNamespace
+        monitor._lock, monitor._wake = threading.Lock(), threading.Event()
+        monitor._thread = SimpleNamespace(is_alive=lambda: True)      # no thread started here
+        return monitor
+
+    def test_only_what_is_made_sets_it_looking(self) -> None:
+        monitor = self._monitor()
+        for tool in ("run_python", "run_command", "run_tests", "install_packages", "delete_file", "read_file"):
+            monitor.seen(tool=tool)
+        monitor.seen(turn={"report": "read the notes", "next": "write the summary"})
+        self.assertFalse(monitor._due, "nothing made: no look")
+        self.assertEqual(monitor._turn["next"], "write the summary", "the turn's report kept for the next look")
+        monitor.seen(tool="write_file")
+        self.assertTrue(monitor._due)
+        fresh = self._monitor()
+        fresh.seen(tool="hand_over")
+        self.assertTrue(fresh._due)
+
+
+class TheMonitorLeanTests(unittest.TestCase):
+    """The user, 2026-11-29 ("永久lean吧"), after the live A/B of 2026-11-25..28: every run's monitor lean."""
+
+    def test_every_runs_monitor_is_lean(self) -> None:
+        from personalized_agent.models.providers.claude_code_provider import LEAN_WITH_ITS_TOOLS
+        self.assertIn(rn.CHECK_TASKS["monitor"], LEAN_WITH_ITS_TOOLS)
+        self.assertFalse(hasattr(rn, "monitor_lean"), "no half of the runs any more")
 
 if __name__ == "__main__":
     unittest.main()

@@ -235,25 +235,11 @@ class ItsBarAndItsSmallestWordsTests(unittest.TestCase):
         self.assertLessEqual(max(said), sizes.SMALLEST_WORDS + 1)
 
     def test_the_steps_as_they_were_stay_where_they_were(self) -> None:
-        from personalized_agent.ui import chat_bubble, handed_note, sizes
+        from personalized_agent.ui import sizes
         self.assertEqual(sizes.ZOOMS[sizes.ZOOM_START], 1.0)
         self.assertEqual(sizes.ZOOMS[sizes.ZOOM_START - 5], 0.5, "where the chat's least was")
         self.assertEqual(sizes.ZOOM_START + sizes.ZOOM_LEAST, 0)
         self.assertEqual(sizes.ZOOM_START + sizes.ZOOM_MOST, len(sizes.ZOOMS) - 1)
-        self.assertIs(chat_bubble.ZOOMS, sizes.ZOOMS)
-        self.assertIs(handed_note.ZOOMS, sizes.ZOOMS)
-
-
-class AReplyTheChatClosedOnTests(unittest.TestCase):
-
-    def test_no_longer_a_notification_it_is_in_its_conversation(self) -> None:
-        """2026-11-13: only recommendations, the calendar, the report, risks, the day ahead, closing up and
-        the application itself are told - "其它都取消"."""
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        before = len(agent.app.notifications.recent(50))
-        agent.app.chat_reply_notice("On the calendar", "conv_3")
-        self.assertEqual(len(agent.app.notifications.recent(50)), before)
 
 
 if __name__ == "__main__":

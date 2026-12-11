@@ -1,12 +1,17 @@
 """THE LESSONS, LEARNED FROM EVIDENCE - one system for every kind: the
 notification lessons, the connection lessons, and the natures of the user's
 work (`natures.py`: their stages are the evidence, the natures the rules).
-Above them, for every kind alike, patterns and principles grouped by
-experience's builder (`groups.py`).
+(The patterns and principles once grouped above the notification and
+connection lessons are kept as they were, grouped no more - 2026-11-22.)
 
 WHEN: never on the user's click - an edit is written down, and the cycle
-runs with the state heartbeat's round, for each kind with something new
-(`due`, `learn_due`); or when the user asks (Learn now).
+runs at the end of each Work learning update, every 12 hours
+(learning/service.py `after_update`), for each kind with something new
+(`due`, `learn_due`); or when the user asks (Learn now). ONLY THE WORK IS
+LEARNED (the user, 2026-11-22: the heartbeat, the state heartbeat, the chat,
+the contacts and the lists judge from what they are given, with no lessons;
+the only learning kept is the work's): the other kinds' evidence is still
+written down, and nothing of it is learned (`LEARNED_KINDS`).
 
 A lesson is a belief about how the user wants things done, backed by
 evidence - never written from one event. It grows stronger, narrower or
@@ -168,7 +173,7 @@ MOST_CONTENT = 12000
 
 #: What each kind of lesson is about - said to the model.
 KINDS = {
-    "notifications": ("Notification lessons",
+    "notifications": ("Notification activity",
                       "what the user did to the notifications and calendar events the "
                       "agent made or they made themselves, and how they answered every "
                       "notification and question. EACH ANSWER SAYS SOMETHING DIFFERENT: "
@@ -177,27 +182,41 @@ KINDS = {
                       "necessarily the content; not today - enough of this today; denied - "
                       "the agent should not do this; a bad notification - it should never "
                       "have been said; got it - seen, with no complaint, a weak sign"),
-    "connections": ("Connection lessons",
+    "connections": ("Connection activity",
                     "what the user did to their contacts - added, edited, deleted, merged"),
     "work": ("How you work",
              "the stages of the user's own work - what they decided, required, "
              "accepted and rejected"),
-    "recommendations": ("Recommendation lessons",
+    "recommendations": ("Recommendation activity",
                         "what the user did with what was recommended to them, in the newspaper "
                         "and in the moment by the Monitor. Wanted more of it, read the detail or "
                         "kept it in their collection - it was right; good to know - fine, no "
                         "more than that; not interested or a bad notification - not this; "
                         "already knew it - right subject, nothing new in it"),
-    "general": ("General lessons",
+    "general": ("What you told your agent",
                 "what the user told their agent to remember about how they want things done"),
+    # WHO DOES WHAT (the user, 2026-11-22: "其实这个更重要的是分类相关的经验，而不是task (比如什么样的事情我自己做这种)"):
+    # learned as rules of its own, for the agenda's sorting and planning (the agenda deleted, 2026-11-23: its evidence
+    # kept, as every kind's).
+    "agenda": ("Plan and task allocation activity",
+               "who does each thing on the user's plate - the user themselves, their agent on its own, or their agent "
+               "with their approval each time - and when: what the user gave to the agent or took back to do "
+               "themselves, how they answered what the agent did for them (approved as it was, changed it, said it was "
+               "not right), the kinds of work they set to be the agent's or their own, what they put off, let go of or "
+               "left unanswered. RULES HERE ARE ABOUT KINDS OF WORK AND PEOPLE (\"a reply settling a meeting time is the "
+               "agent's\", \"anything to do with their supervisor they do themselves\"), not about one thing"),
 }
 
-#: The kinds learned with the state heartbeat's round.
-LEARNED_KINDS = ("notifications", "recommendations", "connections", "work", "general")
+#: THE KINDS LEARNED - the work's alone (the user, 2026-11-22: the heartbeat and the state heartbeat
+#: judge from the user's activity only, the chat, the contacts and the lists' grouping with no lessons
+#: either; the only learning kept is the work's), at the end of each Work learning update, every 12
+#: hours: the notifications', recommendations', connections', general and agenda lessons are read by
+#: none of those any more, and are not learned; their evidence is still kept.
+LEARNED_KINDS = ("work",)
 #: Each kind's module (common/modules.py): one turned off is not learned.
+#: (The recommendations' was the Newspaper, taken out on 2026-11-22: they are learned always.)
 KIND_MODULE = {"notifications": "calendar", "connections": "connections",
-               "recommendations": "recommend",
-               "work": "experience"}
+               "work": "experience", "agenda": "agenda"}
 
 FEATURES_PROMPT = """You read records of {about}, and give each one the features it is
 matched by. Return ONLY this JSON object:
@@ -388,18 +407,6 @@ def _loads(value: Any, default: Any) -> Any:
     return said if isinstance(said, type(default)) else default
 
 
-def _json_of(text: str) -> Dict[str, Any]:
-    text = str(text or "")
-    found = re.search(r"\{.*\}", text, re.S)
-    if not found:
-        return {}
-    try:
-        said = json.loads(found.group(0))
-    except ValueError:
-        return {}
-    return said if isinstance(said, dict) else {}
-
-
 def _words(values: Iterable[Any]) -> set:
     out = set()
     for one in values or []:
@@ -475,14 +482,14 @@ class LessonEngine:
         #: set by the application: brought in before a work cycle, and what
         #: was learned written back onto them after.
         self.natures: Any = None
-        #: Patterns and principles for a kind of lesson, grouped as natures
-        #: are (groups.py) - set by the application: kind -> report.
-        self.grouper: Optional[Callable[[str], Dict[str, Any]]] = None
+        # (The notification and connection lessons' patterns and principles, grouped again
+        # whenever they changed (groups.py), are grouped no more: those kinds are not learned
+        # (the user, 2026-11-22). What was grouped is kept, and read as before - `groups`.)
         self._lock = threading.RLock()
         self._worker: Optional[threading.Thread] = None
         self._queued: set = set()
-        #: WHERE EACH KIND'S CYCLE IS, for the state heartbeat's bars: the
-        #: step, how far through it, when it last finished.
+        #: WHERE EACH KIND'S CYCLE IS, for its bar (`standing`): the step,
+        #: how far through it, when it last finished.
         self.progress: Dict[str, Dict[str, Any]] = {}
 
     # -- what the user did ---------------------------------------------------
@@ -563,11 +570,11 @@ class LessonEngine:
                         "SET value = excluded.value", (key, _iso()))
         return made
 
-    def forget_source(self, kind: str, source_id: str) -> int:
+    def forget_source(self, kind: str, source_id: str, since: str = "") -> int:
         """The evidence of one action taken back - and what it said of every
-        rule with it."""
-        rows = self.db.query("SELECT id FROM lesson_evidence WHERE kind = ? AND source_id = ?",
-                             (kind, str(source_id)))
+        rule with it. `since`: only that kept at or after it."""
+        rows = self.db.query("SELECT id FROM lesson_evidence WHERE kind = ? AND source_id = ? AND at >= ?",
+                             (kind, str(source_id), str(since or "")))
         with self._lock:
             for row in rows:
                 self.db.execute("DELETE FROM lesson_links WHERE evidence_id = ?", (row["id"],))
@@ -780,11 +787,14 @@ class LessonEngine:
                         to_promote=max(0.0, round(PROMOTE_SUPPORT - rule["support"], 2)))
         waiting = self.db.query_one("SELECT COUNT(*) AS n FROM lesson_evidence WHERE kind = ? "
                                     "AND processed_at IS NULL", (kind,))
+        # A kind no longer learned (the user, 2026-11-22) has nothing waiting to be learned.
+        learned = kind in LEARNED_KINDS
         return {"groups": self.groups(kind),
                 "lessons": [with_evidence(one) for one in self.rules(kind, ("active",))],
                 "forming": [with_evidence(one) for one in self.rules(kind, ("candidate",))],
                 "retired": [with_evidence(one) for one in self.rules(kind, ("retired",))][:20],
-                "waiting": int((waiting or {}).get("n") or 0),
+                "waiting": int((waiting or {}).get("n") or 0) if learned else 0,
+                "learned": learned,
                 "read": self.reading(kind)}
 
     def reading(self, kind: str) -> Dict[str, List[Dict[str, Any]]]:
@@ -808,8 +818,8 @@ class LessonEngine:
 
     # -- the cycle ------------------------------------------------------------------------------
     def learn_in_background(self, kind: str) -> None:
-        if not self.learning_on():
-            return                             # kept, learned from once learning is on
+        if not self.learning_on() or kind not in LEARNED_KINDS:
+            return                             # kept, learned from once learning is on - or never
         with self._lock:
             self._queued.add(kind)
             if self._worker is not None and self._worker.is_alive():
@@ -862,7 +872,7 @@ class LessonEngine:
     #: A cycle's steps, in order - its bar moves through them.
     STEPS = ("bringing in the natures", "judging the corrections", "reading the new edits",
              "matching them to the lessons", "finding new lessons", "deciding",
-             "writing back onto the natures", "keeping the lessons in order", "grouping")
+             "writing back onto the natures", "keeping the lessons in order")
 
     def _at(self, kind: str, step: str, done: int = 0, of: int = 0) -> None:
         mine = self.progress.setdefault(kind, {})
@@ -871,7 +881,7 @@ class LessonEngine:
                  if kind == "work" or one not in ("bringing in the natures",
                                                   "writing back onto the natures")]
         if kind == "work":
-            steps = [one for one in steps if one not in ("finding new lessons", "grouping")]
+            steps = [one for one in steps if one != "finding new lessons"]
         place = steps.index(step) if step in steps else index
         inside = (done / of) if of else 0.0
         mine.update({"running": True, "step": step, "done": done, "of": of,
@@ -883,8 +893,9 @@ class LessonEngine:
                      "finished_at": _iso(), "failed": failed})
 
     def standing(self) -> Dict[str, Dict[str, Any]]:
-        """Each kind: where its cycle is if one runs, what waits for the
-        next, how many lessons are in force, when it last finished."""
+        """Each kind still learned (`LEARNED_KINDS` - the work's, 2026-11-22): where its
+        cycle is if one runs, what waits for the next, how many lessons are in force, when it
+        last finished. A kind not learned has no bar: nothing of it moves."""
         out: Dict[str, Dict[str, Any]] = {}
         due = set()
         try:
@@ -908,9 +919,11 @@ class LessonEngine:
         return out
 
     def learn_due(self) -> Dict[str, Any]:
-        """THE ROUND'S LEARNING: each kind with something new, its cycle -
-        then, for a kind of lesson whose lessons changed, its patterns and
-        principles grouped again."""
+        """THE ROUND'S LEARNING, at the end of each Work learning update (learning/service.py
+        `after_update`; the user, 2026-11-22: one loop, every 12 hours, for the work alone):
+        each kind learned with something new, its cycle - the work's natures brought in, the
+        stages since matched to them, written back - then its upkeep. (The notification and
+        connection lessons' grouping went with their learning.)"""
         said: Dict[str, Any] = {}
         for kind in self.due():
             try:
@@ -936,32 +949,7 @@ class LessonEngine:
             except Exception as exc:
                 log.warning("keeping the %s lessons failed", kind, exc_info=True)
                 self._finished(kind, str(exc)[:200])
-        for kind in ("notifications", "connections"):
-            if self.grouper is None or not self._regroup_due(kind):
-                continue
-            self._at(kind, "grouping")
-            try:
-                said.setdefault(kind, {})["grouped"] = self.grouper(kind)
-                self._grouped(kind)
-                self._finished(kind)
-            except Exception as exc:
-                log.warning("grouping the %s lessons failed", kind, exc_info=True)
-                self._finished(kind, str(exc)[:200])
         return said
-
-    def _signature(self, kind: str) -> str:
-        return json.dumps(sorted((rule["id"], rule["statement"])
-                                 for rule in self.rules(kind, ("active",))))
-
-    def _regroup_due(self, kind: str) -> bool:
-        if self.config is None:
-            return True
-        return str(self.config.get(f"lessons_grouped_{kind}", "") or "") != \
-            self._signature(kind)
-
-    def _grouped(self, kind: str) -> None:
-        if self.config is not None:
-            self.config.set(f"lessons_grouped_{kind}", self._signature(kind), internal=True)
 
     def learning_now(self) -> bool:
         """Whether a learning the user asked for is going."""

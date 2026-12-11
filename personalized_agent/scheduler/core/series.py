@@ -189,7 +189,45 @@ def next_unskipped(task: Any, index: int, limit: int = 500) -> Tuple[int, Option
     return index, None
 
 
-__all__ = ["SERIES_ANCHOR", "OVERRIDES", "THIS_OCCURRENCE", "WHOLE_SERIES", "SCOPES",
+def next_on_grid(task: Any, index: int, now: datetime) -> Tuple[int, Optional[datetime]]:
+    """THE NEXT RUN AFTER ONE HAS RUN, ON THE SERIES' GRID (the user, 2026-12-03: "能不能用google calender的organize
+    方法"; a side agent found, and a run proved, that the next run was stepped from the last time only - a run deleted
+    "only this one" ran all the same, and one run moved dragged every later one with it): the first occurrence at or
+    after `index` not deleted, at its own time if it was moved, and still ahead of `now` - those missed while the
+    application was closed are passed over, as `recurrence.next_occurrence` does. (index, None) when none is left."""
+    interval = interval_of(task)
+    moment = grid_moment(task, index)
+    if interval is not None and moment is not None and moment < now:
+        index += max(0, int((now - moment).total_seconds() // interval.total_seconds()) - 1)
+    for _ in range(1000):
+        index, moment = next_unskipped(task, index)
+        if moment is None or moment > now:
+            return index, moment
+        index += 1
+    return index, None
+
+
+def this_run(task: Any) -> Any:
+    """THE TASK AS THIS RUN TELLS IT: an occurrence given its own title or words ("only this one") is told with them -
+    before, only the calendar showed them and the notification went out with the series' own."""
+    if not task.recurrence:
+        return task
+    entry = override_for(task, int(task.runs or 0))
+    if not (entry.get("title") or entry.get("description")):
+        return task
+    import dataclasses
+    payload = dict(task.task_payload or {})
+    if entry.get("description"):
+        payload["message"] = entry["description"]
+    return dataclasses.replace(task, title=entry.get("title") or task.title,
+                               description=entry.get("description") or task.description, task_payload=payload)
+
+
+#: "This and the ones after" - the third choice every calendar offers, beside "this one" and "all".
+FOLLOWING = "following"
+
+
+__all__ = ["SERIES_ANCHOR", "OVERRIDES", "THIS_OCCURRENCE", "WHOLE_SERIES", "SCOPES", "FOLLOWING",
            "OVERRIDABLE", "parse_block_id", "interval_of", "anchor_of", "grid_moment",
            "overrides_of", "override_for", "is_skipped", "with_override", "skip",
-           "apply_override", "next_unskipped"]
+           "apply_override", "next_unskipped", "next_on_grid", "this_run"]

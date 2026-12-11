@@ -7,10 +7,10 @@
                of work done, what it let go of as done already - kept with WHY (`agent_did`)
     Report     EACH REPORT ITS OWN PART (the user: "每个就汇报自己的部分就行"): what waits for their
                approval (agent/approvals.py's summary), what the agent did since its last report
-               (`tell_done`, at the same times) - each GROUPED BY WHAT IT IS ABOUT (a project, a
+               - each GROUPED BY WHAT IT IS ABOUT (a project, a
                person, one matter) and ORDERED BY IMPORTANCE AND URGENCY, groups and what is in
                them - by a model call; without it, by where each came from and its deadline. What is
-               theirs to do is the morning's own report (heartbeat/monitor/decide.py), told the same.
+               theirs to do was the morning's own report (the Monitor's, deleted 2026-11-23).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from ..common.times import shown as time_shown
 
 log = logging.getLogger(__name__)
 
@@ -192,70 +193,19 @@ class Report:
         让我看是让我看看完整版，而不是需要我批准才完成最后一步)")."""
         if one.get("kind") != "work_done":
             return {}
-        for ident in [part for part in str(one.get("ref") or "").split(",") if part]:
-            made = self._made_for(self._plan_run(ident))
+        # BY THE RUN IT NAMES - a thing of the day's plan is no longer read (the user, 2026-11-23: "好的" to deleting
+        # the old daily agenda).
+        for ident in [part for part in str(one.get("ref") or "").split(",") if part.startswith("run_")]:
+            made = self._made_for(ident)
             if made:
                 return made
         return {}
 
     def to_do(self) -> List[Dict[str, Any]]:
-        """WHAT IS THE USER'S TO DO, AND BY WHEN (the user: "还有什么要人做的to do 和ddl"): their own things
-        on the plate - the day's plan's order first, each with its why - and their to-dos the plan
-        does not hold; each with its deadline."""
-        out: List[Dict[str, Any]] = []
-        agenda = getattr(self.app, "agenda", None)
-        try:
-            things = agenda.things() if agenda is not None else []
-            latest = agenda.latest() if agenda is not None else None
-        except Exception:
-            log.warning("the plate could not be read for the report", exc_info=True)
-            things, latest = [], None
-        might = {str(one.get("item")): (at, str(one.get("why") or ""))
-                 for at, one in enumerate(((latest or {}).get("plan") or {}).get("might_do") or [])
-                 if isinstance(one, dict)}
-        refs = set()
-        # THE SAME THING ONCE (the user, 2026-11-13: "你就合成为一条，这样一次性关掉"): of twins, one - and none here
-        # when one of them is the agent's work, shown where its work is (Needs your look).
-        try:
-            from ..heartbeat.agenda.act import twins
-            twinned = twins(self.db) if agenda is not None else {}
-        except Exception:
-            twinned = {}
-        by_id = {one["id"]: one for one in things}
-        work_of = getattr(self.app, "agenda_work_of", None)
-        listed: set = set()
-        for thing in things:
-            triage = thing.get("triage") or {}
-            refs.add(str(thing.get("ref") or ""))
-            if triage.get("who") not in ("human", None, "") or thing.get("quiet"):
-                continue
-            group = twinned.get(thing["id"], set())
-            if group:
-                if frozenset(group) in listed:
-                    continue
-                if any(((by_id.get(other) or {}).get("triage") or {}).get("who") in ("approve", "delegable")
-                       and callable(work_of) and work_of(other) for other in group - {thing["id"]}):
-                    continue
-                listed.add(frozenset(group))
-            at, why = might.get(thing["id"], (len(might) + len(out), ""))
-            late = self._late_said(thing["id"])
-            out.append(dict({"key": f"todo:{thing['id']}", "title": thing["title"], "order": at,
-                             "why": " ".join(part for part in (
-                                 late, why or str(triage.get("deadline_why") or "")) if part),
-                             "detail": str(thing.get("detail") or "")[:2000],
-                             "due": str(triage.get("deadline") or ""), "source": "plan",
-                             "place": str(thing.get("place") or "")},
-                            **self._made_for(self._plan_run(thing["id"]))))
-        out.sort(key=lambda one: one.pop("order"))
-        todos = getattr(self.app, "todos", None)
-        came = self._todo_runs()
-        for one in (todos.open() if todos is not None else []):
-            if one["id"] in refs:
-                continue
-            out.append(dict({"key": f"todo:{one['id']}", "title": str(one.get("text") or ""),
-                             "why": "", "detail": str(one.get("detail") or ""), "due": "",
-                             "source": "todo"}, **self._made_for(came.get(one["id"], ""))))
-        return out[:MOST_EACH]
+        """WHAT IS THE USER'S TO DO: nothing listed here now - the to-do list it read went (the user, 2026-11-28:
+        "这些待办都可以删掉"); the things are followed by the agent. (The day's plan's own things went with it, the
+        user, 2026-11-23.)"""
+        return []
 
     def _state_now(self, one: Dict[str, Any]) -> tuple:
         """("open" | "done", how - in the display language) for one thing in a report, as it is now."""
@@ -274,65 +224,8 @@ class Report:
                 how = ""
             return "done", how or self._say("No longer waiting for you.")
         if kind == "mine" and source == "todo" and ident:
-            row = self.db.query_one("SELECT status FROM agenda_items WHERE id = ?", (ident,))
-            if row is not None:
-                return ("open", "") if row["status"] == "open" else \
-                    ("done", self._say("No longer on your plate - done or settled."))
-            todos = getattr(self.app, "todos", None)
-            todo = todos.get(ident) if todos is not None else None
-            if todo is None or todo.get("deleted_at") or todo.get("done_at"):
-                return "done", self._say("Done - off your to-do list.")
+            return "done", self._say("Done - off your to-do list.")      # the list went (2026-11-28)
         return "open", ""
-
-    # -- WHAT THE AGENT MADE FOR A THING OF THE USER'S (the user, 2026-11-13: "这个yours to do 有的时候会有
-    # agent给我做好的东西，也要有link让我打开"): the work it was handed to, and what that work handed over -
-    # each to open, as an approval's are.
-    def _late_said(self, ident: str) -> str:
-        """Late, or given up on - said with it (the user, 2026-11-13: "都放在report里一起")."""
-        executor = getattr(self.app, "agenda_executor", None)
-        try:
-            return executor.late_said(ident, getattr(self.app, "config", None)) \
-                if executor is not None else ""
-        except Exception:
-            return ""
-
-    def _plan_run(self, ident: str) -> str:
-        """The run a thing of the plan was handed to - the plan keeps the work's draft; its run is the
-        draft's (a draft's id taken for a run's, nothing it made was found)."""
-        executor = getattr(self.app, "agenda_executor", None)
-        try:
-            handed = str(executor.started_for(ident) or "") if executor is not None else ""
-        except Exception:
-            return ""
-        if not handed:                    # a thing that came of a finished work: that work's
-            try:
-                row = self.db.query_one("SELECT source, ref_id FROM agenda_items WHERE id = ?", (ident,))
-            except Exception:
-                row = None
-            if row and row.get("source") == "work":
-                handed = str(row.get("ref_id") or "")
-        if not handed or handed.startswith("run_"):
-            return handed
-        drafts = getattr(self.app, "drafts", None)
-        try:
-            draft = drafts.get(handed) if drafts is not None else None
-        except Exception:
-            draft = None
-        return str((draft or {}).get("run_id") or "")
-
-    def _todo_runs(self) -> Dict[str, str]:
-        drafts = getattr(self.app, "drafts", None)
-        try:
-            came = drafts.of_todos() if drafts is not None else {}
-        except Exception:
-            log.debug("what came of the to-dos could not be read", exc_info=True)
-            return {}
-        out = {}
-        for todo, held in came.items():
-            runs = [str(one.get("run") or "") for one in held.get("versions") or [] if one.get("run")]
-            if runs:
-                out[todo] = runs[-1]                 # the latest version's
-        return out
 
     def _made_for(self, run_id: str) -> Dict[str, Any]:
         approvals = getattr(self.app, "approvals", None)
@@ -477,14 +370,6 @@ class Report:
         except Exception:
             oked = set()
         keeper = getattr(self.app, "events", None)
-        # THE PLAN READ ONCE FOR THE WHOLE LOOK (2026-11-13: the report took seconds - the plan read again for
-        # each thing of the user's).
-        agenda = getattr(self.app, "agenda", None)
-        try:
-            self._looked = {"things": {one["id"]: one for one in agenda.things()} if agenda is not None else {},
-                            "plan": ((agenda.latest() if agenda is not None else None) or {}).get("plan") or {}}
-        except Exception:
-            self._looked = None
         moved: List[tuple] = []                       # (its tab, the event)
         for tab, events in tabs.items():
             for event in events or []:
@@ -502,8 +387,6 @@ class Report:
                     # EACH THING AS IT STANDS NOW (the user, 2026-11-13: "这些应该是status会update的，如果no
                     # longer on, 应该把这个状态标为done之类的"): open, or done - and how.
                     one["state"], one["state_said"] = self._state_now(one)
-                    if one.get("kind") == "mine" and one["state"] == "open":
-                        one["prep"] = self._prep_now(one)
                     if keeper is not None and one.get("key"):
                         one["thread"] = keeper.item_thread_state(str(one["key"]))
                 # NOTHING OPEN IN IT ANY MORE: GONE FROM THE REPORT, and the event closed (the user, 2026-11-13:
@@ -611,6 +494,9 @@ class Report:
         # asks something of them first - each event its title, a link to its details, a line of what it is at, new
         # ones marked; the page draws them from "report_groups", the words say the same for anywhere else.
         groups = self._chat_groups(tabs, new)
+        for group in groups:                       # the issue its quick answers are given from
+            for one in group["events"]:
+                one["issue"] = made["id"]
         lines = []
         for group in groups:
             lines.append(f"{group['label']} ({group['count']})")
@@ -621,11 +507,11 @@ class Report:
             lines.append("")
         self.mark_reported()
         # THROUGH THE MONITOR'S "YOUR REPORT" (the user, 2026-11-13: "summary 按照report设置的时间 ... monitor那里只有
-        # 开关"): its switch, its silences.
-        monitor = getattr(self.app, "monitor", None)
-        if monitor is None:
+        # 开关"): its switch, its silences - through the one delivery outlet (personalized_agent/delivery/, 2026-11-22).
+        send = getattr(getattr(self.app, "delivery", None), "send", None)
+        if send is None:
             return None
-        return monitor.relay(
+        return send(
             "summary", title, "\n".join(lines).strip() or self._say("Nothing waits for your approval."),
             kind="approval" if counts["needs_you"] else "info",
             metadata={"report": True, "issue": made["id"], "approvals": bool(counts["needs_you"]),
@@ -659,13 +545,76 @@ class Report:
                 if len(note) > 90:
                     note = note[:89].rstrip() + "…"
                 link = self._linked(event)
+                extras = self._event_extras(event) if tab != "done" else {}
+                if tab != "done":
+                    # ITS QUICK ANSWERS, IN THE CHAT (2026-11-22): each open thing - approve, already done, not right; a
+                    # thing of the user's: I already did this, do it for me - answered as the report's own buttons are.
+                    extras["asks"] = [{"ref": str(one.get("ref") or ""), "kind": str(one.get("kind") or ""),
+                                       "key": str(one.get("key") or ""),
+                                       "title": " ".join(str(one.get("title") or "").split())[:140],
+                                       "yes": self._say(str(one.get("yes") or "Approve")),
+                                       "no": self._say(str(one.get("no") or "Not right")),
+                                       "answer": bool(one.get("answer"))}
+                                      for one in open_ones if one.get("ref") and not str(one.get("ref")).startswith("did:")
+                                      ][:self.ASKS_MOST]
                 shown.append({"id": str(event.get("id") or ""), "title": title, "note": note, "new": fresh(event),
+                              **extras,
                               "things": len(open_ones) if tab != "done" else len(event.get("items") or []),
                               "url": link[link.rfind("(") + 1:-1] if link.endswith(")") and link.startswith("[") else "",
                               "linked": link})
             out.append({"tab": tab, "label": self._say(label), "count": len(events), "events": shown,
                         "more": max(0, len(events) - len(shown))})
+        # (Waiting on others, its own folded category, read the day's plan's things - gone with it, the user,
+        # 2026-11-23: "好的"; the work stage's waits take its place.)
+        # UNCONFIRMED, FOLDED (the user, 2026-11-22: "还没回就放在未确认里不再提醒"): asked, never answered - not asked again.
+        approvals = getattr(self.app, "approvals", None)
+        quiet = approvals.unconfirmed() if approvals is not None and hasattr(approvals, "unconfirmed") else []
+        if quiet:
+            out.append({"tab": "unconfirmed", "label": self._say("Unconfirmed"), "count": len(quiet), "more": 0,
+                        "events": [{"id": one["id"], "title": " ".join(str(one["title"] or "").split()), "note": "",
+                                    "new": False, "things": 1, "url": "", "linked": str(one["title"] or "")}
+                                   for one in quiet]})
         return out
+
+    #: The open things of an event given their quick answers in the chat, at most.
+    ASKS_MOST = 4
+    #: What the chat shows of where an event came from, and of each thing the agent made for it.
+    CONTEXT_CHARS, MADE_TEXT_CHARS, MADE_MOST = 360, 1500, 4
+
+    def _event_extras(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """WHERE IT CAME FROM, AND WHAT THE AGENT MADE FOR IT - IN THE CHAT (the user, 2026-11-22: "这些你有准备什么材料吗，
+        我怎么打开（在chat里打开，不要让我去overview)"; "内容，context, 人物一个都没有，我怎么知道是什么"): the first of its things'
+        own words (who, what was said, where it was seen), and each thing its work handed over - a message's words to
+        read and copy, anything else a press away."""
+        context, made, seen_runs = "", [], set()
+        for one in event.get("items") or []:
+            key = str(one.get("key") or "")
+            # Where it came from: what a review held says why; a thing of the day's plan is read no more (the user,
+            # 2026-11-23: "好的" to deleting the old daily agenda).
+            if not context and key.startswith("approve:held:"):
+                row = self.db.query_one("SELECT why FROM approvals_held WHERE id = ?", (key.rsplit(":", 1)[1],))
+                context = " ".join(str((row or {}).get("why") or "").split()) if row is not None else ""
+            # What the agent made: the run a work's ask is of.
+            run_id = key[len("approve:work:"):].split("|", 1)[0] if key.startswith("approve:work:") else ""
+            if not run_id or run_id in seen_runs or len(made) >= self.MADE_MOST:
+                continue
+            seen_runs.add(run_id)
+            run = self.app.work.run(run_id) or {}
+            ended = str(run.get("ended_at") or "")[:10]
+            for n, item in enumerate(((run.get("plan") or {}).get("handed") or [])):
+                if not isinstance(item, dict) or len(made) >= self.MADE_MOST:
+                    continue
+                text = str(item.get("text") or item.get("body") or "") if item.get("kind") in (
+                    "message", "email", "text", "answer") else ""
+                made.append({"run": run_id, "n": n, "kind": str(item.get("kind") or ""),
+                             "title": str(item.get("title") or "")[:160], "to": str(item.get("to") or "")[:120],
+                             "text": text[:self.MADE_TEXT_CHARS], "made": ended})
+        if len(context) > self.CONTEXT_CHARS:
+            context = context[:self.CONTEXT_CHARS - 1].rstrip() + "…"
+        linking = getattr(self.app, "linking", None)
+        activity = [{"at": time_shown(one.get("at")), "title": str(one.get("title") or "")[:160]}
+                    for one in (linking.of_event(str(event.get("id") or ""), 5) if linking is not None else [])]
+        return {"context": context, "made": made, "activity": activity}
 
     def _linked(self, event: Dict[str, Any]) -> str:
         """AN EVENT OF THE REPORT, A LINK TO IT (the user, 2026-11-17: "这个需要加link, 跳到panel里的细节"): its title
@@ -734,79 +683,6 @@ class Report:
         except ValueError:
             last = 0
         return now - last >= FULL_EVERY_SECONDS
-
-    def _prep_now(self, one: Dict[str, Any]) -> Dict[str, Any]:
-        """A THING OF THE USER'S, AND THE AGENT'S PART OF IT (the user, 2026-11-13: "needs your work 应该是两种 ...
-        一个是ai 已经给你把他需要的东西整理好了(或者目前没有他可以帮你的)，一个是ai 还没整理好他的部分(ai会有个work plan和
-        什么时候做，人可以告诉他马上做)"): {"state": "ready" | "preparing", "what", "when", "status", "note"}."""
-        source, _, ident = str(one.get("ref") or "").partition(":")
-        agenda = getattr(self.app, "agenda", None)
-        looked = getattr(self, "_looked", None)
-        thing = None
-        if source == "todo" and ident and looked is not None:
-            thing = looked["things"].get(ident)
-        elif source == "todo" and ident and agenda is not None:
-            try:
-                thing = next((row for row in agenda.things() if row["id"] == ident), None)
-            except Exception:
-                thing = None
-        part = str(((thing or {}).get("triage") or {}).get("agent_part") or "").strip()
-        if not part:
-            return {"state": "ready"}                 # nothing of the agent's to wait for
-        executor = getattr(self.app, "agenda_executor", None)
-        run_id = self._plan_run(ident)
-        if run_id:
-            work = getattr(self.app, "work", None)
-            run = (work.run(run_id) if work is not None else None) or {}
-            status = str(run.get("status") or "")
-            if status == "done":
-                return {"state": "ready", "what": part}
-            if status in ("failed", "stopped", "cancelled", "error"):
-                return {"state": "ready", "what": part,
-                        "note": self._say("Your agent could not prepare its part - it is all yours.")}
-            return {"state": "preparing", "what": part, "status": "working", "run": run_id}
-        try:
-            from ..heartbeat.agenda.execute import GAVE_UP, NOW_KEY
-            gave_up = bool(executor._kv(GAVE_UP + ident)) if executor is not None else False
-            asked_now = bool(executor._kv(NOW_KEY + ident)) if executor is not None else False
-        except Exception:
-            gave_up = asked_now = False
-        # ITS TIME GONE BY, THE AGENT'S PART NEVER BEGUN (2026-11-13: a seminar's brief "being prepared" a day
-        # after the seminar): nothing to prepare for any more - the user's to settle.
-        due = str(((thing or {}).get("triage") or {}).get("deadline") or "")
-        if due and not asked_now:
-            try:
-                gone = datetime.strptime(due[:16], "%Y-%m-%d %H:%M") < datetime.now()
-            except ValueError:
-                gone = False
-            if gone:
-                return {"state": "ready", "what": part, "note": self._say(
-                    "Its time has passed before your agent prepared its part - say what to do with it.")}
-        if gave_up:
-            return {"state": "ready", "what": part,
-                    "note": self._say("Your agent could not prepare its part - it is all yours.")}
-        return {"state": "preparing", "what": part, "status": "starting" if asked_now else "planned",
-                "when": "" if asked_now else self._planned_when(ident)}
-
-    def _planned_when(self, ident: str) -> str:
-        """When the day's plan has the agent do its part of a thing: "HH:MM-HH:MM" today, a day ahead, or
-        "" - not placed yet."""
-        looked = getattr(self, "_looked", None)
-        if looked is not None:
-            plan = looked["plan"]
-        else:
-            agenda = getattr(self.app, "agenda", None)
-            try:
-                plan = ((agenda.latest() if agenda is not None else None) or {}).get("plan") or {}
-            except Exception:
-                return ""
-        for entry in plan.get("agent_does") or []:
-            if isinstance(entry, dict) and str(entry.get("item")) == ident and entry.get("start"):
-                return f"{entry.get('start')}-{entry.get('end') or ''}".rstrip("-")
-        for entry in plan.get("later") or []:
-            if isinstance(entry, dict) and str(entry.get("item")) == ident and entry.get("day"):
-                return str(entry.get("day"))[:10]
-        return ""
 
     def make_in_background(self, why: str = "asked for", full: bool = True) -> bool:
         """AN ISSUE MADE OFF THE PAGE'S WAY (2026-11-12: the page waited half a minute on the model):
@@ -880,7 +756,7 @@ class Report:
             return []
         try:
             from ..common.languages import in_display
-            from ..heartbeat.states.heartbeat import _as_json
+            from ..heartbeat.states.answers import _as_json
             from ..models import answers
             from ..models.base import ModelRequest
             response = self.app.models.invoke(ModelRequest(
@@ -912,23 +788,6 @@ class Report:
             out.append(self._say("…and {0} more").replace(
                 "{0}", str(sum(len(group["items"]) for group in groups[most_groups:]))))
         return "\n".join(out)[:1800]
-
-    # -- what the agent did, its own report ------------------------------------------------------------
-    def tell_done(self) -> Optional[Dict[str, Any]]:
-        """WHAT THE AGENT DID ON ITS OWN since its last report - its own report, at the user's
-        times, grouped and in order; nothing done, nothing said."""
-        done = self.done()
-        if not done:
-            return None
-        groups = self.grouped("done", done)
-        self.mark_reported()
-        monitor = getattr(self.app, "monitor", None)
-        if monitor is None:
-            return None
-        return monitor.relay(
-            "summary", self._say("What your agent did: {0}").replace("{0}", str(len(done))), self.lines(groups),
-            kind="info", metadata={"summary": True, "agent_did": True},
-            dedupe_key=f"agent-did-{_now()[:16]}")
 
 
 #: What each part is, told to the model that puts it in order.

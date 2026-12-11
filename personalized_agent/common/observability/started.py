@@ -113,6 +113,44 @@ def module_for(request: Any) -> str:
     return _process_module[0]
 
 
+# -- STARTED FROM THE CHAT: FOREGROUND, NEVER HELD FOR THE ROOM (the user, 2026-11-23: "是的，通过chat启动的事情，都算前台";
+# models/usage_budget.py tier_of). Three ways a call is known to be such, as a module's is above: the process it runs in
+# was started for it (a chat draft's own process, agent/work/child.py), the thread it runs on said so (`from_chat` -
+# the chat's own turn, its tools' calls too), or the request carries it (`metadata["started_from"] == CHAT` - every
+# call of a run handed over from the chat, agent/work/runner.py; a summary document the user asked for).
+CHAT = "chat"
+_process_chat = [False]
+
+
+def chat_process(on: bool = True) -> None:
+    """Every call this process makes is for something the user started from the chat."""
+    _process_chat[0] = bool(on)
+
+
+@contextmanager
+def from_chat() -> Iterator[None]:
+    """The calls made on this thread meanwhile are for what the user started from the chat."""
+    before = getattr(_here, "chat", False)
+    _here.chat = True
+    try:
+        yield
+    finally:
+        _here.chat = before
+
+
+def chat_now() -> bool:
+    """Whether what this thread does now was started from the chat (`from_chat`, `chat_process`)."""
+    return bool(_process_chat[0] or getattr(_here, "chat", False))
+
+
+def started_from_chat(request: Any) -> bool:
+    """Whether a call is made for something the user started from the chat."""
+    if chat_now():
+        return True
+    said = getattr(request, "metadata", None) or {}
+    return isinstance(said, dict) and str(said.get("started_from") or "") == CHAT
+
+
 def clear() -> None:
     """No window open, nothing marked - for a test."""
     with _lock:
@@ -120,7 +158,9 @@ def clear() -> None:
         _marked.clear()
     _process_module[0] = ""
     _here.module = ""
+    _process_chat[0] = False
+    _here.chat = False
 
 
 __all__ = ["while_running", "now", "by_user", "clear", "STARTING", "for_this_process", "mark",
-           "on_behalf", "module_for"]
+           "on_behalf", "module_for", "CHAT", "chat_process", "from_chat", "chat_now", "started_from_chat"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from personalized_agent.agent.work import handed
@@ -43,10 +44,9 @@ class _Records:
         return [dict(row) for row in self.db.execute(sql, params)]
 
 
-def _tools(records=None, people=None, handed_to=None, files=None):
+def _tools(records=None, people=None, handed_to=None):
     tools = WorkTools.__new__(WorkTools)
     tools.records_db, tools.people, tools._voice_looked = records, people, []
-    tools.files_index = files
     tools.on_hand_over = (handed_to.append if handed_to is not None
                           else lambda item: None)
     tools.runtime = mock.Mock()
@@ -68,21 +68,6 @@ class WhichChatTests(unittest.TestCase):
                          "another group of a like name")
         self.assertFalse(same_chat("Ada", "Bob"))
         self.assertFalse(same_chat("", "Bob"))
-
-
-class _Files:
-    """The user's own files, as the local index finds them by words."""
-
-    def __init__(self, found):
-        self.found, self.asked = found, []
-
-    def search(self, query, allowed=None, limit=8):
-        self.asked.append(query)
-        return self.found
-
-
-REVIEW = [{"file": "C:/w/reviews/graph_paper_review.md", "modified": "2026-09-02",
-           "text": "Summary. The paper proposes ... Strengths: ... Weaknesses: ..."}]
 
 
 class HowTheyWriteTests(unittest.TestCase):
@@ -120,15 +105,15 @@ class HowTheyWriteTests(unittest.TestCase):
         self.assertIn("ok 明天见哈", texts)
         self.assertIn("Thanks, will do!", texts)
 
-    def test_a_formal_piece_has_no_chat_for_a_model_but_their_like_pieces(self) -> None:
-        files = _Files(REVIEW)
-        said = _tools(_Records(), files=files).how_the_user_writes({
+    def test_a_formal_piece_has_no_chat_for_a_model(self) -> None:
+        said = _tools(_Records()).how_the_user_writes({
             "where": "a journal's review form", "what": "a review of a paper on graph learning"})
         self.assertEqual(said["register"], "formal")
         self.assertNotIn("elsewhere", said, "no chat lines for a review")
-        self.assertEqual(files.asked, ["a review of a paper on graph learning"],
-                         "found by what it says")
-        self.assertEqual(said["like_this"][0]["file"], REVIEW[0]["file"])
+        # No files of theirs "like this" any more: they came from the local index, removed
+        # (the user, 2026-11-22: "remove it").
+        self.assertNotIn("like_this", said)
+        self.assertNotIn("like_this", said["said"])
         self.assertIn("no model for it", said["said"])
 
     def test_an_email_has_no_chat_for_a_model(self) -> None:
@@ -146,6 +131,27 @@ class HowTheyWriteTests(unittest.TestCase):
             "where": "Messenger", "what": "plans for Saturday", "to": "Mira"})
         self.assertEqual(said["contact"], "Mira Holt")
         self.assertEqual(said["there"][0]["text"], "Haha see you Sat")
+
+
+class LikeThisFromTheExamplesTests(unittest.TestCase):
+    """2026-11-28 ("为什么不是example给出，还需要like_this这种东西吗"): their own pieces of the same kind, from the example
+    library - no folders of tasks walked."""
+
+    def test_their_pieces_of_the_same_kind_are_given(self) -> None:
+        asked = []
+        piece = {"id": "ex_1", "kind": "document", "where": "C:/notes/beehive_grant_update.md",
+                 "title": "Beehive grant update"}
+        tools = _tools(_Records())
+        tools.examples = SimpleNamespace(find=lambda what, occasion="", most=4: asked.append((what, occasion))
+                                         or [piece])
+        said = tools.how_the_user_writes({"where": "Email", "what": "an update on the beehive sensor grant"})
+        self.assertEqual(said["like_this"], [piece])
+        self.assertEqual(asked, [("an update on the beehive sensor grant", "Email")])
+        self.assertIn("like_this", said["said"])
+
+    def test_without_the_library_nothing_is_looked_for(self) -> None:
+        said = _tools(_Records()).how_the_user_writes({"where": "Email", "what": "an update on the grant"})
+        self.assertNotIn("like_this", said)
 
 
 class HeldTillLookedTests(unittest.TestCase):

@@ -23,6 +23,10 @@ from personalized_agent.protocol.authentication.service import AuthenticationErr
 from personalized_agent.protocol.identity.keys import CRYPTO_AVAILABLE, b64, unb64
 
 
+#: Made-up words, each line of a page its own - not its number alone (2026-12-04).
+WORDS = ["apple", "pear", "plum", "fig", "quince", "medlar"]
+
+
 @unittest.skipUnless(CRYPTO_AVAILABLE, "cryptography is required for the protocol")
 class ProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -487,6 +491,36 @@ class ToldWhatComesToTheFrontTests(unittest.TestCase):
         provider.stop()
         self.assertEqual(stopped, [1])
 
+    def test_its_own_windows_are_not_recorded(self) -> None:
+        """The user, 2026-11-27: "所有侧边栏agent都不会读（也不会记录）": the window before ends where the side panel
+        comes to the front, nothing is said of the panel, and the next window begins as any does."""
+        import os
+        from personalized_agent.listener.providers import application as module
+        from personalized_agent.version import APP_NAME
+
+        fronts = iter([SimpleNamespace(application="Tides", title="One", pid=1, executable="tides"),
+                       SimpleNamespace(application="python.exe", title=f"Waiting notifications - {APP_NAME}",
+                                       pid=os.getpid(), executable="python"),
+                       SimpleNamespace(application="python.exe", title=f"Side drawer - {APP_NAME}",
+                                       pid=555555, executable="python"),
+                       SimpleNamespace(application="Tides", title="Two", pid=1, executable="tides")])
+
+        class Activity:
+            def get_active_window(self):
+                return next(fronts)
+
+        platform = SimpleNamespace(name="test", activity=Activity(), capabilities=lambda: SimpleNamespace(
+            active_application=True))
+        provider = module.ApplicationProvider(SimpleNamespace(get=lambda _k, default=None: 60.0), platform)
+        said = []
+        provider._emit = said.append
+        for _ in range(4):
+            provider._poll()
+        self.assertEqual([(one.event_type, one.data.get("window_title")) for one in said
+                          if one.event_type.startswith("application.")],
+                         [("application.focused", "One"), ("application.focus_ended", "One"),
+                          ("application.focused", "Two")])
+
     def test_a_system_that_fails_to_say_stops_nothing(self) -> None:
         def fails(_self, _call):
             raise OSError("no")
@@ -671,14 +705,14 @@ class AssistantConversationCaptureTests(unittest.TestCase):
         provider.poll()
         self.assertIn("Read", self._messages()[0].data["text"])
 
-    def test_a_long_turn_is_cut_and_says_so(self) -> None:
-        self.app.config.set("listener_assistant_max_chars", 200)
+    def test_a_long_turn_is_kept_whole(self) -> None:
+        # The user, 2026-12-02: "claude的回复和我的打的话要全读".
         provider = self._provider()
         self._write("user", [{"type": "text", "text": "x" * 5000}])
         provider.poll()
         data = self._messages()[0].data
-        self.assertEqual(len(data["text"]), 200)
-        self.assertTrue(data["truncated"], "a cut turn must say it was cut")
+        self.assertEqual(len(data["text"]), 5000)
+        self.assertFalse(data["truncated"])
 
     def test_a_transcript_is_read_once_as_it_grows(self) -> None:
         # The cursor is a byte offset: a session running for hours is not
@@ -2533,6 +2567,33 @@ class WhatTheWindowInFrontWasShowingTests(unittest.TestCase):
         provider._look()
         self.assertEqual(self.seen, [])
 
+    def test_nor_its_side_panel_in_a_process_of_its_own(self) -> None:
+        """The user, 2026-11-27: "\u6240\u6709\u4fa7\u8fb9\u680fagent\u90fd\u4e0d\u4f1a\u8bfb\uff08\u4e5f\u4e0d\u4f1a\u8bb0\u5f55\uff09" - its drawer, read back as the screen, was where the
+        chat found a work's card. Its host's process is one of the application's (OTHER_OWN_PROCESSES); without
+        that, the name its windows' titles end in."""
+        from personalized_agent.version import APP_NAME
+
+        if sys.platform == "win32":
+            from personalized_agent.platform_layer import windows
+            windows.OTHER_OWN_PROCESSES[424242] = lambda _out: True
+            self.addCleanup(windows.OTHER_OWN_PROCESSES.pop, 424242, None)
+            provider = self._provider(_Showing("Work  Open the instructions", application="python.exe",
+                                               title="Anything at all", pid=424242))
+            provider._look()
+            self.assertEqual(self.seen, [])
+        for title in (f"Side drawer - {APP_NAME}", f"Waiting notifications - {APP_NAME}", "WaterMelon panel host"):
+            provider = self._provider(_Showing("Work  Open the instructions", application="pythonw.exe",
+                                               title=title, pid=777777))
+            provider._look()
+            self.assertEqual(self.seen, [], title)
+
+    def test_but_a_page_named_after_it_is_the_users(self) -> None:
+        from personalized_agent.version import APP_NAME, names_the_agent
+
+        self.assertFalse(names_the_agent("chrome.exe", f"Meet - {APP_NAME}"))
+        self.assertFalse(names_the_agent("firefox.exe", f"Notes - {APP_NAME}"))
+        self.assertTrue(names_the_agent("python.exe", f"Project - {APP_NAME}"))
+
     def test_but_a_terminal_running_an_assistant_is_still_recorded(self) -> None:
         """Left in on purpose, and worth saying why.
 
@@ -2620,9 +2681,9 @@ class WhatTheWindowInFrontWasShowingTests(unittest.TestCase):
         self.assertEqual(len(self.seen), 1)
 
         def hours_later() -> None:
-            when, lines = provider._seen[platform.reading.handle]
+            when, lines, *rest = provider._seen[platform.reading.handle]
             provider._seen[platform.reading.handle] = (
-                when - ScreenProvider.SAME_SITTING_SECONDS - 60, lines)
+                when - ScreenProvider.SAME_SITTING_SECONDS - 60, lines, *rest)
 
         # Back to the same page, nothing on it changed: nothing new to keep.
         hours_later()
@@ -2675,12 +2736,10 @@ class WhatTheWindowInFrontWasShowingTests(unittest.TestCase):
         listener.discover()
         self.assertIn("screen", listener.provider_ids())
 
-    def test_looking_much_more_often_than_a_second_is_refused(self) -> None:
-        # Reading a busy page costs about a third of a second, and nothing
-        # downstream reads any of this as it happens.
-        self.config.set("listener_screen_interval_seconds", 0.1)
+    def test_looking_is_every_five_seconds(self) -> None:
+        # The user, 2026-12-02: "默认值改成5秒。不要作为用户设置（删掉这个），就写死".
         provider = self._provider(_Showing("x"))
-        self.assertGreaterEqual(provider._interval(), 2.0)
+        self.assertEqual(provider._interval(), 5.0)
 
 
 class _Answering:
@@ -2886,25 +2945,26 @@ class ReadingAWindowsAccessibilityTreeTests(unittest.TestCase):
         self.assertEqual(wt.STILL_READINGS, 2)
 
     def test_only_in_a_row(self) -> None:
-        """A browser busy with a heavy page now and then is never taken for
-        one: an ordinary reading between and the count starts again."""
+        """A program busy with a heavy file now and then is never taken for
+        one: an ordinary reading between and the count starts again. (A
+        browser is read its own way since 2026-12-04, never walked.)"""
         reader, asked = self._watched(still_in=(1, 3, 5))
         for _ in range(6):
-            reader.read(7, "firefox.exe")
+            reader.read(7, "Code.exe")
         self.assertEqual(reader.stands_still, set())
         self.assertEqual(asked.count("whole"), 3)
 
     def test_a_program_that_answers_is_read_as_always(self) -> None:
         reader, asked = self._watched()
         for _ in range(3):
-            reader.read(7, "firefox.exe")
+            reader.read(7, "Code.exe")
         self.assertEqual(asked, ["whole"] * 3)
         self.assertEqual(reader.stands_still, set())
 
     def test_a_window_busy_before_it_is_read_is_read_within_bounds_and_not_counted(self) -> None:
         reader, asked = self._watched(answers=False)
         for _ in range(3):
-            reader.read(7, "firefox.exe")
+            reader.read(7, "Code.exe")
         self.assertEqual(asked, ["bounded"] * 3)
         self.assertEqual(reader.stands_still, set())
 
@@ -3221,14 +3281,16 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
         platform = _Showing("The opening lines of something.")
         provider = self._provider(platform)
         for index in range(6):
-            platform.reading.text = f"Line number {index}, with words on it."
+            platform.reading.text = f"Line {WORDS[index]}, with words on it."   # words: a page's digits alone ticking are not new (2026-12-04)
             provider._look()
-        self.assertEqual(self.seen, [], "still being gathered")
+        # The page's first reading is written at once (the user, 2026-11-24); the rest gathered.
+        self.assertEqual(len(self.seen), 1, "the first reading at once, the rest still being gathered")
         provider.flush_what_is_gathered()
-        [event] = self.seen
-        for index in range(6):
-            self.assertIn(f"Line number {index}", event.data["text"])
-        self.assertEqual(event.data["readings"], 6)
+        first, rest = self.seen
+        self.assertIn(f"Line {WORDS[0]}", first.data["text"])
+        for index in range(1, 6):
+            self.assertIn(f"Line {WORDS[index]}", rest.data["text"])
+        self.assertEqual(rest.data["readings"], 5)
 
     def test_enough_gathered_is_reported_without_being_asked(self) -> None:
         from personalized_agent.listener.providers.screen import ScreenProvider
@@ -3236,7 +3298,8 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
         platform = _Showing("")
         provider = self._provider(platform)
         for index in range(40):
-            platform.reading.text = f"Paragraph {index}. " + ("word " * 40)
+            word = "word" + chr(97 + index // 26) + chr(97 + index % 26)   # letters: digits alone are not new (2026-12-04)
+            platform.reading.text = f"Paragraph {word}. " + (f"{word} " * 40)   # each new to the sentence (2026-12-02)
             provider._look()
         self.assertTrue(self.seen, "a long read is not held for ever")
         gathered = sum(len(e.data["text"]) for e in self.seen)
@@ -3256,10 +3319,10 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
         platform.reading.title = "notes.md"
         platform.reading.text = "What was in the editor."
         provider._look()
-        self.assertEqual(len(self.seen), 1, "the first window was reported")
+        # Each window's first reading is written at once.
+        self.assertEqual(len(self.seen), 2)
         self.assertIn("first page", self.seen[0].data["text"])
         self.assertEqual(self.seen[0].data["application"], "firefox.exe")
-        provider.flush_what_is_gathered()
         self.assertIn("in the editor", self.seen[1].data["text"])
         self.assertEqual(self.seen[1].data["application"], "sublime_text.exe")
 
@@ -3274,13 +3337,16 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
         platform = _Showing("A few words.")
         provider = self._provider(platform)
         provider._look()
-        self.assertEqual(self.seen, [])
-        # Wind the sitting back past the holding time.
-        provider._gathering["since"] -= ScreenProvider.HOLD_AT_MOST_SECONDS + 1
+        self.assertEqual(len(self.seen), 1, "the page's first reading, at once")
         platform.reading.text = "A few more words."
         provider._look()
-        self.assertEqual(len(self.seen), 1)
-        self.assertIn("A few words", self.seen[0].data["text"])
+        self.assertEqual(len(self.seen), 1, "held")
+        # Wind the sitting back past the holding time.
+        provider._gathering["since"] -= ScreenProvider.HOLD_AT_MOST_SECONDS + 1
+        platform.reading.text = "And a few more."
+        provider._look()
+        self.assertEqual(len(self.seen), 2)
+        self.assertIn("A few more words", self.seen[1].data["text"])
 
     def test_a_quiet_window_still_reports_what_it_gathered(self) -> None:
         # Nothing new for a while does not mean nothing was read: what was
@@ -3289,22 +3355,38 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
 
         platform = _Showing("Something worth keeping.")
         provider = self._provider(platform)
+        provider._look()             # the page's first reading, written at once
+        platform.reading.text = "And something read after it."
         provider._look()
+        self.assertEqual(len(self.seen), 1)
         provider._gathering["since"] -= ScreenProvider.HOLD_AT_MOST_SECONDS + 1
         provider._look()             # unchanged, but the hold has expired
-        self.assertEqual(len(self.seen), 1)
+        self.assertEqual(len(self.seen), 2)
 
     def test_the_newest_title_is_the_one_kept(self) -> None:
-        # A browser tab that has been navigated is the same sitting, and
-        # where it ended up is the useful half of where it was.
+        # A window whose title changes with its work is the same sitting, and where it ended up
+        # is the useful half of where it was. In a BROWSER a new title is a new page, each its own
+        # record, its first reading written at once (the user, 2026-11-24).
+        platform = _Showing("First file.", title="notes.md")
+        platform.reading.application = "sublime_text.exe"
+        provider = self._provider(platform)
+        provider._look()
+        platform.reading.text = "More of it."
+        provider._look()
+        platform.reading.title = "notes.md (edited)"
+        platform.reading.text = "Still more."
+        provider._look()
+        provider.flush_what_is_gathered()
+        self.assertEqual(self.seen[-1].data["window_title"], "notes.md (edited)")
+        self.seen.clear()
         platform = _Showing("First page.", title="An article")
         provider = self._provider(platform)
         provider._look()
         platform.reading.title = "A different article"
         platform.reading.text = "Second page."
         provider._look()
-        provider.flush_what_is_gathered()
-        self.assertEqual(self.seen[0].data["window_title"], "A different article")
+        self.assertEqual([one.data["window_title"] for one in self.seen],
+                         ["An article", "A different article"])
 
     def test_a_chat_programs_conversations_are_kept_apart(self) -> None:
         # One window for every conversation, its title saying which (the
@@ -3358,11 +3440,12 @@ class ReadingIsGatheredIntoSittingsTests(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
 
-    def test_looking_every_fifteen_seconds_rather_than_five(self) -> None:
+    def test_how_often_to_look_is_not_a_setting(self) -> None:
         from personalized_agent.common.config.schema import SCHEMA_BY_KEY
+        from personalized_agent.common.config.store import ConfigStore
 
-        self.assertEqual(
-            SCHEMA_BY_KEY["listener_screen_interval_seconds"].default, 15.0)
+        self.assertNotIn("listener_screen_interval_seconds", SCHEMA_BY_KEY)
+        self.assertIn("listener_screen_interval_seconds", ConfigStore.RETIRED)
 
 
 class AFolderNamedAfterAnApplicationTests(unittest.TestCase):

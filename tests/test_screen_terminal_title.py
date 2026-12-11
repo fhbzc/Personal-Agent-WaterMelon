@@ -48,7 +48,7 @@ class WhenToReadATerminalTests(unittest.TestCase):
         self.assertFalse(changed)
 
     def test_the_programs_are_the_same_ones_the_rhythm_reads_banners_from(self) -> None:
-        from personalized_agent.heartbeat.monitor.operations import TERMINAL_PROGRAMS as READ
+        from personalized_agent.heartbeat.activity.operations import TERMINAL_PROGRAMS as READ
         self.assertEqual(set(TERMINAL_PROGRAMS), set(READ),
                          "the screen must be read early in exactly the programs whose banner is used")
 

@@ -220,14 +220,18 @@ class TaskExecutor:
         self.config = config
         self.bus = bus
         self.agent_runner = agent_runner
-        #: THE PLAN'S WORD on a notification marked for it (heartbeat step 3; the user, 2026-11-11):
-        #: (task) -> "agent" | "gone" | "notify". Unset: told as ever.
-        self.plan_decides: Optional[Callable[[ScheduledTask], str]] = None
+        # (THE PLAN'S WORD on a notification marked for it, `plan_decides`, went with the old daily agenda - the user,
+        # 2026-11-23: "好的". A task still marked "agenda_decides" is told as ever.)
         #: STILL SO, ITS TIME COME (the user, 2026-11-15: "是不是在通知发布之前要对这个再做一个检查，看看是否过时"):
         #: (task, title, message) -> {"verdict": send | rewrite | drop, "title", "message", "why"}
-        #: (heartbeat/monitor/still_so.py). Unset: told as written.
+        #: (scheduler/still_so.py). Unset: told as written.
         self.still_so: Optional[Callable[[ScheduledTask, str, str], Dict[str, str]]] = None
-        #: THROUGH THE MONITOR (the user, 2026-11-13: "所有的通知必须在monitor里"): (builtin, title, message,
+        #: A THING'S OWN NOTIFICATION, ITS TIME COME (agent/things/notices.py `at_time`; the user, 2026-12-03): its thing
+        #: over - not told; else handed to the notification model with what code knows of it now. (task) -> what came
+        #: of it, or None - told as any reminder is. Unset: told as any reminder is.
+        self.thing_notice: Optional[Callable[[ScheduledTask], Optional[str]]] = None
+        #: THROUGH THE ONE DELIVERY OUTLET (the user, 2026-11-13: "所有的通知必须在monitor里"; 2026-11-22: its own
+        #: "notification delivery" module, personalized_agent/delivery/ `send`): (builtin, title, message,
         #: **said) -> the notification, or None. Unset: nothing is said.
         self.relay: Optional[Callable[..., Any]] = None
         self.system_actions: Dict[str, Callable[[Dict[str, Any]], str]] = {
@@ -240,6 +244,7 @@ class TaskExecutor:
             "notification": self._notification,
             "python_script": self._python_script,
             "agent_task": self._agent_task,
+            "routine": self._routine,
             "model_task": self._model_task,
             "system_action": self._system_action,
             "integration_action": self._integration_action,
@@ -274,17 +279,15 @@ class TaskExecutor:
         message = task.task_payload.get("message") or task.description or task.title
         if not _wants_notification(task):
             return ExecutionOutcome(True, message)
-        if task.task_payload.get("agenda_decides") and self.plan_decides is not None:
+        if self.thing_notice is not None:
             try:
-                decided = self.plan_decides(task)
+                handed = self.thing_notice(task)
             except Exception:
-                log.warning("the plan's word on %s could not be had; told", task.id, exc_info=True)
-                decided = "notify"
-            if decided == "agent":
-                return ExecutionOutcome(True, "not told: the agent does it, and shows it to the "
-                                              "user when it is ready")
-            if decided == "gone":
-                return ExecutionOutcome(True, "not told: the plan found it no longer needed")
+                log.warning("a thing's notification %s could not be handed over; told as written", task.id,
+                            exc_info=True)
+                handed = None
+            if handed:
+                return ExecutionOutcome(True, handed)
         title = task.title
         checked = ""
         if self.still_so is not None:
@@ -484,6 +487,16 @@ class TaskExecutor:
             result.ok, summary or f"exit code {result.returncode}",
             retryable=result.timed_out, metadata=result.to_dict(),
         )
+
+    def _routine(self, task: ScheduledTask) -> ExecutionOutcome:
+        """A ROUTINE AT ITS TIME (agent/routines.py `fire`): done as it says - its result handed to the notification
+        model there, never told from here. Done: a repeat moves on to its next time."""
+        if self.routine_runner is None:
+            return ExecutionOutcome(False, "no routines are run here")
+        return ExecutionOutcome(True, str(self.routine_runner(task) or "")[:2000])
+
+    #: `routine_runner(task)`: a routine run (agent/routines.py `Routines.fire`), set by the application.
+    routine_runner: Optional[Callable[[ScheduledTask], str]] = None
 
     def _agent_task(self, task: ScheduledTask) -> ExecutionOutcome:
         if self.agent_runner is None:

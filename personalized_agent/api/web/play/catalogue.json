@@ -15,9 +15,11 @@
 "toytown": "a toy town in pink and white: pink trees, sweets, toys, a white fence",
 "castle": "castles and towers of old: banners, knights, a well, hay, the training yard",
 "chinese": "old China: bamboo, willows, pagodas, pavilions, moon gates, stone lanterns, scholars' rocks",
+"wasteland": "the abandoned city: cracked paving, dead weeds, rusted fences, crates, a car left where it stopped, broken columns",
 "castle_keep": "a castle keep: its gate between towers, banners, knights",
 "candy_garden": "a candy garden: pink trees, lollipops, candy canes, toys",
 "chinese_garden": "a Chinese garden: a pagoda, a moon gate, a pavilion, a willow",
+"broken_skyline": "the abandoned city's broken skyline: its towers left standing, broken columns, a dead tree, a car",
 "underwater": "the sea floor: fish, sharks, turtles, coral",
 "skycity": "a city in the clouds",
 "space": "space: moon rock, robots, ships",
@@ -3253,6 +3255,7 @@
 "screening",
 "studio",
 "study",
+"wasteland",
 "zoo"
 ],
 "spec": [
@@ -3380,10 +3383,12 @@
 "deadTree": {
 "what": "dead tree",
 "themes": [
+"broken_skyline",
 "desert",
 "halloween",
 "ruins",
-"ruins_yard"
+"ruins_yard",
+"wasteland"
 ],
 "spec": [
 "rpg",
@@ -3505,7 +3510,8 @@
 "themes": [
 "autumn",
 "desert",
-"ruins"
+"ruins",
+"wasteland"
 ],
 "spec": [
 "rpg",
@@ -3539,7 +3545,8 @@
 "seaside",
 "snow",
 "space",
-"stones"
+"stones",
+"wasteland"
 ],
 "spec": [
 "rpg",
@@ -3821,7 +3828,8 @@
 "cafe",
 "camp",
 "market",
-"studio"
+"studio",
+"wasteland"
 ],
 "spec": [
 "rpg",
@@ -4716,8 +4724,10 @@
 "what": "a broken pillar (tall)",
 "themes": [
 "ancient_ruins",
+"broken_skyline",
 "ruins",
-"ruins_yard"
+"ruins_yard",
+"wasteland"
 ],
 "spec": [
 "rpg",
@@ -6372,6 +6382,7 @@ true
 "towerGlass": {
 "what": "a glass skyscraper (large)",
 "themes": [
+"broken_skyline",
 "skyline"
 ],
 "spec": [
@@ -6385,6 +6396,7 @@ true
 "towerBrick": {
 "what": "a brick tower block (large)",
 "themes": [
+"broken_skyline",
 "skyline"
 ],
 "spec": [
@@ -6398,6 +6410,7 @@ true
 "towerTall": {
 "what": "a tall glass skyscraper (large)",
 "themes": [
+"broken_skyline",
 "skyline"
 ],
 "spec": [
@@ -6680,7 +6693,8 @@ true
 "toyCar": {
 "what": "a white toy train car",
 "themes": [
-"general"
+"broken_skyline",
+"wasteland"
 ],
 "spec": [
 "drawn",
@@ -7027,7 +7041,9 @@ true
 "hauntedVine": {
 "what": "creeping green vines (tall)",
 "themes": [
-"primeval"
+"broken_skyline",
+"primeval",
+"wasteland"
 ],
 "spec": [
 "grave",
@@ -7053,7 +7069,8 @@ true
 "ironFence": {
 "what": "a wrought iron fence",
 "themes": [
-"general"
+"broken_skyline",
+"wasteland"
 ],
 "spec": [
 "grave",
@@ -7145,7 +7162,8 @@ true
 "deadWeed": {
 "what": "dead weeds",
 "themes": [
-"haunted"
+"haunted",
+"wasteland"
 ],
 "spec": [
 "grave",
@@ -7158,7 +7176,7 @@ true
 "deadWeed2": {
 "what": "dead weeds",
 "themes": [
-"general"
+"wasteland"
 ],
 "spec": [
 "grave",
@@ -7897,7 +7915,8 @@ true
 "scifi",
 "screening",
 "skyscraper",
-"station"
+"station",
+"wasteland"
 ],
 "spec": [
 "urban",

@@ -163,17 +163,21 @@ class AZoneTheModelWritesIsAPlaceTests(unittest.TestCase):
         self.assertEqual(zones.place_zone("utc"), "UTC")
         self.assertEqual(zones.place_zone("user"), zones.here())
 
-    def test_old_short_names_are_refused_though_the_database_knows_them(self) -> None:
-        # EST is UTC-05:00 all year: "3pm EST" in July would be an hour off.
-        self.assertEqual(zones.zone_name("EST"), "EST")
-        for name in ("EST", "CET", "PRC"):
-            with self.assertRaisesRegex(ValueError, "old short name"):
-                zones.place_zone(name)
+    def test_what_a_zone_is_often_written_as_is_the_place_it_means(self) -> None:
+        """2026-11-28: "你的代码要能尽可能多的extract多种时区，时区不valid要返回让模型改"."""
+        for said, place in (("Paris", "Europe/Paris"), ("巴黎时间", "Europe/Paris"), ("北京时间", "Asia/Shanghai"),
+                            ("Beijing", "Asia/Shanghai"), ("Asia/Beijing", "Asia/Shanghai"), ("PRC", "Asia/Shanghai"),
+                            ("EST", "America/New_York"), ("Eastern Time", "America/New_York"),
+                            ("Pacific Standard Time", "America/Los_Angeles"), ("CET", "Europe/Berlin"),
+                            ("Japan", "Asia/Tokyo"), ("GMT", "UTC")):
+            self.assertEqual(zones.place_zone(said), place, said)
 
-    def test_etc_names_abbreviations_offsets_and_cities_are_refused(self) -> None:
+    def test_more_than_one_places_offsets_and_unknown_names_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "reads backwards"):
             zones.place_zone("Etc/GMT-8")
-        for name in ("PST", "CST", "UTC+8", "Beijing", "local", "Asia/Beijing"):
+        with self.assertRaisesRegex(ValueError, "more than one place.*Asia/Shanghai"):
+            zones.place_zone("CST")
+        for name in ("IST", "BST", "MST", "UTC+8", "local", "Narnia/Town", "Narnia"):
             with self.assertRaises(ValueError, msg=name):
                 zones.place_zone(name)
 
@@ -206,7 +210,6 @@ class AZoneRefusedIsAskedOnceMoreTests(unittest.TestCase):
         from personalized_agent.heartbeat.core.heartbeat import AgentHeartbeat
 
         heart = type("Heart", (), {"models": _Answers(*answers),
-                                   "ZONE_CONTEXT": AgentHeartbeat.ZONE_CONTEXT,
                                    "_charge": staticmethod(lambda row, response: None)})()
         step_row = {"id": "step_notify", "context": "From: a colleague in New York"}
         report: dict = {}
@@ -225,11 +228,11 @@ class AZoneRefusedIsAskedOnceMoreTests(unittest.TestCase):
 
     def test_a_refused_zone_is_named_again_told_why_and_what_is_accepted(self) -> None:
         (when, said), asked, step_row, report = self._read(
-            "EST", '{"zone": "America/New_York", "why": "the sender is in New York"}')
+            "CST", '{"zone": "America/New_York", "why": "the sender is in New York"}')
         prompt = asked[0].messages[0]["content"]
-        self.assertIn('THE ZONE YOU GAVE: "EST"', prompt)
-        self.assertIn('WHY IT WAS REFUSED: the zone was refused: "EST" is an old '
-                      "short name", prompt)
+        self.assertIn('THE ZONE YOU GAVE: "CST"', prompt)
+        self.assertIn('WHY IT WAS REFUSED: the zone was refused: "CST" is more than one '
+                      "place's clock", prompt)
         self.assertIn("What is accepted: " + zones.PLACE_RULE, prompt)
         self.assertIn("From: a colleague in New York", prompt)    # what it came from
         self.assertIn(zones.PLACE_RULE, asked[0].system)
@@ -238,24 +241,58 @@ class AZoneRefusedIsAskedOnceMoreTests(unittest.TestCase):
         # And the moment is New York's, daylight saving and all (EDT then).
         self.assertEqual(said["zone"], "America/New_York")
         self.assertEqual(when, utc("2026-10-29 19:00"))
-        self.assertEqual(said["zone_written"], "EST")
+        self.assertEqual(said["zone_written"], "CST")
         self.assertNotIn("zone_unread", said)
 
     def test_a_second_answer_held_to_the_same_rule_is_the_users_own(self) -> None:
-        (_, said), asked, _, report = self._read("PST", '{"zone": "PST8PDT", "why": "x"}')
+        (_, said), asked, _, report = self._read("IST", '{"zone": "Etc/GMT-5", "why": "x"}')
         self.assertEqual(len(asked), 1)                       # once, not again
-        self.assertIn("old short name", report["zone_checks"][0]["error"])
+        self.assertIn("reads backwards", report["zone_checks"][0]["error"])
         self.assertEqual(report["zone_checks"][0]["taken"], "user")
-        self.assertEqual(said["zone_unread"], "PST")
+        self.assertEqual(said["zone_unread"], "IST")
         self.assertTrue(said["own"])
         self.assertEqual(said["zone"], zones.here())
 
     def test_no_place_named_or_no_answer_is_the_users_own(self) -> None:
         for answer in ('{"zone": "", "why": "nothing says"}', '{"zone": "user"}',
                        "not JSON", RuntimeError("the model is away")):
-            (_, said), _, _, _ = self._read("Paris time", answer)
+            (_, said), _, _, _ = self._read("Narnia time", answer)
             self.assertEqual(said["zone"], zones.here(), answer)
-            self.assertEqual(said["zone_unread"], "Paris time", answer)
+            self.assertEqual(said["zone_unread"], "Narnia time", answer)
+
+
+class ADueIsKeptInUtcAndShownOnTheUsersClockTests(unittest.TestCase):
+    """2026-11-28: a time a model writes is a place's clock and the place; kept in UTC; shown one way."""
+
+    def test_a_place_s_clock_is_turned_by_its_own_summer_time(self) -> None:
+        from personalized_agent.scheduler.core.given import due_given
+        self.assertEqual(due_given({"at_local": "2026-12-01 17:00", "zone": "巴黎时间"})[0], "2026-12-01T16:00:00+00:00")
+        self.assertEqual(due_given({"at_local": "2026-07-01 17:00", "zone": "Europe/Paris"})[0],
+                         "2026-07-01T15:00:00+00:00")
+        self.assertEqual(due_given("2026-11-28T17:00:00-06:00")[0], "2026-11-28T23:00:00+00:00")
+
+    def test_a_date_and_words_are_kept_and_a_refused_zone_asked_again(self) -> None:
+        from personalized_agent.scheduler.core.given import due_given
+        self.assertEqual(due_given({"at_local": "2026-12-01", "zone": "Asia/Tokyo"})[0], "2026-12-01")
+        self.assertEqual(due_given("later today (等下)")[0], "later today (等下)")
+        asked = []
+        kept, note = due_given({"at_local": "2026-12-01 17:00", "zone": "CST"},
+                               again=lambda said, why: asked.append(why) or "America/Chicago")
+        self.assertEqual(kept, "2026-12-01T23:00:00+00:00")
+        self.assertIn("more than one place", asked[0])
+        _, note = due_given({"at_local": "2026-12-01 17:00", "zone": "CST"})
+        self.assertEqual(note["zone_unread"], "CST")
+
+    def test_every_time_shown_is_the_users_clock_with_its_offset(self) -> None:
+        from datetime import datetime, timezone
+        from personalized_agent.common.times import shown, zone_mark
+        moment = datetime(2026, 11, 26, 18, 24, tzinfo=timezone.utc)
+        there = moment.astimezone()
+        self.assertEqual(shown("2026-11-26T18:24:20+00:00"), f"{there:%Y-%m-%d %H:%M} ({zone_mark(there)})")
+        self.assertEqual(shown("2026-11-26T18:24:20+00:00", mark=False), f"{there:%Y-%m-%d %H:%M}")
+        self.assertEqual(shown("2026-12-01"), "2026-12-01")
+        self.assertEqual(shown("later today"), "later today")
+        self.assertEqual(shown(None), "")
 
 
 if __name__ == "__main__":

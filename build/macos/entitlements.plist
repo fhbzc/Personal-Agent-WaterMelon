@@ -14,6 +14,9 @@
     <false/>
     <key>com.apple.security.cs.disable-library-validation</key>
     <true/>
+    <!-- Playwright's driver (Node.js, bundled for signing in with an account the user kept) compiles as it runs. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
     <key>com.apple.security.automation.apple-events</key>
     <true/>
     <key>com.apple.security.network.client</key>

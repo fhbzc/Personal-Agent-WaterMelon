@@ -104,8 +104,13 @@ builder would: is it what was meant, does it read from afar, is it too plain or 
 Then give it again with that put right, in the same JSON, and "looked": "<what you changed, at most 2 sentences>"."""
 
 
+#: A PIECE'S DESIGN AND ITS LOOK, ONE SYSTEM PROMPT (the user, 2026-11-24: "1-5都做吧"): both calls' language said in
+#: these same words; the look's own instructions told in its message ("now_look_at_it").
+PIECE_WORDS = '"name", "why" and "looked"'
+
+
 def piece_system(kit: str) -> str:
-    return PIECE_SYSTEM.format(kit=kit, kit_what=KITS[kit], form=KIT_FORMS[kit])
+    return PIECE_SYSTEM.format(kit=kit, kit_what=KITS[kit], form=KIT_FORMS[kit]) + piece_night_note()
 
 
 def room_pieces_note(library: Optional[Dict[str, Any]] = None) -> str:
@@ -265,6 +270,7 @@ def read_piece(found: Any, kit: str, w: int, h: int) -> Optional[Dict[str, Any]]
         out.update(shapes=shapes)
     else:
         return None
+    out.update(night_of(found, w, h))
     return out
 
 
@@ -334,13 +340,58 @@ SVG_ATTRS = {"d", "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "poi
              "viewBox", "xmlns"}
 MOVES_CLASSES = ("spin", "blink", "smoke")
 
+#: HOW A LIGHT MOVES AT NIGHT (the user, 2026-11-21: "不同区块的颜色是不一样的，也可以有不同的special effect"; "大件的灯光每个
+#: 可以不一样 ... 全部是大件设计的一部分"; "大件是可以有灯光，也可以没有"): the effects the page draws (play-sky.js
+#: PLAY_NIGHT_EFFECTS) - for a land's lights (playmuse.AESTHETICS_SYSTEM) and a great piece's own.
+NIGHT_EFFECTS = ("steady", "flicker", "pulse", "neon", "twinkle", "sway", "halo", "shimmer", "fireflies", "wisp", "holy")
+PIECE_NIGHT_NOTE = """
+ITS OWN LIGHT AT NIGHT, IF IT HAS ANY ("night", optional - leave it out for a thing that gives no light): "colours": 1 to \
+3 "#rrggbb"; "effect": one of {effects} (flicker a flame, pulse a slow breath, neon signs changing colour, twinkle \
+small lights, sway a hanging lantern, halo a soft ring round it, shimmer light on water, fireflies about it, wisp an \
+eerie drifting glow, holy a pale radiance with rays); "lights": up to 6 [x, y] where it glows (windows, lamps, signs, \
+lanterns), in tiles from its top left; "aura": true for a soft glow round all of it; "hours": [on, off] in the \
+game's hours (0 to 24) - when it is lit: a shop's sign till nine, a lighthouse all night [0, 24]. Its own, fitting what \
+it is."""
+
+
+def piece_night_note() -> str:
+    return PIECE_NIGHT_NOTE.format(effects=", ".join(NIGHT_EFFECTS))
+
+
+def night_of(found: Any, w: float, h: float) -> Dict[str, Any]:
+    """A great piece's own light at night, kept to what can be - {"night": {...}}, or {} when it gives none."""
+    said = found.get("night") if isinstance(found, dict) else None
+    if not isinstance(said, dict):
+        return {}
+    colours = [c for c in (said.get("colours") or []) if re.fullmatch(r"#[0-9a-fA-F]{6}", str(c or ""))][:3]
+    lights = []
+    for one in (said.get("lights") or [])[:6]:
+        try:
+            lights.append([round(max(0.0, min(float(w), float(one[0]))), 2),
+                           round(max(0.0, min(float(h) + UP_TILES, float(one[1]))), 2)])
+        except (TypeError, ValueError, IndexError):
+            continue
+    aura = bool(said.get("aura"))
+    if not colours or not (lights or aura):
+        return {}
+    hours = None
+    try:
+        pair = said.get("hours")
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            hours = [round(max(0.0, min(24.0, float(pair[0]))), 2), round(max(0.0, min(24.0, float(pair[1]))), 2)]
+    except (TypeError, ValueError):
+        hours = None
+    return {"night": {"colours": colours, "effect": said.get("effect") if said.get("effect") in NIGHT_EFFECTS else "steady",
+                      "lights": lights, "aura": aura, **({"hours": hours} if hours else {})}}
+
 PIECE_SVG_SYSTEM = """You are the artist and builder of ONE GREAT PIECE in a small world that pictures the user's life - \
 a 2D pixel world seen from the front and a little above, as in a classic adventure game. "what" says what it is and \
 what it means; it stands for a piece of their work ("work"). FIRST DRAW IT, AS A PICTURE (SVG), richly - it is then \
 built after your picture, and shown as fine pixel art (each tile 64 x 64 pixels): layers, light from the top left, \
 dark outlines, textures, small details that reward a close look, in the place's own colours ("place").
-ITS CANVAS: viewBox "0 0 {width} {height}" - {unit} units a tile; its GROUND is the bottom {h} tiles (y from \
-{ground} to {height}): what stands on it stands there; it may rise into the {up} tiles of air above.
+ITS CANVAS IS GIVEN ("canvas"): its viewBox, {unit} units a tile; its GROUND is its bottom "ground_tiles" tiles (y \
+from "ground_from_y" to the canvas's bottom): what stands on it stands there; it may rise into the "air_tiles" tiles \
+of air above.
 WHAT THE BUILDING READS FROM THE PICTURE (give each where it applies):
 - id="entrance": a rect on the bottom edge of its ground, two tiles wide - the way in (a building, a ride).
 - id="track": one closed path the ride's cars run round (a roller coaster, a train ride); it is ridden.
@@ -360,10 +411,18 @@ busy, do its colours hold together, does it stand on its ground. Then give it ag
 JSON, and "looked": "<what you changed, at most 2 sentences>"."""
 
 
-def piece_svg_system(w: int, h: int) -> str:
-    width, height = w * UNIT, (h + UP_TILES) * UNIT
-    return PIECE_SVG_SYSTEM.format(width=width, height=height, unit=UNIT, h=h, ground=UP_TILES * UNIT, up=UP_TILES,
-                                   stages=SVG_STAGES_MOST, boats_most=BOATS_MOST, boats=", ".join(BOATS))
+def piece_svg_system(w: int = 0, h: int = 0) -> str:
+    """THE SAME FOR EVERY PIECE (the user, 2026-11-24: "1-5都做吧"): its size no longer in it - a piece's canvas is told
+    with it (`canvas_of`), so the instructions are read from the cache by the next piece and by its look. `w`, `h`
+    unused, kept for the callers."""
+    return PIECE_SVG_SYSTEM.format(unit=UNIT, stages=SVG_STAGES_MOST, boats_most=BOATS_MOST,
+                                   boats=", ".join(BOATS)) + piece_night_note()
+
+
+def canvas_of(w: int, h: int) -> Dict[str, Any]:
+    """A piece's canvas, told with it ("canvas"): its viewBox, its ground's tiles and where they begin, the air above."""
+    return {"viewBox": f"0 0 {int(w) * UNIT} {(int(h) + UP_TILES) * UNIT}", "ground_tiles": int(h),
+            "ground_from_y": UP_TILES * UNIT, "air_tiles": UP_TILES}
 
 
 def clean_svg(text: Any, width: int, height: int) -> Optional[Any]:
@@ -441,7 +500,46 @@ def read_svg(found: Any, w: Any, h: Any, tree_only: bool = False) -> Optional[An
         return None                                       # nothing drawn
     short = lambda value, n: " ".join(str(value or "").split())[:n]     # noqa: E731
     return {"svg": svg, "stages": len(stages), "entrance": entrance, "track": track, "moving": moving,
-            "name": short(found.get("name"), 60), "why": short(found.get("why"), 400), **boats_of(found, 0)}
+            "name": short(found.get("name"), 60), "why": short(found.get("why"), 400), **boats_of(found, 0),
+            **night_of(found, w, h)}
+
+
+def svg_for_svglib(svg: str) -> str:
+    """WHAT SVGLIB CANNOT DRAW, SAID SO IT CAN (the user, 2026-11-24: a keepsake's card showed one white-to-black glow
+    where its painting - a wall of pegs and papers, a sealed letter - should be, and its pixel object was made from that;
+    "你这个图片和你的构思match吗？"): svglib ignores a gradient stop's `stop-opacity`, so a painting's light laid over it
+    (a radial gradient, mostly clear) came out opaque over the whole picture. A shape filled (or stroked) with such a
+    gradient is given the stops' mean opacity as its own fill-opacity (stroke-opacity) - near what a browser draws;
+    one fully clear (all stops 0) is left out. Nothing else is changed."""
+    # svglib draws a gradient as a shading that takes no opacity at all - so such a shape is painted in ONE colour
+    # (its stops' mean, weighted by how opaque each is) at its stops' mean opacity, which svglib does draw.
+    stops_of: Dict[str, Tuple[str, float]] = {}
+    for found in re.finditer(r"<(radialGradient|linearGradient)\b[^>]*\bid=\"([^\"]+)\"[^>]*>(.*?)</\1>", svg, re.S):
+        alphas, colours = [], []
+        for stop in re.findall(r"<stop\b[^>]*>", found.group(3)):
+            said = re.search(r"stop-opacity\s*[=:]\s*\"?\s*([0-9.]+)", stop)
+            colour = re.search(r"stop-color\s*[=:]\s*\"?\s*#([0-9a-fA-F]{6})", stop)
+            alphas.append(min(1.0, float(said.group(1))) if said else 1.0)
+            colours.append(colour.group(1) if colour else "000000")
+        if alphas and min(alphas) < 1.0:
+            weight = sum(alphas) or 1.0
+            mean = [round(sum(int(c[i:i + 2], 16) * a for c, a in zip(colours, alphas)) / weight) for i in (0, 2, 4)]
+            stops_of[found.group(2)] = ("#%02x%02x%02x" % tuple(mean), sum(alphas) / len(alphas))
+    if not stops_of:
+        return svg
+
+    def soften(element: "re.Match[str]") -> str:
+        text = element.group(0)
+        for paint, own in (("fill", "fill-opacity"), ("stroke", "stroke-opacity")):
+            used = re.search(paint + r"\s*=\s*\"url\(#([^)\"]+)\)\"", text)
+            if not used or used.group(1) not in stops_of:
+                continue
+            colour, alpha = stops_of[used.group(1)]
+            if alpha <= 0.0:
+                return ""                                    # wholly clear: nothing to draw
+            text = text.replace(used.group(0), f'{paint}="{colour}" {own}="{alpha:.3f}"', 1)
+        return text
+    return re.sub(r"<(?:rect|circle|ellipse|path|polygon|polyline|line)\b[^>]*>", soften, svg)
 
 
 def render_svg(svg: str, w: int, h: int, scale: float = 2.0) -> Optional[Dict[str, str]]:
@@ -455,7 +553,7 @@ def render_svg(svg: str, w: int, h: int, scale: float = 2.0) -> Optional[Dict[st
     except Exception:
         return None
     try:
-        drawing = svg2rlg(io.BytesIO(svg.encode("utf-8")))
+        drawing = svg2rlg(io.BytesIO(svg_for_svglib(svg).encode("utf-8")))
         if drawing is None:
             return None
         page = pdfium.PdfDocument(renderPDF.drawToString(drawing))[0]
@@ -469,6 +567,6 @@ def render_svg(svg: str, w: int, h: int, scale: float = 2.0) -> Optional[Dict[st
     return {"media_type": "image/png", "data": base64.b64encode(buffer.getvalue()).decode("ascii")}
 
 
-__all__ = ["BOATS", "boats_of", "pieces_told", "BUILD_ON_NOTE", "clean_svg", "PIECE_SVG_SYSTEM", "PIECE_SVG_LOOK_SYSTEM", "piece_svg_system", "read_svg", "render_svg", "UNIT", "UP_TILES",
+__all__ = ["BOATS", "boats_of", "pieces_told", "BUILD_ON_NOTE", "clean_svg", "PIECE_SVG_SYSTEM", "PIECE_SVG_LOOK_SYSTEM", "piece_svg_system", "canvas_of", "PIECE_WORDS", "read_svg", "render_svg", "UNIT", "UP_TILES",
            "TASK_PIECE", "TASK_PIECE_LOOK", "KITS", "pieces_allowed", "room_pieces_note", "piece_system",
            "PIECE_LOOK_SYSTEM", "read_asked", "read_piece", "draw_piece", "INTERACT", "HEIGHT_MOST"]

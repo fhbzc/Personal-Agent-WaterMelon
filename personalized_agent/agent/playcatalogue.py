@@ -54,6 +54,7 @@ GROUPS = {
     "fantasy and the spooky": ("enchanted", "ruins", "ancient_ruins", "graveyard", "mausoleum", "camp"),
     # Three themes more (the user, 2026-11-21): castles and towers, old China; the toy town pink and white.
     "castles and old China": ("castle", "castle_keep", "chinese", "chinese_garden"),
+    "the abandoned city": ("wasteland", "broken_skyline"),
     "fun and animals": ("zoo", "funfair", "fair", "giant_pet", "greenhouse"),
     "a building's yard, by its style": ("home", "haunted", "futuristic", "magic", "toy", "ruins_yard", "sky", "skyscraper",
                                         "office", "apartment", "school", "laboratory"),

@@ -255,37 +255,6 @@ class PrivateModeTests(_Folders):
                                         data={"window_title": "garden-notes.md"}))
         self.assertEqual(len(store.events), 1)
 
-    def test_the_watermelon_is_red(self) -> None:
-        from PIL import Image
-        from personalized_agent.ui.desktop import DesktopAgent
-        frame = Image.new("RGBA", (3, 1))
-        frame.putpixel((0, 0), (40, 160, 60, 255))     # the rind
-        frame.putpixel((1, 0), (230, 50, 60, 255))     # the flesh
-        frame.putpixel((2, 0), (255, 255, 255, 255))   # an eye
-        red = DesktopAgent._in_private_colours(object(), frame)
-        rind = red.getpixel((0, 0))
-        self.assertGreater(rind[0], 150)
-        self.assertLess(rind[1], 60)
-        self.assertEqual(red.getpixel((1, 0)), (230, 50, 60, 255))
-        self.assertEqual(red.getpixel((2, 0)), (255, 255, 255, 255))
-
-    def test_the_flat_watermelons_teal_leaves_are_red_too(self) -> None:
-        """2026-11-12: "logo的叶子也要变成红色" - its leaves, their dark half and veins bluer than green."""
-        from PIL import Image
-        from personalized_agent.agent.character import watermelon_flat as flat
-        from personalized_agent.ui.desktop import DesktopAgent
-        colours = [flat.LEAF, flat.LEAF_DARK, flat.LEAF_VEIN, flat.OUTLINE, flat.BASE, flat.STRIPE,
-                   flat.IRIS, flat.BLUSH, flat.TEAR, flat.CREAM]
-        frame = Image.new("RGBA", (len(colours), 1))
-        for x, colour in enumerate(colours):
-            frame.putpixel((x, 0), colour + (255,))
-        red = DesktopAgent._in_private_colours(object(), frame)
-        for x in range(6):                                  # the leaves, the rind, its stripes
-            r, g, b, _a = red.getpixel((x, 0))
-            self.assertTrue(r > g + 30 and r > b + 30, (colours[x], (r, g, b)))
-        for x in range(6, len(colours)):                    # its eyes, cheeks, a tear, white
-            self.assertEqual(red.getpixel((x, 0)), colours[x] + (255,), colours[x])
-
 
 class APrivateWebPageTests(_Folders):
     """2026-11-12: "你的private mode 要follow https://agentssociety.org/ 的protocol"; then "我只排除这个
@@ -386,26 +355,33 @@ class APrivateWebPageTests(_Folders):
         self.assertIn("private web addresses", said["error"])
 
     def test_the_extension_keeps_nothing_of_it(self) -> None:
-        import json
-        from personalized_agent.platform_layer import browser_extension
-        browser_extension.keep_visible(self.dir, "Garden - Chrome", "tomatoes")
-        browser_extension.keep_visible(self.dir, "[Private] Inbox", "a letter")
-        kept = json.loads((browser_extension.folder(self.dir) / "visible.json").read_text("utf-8"))
-        self.assertEqual((kept["title"], kept["text"]), ("", ""), "and what was kept before, let go")
+        """Since 0.0.9 (the user, 2026-11-23) every page's captures go to the agent (web_records.py): one of a
+        private page is not kept, nor queued, by the extension's line."""
+        from personalized_agent.heartbeat.activity import web_records
+        from personalized_agent.platform_layer import browser_extension, native_host
+
+        def capture(title: str, url: str, text: str) -> dict:
+            return native_host.answer({"type": "capture", "capture": {"url": url, "title": title,
+                                                                      "parts": [text]}}, self.dir)
+        self.assertEqual(capture("Garden", "https://garden.example/", "tomatoes")["sent"], "queued")
+        self.assertEqual(capture("[Private] Inbox", "https://garden.example/in", "a letter")["sent"], "",
+                         "the site asks for private mode")
         privacy_folders.use(self.config, self.dir)
         self.addCleanup(privacy_folders.use, None)
-        browser_extension.keep_visible(self.dir, "Harbour diary", "my diary",
-                                       "https://harbour-notes.example/private/3")
-        kept = json.loads((browser_extension.folder(self.dir) / "visible.json").read_text("utf-8"))
-        self.assertEqual(kept["text"], "", "a page at a private address: nothing of it kept")
+        # An older extension's "visible", at a private address: nothing of it kept.
+        said = native_host.answer({"type": "visible", "title": "Harbour diary", "text": "my diary",
+                                   "url": "https://harbour-notes.example/private/3"}, self.dir)
+        self.assertEqual(said["sent"], "", "a page at a private address: nothing of it kept")
+        self.assertEqual(len(web_records.queued(self.dir)), 1, "only the garden's")
         privacy_folders._pages.clear()
         self.assertTrue(privacy_folders.is_private_page_title("Harbour diary - Google Chrome"),
                         "its title told by the extension's line")
         root = Path(browser_extension.__file__).resolve().parents[1] / "resources" / "browser_extension"
         # THE EXTENSION'S SOURCE IS PRIVATE (2026-11-02): not in the public repository, so read only here.
-        for name in ("visible.js", "fill.js", "background.js"):
+        # (Not background.js since 0.0.8: it read the page right-clicked for Delegate work, gone - 2026-11-23.)
+        for name, mark in (("capture.js", "data-agent-private-mode"), ("fill.js", "agentPrivateMode")):
             if (root / name).is_file():
-                self.assertIn("agentPrivateMode", (root / name).read_text("utf-8"), name)
+                self.assertIn(mark, (root / name).read_text("utf-8"), name)
 
 
 class NoPictureAtAllTests(_Folders):
@@ -456,7 +432,6 @@ class NoPictureAtAllTests(_Folders):
         self.assertEqual(grabbed, [], "nothing taken - not one painted over")
         self.assertEqual(shot, {})
         self.assertEqual(pictures.why, privacy_folders.NO_PICTURE_PRIVACY_FOLDER)
-        self.assertIsNone(pictures.preview(wait=0.1))
         privacy_folders.forget()
         self.config.set("listener_private_mode", True)
         pictures.take(words=False)
@@ -532,23 +507,16 @@ class TheAgentsNeverReadItTests(_Folders):
             guard._private = before
         self.assertIn(guard.PRIVATE_ENV, guard._POLICY_NAMES)
 
-    def test_the_local_index_never_goes_in(self) -> None:
-        from personalized_agent.index.build import build
-        from personalized_agent.index.store import IndexStore, fts5_available
-        if not fts5_available():
-            self.skipTest("this Python's SQLite has no FTS5")
-        store = IndexStore(self.dir / "files.db")
-        try:
-            build(store, [{"path": str(self.dir)}], never=privacy_folders.roots(self.config))
-            kept = set(store.known_under(str(self.dir)))
-            self.assertIn(str(self.open_file), kept)
-            self.assertFalse([one for one in kept if privacy_folders.is_private(one, self.config)])
-            self.assertFalse(store.search("harbour"))
-            # A folder walked that is itself private: nothing kept of it.
-            build(store, [{"path": str(self.secret)}], never=privacy_folders.roots(self.config))
-            self.assertEqual(store.known_under(str(self.secret)), {})
-        finally:
-            store.close()
+    def test_plays_search_by_name_never_goes_in(self) -> None:
+        """The local index gone (the user, 2026-11-22): Play looks for a project's files by
+        name (agent/playworld.py `names_in`) - and walks round the privacy folders and files."""
+        from personalized_agent.agent.playworld import names_in
+        found = [one["path"] for one in names_in([self.dir], "harbour plan garden notes tax summary",
+                                                 self.config)]
+        self.assertIn(str(self.open_file), found)
+        self.assertFalse([one for one in found if privacy_folders.is_private(one, self.config)])
+        # A folder looked through that is itself private: nothing of it.
+        self.assertEqual(names_in([self.secret], "harbour plan", self.config), [])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'
 keyring>=25.0           # OS keychain credential storage (falls back to encrypted file)
 tzdata>=2024.1          # named time zones where the system has no IANA database (Windows)
 certifi>=2024.2         # the certificates a packaged build trusts for HTTPS on macOS and Linux
-tkinterdnd2>=0.7; sys_platform == 'linux'   # a file dragged onto the chat bubble (ui/file_drop.py)
+playwright>=1.47        # signing in to a website with an account the user kept (common/account_web.py): drives their Chrome
 comtypes>=1.4; sys_platform == 'win32'   # UI Automation: reading the window in front (19.2)
 pywebview>=5.0; sys_platform == 'win32'  # the side panel in WebView2, in a process of its own (else the browser's app mode)
 pypdf>=4.0              # the text of a PDF the user opens (19); Word and PowerPoint need nothing
@@ -23,6 +23,7 @@ pypdfium2>=4.0          # a scanned PDF's pages drawn as pictures, so their word
 openpyxl>=3.1           # the cells of a workbook the user opens or hands over
 svglib>=2.0             # a Play great piece's SVG drawn as a picture, for the model to look at (LGPL; agent/playpieces.py)
 reportlab>=4.0          # what svglib draws with (BSD)
+zstandard>=0.22         # a Codex session record it keeps packed (.jsonl.zst), unpacked to be read
 
 # Reading states by meaning rather than by which words they share (34.3).
 # Optional like everything else here: with no model on disk the state

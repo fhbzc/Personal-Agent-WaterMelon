@@ -56,6 +56,39 @@ def play_end_sound(outcome: str = DONE) -> bool:
         return False
 
 
+#: A TASK ASKED IN THE CHAT, HEARD (the user, 2026-11-29: "如果需要approve, done什么的也是有音效的"; "这个要打包发给用户"):
+#: the machine's own sounds, nothing shipped with the application - on Windows its Media folder's chimes (waiting
+#: for the user) and notify (done), the system's asterisk where they are missing; a Mac's Ping and Glass; elsewhere the
+#: freedesktop theme's.
+NEEDS_YOU = "needs_you"
+TASK_SOUNDS = {NEEDS_YOU: "chimes.wav", DONE: "notify.wav"}
+MAC_TASK_SOUNDS = {NEEDS_YOU: "Ping", DONE: "Glass"}
+
+
+def play_task_sound(kind: str = DONE) -> bool:
+    """A task waits for the user (NEEDS_YOU) or says it is done (DONE): its sound, not waited for. True when one was
+    set going."""
+    if sound_disabled():
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            import winsound
+            wav = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Media" / TASK_SOUNDS.get(kind, "notify.wav")
+            if wav.is_file():
+                winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+                return True
+            return _windows(DONE)
+        if sys.platform == "darwin":
+            sound = Path("/System/Library/Sounds") / f"{MAC_TASK_SOUNDS.get(kind, 'Glass')}.aiff"
+            if shutil.which("afplay") and sound.is_file():
+                return _quietly(["afplay", str(sound)])
+            return _bell()
+        return _elsewhere(STOPPED if kind == NEEDS_YOU else DONE)
+    except Exception:        # pragma: no cover - a sound is never worth an error
+        log.debug("could not play a task's sound", exc_info=True)
+        return False
+
+
 def _windows(outcome: str) -> bool:
     import winsound
     alias = "SystemExclamation" if outcome == FAILED else "SystemAsterisk"

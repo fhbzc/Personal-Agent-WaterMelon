@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import support  # noqa: F401
 
-from personalized_agent.ui import chat_bubble as cb
 from personalized_agent.ui import sizes
 
 
@@ -53,13 +52,6 @@ class KeptAsAShareTests(unittest.TestCase):
     def test_nothing_or_nonsense_is_nothing(self) -> None:
         for said in ([], None, ["x", "y"], [0, 0], [420]):
             self.assertIsNone(sizes.kept(screen(1500, 800), said), said)
-
-
-class TheEdgesTests(unittest.TestCase):
-
-    def test_dragged_no_smaller_than_this_screen_allows(self) -> None:
-        began = (100, 100, 800, 600, 0, 0, "se")
-        self.assertEqual(cb.sized_to(began, -900, -900, (600, 320))[:2], (600, 320))
 
 
 if __name__ == "__main__":

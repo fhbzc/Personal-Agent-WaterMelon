@@ -2316,11 +2316,17 @@ class AStatedLimitIsReadAsALimitTests(unittest.TestCase):
         self.assertEqual(self._verdict("Invalid API key - please run /login").state,
                          AvailabilityState.AUTHENTICATION_REQUIRED)
 
-    def test_a_quota_that_really_is_exhausted_is_not_made_temporary(self) -> None:
-        from personalized_agent.models.base import AvailabilityState
+    def test_a_usage_limit_without_its_reset_still_waits(self) -> None:
+        # The user, 2026-11-22: "token不够的时候和没有subscription处理的情况应该分开" - a window used up is never the user's
+        # to fix, whether or not it says when it resets; no subscription is (test_tokens_not_no_model.py).
+        from personalized_agent.models.base import AvailabilityState, FailureClass
 
-        self.assertEqual(self._verdict("Your usage limit has been reached").state,
-                         AvailabilityState.QUOTA_EXHAUSTED)
+        verdict = self._verdict("Your usage limit has been reached")
+        self.assertEqual(verdict.state, AvailabilityState.RATE_LIMITED)
+        self.assertEqual(verdict.failure_class, FailureClass.TEMPORARY)
+        self.assertFalse(verdict.requires_user_action())
+        self.assertEqual(self._verdict("Credit balance is too low").state,
+                         AvailabilityState.SUBSCRIPTION_REQUIRED)
 
     def test_output_that_is_not_json_does_not_break_the_reading(self) -> None:
         from personalized_agent.models.providers.claude_code_provider import (

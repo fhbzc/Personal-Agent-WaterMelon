@@ -185,16 +185,20 @@ def _certificates_carried() -> None:
 
 def _follow_autostart(application, root: Path | None, headless: bool) -> None:
     from .platform_layer.autostart import Autostart, launch_command
-    # And Explorer's "Delegate work", started the way the agent was.
     application.launch_command = launch_command(root)
-    try:
-        application.follow_explorer_menu()
-    except Exception:                        # pragma: no cover - the system's own
-        log.warning("Explorer's Delegate work could not be set", exc_info=True)
-    try:
-        application.follow_system_menus()
-    except Exception:                        # pragma: no cover - the system's own
-        log.warning("the system's Delegate work could not be set", exc_info=True)
+    # DELEGATE WORK IS GONE FROM OUTSIDE THE AGENT (the user, 2026-11-23: "全部在chat里说就行", then
+    # "Remove them all"): what an earlier version put on Explorer's menu, the Services menu, the
+    # file managers and the editors taken out once, off this thread - an editor's own uninstall
+    # takes seconds (platform_layer/delegate_menus_gone.py).
+    import threading
+
+    def take_out() -> None:
+        try:
+            from .platform_layer.delegate_menus_gone import clean_once
+            clean_once(application.data_dir)
+        except Exception:                    # pragma: no cover - the system's own
+            log.warning("the old Delegate work menus could not be taken out", exc_info=True)
+    threading.Thread(target=take_out, name="delegate-menus-gone", daemon=True).start()
     try:
         application.autostart = Autostart(launch_command(root, headless))
         application.autostart.follow(bool(application.config.get("start_at_login", True)))
@@ -229,62 +233,17 @@ def _set_autostart(root: Path | None, on: bool) -> int:
     return 0
 
 
-def _delegate(root: Path | None, path: str) -> int:
-    """`--delegate PATH`: what was right-clicked in Explorer, handed to the
-    agent (agent/work/handover.py) - which is started first if it is not
-    running - and the Delegate work box opened on it, in a window of its own
-    (platform_layer/app_window.py)."""
-    import time
-    import urllib.error
-    import urllib.request
+#: DELEGATE WORK FROM OUTSIDE THE AGENT IS GONE (the user, 2026-11-23: "现在没有delegate work 这个按钮了
+#: ... 全部在chat里说就行", then "Remove them all"): an old menu's `--delegate`, `--delegate-picked`,
+#: `--delegate-note`, `--delegate-file` or `--delegate-text` - Explorer's or the Services menu's before
+#: the next start takes it out, an editor's of an earlier version - is said to be gone, and nothing
+#: is done.
+DELEGATE_GONE = ("handing work over from a right-click menu is gone: say what you want done in "
+                 "the agent's chat")
 
-    from .agent.work.handover import GATHER_SECONDS, gathered, hand_over
-    from .api.access import ApiAccess, key_file_for
-    from .common.instance import AlreadyRunning, SingleInstance
-    from .common.paths import AppPaths, resolve_root
-    from .platform_layer.autostart import launch_command
 
-    paths = AppPaths.create(resolve_root(root))
-    ident, mine = hand_over(paths.data_dir, path)
-    if not mine:
-        return 0                               # one of several chosen together
-    time.sleep(GATHER_SECONDS)                 # the rest of them, if any
-    gathered(paths.data_dir, ident)
-    try:
-        values = json.loads(paths.settings_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        values = {}
-    values = values if isinstance(values, dict) else {}
-    base = f"http://{values.get('api_host') or '127.0.0.1'}:{values.get('api_port') or 8756}"
-    try:
-        SingleInstance(resolve_root(root)).acquire().release()
-        running = False
-    except AlreadyRunning:
-        running = True
-    if not running:
-        import subprocess
-        subprocess.Popen(launch_command(root), close_fds=True,
-                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
-                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            try:
-                urllib.request.urlopen(base + "/", timeout=2)
-                break
-            except urllib.error.HTTPError:
-                break                          # it answers: it is up
-            except Exception:
-                time.sleep(1)
-    fragment = f"/?solo=delegate&delegate_inbox={ident}"
-    # OPENED BY THE AGENT ITSELF where it can: its own panel on a Mac (the
-    # user, 2026-11-02: from Finder it opened as a page in Safari) - this
-    # process has none. Else here, as before.
-    if _ask_agent_to_open(paths, fragment):
-        return 0
-    access = ApiAccess(key_file_for(paths.credentials_dir))
-    from .platform_layer import app_window
-    app_window.open_page(access.sign_in_url(base, fragment, LONG_TICKET_SECONDS),
-                         paths.data_dir / app_window.PROFILE)
+def _delegate_gone() -> int:
+    print(f"{APP_NAME}: {DELEGATE_GONE}", file=sys.stderr)
     return 0
 
 
@@ -298,251 +257,49 @@ def _root_of(args_before: list) -> Path | None:
 
 def _native_host(args_before: list, browsers_args: Optional[list] = None) -> int:
     """`--native-host`: the browser extension's messages answered
-    (platform_layer/native_host.py) - a Delegate work kept, and its box
-    opened by a process apart."""
+    (platform_layer/native_host.py) - what can be seen of a page, a form to
+    fill, the side panel's state. No Delegate work any more (2026-11-23)."""
     from .common.paths import AppPaths, resolve_root
-    from .platform_layer.native_host import open_apart, serve
-    root = _root_of(args_before)
-    paths = AppPaths.create(resolve_root(root))
-
-    def command() -> list:
-        # Only when the box is opened apart: its import is a third of a
-        # second of the host's start, every right-click.
-        from .platform_layer.autostart import launch_command
-        return launch_command(root)
-
-    def opener(ident: str, which: str, give: bool = False) -> str:
-        # BY THE AGENT RUNNING, outside the browser's job - else apart.
-        # `give`: the extension opens the window, in the browser it was
-        # right-clicked in - only the box's address asked (the user,
-        # 2026-11-02: the box "弹出来要卡一下").
-        fragment = (f"/?solo=learn&learn_inbox={ident}" if which == "learn"
-                    else f"/?solo=delegate&delegate_inbox={ident}")
-        if give:
-            url = _ask_agent_to_open(paths, fragment, give=True)
-            if isinstance(url, str) and url:
-                return url
-        if not _ask_agent_to_open(paths, fragment):
-            open_apart(command(), ident, which)
-        return ""
+    from .platform_layer.native_host import AppLink, serve
+    paths = AppPaths.create(resolve_root(_root_of(args_before)))
     # WHO IS CALLING, as the browser says it after the flag: a Chromium
     # browser the extension's origin, Firefox its id (browser_extension.py,
     # `from_store`).
     caller = next((str(one) for one in browsers_args or []
                    if str(one).startswith("chrome-extension://") or "@" in str(one)), "")
-    return serve(paths.data_dir, [], opener=opener, caller=caller)
+    # WHAT IS READ ON THE WEB, ON TO THE RUNNING AGENT AT ONCE (the user, 2026-11-23: "extension会实时把信息传给app"):
+    # over its own local API, with the installation's key; and the chat's asks of the page handed to the extension.
+    return serve(paths.data_dir, caller=caller, link=AppLink.from_paths(paths), hand_asks=True)
 
 
-def _ask_agent_to_open(paths: Any, fragment: str, give: bool = False) -> Any:
-    """The running agent asked, over its own API, to open a box: whether it
-    did - or, `give`, the box's address signed in, for the browser's own
-    window ("" when it cannot be had). Its key read from its credentials,
-    as its own clients do."""
-    # http.client, not urllib: urllib's opener makes an HTTPS context too -
-    # half a second of reading the system's certificates, every right-click.
-    import http.client
-    from .api.access import ApiAccess, key_file_for
-    try:
-        values = json.loads(paths.settings_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        values = {}
-    values = values if isinstance(values, dict) else {}
-    try:
-        headers = dict(ApiAccess(key_file_for(paths.credentials_dir)).headers(),
-                       **{"Content-Type": "application/json"})
-        connection = http.client.HTTPConnection(str(values.get("api_host") or "127.0.0.1"),
-                                                int(values.get("api_port") or 8756), timeout=5)
-        try:
-            connection.request("POST", "/api/open_box", headers=headers,
-                               body=json.dumps({"fragment": fragment, "give": give}).encode())
-            answer = connection.getresponse()
-            said = answer.read()
-        finally:
-            connection.close()
-        if give:
-            return str(json.loads(said.decode("utf-8")).get("url") or "") \
-                if answer.status == 200 else ""
-        return answer.status == 200
-    except Exception:
-        return "" if give else False
+#: NOTHING IS HANDED TO THE LEARNING ANY MORE (the user, 2026-11-22: "agent不再从user的work
+#: directory学习（包括add to collections这个右键框也取消）"): an old menu's `--learn`, `--learn-note`
+#: or `--learn-picked` - Explorer's before the next start takes it out, an editor's or a browser
+#: extension's of an earlier version - is said to be gone, and nothing is done.
+LEARN_GONE = ("handing a file, a folder or text to the learning is gone: the agent learns from "
+              "your own work by itself")
 
 
-def _delegate_note(root: Path | None, ident: str) -> int:
-    """`--delegate-note ID`: the Delegate work box opened on a note kept in
-    the inbox (by the browser extension's host)."""
-    if not ident.isalnum():
-        return 2
-    return _open_solo(root, f"/?solo=delegate&delegate_inbox={ident}")
-
-
-def _delegate_picked(root: Path | None, where: str) -> int:
-    """`--delegate-picked FILE` (or `-`, the standard input): what was
-    right-clicked in an editor, an Office program or the Services menu, as
-    JSON (agent/work/picked.py) - kept in the inbox, and the Delegate work
-    box opened on it."""
-    from .agent.work.handover import hand_over_picked
-    from .common.paths import AppPaths, resolve_root
-    try:
-        if where == "-":
-            stdin = getattr(sys.stdin, "buffer", None)
-            text = stdin.read().decode("utf-8", "replace") if stdin is not None else ""
-        else:
-            text = Path(where).read_text(encoding="utf-8")
-        said = json.loads(text or "{}")
-    except (OSError, ValueError) as exc:
-        print(f"{APP_NAME}: what was right-clicked could not be read: {exc}", file=sys.stderr)
-        return 2
-    if not isinstance(said, dict):
-        return 2
-    paths = AppPaths.create(resolve_root(root))
-    ident = hand_over_picked(paths.data_dir, said)
-    return _open_solo(root, f"/?solo=delegate&delegate_inbox={ident}")
-
-
-def _learn_note(root: Path | None, ident: str) -> int:
-    """`--learn-note ID`: the Learn box opened on a note kept in the inbox
-    (by the browser extension's host)."""
-    if not ident.isalnum():
-        return 2
-    return _open_solo(root, f"/?solo=learn&learn_inbox={ident}")
-
-
-def _learn_picked(root: Path | None, where: str) -> int:
-    """`--learn-picked FILE` (or `-`): text picked in an editor by its icon's
-    menu, as JSON (agent/work/picked.py) - handed to the learning."""
-    from .agent.work.handover import hand_over_picked
-    from .common.paths import AppPaths, resolve_root
-    try:
-        stdin = getattr(sys.stdin, "buffer", None)
-        if where == "-":
-            text = stdin.read().decode("utf-8", "replace") if stdin is not None else ""
-        else:
-            text = Path(where).read_text(encoding="utf-8")
-        said = json.loads(text or "{}")
-    except (OSError, ValueError):
-        return 2
-    if not isinstance(said, dict):
-        return 2
-    paths = AppPaths.create(resolve_root(root))
-    ident = hand_over_picked(paths.data_dir, said)
-    return _open_solo(root, f"/?solo=learn&learn_inbox={ident}")
-
-
-def _delegate_file(root: Path | None, args: Any) -> int:
-    """`--delegate-file FILE [--at-app NAME --at-lines A B --at-columns C D]`:
-    right-clicked in an editor that names only where (JetBrains' External
-    Tools) - the selection read off the file (agent/work/picked.py)."""
-    from .agent.work.handover import hand_over_picked
-    from .agent.work.picked import from_file
-    from .common.paths import AppPaths, resolve_root
-    paths = AppPaths.create(resolve_root(root))
-    ident = hand_over_picked(paths.data_dir, from_file(
-        args.delegate_file, args.at_app or "", args.at_lines, args.at_columns))
-    return _open_solo(root, f"/?solo=delegate&delegate_inbox={ident}")
-
-
-def _delegate_text(root: Path | None, where: str) -> int:
-    """`--delegate-text FILE` (or `-`): text selected in any program, from
-    macOS's Services menu (platform_layer/system_menus.py) - the window it
-    was in found as the listener last read it."""
-    from .agent.work.handover import hand_over_picked
-    from .common.paths import AppPaths, resolve_root
-    try:
-        if where == "-":
-            stdin = getattr(sys.stdin, "buffer", None)
-            text = stdin.read().decode("utf-8", "replace") if stdin is not None else ""
-        else:
-            text = Path(where).read_text(encoding="utf-8")
-    except OSError as exc:
-        print(f"{APP_NAME}: the selected text could not be read: {exc}", file=sys.stderr)
-        return 2
-    if not text.strip():
-        return 2
-    paths = AppPaths.create(resolve_root(root))
-    ident = hand_over_picked(paths.data_dir, {"where": "services", "kind": "selection",
-                                              "text": text})
-    return _open_solo(root, f"/?solo=delegate&delegate_inbox={ident}")
-
-
-def _learn(root: Path | None, path: str) -> int:
-    """`--learn PATH`: what was right-clicked in Explorer, handed to the
-    agent's learning (learning/plan.py) - started first if it is not running
-    - and the Learn box opened on it, in a window of its own."""
-    from .agent.work.handover import gathered, hand_over
-    from .common.paths import AppPaths, resolve_root
-    paths = AppPaths.create(resolve_root(root))
-    ident, mine = hand_over(paths.data_dir, path)
-    if not mine:
-        return 0                               # one of several chosen together
-    gathered(paths.data_dir, ident)
-    return _open_solo(root, f"/?solo=learn&learn_inbox={ident}")
-
-
-def _open_solo(root: Path | None, fragment: str) -> int:
-    """The page, signed in, in a window of its own - the agent started first
-    if it is not running."""
-    import time
-    import urllib.error
-    import urllib.request
-
-    from .api.access import ApiAccess, key_file_for
-    from .common.instance import AlreadyRunning, SingleInstance
-    from .common.paths import AppPaths, resolve_root
-    from .platform_layer.autostart import launch_command
-    paths = AppPaths.create(resolve_root(root))
-    try:
-        values = json.loads(paths.settings_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        values = {}
-    values = values if isinstance(values, dict) else {}
-    base = f"http://{values.get('api_host') or '127.0.0.1'}:{values.get('api_port') or 8756}"
-    try:
-        SingleInstance(resolve_root(root)).acquire().release()
-        running = False
-    except AlreadyRunning:
-        running = True
-    if not running:
-        import subprocess
-        subprocess.Popen(launch_command(root), close_fds=True,
-                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
-                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            try:
-                urllib.request.urlopen(base + "/", timeout=2)
-                break
-            except urllib.error.HTTPError:
-                break                          # it answers: it is up
-            except Exception:
-                time.sleep(1)
-    access = ApiAccess(key_file_for(paths.credentials_dir))
-    from .platform_layer import app_window
-    app_window.open_page(access.sign_in_url(base, fragment, LONG_TICKET_SECONDS),
-                         paths.data_dir / app_window.PROFILE)
+def _learn_gone() -> int:
+    print(f"{APP_NAME}: {LEARN_GONE}", file=sys.stderr)
     return 0
 
 
 def _set_explorer_menu(root: Path | None, on: bool) -> int:
-    """`--explorer-menu on|off`: Explorer's "Delegate work" put in place or
-    taken out (the uninstaller takes it out)."""
-    from .common.paths import AppPaths, resolve_root
-    from .platform_layer import browser_extension, explorer_menu, system_menus
-    from .platform_layer.autostart import launch_command
-    paths = AppPaths.create(resolve_root(root))
+    """`--explorer-menu on|off`, as the installers call it. ON PUTS NOTHING IN ANY MORE (the user,
+    2026-11-23: "Remove them all" - work is started in the chat). OFF, the uninstaller's: every
+    Delegate work an earlier version put on this computer taken out (delegate_menus_gone.py), and
+    the browsers' host."""
     if on:
-        if explorer_menu.available():
-            explorer_menu.install(launch_command(root), None)
-        system_menus.follow(paths.data_dir, launch_command(root))
-    else:
-        # And the rest of the right-click entries: macOS's Services, the
-        # file managers', the browsers' host (the uninstaller, 2026-11-01).
-        if explorer_menu.available():
-            explorer_menu.remove()
-        for take_out in (system_menus.remove, browser_extension.remove):
-            try:
-                take_out(paths.data_dir)
-            except Exception:              # pragma: no cover - the system's own
-                log.warning("a right-click entry could not be taken out", exc_info=True)
+        return 0
+    from .common.paths import AppPaths, resolve_root
+    from .platform_layer import browser_extension, delegate_menus_gone
+    paths = AppPaths.create(resolve_root(root))
+    for take_out in (delegate_menus_gone.clean, browser_extension.remove):
+        try:
+            take_out(paths.data_dir)
+        except Exception:                  # pragma: no cover - the system's own
+            log.warning("a right-click entry could not be taken out", exc_info=True)
     return 0
 
 
@@ -796,18 +553,17 @@ def main(argv: list[str] | None = None) -> int:
     from .common.children import WATCH_FLAG, watch_main
     if args_in and args_in[0] == WATCH_FLAG:
         return watch_main(args_in[1:])
-    # The embedding model, in a process of its own (see embedding.py).
-    if args_in and args_in[0] == "--index-worker":
-        from .index.worker import serve as build_index
-        return build_index(args_in[1])
     # A PART OF THE SCREEN CUT OUT FOR THE SMALL SCREEN, in a process of its own (ui/snip.py).
     if args_in and args_in[0] == "--snip":
-        from .ui.snip import snip
-        return snip(args_in[1] if len(args_in) > 1 else "")
+        from .ui.snip import ALL, SERVE, serve, snip
+        if len(args_in) > 1 and args_in[1] == SERVE:
+            return serve()                         # kept waiting, ready for the next press
+        return snip(args_in[1] if len(args_in) > 1 else "", whole=ALL in args_in[2:])
     # THE SIDE PANEL IN WEBVIEW2, in a process of its own (platform_layer/panel_host.py).
     if args_in and args_in[0] == "--panel-host":
         from .platform_layer.panel_host import serve as host_the_panel
         return host_the_panel(args_in[1] if len(args_in) > 1 else "")
+    # The embedding model, in a process of its own (see embedding.py).
     if args_in and args_in[0] == "--embedding-worker":
         from .heartbeat.states.embed_worker import serve
         return serve(args_in[1] if len(args_in) > 1 else
@@ -848,37 +604,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--updates", choices=("install", "ask", "off"), default=None,
                         help="how new versions are taken - installed by themselves, "
                              "asked first, or not looked for; then exit (the installer)")
-    parser.add_argument("--learn", metavar="PATH", default=None,
-                        help="add a file or folder to the learning (Explorer's 'Add to learning')")
-    parser.add_argument("--delegate", metavar="PATH", default=None,
-                        help="hand a file or folder to the agent as a piece of work "
-                             "(Explorer's \"Delegate work\"): it opens on its plan")
+    parser.add_argument("--learn", metavar="PATH", default=None, help=argparse.SUPPRESS)
+    # Each a Delegate work of an old menu - said to be gone (2026-11-23, DELEGATE_GONE).
+    parser.add_argument("--delegate", metavar="PATH", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--delegate-picked", metavar="FILE", default=None,
-                        dest="delegate_picked",
-                        help="hand what was right-clicked in another program to the agent, "
-                             "as JSON in FILE (or - for the standard input): it opens on it")
+                        dest="delegate_picked", help=argparse.SUPPRESS)
     parser.add_argument("--delegate-note", metavar="ID", default=None, dest="delegate_note",
                         help=argparse.SUPPRESS)
     parser.add_argument("--learn-note", metavar="ID", default=None, dest="learn_note",
                         help=argparse.SUPPRESS)
     parser.add_argument("--learn-picked", metavar="FILE", default=None, dest="learn_picked",
-                        help="hand text picked in another program to the learning, as JSON "
-                             "in FILE (or - for the standard input)")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--delegate-file", metavar="FILE", default=None, dest="delegate_file",
-                        help="hand a file open in an editor to the agent - with where the "
-                             "selection is in it (--at-lines, --at-columns)")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--at-app", default=None, dest="at_app", help=argparse.SUPPRESS)
     parser.add_argument("--at-lines", nargs=2, default=None, dest="at_lines",
                         help=argparse.SUPPRESS)
     parser.add_argument("--at-columns", nargs=2, default=None, dest="at_columns",
                         help=argparse.SUPPRESS)
     parser.add_argument("--delegate-text", metavar="FILE", default=None, dest="delegate_text",
-                        help="hand text selected in any program to the agent (macOS's "
-                             "Services menu): FILE, or - for the standard input")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--explorer-menu", choices=("on", "off"), default=None,
                         dest="explorer_menu",
-                        help="put \"Delegate work\" in Explorer's right-click menu, or "
-                             "take it out; then exit")
+                        help="off: take out every right-click entry an earlier version put "
+                             "in (the uninstaller); on: nothing any more; then exit")
     args = parser.parse_args(args_in)
 
     if args.guarded_script:
@@ -893,22 +642,11 @@ def main(argv: list[str] | None = None) -> int:
         return _add_ocr()
     if args.updates:
         return _set_updates(args.root or args.data_dir, args.updates)
-    if args.delegate is not None:
-        return _delegate(args.root or args.data_dir, args.delegate)
-    if args.learn is not None:
-        return _learn(args.root or args.data_dir, args.learn)
-    if args.delegate_picked is not None:
-        return _delegate_picked(args.root or args.data_dir, args.delegate_picked)
-    if args.delegate_note is not None:
-        return _delegate_note(args.root or args.data_dir, args.delegate_note)
-    if args.learn_note is not None:
-        return _learn_note(args.root or args.data_dir, args.learn_note)
-    if args.learn_picked is not None:
-        return _learn_picked(args.root or args.data_dir, args.learn_picked)
-    if args.delegate_file is not None:
-        return _delegate_file(args.root or args.data_dir, args)
-    if args.delegate_text is not None:
-        return _delegate_text(args.root or args.data_dir, args.delegate_text)
+    if args.learn is not None or args.learn_note is not None or args.learn_picked is not None:
+        return _learn_gone()
+    if any(one is not None for one in (args.delegate, args.delegate_picked, args.delegate_note,
+                                       args.delegate_file, args.delegate_text)):
+        return _delegate_gone()
     if args.explorer_menu:
         return _set_explorer_menu(args.root or args.data_dir, args.explorer_menu == "on")
 

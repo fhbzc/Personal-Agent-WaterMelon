@@ -20,6 +20,44 @@
     box.remove();
   }
 
+  // WHAT IS ON THE CLIPBOARD, AS WORDS: in the agent's own window read by the application (WebView2 would ask the user
+  // for leave to read it), else by the page.
+  async function clipboardWords() {
+    try {
+      const response = await fetch("/api/clipboard/text", { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (response.ok) return String((await response.json()).text || "");
+    } catch (_err) { /* the page's own way, then */ }
+    try { return await navigator.clipboard.readText(); } catch (_err) { return ""; }
+  }
+
+  // A BOX TYPED IN (the user, 2026-12-06: "message you agent怎么右键没有copy/past什么的"): the window has no menu of its
+  // own, so this one - Cut, Copy, Paste, Select all - on what is chosen in it, as a browser's would.
+  function boxItems(box) {
+    const field = /^(INPUT|TEXTAREA)$/.test(box.tagName);
+    const chosen = () => field ? box.value.slice(box.selectionStart || 0, box.selectionEnd || 0)
+      : String(window.getSelection ? window.getSelection() : "");
+    const locked = Boolean(box.readOnly || box.disabled);
+    const put = (text) => {
+      box.focus();
+      // As typed: the box's own undo and its input event (its height fitted, a mention looked up).
+      if (!document.execCommand("insertText", false, text) && field) {
+        const at = box.selectionStart || 0;
+        box.setRangeText(text, at, box.selectionEnd || at, "end");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    };
+    return [
+      { label: "Cut", off: locked || !chosen(), run: async () => { await copy(chosen()); put(""); } },
+      { label: "Copy", off: !chosen(), run: () => copy(chosen()) },
+      { label: "Paste", off: locked, run: async () => { const text = await clipboardWords(); if (text) put(text); } },
+      { label: "Select all", off: false, run: () => {
+        box.focus();
+        if (field) box.select(); else document.execCommand("selectAll");
+      } },
+    ];
+  }
+
   // The piece of the page a right-click is on: a message, a card, a block of words.
   const pieceAt = (target) => target.closest && target.closest(
     ".side-msg, .side-followup, .side-told, .msg, .report-card, .card, .notes-text, p, li, td, pre") || null;
@@ -29,9 +67,12 @@
     // NONE OVER THE WORLD (the user, 2026-11-19: "在play view下不能右键弹出copy的panel"): a right-click in the Play view
     // opens nothing - neither this menu nor the browser's.
     if (event.target.closest && event.target.closest(".side-play")) { event.preventDefault(); close(); return; }
-    if (event.target.closest && event.target.closest("input, textarea, [contenteditable='true']")) return;
+    const box = event.target.closest && event.target.closest(
+      "textarea, input:not([type]), input[type='text'], input[type='search'], input[type='url'], input[type='email'], "
+      + "input[type='number'], [contenteditable='true'], [contenteditable='']");
     event.preventDefault();
     close();
+    if (box) { draw(boxItems(box), event); return; }
     const picked = String(window.getSelection ? window.getSelection() : "").trim();
     const piece = pieceAt(event.target);
     const answer = piece && piece.matches && piece.matches(".side-msg.agent[data-message]:not(.side-note)") ? piece : null;
@@ -50,6 +91,11 @@
       items.push({ label: "Ask about", off: false, run: () => sideAskForm(answer, picked && picked !== answer.innerText.trim()
         ? picked.slice(0, 300) : "") });
     }
+    draw(items, event);
+  });
+
+  function draw(items, event) {
+    const said = (label) => (window.interfaceLanguage?.lookUp?.(label)) || label;
     menu = document.createElement("div");
     menu.className = "page-menu";
     menu.setAttribute("role", "menu");
@@ -57,7 +103,7 @@
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("role", "menuitem");
-      button.textContent = one.label;
+      button.textContent = said(one.label);
       button.disabled = one.off;
       button.onmousedown = (press) => press.preventDefault();   // the selection kept
       button.onclick = () => { close(); one.run(); };
@@ -75,7 +121,7 @@
     if (y + room.height > window.innerHeight - 2) y = Math.max(2, y - room.height);
     menu.style.left = `${x / zoom}px`;
     menu.style.top = `${y / zoom}px`;
-  });
+  }
   document.addEventListener("mousedown", (event) => { if (menu && !menu.contains(event.target)) close(); }, true);
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); }, true);
   window.addEventListener("blur", close);

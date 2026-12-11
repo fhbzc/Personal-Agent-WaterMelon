@@ -102,6 +102,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote, urlencode
+from ...common.times import shown as time_shown
 
 KINDS = ("email", "event", "text", "file", "folder", "answer", "message", "form")
 #: ONE THING, MORE THAN ONE WAY (the user, 2026-11-01: a message by Slack or
@@ -117,7 +118,8 @@ LINK_MOST = 7500
 SHORT, LONG = 400, 200000
 
 #: How long "how" may be, and how many things to check, each how long.
-HOW_MOST, CHECKS_MOST, CHECK_MOST = 1200, 8, 300
+#: (2000: in Markdown - its steps and its commands' blocks take room; the user, 2026-11-30)
+HOW_MOST, CHECKS_MOST, CHECK_MOST = 2000, 8, 300
 
 #: What a reply or a forward puts before a subject, in the languages mail
 #: programs write it in.
@@ -174,8 +176,11 @@ result, at the end of the work (again when it changes):
     would open or share it in (a document to send: .docx or .pdf; figures
     in a sheet: .xlsx) - kind "file"; a set of files: kind "folder".
   - a question answered: kind "answer".
-WITH EACH, HOW AND WHAT TO CHECK: "how" - a few lines, step by step, how the
-user uses it - and "check" - the few things they must check before they do
+WITH EACH, HOW AND WHAT TO CHECK: "how" - step by step, how the user uses it,
+written in Markdown: first where (its folder, branch) in a line, then numbered
+steps, one action each; commands in a ``` block, one a line; what it changes,
+if worth saying, a short list after - and "check" - the few things they must
+check before they do
 (at most eight, each a line): what they are most likely to miss (who it goes
 to, the account, a date, an attachment it mentions, what to fill in), and
 what you are unsure of. Short and specific to this one - no general advice.
@@ -359,7 +364,8 @@ def told_how(item: Dict[str, Any]) -> str:
     agent is told to add (HAND_OVER_RULES)."""
     if item.get("how") and item.get("check"):
         return ""
-    return ("say how the user uses it - how: a few lines, step by step - and what to "
+    return ("say how the user uses it - how: step by step, in Markdown (numbered steps, commands in a ``` "
+            "block, one a line) - and what to "
             "check before they do - check: the few things they might miss or you are "
             "unsure of, a line each")
 
@@ -411,7 +417,7 @@ def users_version(items: List[Dict[str, Any]]) -> str:
         return str(one.get(WORDS_OF[str(one["kind"])]) or "")
     return USERS_VERSION + "\n\n" + "\n\n".join(
         f"{str(one.get('kind') or '').upper()} - {one.get('title', '')} (changed by the user "
-        f"{str(one['edited_at'])[:16]}):\n<<<\n{words(one)[:12000]}\n>>>" for one in changed)
+        f"{time_shown(one['edited_at'])}):\n<<<\n{words(one)[:12000]}\n>>>" for one in changed)
 
 
 def what_it_is(item: Dict[str, Any], say: Callable[[str], str] = lambda text: text
@@ -456,6 +462,23 @@ def what_it_is(item: Dict[str, Any], say: Callable[[str], str] = lambda text: te
             "editable": kind in WORDS_OF}
 
 
+#: What an Open opens, by the kind handed over - a file by its own ending (docx, pdf, ...).
+OPENS_AS = {"email": "email", "event": "calendar event", "message": "chat", "form": "web page", "folder": "folder"}
+
+
+def opens_as(item: Dict[str, Any]) -> str:
+    """WHAT ITS OPEN OPENS, IN A WORD (the user, 2026-11-26: "open deliverable (并且标注是email, text, docx或者folder什么的),
+    如果没有需要打开的就没有open按钮"): "email", "folder", a file's ending ("docx") - or "" when there is nothing to open
+    (words to copy, an answer)."""
+    kind = str(item.get("kind") or "")
+    if kind in OPENS_AS:
+        return OPENS_AS[kind]
+    if kind == "file":
+        ending = Path(str(item.get("path") or "")).suffix.lstrip(".").lower()
+        return ending or "file"
+    return ""
+
+
 def note(item: Dict[str, Any], acts: Optional[Dict[str, Any]] = None,
          say: Callable[[str], str] = lambda text: text, copied: bool = False) -> Dict[str, Any]:
     """WHAT COMES UP ON THE DESKTOP when an item is opened (module
@@ -485,9 +508,16 @@ def note(item: Dict[str, Any], acts: Optional[Dict[str, Any]] = None,
 
 def kept(items: List[Dict[str, Any]], item: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The list with `item`: in place of the one of the same kind and title -
-    a result handed over again, changed - else added. At most 20."""
-    out = [one for one in items if (one.get("kind"), one.get("title"))
-           != (item.get("kind"), item.get("title"))]
+    a result handed over again, changed - OR OF THE SAME KIND AND THE VERY SAME
+    TEXT under another title (the user, 2026-11-30: a draft handed again,
+    renamed, showed twice) - else added. At most 20."""
+    def text(one: Dict[str, Any]) -> str:
+        return " ".join(str(one.get("body") or one.get("text") or one.get("content") or "").split())
+    # (never the ways of one choice - each a version the user picks from, its words alike or not)
+    same = text(item) if not (item.get("way") or item.get("choice")) else ""
+    out = [one for one in items if (one.get("kind"), one.get("title")) != (item.get("kind"), item.get("title"))
+           and not (same and one.get("kind") == item.get("kind") and text(one) == same
+                    and not (one.get("way") or one.get("choice")))]
     out.append(item)
     return out[-20:]
 
@@ -733,7 +763,7 @@ def person_judge(models: Any) -> Callable[[List[str], Dict[str, List[str]]], Dic
     """Who asks the model (`SAME_PERSON`): given who a reply is for and the
     people read on each thread, {thread: "yes", "no" or "unsure"}."""
     def judge(who: List[str], threads: Dict[str, List[str]]) -> Dict[str, str]:
-        from ...heartbeat.states.heartbeat import _as_json
+        from ...heartbeat.states.answers import _as_json
         from ...models.base import ModelRequest
         from ...common.languages import in_english
         from ...models import answers as model_answers
@@ -901,7 +931,15 @@ def reply_link(item: Dict[str, Any], place: Dict[str, str], db: Any,
         return dict(said, url=found["url"], found="thread", **{
             key: found[key] for key in ("in", "title", "at", "check", "matched")})
     if gmail:
-        sender = next((one for one in who if "@" in one), "")
+        # FROM WHOM IT ANSWERS, NEVER WHOM IT IS WRITTEN TO (2026-11-27: a reply to a professor in the thread a student
+        # wrote him was searched "from:" his address, and the user's Gmail showed nothing of it): the address of the
+        # email it answers; that email's sender named without one - the subject alone; none said - whom it answers is
+        # whom it is written to.
+        answered = str((item.get("reply_to") or {}).get("from") or "")
+        if answered.strip():
+            sender = next(iter(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", answered)), "")
+        else:
+            sender = next((one for one in who if "@" in one), "")
         asked = (f"from:{sender} " if sender else "") + "subject:(" + re.sub(
             r'[()"]', " ", subject).strip() + ")"
         return dict(said, url="https://mail.google.com/mail/" + (

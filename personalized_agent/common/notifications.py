@@ -38,13 +38,24 @@ NOT_A_TRIGGER_AT_ALL = "None: sent by the application"
 #: WHAT KIND EACH IS, as the waiting list groups them and its line counts them (the user,
 #: 2026-11-07: "return back to old project 和晚间summary改成 summary类型（不同于notification和
 #: recommendation)"; "N waiting的时候，要写清楚category"). In this order; each counted in these words.
-CATEGORIES = ("Heads up", "Recommended content", "Summaries", "Report", "Reminders", "Other")
+# OVERVIEW (the user, 2026-11-23: "这个summary要改成overview (和那个summary of work区别开)"): the briefing of what they
+# turned to (agent/briefing.py), apart from the summaries of their day and work.
+# NO "OTHER" (the user, 2026-11-29: "我觉得other 这个category很不好，很多东西都不知道是什么，能不能不要other这个category"): what
+# fell there was the work's - its questions, its results, its progress - now said by what it asks of the user: NEEDS
+# YOU (a question, a click, something only they can do), WORK DONE (a result to look at, nothing asked), WORK UPDATE
+# (how it goes, what it waits on from others).
+NEEDS_YOU, WORK_DONE, WORK_UPDATE = "Needs you", "Work done", "Work update"
+#: The notification model's word for a card (agent/notify_model/decide.py "kind"), as its category.
+WORK_KINDS = {"needs_you": NEEDS_YOU, "done": WORK_DONE, "update": WORK_UPDATE}
+CATEGORIES = ("Heads up", NEEDS_YOU, "Recommended content", "Summaries", "Overview", "Report", "Reminders", WORK_DONE,
+              WORK_UPDATE)
 #: THE LINE BESIDE THE AVATAR, a row a kind in this order (the user, 2026-11-07: "应该是分行 X
 #: notification / X summary / X recommendation ... 按照这个顺序，每行不同的颜色"): its name, the
 #: groups of the list it counts, its words.
-LINE_KINDS = (("notifications", ("Report", "Reminders", "Other"), ("{0} notification", "{0} notifications")),
-              ("summaries", ("Summaries",), ("{0} summary", "{0} summaries")),
-              # What the user may have missed, said by the side watch (heartbeat/monitor/heads_up.py).
+LINE_KINDS = (("notifications", ("Report", "Reminders", NEEDS_YOU, WORK_DONE, WORK_UPDATE),
+               ("{0} notification", "{0} notifications")),
+              ("summaries", ("Summaries", "Overview"), ("{0} summary", "{0} summaries")),
+              # What the user should know now, said by the judgment system's heads-up (heartbeat/judgment/).
               ("headsup", ("Heads up",), ("{0} heads-up", "{0} heads-ups")),
               ("recommendations", ("Recommended content",),
                ("{0} recommendation", "{0} recommendations")))
@@ -70,11 +81,23 @@ def category_of(row: Dict[str, Any]) -> str:
         return "Heads up"
     if metadata.get("report"):                 # the report at the user's times (agent/reports.py; the user,
         return "Report"                         # 2026-11-19: "report的类型变成report, 而不是other")
+    if metadata.get("briefing"):               # what they turned to, in short (agent/briefing.py)
+        return "Overview"
     if metadata.get("summary"):
         return "Summaries"
     if metadata.get("recommended"):
         return "Recommended content"
-    return "Reminders" if row.get("kind") == "proactive" else "Other"
+    if row.get("kind") == "proactive":
+        return "Reminders"
+    # THE WORK'S, BY WHAT IT ASKS OF THE USER: as the card's maker said it, else by what it carries.
+    said = WORK_KINDS.get(str(metadata.get("work_kind") or ""))
+    if said:
+        return said
+    if any(metadata.get(key) for key in ("work_question", "about_question", "action_request", "question_id")):
+        return NEEDS_YOU
+    if metadata.get("delivered"):
+        return WORK_DONE
+    return WORK_UPDATE
 
 
 def _is_report_summary(metadata: Any) -> bool:
@@ -107,7 +130,10 @@ def told_from(metadata: Any) -> str:
         except ValueError:
             metadata = {}
     metadata = metadata if isinstance(metadata, dict) else {}
-    said = metadata.get("monitor") or {}
+    # The one delivery outlet's sender (personalized_agent/delivery/) - or, on one told before the Monitor was deleted
+    # (2026-11-23), the Monitor's trigger as it was kept.
+    said = metadata.get("delivery") or metadata.get("monitor") or {}
+    said = said if isinstance(said, dict) else {}
     named = said.get("shown_as") or said.get("activator") or metadata.get("trigger")
     if named:
         return str(named)
@@ -252,8 +278,9 @@ class NotificationService:
 
     # -- through the Monitor --------------------------------------------------
     #: THE MONITOR'S WAY TO SAY IT (the user, 2026-11-13: "所有的通知必须在monitor里，收到monitor的统一调配"): (builtin,
-    #: title, message, **said) - set by the application to `Monitor.relay`. Nothing else is said but
-    #: through it: `notify` is the Monitor's own.
+    #: title, message, **said) - set by the application to the one delivery outlet's `send` (personalized_agent/
+    #: delivery/; the user, 2026-11-22: "monitor.relay -> its own 'notification delivery' module"). Nothing else is
+    #: said but through it: `notify` is the delivery's own (and the stopped Monitor's).
     relay: Optional[Any] = None
 
     def system(self, title: str, message: str, *, kind: str = "warning", level: Optional[str] = None,
@@ -351,6 +378,12 @@ class NotificationService:
         # character is where the agent speaks.
         # THE INFORMATION QUEUE FIRST (agent/information_queue.py; the user, 2026-11-16: the agent judges when to tell
         # it, and how): held, it is written and told nothing of - told when it is released.
+        # HELD BY ITS SENDER (delivery/outlet.py: while the user chats, the user 2026-11-23): the same - told when
+        # released.
+        if notification.metadata.get("held"):
+            if self.bus is not None:
+                self.bus.publish("notification.held", notification.to_dict())
+            return notification
         gate = getattr(self, "gate", None)
         if callable(gate):
             try:
@@ -574,10 +607,3 @@ class NotificationService:
             self.db.execute("UPDATE notifications SET read = 1 WHERE id = ?", (ident,))
         self._told_read(ids)
         return len(ids)
-
-    def purge_older_than(self, days: int = 30) -> int:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        cursor = self.db.execute(
-            "DELETE FROM notifications WHERE created_at < ?", (iso(cutoff),)
-        )
-        return cursor.rowcount if cursor else 0

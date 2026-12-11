@@ -111,6 +111,12 @@ class Ocr:
     def read(self, path: str) -> str:
         return ""
 
+    def read_spots(self, path: str) -> List[Dict[str, Any]]:
+        """EACH LINE OF THE PICTURE WITH WHERE IT IS (the user, 2026-11-29: a window's elements first, then the words on
+        the screen and where they are, a picture last): [{"text", "x", "y", "w", "h"}] in the picture's pixels - none
+        where this system's reading gives no places."""
+        return []
+
     def can_add(self, code: str) -> bool:
         return False
 
@@ -173,6 +179,16 @@ foreach ($tag in $tags) {
 $stream.Dispose()
 """
 
+#: THE LINES WITH THEIR PLACES (`read_spots`): each line's words' boxes put together, tab-separated after its mark.
+_SPOTS_SCRIPT = _READ_SCRIPT.replace(
+    "  foreach ($line in $result.Lines) { $line.Text }",
+    "  foreach ($line in $result.Lines) {\n"
+    "    $l = 1e9; $t = 1e9; $r = 0; $b = 0\n"
+    "    foreach ($w in $line.Words) { $x = $w.BoundingRect\n"
+    "      if ($x.X -lt $l) { $l = $x.X }; if ($x.Y -lt $t) { $t = $x.Y }\n"
+    "      if (($x.X + $x.Width) -gt $r) { $r = $x.X + $x.Width }; if (($x.Y + $x.Height) -gt $b) { $b = $x.Y + $x.Height } }\n"
+    "    \"@@L`t\" + [int]$l + \"`t\" + [int]$t + \"`t\" + [int]($r - $l) + \"`t\" + [int]($b - $t) + \"`t\" + $line.Text }")
+
 #: The optional part of Windows for each language's OCR.
 _WINDOWS_PARTS = {"en": "en-US", "zh": "zh-CN"}
 
@@ -227,6 +243,33 @@ class WindowsOcr(Ocr):
                 readings[current].append(line)
         return best_reading({code: "\n".join(lines).strip()
                              for code, lines in readings.items()}, order).strip()
+
+    def read_spots(self, path: str) -> List[Dict[str, Any]]:
+        order = self.installed()
+        tags = [self._tags[code] for code in order if code in self._tags]
+        done = _powershell(_SPOTS_SCRIPT, {"PA_OCR_PATH": path, "PA_OCR_LANGS": ",".join(tags)})
+        if done.returncode != 0:
+            log.info("the OCR could not read a picture's places (%s)", done.returncode)
+            return []
+        readings: Dict[str, List[Dict[str, Any]]] = {}
+        current = ""
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("@@LANG "):
+                current = _code_of(line[7:].strip())
+                readings.setdefault(current, [])
+            elif current and line.startswith("@@L\t"):
+                parts = line.split("\t", 5)
+                if len(parts) == 6:
+                    try:
+                        x, y, w, h = (int(one) for one in parts[1:5])
+                    except ValueError:
+                        continue
+                    readings[current].append({"text": parts[5].strip(), "x": x, "y": y, "w": w, "h": h})
+        best = best_reading({code: "\n".join(one["text"] for one in spots) for code, spots in readings.items()}, order)
+        for spots in readings.values():
+            if "\n".join(one["text"] for one in spots).strip() == best.strip():
+                return [one for one in spots if one["text"]]
+        return []
 
     def can_add(self, code: str) -> bool:
         return code in _WINDOWS_PARTS
@@ -294,6 +337,28 @@ class MacVisionOcr(Ocr):
             return ""
         return "\n".join(str(one.topCandidates_(1)[0].string())
                          for one in request.results() or [] if one.topCandidates_(1))
+
+    def read_spots(self, path: str) -> List[Dict[str, Any]]:
+        import Vision
+        from Foundation import NSURL
+        from PIL import Image
+        with Image.open(path) as picture:
+            wide, high = picture.size
+        request = self._request()
+        request.setRecognitionLanguages_([_MAC_TAGS[code] for code in self.installed()])
+        handler = Vision.VNImageRequestHandler.alloc().initWithURL_options_(NSURL.fileURLWithPath_(path), None)
+        ok, _error = handler.performRequests_error_([request], None)
+        if not ok:
+            return []
+        spots = []
+        for one in request.results() or []:
+            if not one.topCandidates_(1):
+                continue
+            box = one.boundingBox()              # shares of the picture, its origin at the bottom left
+            spots.append({"text": str(one.topCandidates_(1)[0].string()),
+                          "x": int(box.origin.x * wide), "y": int((1 - box.origin.y - box.size.height) * high),
+                          "w": int(box.size.width * wide), "h": int(box.size.height * high)})
+        return spots
 
     def can_add(self, code: str) -> bool:
         # Every language is the system's own: what is missing is PyObjC's

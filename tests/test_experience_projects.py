@@ -38,7 +38,7 @@ class _ProjectBase(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.experience = self.app.state_heartbeat.experience
+        self.experience = self.app.experience
         self.one = self.agent.dir / "slides"
         self.two = self.agent.dir / "data"
         for folder in (self.one, self.two):

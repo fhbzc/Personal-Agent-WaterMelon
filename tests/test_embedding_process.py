@@ -79,34 +79,6 @@ class PairsAreScoredWithoutTheModelTests(unittest.TestCase):
             self.assertAlmostEqual(x, y, places=5)
 
 
-class ARoundHoldsTheModelTests(unittest.TestCase):
-    """Held from a round's first visit to its end - not let go between visits,
-    which come two seconds apart."""
-
-    def test_held_across_visits_and_let_go_when_the_round_ends(self) -> None:
-        from personalized_agent.heartbeat.states.heartbeat import StateHeartbeat
-        events = []
-
-        class Model:
-            @contextlib.contextmanager
-            def loaded(self):
-                events.append("held")
-                yield self
-                events.append("let go")
-
-        beat = StateHeartbeat.__new__(StateHeartbeat)
-        beat.embedder = Model()
-        beat._model_holds, beat._visits_in_flight = {}, {}
-        import threading
-        beat._model_holds_lock = threading.Lock()
-        open_round = [True, True, False]
-        beat._round_in_progress = lambda: open_round.pop(0)
-        beat._run_visit = lambda trigger, scope: {}
-        for _ in range(3):
-            beat.run_once()
-        self.assertEqual(events, ["held", "let go"])
-
-
 class ItStepsAsideTests(unittest.TestCase):
     """2026-11-15: "我刚刚chat突然很卡" - each load took every core for 10-37 s. The child runs below normal
     priority with half the threads; seen in a process of its own, as the child is."""

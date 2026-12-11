@@ -189,13 +189,6 @@ def data_folder_problem(root: Path) -> str:
             "to, so work kept there would go unseen. Choose an empty folder.")
 
 
-def holds_agent_data(root: Path) -> bool:
-    """Whether `root` holds an earlier agent's data."""
-    internal = Path(root) / INTERNAL_DIR
-    return (internal / "database" / "agent.db").exists() or \
-        (internal / "settings" / "settings.json").exists()
-
-
 def resolve_root(root: Optional[Path] = None) -> Path:
     """Command line argument, then environment variable, then the data folder
     chosen when it was installed, then the default.

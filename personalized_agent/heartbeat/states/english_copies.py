@@ -166,7 +166,7 @@ def _ask(models: Any, batch: Sequence[Tuple[str, str, Dict[str, str]]]) -> Any:
     """One call for these rows, its answer read (models/answers.py)."""
     from ...models import answers as _answers
     from ...models.base import ModelRequest
-    from .heartbeat import _as_json
+    from .answers import _as_json
     asked = json.dumps({"items": [{"id": f"{table}:{ident}", "fields": need}
                                   for table, ident, need in batch]}, ensure_ascii=False)
     try:

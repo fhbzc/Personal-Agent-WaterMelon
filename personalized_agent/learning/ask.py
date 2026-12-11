@@ -3,41 +3,22 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from typing import Any, Callable, Dict, Optional
 
 log = logging.getLogger(__name__)
 
 #: What each kind of call is counted under (common/modules.py).
 TASKS = {
-    "folders": "learning_folders",
     "read": "learning_read",
     "reasons": "learning_reasons",
     # The reasons behind the user's answers, guessed and tied across contexts (reasons.py
     # predict / across): Learning from your answers.
     "answers": "learning_answers",
     "terms": "learning_terms",
-    "plan": "learning_plan",
-    "split": "learning_split",
-    "interests": "learning_interests",
+    # (The folder map, a plan for an item, splitting what was handed over and the heartbeat's
+    # look for what the user endorses went with the learning list, 2026-11-22.)
 }
-
-
-def as_json(text: str) -> Dict[str, Any]:
-    text = str(text or "").strip()
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
-    if fenced:
-        text = fenced.group(1)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return {}
-    try:
-        value = json.loads(text[start:end + 1])
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 #: The provider that stands in when no model is set up - never one to learn with.

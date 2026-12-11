@@ -45,6 +45,15 @@ class PricesTests(unittest.TestCase):
                                write_times=prices.cache_write_times("claude_code"))
         self.assertAlmostEqual(cost, CLAUDE_REPLY["total_cost_usd"], places=7)
 
+    def test_a_write_is_priced_by_the_lifetime_it_was_written_for(self) -> None:
+        # The user, 2026-12-02: "算时按这次实际的 5 分钟/1 小时比例取倍数".
+        times = prices.cache_write_times
+        self.assertEqual(times("claude_code", {"cache_5m": 11805, "cache_1h": 0}), 1.25)
+        self.assertEqual(times("claude_code", {"cache_5m": 0, "cache_1h": 11805}), 2.0)
+        self.assertAlmostEqual(times("claude_code", {"cache_5m": 300, "cache_1h": 100}), 1.4375)
+        self.assertEqual(times("claude_code", {}), 2.0, "nothing said: Claude Code's own hour")
+        self.assertEqual(times("anthropic", None), 1.25)
+
     def test_names_are_known_in_their_forms(self) -> None:
         self.assertEqual(prices.known("opus"), "claude-opus-5-5")
         self.assertEqual(prices.known("anthropic/claude-sonnet-5.5"), "claude-sonnet-5-5")

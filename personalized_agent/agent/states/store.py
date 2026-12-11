@@ -32,11 +32,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from ...common.events.models import new_id, parse_iso, utcnow
 from ...common.reason import BY_AGENT, BY_USER, reason_for
-from ...data_manage.text import search_terms
+from ...common.times import utc_text
 
 log = logging.getLogger(__name__)
 
@@ -90,20 +90,14 @@ def most_like(query: str, states: Sequence["State"], limit: int) -> List["State"
     this. Ties - and a query with nothing to match on - fall back to the
     longest span, which is the state most likely to still be true.
     """
-    terms = set(search_terms(query))
-    if not terms:
-        return sorted(states, key=lambda s: s.span_hours, reverse=True)[:limit]
-
-    def score(state: "State") -> tuple:
-        words = set(search_terms(f"{state.title} {state.detail}"))
-        if not words:
-            return (0.0, state.span_hours)
-        hit = terms & words
-        # Proportion of the question matched, not raw count: a long state
-        # would otherwise win by containing more words than a short one.
-        return (len(hit) / len(terms), state.span_hours)
-
-    return sorted(states, key=score, reverse=True)[:limit]
+    # RANKED AS EVERY SEARCH BY WORDS (common/keyword_rank.py; the user, 2026-11-28): the best match first, the title
+    # counted twice; then the rest by their span.
+    from ...common.keyword_rank import rank_texts
+    longest = sorted(states, key=lambda s: s.span_hours, reverse=True)
+    ranked = [state for _score, state in rank_texts(query, longest, lambda state: {
+        "title": state.title, "detail": state.detail}, {"title": 2.0})]
+    chosen = {id(state) for state in ranked}
+    return (ranked + [state for state in longest if id(state) not in chosen])[:limit]
 
 
 @dataclass
@@ -328,8 +322,8 @@ class StateStore:
             "status, task_id, extensions, reason, created_at, updated_at, metadata) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (state.id, state.title, state.detail, state.source, state.about,
-             state.starts_at.isoformat() if state.starts_at else None,
-             state.ends_at.isoformat() if state.ends_at else None,
+             utc_text(state.starts_at) if state.starts_at else None,
+             utc_text(state.ends_at) if state.ends_at else None,
              state.status, state.task_id, state.extensions, state.reason,
              state.created_at.isoformat(), state.updated_at.isoformat(),
              json.dumps(state.metadata, ensure_ascii=False)),
@@ -403,8 +397,8 @@ class StateStore:
             "starts_at = ?, ends_at = ?, status = ?, task_id = ?, extensions = ?, "
             "reason = ?, updated_at = ?, metadata = ? WHERE id = ?",
             (state.title, state.detail, state.source, state.about,
-             state.starts_at.isoformat() if state.starts_at else None,
-             state.ends_at.isoformat() if state.ends_at else None,
+             utc_text(state.starts_at) if state.starts_at else None,
+             utc_text(state.ends_at) if state.ends_at else None,
              state.status, state.task_id, state.extensions, state.reason,
              (state.updated_at or datetime.now(timezone.utc)).isoformat(),
              json.dumps(state.metadata, ensure_ascii=False), state.id),
@@ -457,7 +451,7 @@ class StateStore:
         to choose on and the longest spans win, which is the old behaviour.
         """
         moment = moment or datetime.now(timezone.utc)
-        stamp = moment.isoformat()
+        stamp = utc_text(moment)         # compared with moments kept in UTC (common/times.py)
         # A generous read, because the choice is made below rather than by
         # the order rows come back in. Bounded so that a runaway number of
         # states cannot turn this into a full scan.
@@ -481,38 +475,8 @@ class StateStore:
             "AND (ends_at IS NULL OR ends_at >= ?) "
             "AND (starts_at IS NULL OR starts_at <= ?) "
             "ORDER BY starts_at LIMIT ?",
-            (RETIRED, start.isoformat(), end.isoformat(), limit))
+            (RETIRED, utc_text(start), utc_text(end), limit))
         return [State.from_row(row) for row in rows]
-
-    def review_groups(self, limit: int = 20) -> Tuple[List[State], List[State]]:
-        """The states to judge, in the two groups they fall into.
-
-        Returned separately rather than as one list, because the difference
-        between them is the whole of what the judging is about and it is known
-        here: one query selects the ones whose end has passed, another the ones
-        still running. Flattening the two and handing over the result asks
-        whoever reads it to work out again, from the dates, what a SELECT has
-        just established - and when the reader is a model given twenty
-        identical-looking lines and the current time somewhere else in the
-        prompt, it mostly does not.
-
-        A state with no end at all counts as ended: nothing will ever close it
-        on its own, so it needs a verdict as much as one whose date has gone.
-        """
-        now = datetime.now(timezone.utc).isoformat()
-        rows = self.db.query(
-            "SELECT * FROM states WHERE status = ? "
-            "AND (ends_at IS NULL OR ends_at <= ?) ORDER BY ends_at LIMIT ?",
-            (ACTIVE, now, limit))
-        ended = [State.from_row(row) for row in rows]
-        seen = {e.id for e in ended}
-        running = [s for s in self.covering(limit=limit) if s.id not in seen]
-        return ended, running[:max(0, limit - len(ended))]
-
-    def needing_review(self, limit: int = 20) -> List[State]:
-        """The same states as one list, ended first."""
-        ended, running = self.review_groups(limit)
-        return (ended + running)[:limit]
 
     #: The sources that are a reading of what the user did.
     #:
@@ -539,7 +503,7 @@ class StateStore:
             "SELECT * FROM states WHERE updated_at >= ?" + self._only(sources)
             + (f" AND about != '{ABOUT_AGENT}'" if users_only else "")
             + " ORDER BY updated_at DESC LIMIT ?",
-            (moment.isoformat(), *tuple(sources or ()), int(limit)))
+            (utc_text(moment), *tuple(sources or ()), int(limit)))
         return [State.from_row(row) for row in rows]
 
     def after(self, moment: datetime, limit: int = 1000,
@@ -561,7 +525,7 @@ class StateStore:
             f"SELECT * FROM states WHERE updated_at {'>=' if inclusive else '>'} ?"
             + self._only(sources)
             + " ORDER BY updated_at ASC LIMIT ?",
-            (moment.isoformat(), *tuple(sources or ()), int(limit)))
+            (utc_text(moment), *tuple(sources or ()), int(limit)))
         return [State.from_row(row) for row in rows]
 
     def by_ids(self, state_ids: Sequence[str]) -> List[State]:
@@ -749,26 +713,6 @@ class StateStore:
             fixed += 1
         log.info("rewrote %d state files", fixed)
         return fixed
-
-    def when_they_ran(self, sources: Optional[Sequence[str]] = None
-                      ) -> List[Dict[str, Any]]:
-        """Each state's id, status and span - and nothing else.
-
-        FOUR COLUMNS, BECAUSE FOUR ARE WHAT IS WANTED. The picture of the
-        tasks needs to know how long a task's states cover and how many of
-        them are finished; it does not need their titles, details,
-        evidence, sources or metadata. Reading the whole row to get four
-        fields of it was measured at 461ms and 2.2MB over 786 states,
-        against 36ms for this - and it happens on every poll of a panel
-        somebody leaves open.
-        """
-        rows = self.db.query(
-            "SELECT id, status, starts_at, ends_at FROM states"
-            + self._only(sources, first=True),
-            tuple(sources or ()))
-        return [{"id": row["id"], "status": row["status"],
-                 "starts_at": row["starts_at"], "ends_at": row["ends_at"]}
-                for row in rows]
 
     def counts(self, sources: Optional[Sequence[str]] = None) -> Dict[str, int]:
         out = {ACTIVE: 0, DONE: 0, RETIRED: 0}

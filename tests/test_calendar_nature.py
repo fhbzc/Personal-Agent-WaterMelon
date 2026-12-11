@@ -217,23 +217,23 @@ class NotificationLessonTests(unittest.TestCase):
         self.assertIn("THE NOTIFICATION AS IT WAS SHOWN", evidence["summary"])
         self.assertEqual(evidence["reason"], "Too vague to act on.")
 
-    def test_the_notification_step_is_given_only_what_was_learned(self) -> None:
+    def test_the_notification_step_is_given_no_lessons(self) -> None:
+        """The user, 2026-11-22: the heartbeat judges from the user's activity only - even with
+        notification lessons in force, its step that adds notifications is given none."""
         from personalized_agent.heartbeat.core.heartbeat import StateFloor
         self._learning()
         keeper = self.app.calendar_nature
         for _ in range(3):
             keeper.record("delete", self._agents_event("Check the market"))
         keeper.wait()
-        # Learned with the state heartbeat's round: asked for here.
         self.app.lessons.learn("notifications")
+        self.assertIn("[les_", keeper.text(), "a lesson there is")
         floor = StateFloor(15, [], [])
-        floor.calendar_nature = keeper.text()
+        floor.scheduled, floor.pending = [], []
         context = floor.context_text()
-        self.assertIn("LESSONS ABOUT THE USER'S NOTIFICATIONS", context)
-        self.assertIn("[les_", context)
-        self.assertIn("Name, in", context)
-        self.assertNotIn("Your sign-up bonus ends Friday.", context)
-        self.assertNotIn("Check the market", context)
+        self.assertNotIn("LESSONS ABOUT THE USER'S NOTIFICATIONS", context)
+        self.assertNotIn("[les_", context)
+        self.assertFalse(hasattr(floor, "calendar_nature"))
 
     def test_deleting_an_action_or_a_lesson_from_the_panel(self) -> None:
         self._learning()
@@ -241,7 +241,7 @@ class NotificationLessonTests(unittest.TestCase):
         for _ in range(3):
             keeper.record("delete", self._agents_event("Check the market"))
         keeper.wait()
-        # Learned with the state heartbeat's round: asked for here.
+        # Learned by no round now (only the work's is, 2026-11-22): asked for here.
         self.app.lessons.learn("notifications")
         rule = self.app.lessons.rules("notifications", ("active",))[0]
         action = self._lessons()["lessons"][0]
@@ -255,13 +255,14 @@ class NotificationLessonTests(unittest.TestCase):
         said = self._post("/api/lessons/rule", {"id": rule["id"], "op": "pin"})
         self.assertTrue(said["pinned"])
 
-    def test_the_agent_corrected_counts_against_what_it_followed(self) -> None:
+    def test_what_the_heartbeat_adds_follows_no_lessons_and_none_is_counted(self) -> None:
+        """It is given no lessons (the user, 2026-11-22): lessons named in what the model
+        answers are not kept with the notification, nor counted as followed."""
         self._learning()
         keeper = self.app.calendar_nature
         for _ in range(3):
             keeper.record("delete", self._agents_event("Check the market"))
         keeper.wait()
-        # Learned with the state heartbeat's round: asked for here.
         self.app.lessons.learn("notifications")
         rule = self.app.lessons.rules("notifications", ("active",))[0]
         when = (utcnow() + timedelta(hours=3)).isoformat()
@@ -270,13 +271,8 @@ class NotificationLessonTests(unittest.TestCase):
              "at": when, "why": "The promise in this morning's reply.",
              "lessons": [rule["id"]]}])
         made = self.app.scheduler.store.get(added[0]["task_id"])
-        self.assertEqual(made.metadata["lessons_used"], [rule["id"]])
-        before = self.app.lessons.rule(rule["id"])["confidence"]
-        self._post("/api/tasks/action", {"id": made.id, "action": "delete"})
-        keeper.wait()
-        # The model says at the next learning which lesson caused it (the user, 2026-11-07).
-        self.app.lessons.learn("notifications")
-        self.assertLess(self.app.lessons.rule(rule["id"])["confidence"], before)
+        self.assertNotIn("lessons_used", made.metadata)
+        self.assertEqual(self.app.db.query("SELECT * FROM lesson_uses"), [])
 
 
     def test_deleting_what_is_not_there_says_so(self) -> None:

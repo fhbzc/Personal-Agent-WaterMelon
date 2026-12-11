@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from support import TemporaryAgent, keyed
 
+from personalized_agent.agent.core.agent_core import without_clock
 from personalized_agent.api.errors import ApiError
 from personalized_agent.api.routes import build_routes
 from personalized_agent.api.server import ApiServer, Request
@@ -113,7 +114,8 @@ class ChatDebuggerTests(unittest.TestCase):
         model_request = next(event["data"] for event in continuation["events"]
                              if event["kind"] == "model_request")
         self.assertEqual(model_request["messages"][0]["content"], "My project is Aurora.")
-        self.assertEqual(model_request["messages"][-1]["content"], "What is my project?")
+        # The newest message ends with the clock (2026-11-22: out of the system text, for the prompt cache).
+        self.assertEqual(without_clock(model_request["messages"])[-1]["content"], "What is my project?")
         detail = routes[("GET", "/api/debugger/chat/run")](request(query={"id": [run["id"]]}))
         self.assertEqual(detail, run)
         listing = routes[("GET", "/api/debugger/chat")](request())

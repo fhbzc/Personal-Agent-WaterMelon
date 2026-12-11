@@ -277,10 +277,6 @@ class ExperienceStore:
                     "calls": 0, "tokens_in": 0, "tokens_out": 0, "counted_since": ""}
         return dict(rows[0])
 
-    def learnings(self) -> Dict[str, Dict[str, Any]]:
-        return {row["unit_id"]: dict(row) for row in
-                self.db.query("SELECT * FROM experience_learning")}
-
     def save_learning(self, unit_id: str, **fields: Any) -> None:
         """Where a unit's learning stands. `spent` - {calls, tokens_in,
         tokens_out} - is ADDED to what it has cost so far."""
@@ -385,16 +381,6 @@ class ExperienceStore:
             "scope = ? AND task_id = ?", (task_to, now(), self.scope, task_from))
 
     # -- threads ----------------------------------------------------------
-    def add_thread(self, task_id: str, title: str) -> Dict[str, Any]:
-        stamp = now()
-        thread_id = new_id("thread")
-        self.db.execute(
-            "INSERT INTO experience_threads (id, scope, task_id, title, "
-            "status, why, created_at, updated_at) VALUES (?, ?, ?, ?, "
-            "'open', '', ?, ?)",
-            (thread_id, self.scope, task_id, title[:300], stamp, stamp))
-        return {"id": thread_id, "task_id": task_id, "title": title,
-                "status": "open", "why": ""}
 
     def threads(self, task_ids: Iterable[str]) -> List[Dict[str, Any]]:
         wanted = [str(one) for one in task_ids]
@@ -404,20 +390,6 @@ class ExperienceStore:
         return [dict(row) for row in self.db.query(
             f"SELECT * FROM experience_threads WHERE scope = ? AND task_id "
             f"IN ({holes}) ORDER BY created_at", (self.scope, *wanted))]
-
-    def close_thread(self, thread_id: str, status: str, why: str) -> None:
-        if status not in ("finished", "abandoned", "open"):
-            return
-        self.db.execute(
-            "UPDATE experience_threads SET status = ?, why = ?, "
-            "updated_at = ? WHERE id = ?",
-            (status, why[:500], now(), thread_id))
-
-    def move_threads(self, thread_ids: Sequence[str], task_id: str) -> None:
-        for one in thread_ids:
-            self.db.execute(
-                "UPDATE experience_threads SET task_id = ?, updated_at = ? "
-                "WHERE id = ?", (task_id, now(), one))
 
     # -- edges ------------------------------------------------------------
     def add_edge(self, source: str, target: str, kind: str,
@@ -449,15 +421,6 @@ class ExperienceStore:
             f"SELECT * FROM experience_edges WHERE scope = ? AND "
             f"(source IN ({holes}) OR target IN ({holes}))",
             (self.scope, *wanted, *wanted))]
-
-    def drop_edges(self, reason: str) -> int:
-        """Every edge one act made, and nothing else - undoing a join."""
-        rows = self.db.query(
-            "SELECT COUNT(*) AS c FROM experience_edges WHERE scope = ? AND "
-            "reason = ?", (self.scope, reason))
-        self.db.execute("DELETE FROM experience_edges WHERE scope = ? AND "
-                        "reason = ?", (self.scope, reason))
-        return int(rows[0]["c"]) if rows else 0
 
     def drop_join_edges(self, project_id: str, stage_ids: Sequence[str]) -> int:
         """The edges joins into a project made that touch these stages."""
@@ -1015,10 +978,3 @@ class ExperienceStore:
              json.dumps(pattern.get("written_by") or {}), stamp, stamp,
              str(pattern.get("nature_kind") or "")))
         return dict(pattern, id=pattern_id)
-
-    def drop_patterns(self, keep: Iterable[str]) -> None:
-        kept = set(keep)
-        for row in self.patterns():
-            if row["id"] not in kept:
-                self.db.execute("DELETE FROM experience_patterns WHERE id = ?",
-                                (row["id"],))

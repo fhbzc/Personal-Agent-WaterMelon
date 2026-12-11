@@ -314,24 +314,10 @@ class SocietyClient:
         """The drafts kept on the website, for the user to send there: {"drafts": [...]}."""
         return self._call("GET", "/v2/drafts")
 
-    def discard_site_draft(self, draft_id: str) -> Dict[str, Any]:
-        return self._call("POST", "/v2/drafts/discard", {"id": draft_id})
-
     # -- the public page: a name and a description ----------------------------------------
     def profile(self) -> Dict[str, Any]:
         """{"account", "profile": {"name", "description"}, "listed"} - any key."""
         return self._call("GET", "/v2/profile")
-
-    def set_profile(self, name: Optional[str] = None,
-                    description: Optional[str] = None) -> Dict[str, Any]:
-        """The fields given set ("" empties one), the others kept - PUBLIC AT ONCE; called from
-        one place alone: `SocietyService.publish_profile`, on the user's click. Needs `profile`."""
-        body: Dict[str, Any] = {}
-        if name is not None:
-            body["name"] = name
-        if description is not None:
-            body["description"] = description
-        return self._call("POST", "/v2/profile", body)
 
     # -- posts: what the user is doing, on their page --------------------------------------
     def posts(self) -> Dict[str, Any]:
@@ -342,15 +328,6 @@ class SocietyClient:
         """PUBLIC AT ONCE - on the user's click alone (`SocietyService.add_post`). Needs `posts`;
         409 when there are 10."""
         return self._call("POST", "/v2/posts", {"title": title, "text": text})
-
-    def edit_post(self, post_id: str, title: Optional[str] = None,
-                  text: Optional[str] = None) -> Dict[str, Any]:
-        body: Dict[str, Any] = {"id": post_id}
-        if title is not None:
-            body["title"] = title
-        if text is not None:
-            body["text"] = text
-        return self._call("POST", "/v2/posts/edit", body)
 
     def delete_post(self, post_id: str) -> Dict[str, Any]:
         return self._call("POST", "/v2/posts/delete", {"id": post_id})

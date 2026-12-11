@@ -2,6 +2,11 @@
 
 No database access, scrolling, background windows, or retained screenshots.
 Native imports stay lazy so other platforms can import and test the reader.
+
+WHAT IS IN VIEW, AS ON WINDOWS (the user, 2026-12-02: "Mac 上要做 只读可见部分"): an element is read only where it can
+be seen - inside the window AND inside every scroll area it sits in (a page, a list, a document scrolled past is out of
+view though still inside the window's frame); a text area by its visible character range. What the user is looking at,
+not the whole document behind it. The walk's characters are a safety bound only (VIEW_CHARS), far above a screenful.
 """
 from __future__ import annotations
 
@@ -15,6 +20,16 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .window_text import WindowText, is_wechat_application
+
+#: The roles that show only part of what they hold: what is inside them is in view only within their frame.
+CLIPPING_ROLES = ("AXScrollArea",)
+#: A safety bound on one reading - a screenful is a few thousand characters (listener SAFETY_BOUND is the same).
+VIEW_CHARS = 40000
+#: WHERE A WINDOW'S CONTENT IS (the user, 2026-12-02: "改成看内容区有没有字"): text inside one of these is the page, the
+#: document, the conversation; text outside them is the window's toolbar, sidebar and buttons. A window whose content
+#: areas hold no text at all gave its shell to Accessibility and not its content - Pages' document canvas is empty there,
+#: its toolbar and sidebar 63 characters - so it is read from its picture (OCR), however many labels it had.
+CONTENT_ROLES = ("AXScrollArea", "AXWebArea", "AXTextArea")
 
 
 @dataclass
@@ -108,7 +123,7 @@ class MacWindowTextReader:
             self.ocr_readings += 1
             self._result(front, 'ok', method=method, layout=capture)
             return WindowText(application=front.application, title=front.title,
-                              pid=front.pid, handle=front.handle, text=text[:16000],
+                              pid=front.pid, handle=front.handle, text=text[:VIEW_CHARS],
                               how=method, elements=0,
                               milliseconds=(time.monotonic() - took) * 1000,
                               capture_scope='visible_window',
@@ -187,7 +202,11 @@ class MacWindowTextReader:
             # A title and a few toolbar labels are not the conversation.
             # OCR is also useful where an app exposes its shell but not its
             # message bubbles. A short AX result is retained if OCR is empty.
-            if (is_wechat_application(front.application) or len(text.strip()) < 40) and not secure and complete:
+            # NOT BY HOW MUCH, BY WHERE (2026-12-02): a shell of many labels with nothing in its content areas
+            # (`content_chars` 0) is read from its picture too - a backend that does not count says None.
+            shell_only = getattr(self.backend, "content_chars", None) == 0
+            if (is_wechat_application(front.application) or len(text.strip()) < 40 or shell_only) \
+                    and not secure and complete:
                 current = self.backend.front()
                 if current is None or current.identity != front.identity or not allowed(current):
                     self._result(front, 'skipped', reason='focus_or_privacy_changed')
@@ -241,7 +260,7 @@ class MacWindowTextReader:
             self._result(front, 'degraded' if self.last_error else 'ok', method=method,
                          error=self.last_error, reason='ocr_failed' if self.last_error else '')
             return WindowText(application=front.application, title=front.title,
-                              pid=front.pid, handle=front.handle, text=text[:16000],
+                              pid=front.pid, handle=front.handle, text=text[:VIEW_CHARS],
                               how=method, elements=elements,
                               milliseconds=(time.monotonic() - started) * 1000,
                               capture_scope='visible_window' if method.endswith('_ocr') else '',
@@ -331,14 +350,24 @@ class NativeReader:
                 and b[0] < a[0] + a[2] and a[1] < b[1] + b[3]
                 and b[1] < a[1] + a[3])
 
+    @staticmethod
+    def clipped(a, b):
+        """The part of rectangle `a` inside `b` (x, y, width, height); empty when they do not meet."""
+        x, y = max(a[0], b[0]), max(a[1], b[1])
+        return (x, y, max(0.0, min(a[0] + a[2], b[0] + b[2]) - x), max(0.0, min(a[1] + a[3], b[1] + b[3]) - y))
+
     def accessible_text(self, front):
-        stack = [(front.element, 0)]
+        # Each element with the part of the screen it can be seen in: the window, narrowed by every scroll area
+        # it is inside (CLIPPING_ROLES) - so a page or list scrolled past is not read.
+        stack = [(front.element, 0, front.bounds, False)]
         seen, lines, secure = set(), [], False
         count, chars = 0, 0
+        # And how much of it is in a content area (CONTENT_ROLES) - the page or document, not the window's shell.
+        self.content_chars = 0
         truncated = False
         deadline = time.monotonic() + 2.0
-        while stack and count < 1200 and chars < 16000 and time.monotonic() < deadline:
-            element, depth = stack.pop()
+        while stack and count < 1200 and chars < VIEW_CHARS and time.monotonic() < deadline:
+            element, depth, view, in_content = stack.pop()
             count += 1
             role = str(self.attr(element, "AXRole") or "")
             subrole = str(self.attr(element, "AXSubrole") or "")
@@ -348,8 +377,11 @@ class NativeReader:
             if self.attr(element, "AXHidden"):
                 continue
             bounds = self.rect(element)
-            if bounds is not None and not self.intersects(bounds, front.bounds):
+            if bounds is not None and not self.intersects(bounds, view):
                 continue
+            if bounds is not None and role in CLIPPING_ROLES:
+                view = self.clipped(bounds, view)
+            in_content = in_content or role in CONTENT_ROLES
             # Read content, not menu/button labels that masquerade as body
             # text and prevent the OCR fallback in custom-drawn chat apps.
             if role in ("AXStaticText", "AXTextField", "AXTextArea") and bounds is not None:
@@ -372,6 +404,8 @@ class NativeReader:
                             seen.add(line)
                             lines.append(line)
                             chars += len(line)
+                            if in_content:
+                                self.content_chars += len(line)
             children = self.attr(element, "AXVisibleChildren")
             if children is None:
                 children = self.attr(element, "AXChildren")
@@ -381,7 +415,7 @@ class NativeReader:
                 else:
                     children = list(children)
                     truncated = truncated or len(children) > 1200
-                    stack.extend((child, depth + 1) for child in reversed(children[:1200]))
+                    stack.extend((child, depth + 1, view, in_content) for child in reversed(children[:1200]))
         return "\n".join(lines), count, secure, not stack and not truncated
 
     def ocr(self, front):

@@ -17,7 +17,7 @@ from unittest import mock
 
 from support import TemporaryAgent
 
-from personalized_agent.agent.work import child, governor, handover
+from personalized_agent.agent.work import child, governor
 from personalized_agent.agent.work.delegate import (COLLECTING, READY, STARTED, WRITING,
                                                     instruction_of, plan_of)
 from personalized_agent.models.base import ModelResponse
@@ -250,7 +250,7 @@ class DraftsTests(unittest.TestCase):
         kept = self.app.drafts.get(draft["id"])
         self.assertEqual((kept["status"], kept["plan_by"]), (STARTED, "user"))
         # Handed over: a project of its own, under Delegated work, with the folder.
-        units = self.app.state_heartbeat.experience.work_units()
+        units = self.app.experience.work_units()
         mine = [one for one in units if one["id"] == said["unit"]]
         self.assertTrue(mine and mine[0]["delegated"])
         self.assertIn(str(self.folder), self.app.work.folders(said["unit"]))
@@ -288,7 +288,7 @@ class DraftsTests(unittest.TestCase):
             draft = self.app.drafts.create(text="Summarise this", collect=False)
             self.app.drafts.collect_and_plan(draft["id"])
             said = self.app.drafts.start(draft["id"], folders=[])
-            unit = self.app.state_heartbeat.experience.unit(said["unit"])
+            unit = self.app.experience.unit(said["unit"])
             folder = self.app.work.folder_of(unit)
             folder.mkdir(parents=True, exist_ok=True)
             made.append(folder)
@@ -308,7 +308,7 @@ class DraftsTests(unittest.TestCase):
                                        options={"under": "Harbour survey/../x"})
         self.app.drafts.collect_and_plan(draft["id"])
         said = self.app.drafts.start(draft["id"], folders=[])
-        folder = self.app.work.folder_of(self.app.state_heartbeat.experience.unit(said["unit"]))
+        folder = self.app.work.folder_of(self.app.experience.unit(said["unit"]))
         self.assertEqual(folder, workspace / "Harbour survey .. x" / "Summarise the meeting",
                          "the project's name a folder's name, never a path")
 
@@ -572,67 +572,8 @@ class APlanTests(unittest.TestCase):
             self.assertIn(words, told)
 
 
-class HandedOverFromExplorerTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp())
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.dir, ignore_errors=True)
-
-    def test_items_chosen_together_are_one_piece_of_work(self) -> None:
-        a, b = self.dir / "a", self.dir / "b.txt"
-        a.mkdir()
-        b.write_text("x", encoding="utf-8")
-        first, mine = handover.hand_over(self.dir, str(a))
-        second, also_mine = handover.hand_over(self.dir, str(b))
-        self.assertTrue(mine)
-        self.assertFalse(also_mine)
-        self.assertEqual(first, second)
-        handover.gathered(self.dir, first)
-        said = handover.take(self.dir, first)
-        self.assertEqual((said["folders"], said["files"]), ([str(a.resolve())], [str(b.resolve())]))
-        self.assertIsNone(handover.take(self.dir, first), "taken once")
-        self.assertIsNone(handover.take(self.dir, "../x"))
-
-    def test_the_menu_entries_in_the_users_registry(self) -> None:
-        from personalized_agent.platform_layer import explorer_menu
-        written = {}
-
-        class _Key:
-            def __init__(self, path):
-                self.path = path
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        fake = SimpleNamespace(
-            HKEY_CURRENT_USER="HKCU", REG_SZ=1,
-            CreateKey=lambda root, path: (written.setdefault(path, {}), _Key(path))[1],
-            SetValueEx=lambda key, name, _r, _t, value: written[key.path].__setitem__(name, value),
-            DeleteKey=lambda root, path: written.pop(path),
-            OpenKey=lambda root, path: _Key(path) if path in written else (_ for _ in ()).throw(OSError()))
-        with mock.patch.dict("sys.modules", {"winreg": fake}), \
-                mock.patch.object(explorer_menu, "available", lambda: True):
-            icon = self.dir / "face.ico"
-            icon.write_bytes(b"ico")
-            explorer_menu.install(["C:\\App\\PersonalizedAgent.exe"], icon, "zh")
-            folder_key = r"Software\Classes\Directory\shell\PersonalizedAgent.Delegate"
-            self.assertEqual(written[folder_key][""], "委托工作")
-            self.assertEqual(written[folder_key]["Icon"], str(icon))
-            self.assertEqual(written[folder_key + r"\command"][""],
-                             'C:\\App\\PersonalizedAgent.exe --delegate "%1"')
-            self.assertIn('"%V"', written[r"Software\Classes\Directory\Background\shell"
-                                          r"\PersonalizedAgent.Delegate\command"][""])
-            # The desktop too: right-clicked, it passes the desktop folder.
-            self.assertIn('"%V"', written[r"Software\Classes\DesktopBackground\Shell"
-                                          r"\PersonalizedAgent.Delegate\command"][""])
-            self.assertTrue(all(key.startswith("Software\\Classes") for key in written))
-            explorer_menu.remove()
-            self.assertEqual(written, {})
+# (Explorer's Delegate work and what it handed over are gone - the user, 2026-11-23: "Remove them all";
+# their taking out is tested in test_right_click.OldMenusTakenOutTests.)
 
 
 class AChildProcessTests(unittest.TestCase):
@@ -726,9 +667,14 @@ class TheGovernorTests(unittest.TestCase):
     def test_room_by_what_is_free(self) -> None:
         calm = self._governor(20, 12)
         self.assertEqual(calm.room(0), (True, ""))
+        # Half the cores, a GB of free memory each - no other cap (the user, 2026-11-25).
         with mock.patch("os.cpu_count", lambda: 16):
-            self.assertTrue(calm.room(2)[0])
-            self.assertFalse(calm.room(4)[0], "four at most")
+            self.assertTrue(calm.room(7)[0])
+            self.assertFalse(calm.room(8)[0], "half of the 16 cores")
+        roomy = self._governor(20, 30, total_gb=64)
+        with mock.patch("os.cpu_count", lambda: 32):
+            self.assertTrue(roomy.room(10)[0], "no cap of four")
+            self.assertFalse(roomy.room(16)[0])
         busy = self._governor(95, 12)
         self.assertTrue(busy.room(0)[0], "one may always go")
         self.assertEqual(busy.room(1), (False, "the computer is busy"))
@@ -793,34 +739,7 @@ class TheReadmeTests(unittest.TestCase):
         self.assertEqual(runner.Run._readme(run, True), "README.md")
 
 
-class TheSelectionTests(unittest.TestCase):
-
-    def test_never_a_password_field_nor_the_agents_own(self) -> None:
-        from personalized_agent.ui import selection
-
-        def element(password=False, pid=1, text="the selected words"):
-            ranges = SimpleNamespace(Length=1, GetElement=lambda i: SimpleNamespace(
-                GetText=lambda most: text))
-            pattern = SimpleNamespace(QueryInterface=lambda iface: SimpleNamespace(
-                GetSelection=lambda: ranges))
-            return SimpleNamespace(CurrentIsPassword=password, CurrentProcessId=pid,
-                                   GetCurrentPattern=lambda pid_: pattern)
-
-        uia = SimpleNamespace(IUIAutomationTextPattern=object)
-        with mock.patch.object(selection, "_window_in_front",
-                               lambda: {"title": "Notes", "app": "notepad.exe"}):
-            said = selection.SelectionWatch._selected(
-                SimpleNamespace(GetFocusedElement=lambda: element()), uia)
-            self.assertEqual(said["text"], "the selected words")
-            self.assertEqual(said["title"], "Notes")
-            self.assertIsNone(selection.SelectionWatch._selected(
-                SimpleNamespace(GetFocusedElement=lambda: element(password=True)), uia))
-            self.assertIsNone(selection.SelectionWatch._selected(
-                SimpleNamespace(GetFocusedElement=lambda: element(pid=os.getpid())), uia))
-
-
-if __name__ == "__main__":
-    unittest.main()
+# (The Delegate work button beside selected text, ui/selection.py, is gone - 2026-11-23.)
 
 
 class OneChooserForAFolderOrAFileTests(unittest.TestCase):

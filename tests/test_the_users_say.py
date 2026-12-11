@@ -19,136 +19,8 @@ from support import ROOT, TemporaryAgent
 
 from personalized_agent.agent.front_screen import front_note, front_now
 from personalized_agent.heartbeat.states import task_projects as tp
-from personalized_agent.heartbeat.states.project_round import ProjectRound
+# (The project round and the state heartbeat's renaming and putting away went - the user, 2026-11-28.)
 from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-
-class _WithAProject(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-        self.hb = self.app.state_heartbeat
-        self.tasks = tp.RunTasks(self.app.db, "live")
-        self.kept = Kept(self.app.db, "live")
-        row = Task(id="proj_a", number=1, seat=1)
-        row.profile = {"scheme": tp.SCHEME}
-        row.described = {"title": "Tide tables", "line": "A study of the tides",
-                         "summary": "Plotting", "last_task": "t2", "minutes": 30.0}
-        self.kept.save([row])
-        self.tasks.add([{"id": one, "title": f"Task {one}", "title_display": f"Task {one}",
-                         "summary": f"Did {one}", "minutes": 15.0, "states": [f"s_{one}"],
-                         "ends_at": f"2026-11-0{n}T10:00:00+00:00", "project_id": "proj_a"}
-                        for n, one in ((1, "t1"), (2, "t2"))])
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def row(self) -> Task:
-        return self.kept.by_ids(["proj_a"])[0]
-
-    def lessons(self):
-        return self.app.db.query("SELECT action, summary, kind FROM lesson_evidence "
-                                 "ORDER BY at")
-
-
-class NamingTests(_WithAProject):
-
-    def test_a_name_stays_through_the_models_naming(self) -> None:
-        self.hb.rename_project("proj_a", "  My   tides ")
-        row = self.row()
-        self.assertEqual(row.described["title"], "My tides")
-        self.assertIn("Tide tables", row.described["names_before"])
-        run = ProjectRound(self.hb, self.hb.where("live"), {})
-        described, english = dict(row.described), {}
-        run._name(row, described, english, {"title": "Something else", "line": "Still the tides"},
-                  40.0)
-        self.assertEqual(described["title"], "My tides")
-        self.assertEqual(described["line"], "Still the tides", "what it is is still written")
-
-    def test_the_name_goes_with_the_work_to_the_project_carrying_it_on(self) -> None:
-        self.hb.rename_project("proj_a", "My tides")
-        heir: dict = {}
-        ProjectRound._the_users_name(heir, [self.row()])
-        self.assertEqual(heir["title"], "My tides")
-        self.assertTrue(heir["named_by_user"])
-
-    def test_a_task_is_renamed_in_both_copies(self) -> None:
-        self.hb.rename_task("t1", "Check the tide gauge")
-        one = self.tasks.one("t1")
-        self.assertEqual((one["title"], one["title_display"]), ("Check the tide gauge",) * 2)
-
-    def test_an_empty_name_and_an_unknown_id(self) -> None:
-        with self.assertRaises(ValueError):
-            self.hb.rename_project("proj_a", "   ")
-        with self.assertRaises(KeyError):
-            self.hb.rename_project("proj_none", "A name")
-        with self.assertRaises(KeyError):
-            self.hb.delete_task("t_none")
-
-    def test_never_during_a_run_which_would_write_over_it(self) -> None:
-        with mock.patch.object(self.hb, "_progress", {"running": True}):
-            with self.assertRaises(ValueError):
-                self.hb.rename_project("proj_a", "My tides")
-
-
-class PuttingAwayTests(_WithAProject):
-
-    def test_a_task_put_away_is_read_by_nothing_but_its_states_stay_held(self) -> None:
-        self.hb.delete_task("t2")
-        self.assertEqual([one["id"] for one in self.tasks.of_project("proj_a")], ["t1"])
-        self.assertEqual([one["id"] for one in self.tasks.window()], ["t1"])
-        self.assertEqual(self.tasks.held_states(["s_t2"]), {"s_t2"},
-                         "else the next run writes them down as new")
-        row = self.row()
-        self.assertEqual(row.described["minutes"], 15.0)
-        self.assertEqual(row.described["tasks"], 1)
-        self.assertEqual(row.described["summary"], "Did t1", "it was saying the task put away")
-
-    def test_the_last_task_put_away_ends_the_project(self) -> None:
-        self.hb.delete_task("t1")
-        self.hb.delete_task("t2")
-        self.assertTrue(self.row().retired_at)
-
-    def test_a_project_put_away_goes_with_its_tasks_and_is_looked_for_by_nothing(self) -> None:
-        self.hb.delete_project("proj_a")
-        self.assertEqual(self.tasks.window(), [], "else it is grouped again at the next run")
-        self.assertEqual(self.kept.live(), [])
-        row = self.row()
-        self.assertTrue(row.retired_at and row.described["deleted_by_user"])
-        picture = self.hb.projects_picture()
-        shown = [one for one in picture["projects"]
-                 if not one["ended"] or one.get("tasks")]
-        self.assertEqual(shown, [], "the Overview draws one ended only with tasks of its own")
-
-
-class KeptAsLessonsTests(_WithAProject):
-
-    def test_each_of_the_four_is_a_lesson_saying_what_it_was(self) -> None:
-        self.hb.rename_project("proj_a", "My tides")
-        self.hb.rename_task("t1", "Check the gauge")
-        self.hb.delete_task("t2")
-        self.hb.delete_project("proj_a")
-        said = {one["action"]: one["summary"] for one in self.lessons()}
-        self.assertEqual(set(said), {"renamed_project", "renamed_task", "deleted_task",
-                                     "deleted_project"})
-        self.assertIn('"Tide tables" to "My tides"', said["renamed_project"])
-        self.assertIn("A study of the tides", said["deleted_project"])
-        self.assertTrue(all(one["kind"] == "general" for one in self.lessons()))
-
-    def test_the_next_run_is_told_and_told_they_are_the_users_own(self) -> None:
-        self.hb.delete_project("proj_a")
-        told = ProjectRound(self.hb, self.hb.where("live"), {})._the_users_own("reading tide data")
-        self.assertIn("WHAT THE USER HAS DONE THEMSELVES", told)
-        self.assertIn('deleted the project "Tide tables"', told)
-        self.assertIn("WHAT THE USER HAS DONE THEMSELVES", tp.WRITER_SYSTEM)
-
-    def test_nothing_done_nothing_said(self) -> None:
-        self.assertEqual(ProjectRound(self.hb, self.hb.where("live"), {})._the_users_own("x"), "")
-
-    def test_a_lesson_that_cannot_be_kept_leaves_the_name_standing(self) -> None:
-        with mock.patch.object(self.app.lessons, "the_user_did", side_effect=OSError("full")):
-            self.assertEqual(self.hb.rename_project("proj_a", "My tides")["title"], "My tides")
 
 
 class ListGroupsTests(unittest.TestCase):
@@ -160,8 +32,10 @@ class ListGroupsTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.agent.cleanup()
 
-    def test_a_change_is_a_lesson_and_a_grouping_is_told_of_the_others(self) -> None:
-        from personalized_agent.agent.feedback.list_groups import ListGroups
+    def test_a_change_is_kept_as_evidence_and_a_grouping_is_told_its_own_list_only(self) -> None:
+        """The user, 2026-11-22: the lists' grouping uses no lessons - a change to one list is
+        kept as evidence, and the other list's grouping is not told of it."""
+        from personalized_agent.agent.feedback.list_groups import ListGroups, SYSTEM
         asked = []
 
         def invoke(request, role=None):
@@ -170,46 +44,36 @@ class ListGroupsTests(unittest.TestCase):
         items = [{"id": "a", "text": "Read the tide paper"}, {"id": "b", "text": "Book a room"}]
         lists = ListGroups(self.app.db, lambda: SimpleNamespace(invoke=invoke),
                            {"todo": lambda: items, "assigned": lambda: []})
-        lists.lessons, lists.retriever = self.app.lessons, self.app.lesson_retriever
+        lists.lessons = self.app.lessons
         lists._said("assigned", 'Renamed the group "Reviews" to "Tide reviews"')
         rows = self.app.db.query("SELECT action, summary FROM lesson_evidence")
         self.assertEqual(rows[0]["action"], "moved_list_groups")
         lists.group("todo")
-        self.assertIn("Tide reviews", json.loads(asked[0])["what_the_user_did_elsewhere"])
+        handed = json.loads(asked[0])
+        self.assertNotIn("what_the_user_did_elsewhere", handed)
+        self.assertNotIn("Tide reviews", asked[0])
+        self.assertNotIn("what_the_user_did_elsewhere", SYSTEM)
+        # The user's own changes to the list itself are still given, first.
+        lists._said("todo", 'Renamed the group "Errands" to "Bookings"')
+        lists.group("todo")
+        self.assertIn("Bookings", " ".join(json.loads(asked[-1])["the_users_changes_newest_last"]))
 
 
-class ChatBubbleKeysTests(unittest.TestCase):
+class ChatKeysTests(unittest.TestCase):
 
-    def _ui(self, **bubble):
+    def test_the_chats_keys_open_or_put_away_the_side_panel(self) -> None:
+        """The chat is the side panel (the bubble beside the avatar gone, 2026-11-23): its keys, as the panel's."""
+        import queue
+
         from personalized_agent.ui.desktop import DesktopAgent
         ui = DesktopAgent.__new__(DesktopAgent)
-        ui._chat_bubble = SimpleNamespace(minimize=mock.Mock(), **bubble) if bubble else None
-        ui.open_chat_bubble = mock.Mock()
-        return ui
-
-    def test_open_it_is_minimised_and_kept(self) -> None:
-        ui = self._ui(is_open=True, minimized=False)
-        ui.toggle_chat_bubble()
-        ui._chat_bubble.minimize.assert_called_once()
-        ui.open_chat_bubble.assert_not_called()
-
-    def test_minimised_or_closed_it_is_opened(self) -> None:
-        for ui in (self._ui(is_open=True, minimized=True), self._ui(is_open=False, minimized=False),
-                   self._ui()):
-            ui.toggle_chat_bubble()
-            ui.open_chat_bubble.assert_called_once()
-
-    def test_the_shortcut_pressed_again_closes_it_minimised_or_not(self) -> None:
-        """The user, 2026-11-08: "打开chat的快捷键再嗯一下是关掉（而不是最小化)"."""
-        for minimized in (False, True):
-            ui = self._ui(is_open=True, minimized=minimized, close=mock.Mock())
-            ui._chat_open_or_closed()
-            ui._chat_bubble.close.assert_called_once()
-            ui._chat_bubble.minimize.assert_not_called()
-            ui.open_chat_bubble.assert_not_called()
-        for ui in (self._ui(is_open=False, minimized=False, close=mock.Mock()), self._ui()):
-            ui._chat_open_or_closed()
-            ui.open_chat_bubble.assert_called_once()
+        ui.queue = queue.Queue()
+        ui._side_panel_in_or_out = mock.Mock()
+        ui._chat_by_shortcut()
+        kind, call = ui.queue.get_nowait()
+        self.assertEqual(kind, "call")
+        call()
+        ui._side_panel_in_or_out.assert_called_once()
 
     def test_it_is_a_shortcut_of_its_own_in_settings(self) -> None:
         from personalized_agent.common.config.schema import SCHEMA_BY_KEY
@@ -273,59 +137,47 @@ class FrontScreenTests(unittest.TestCase):
         self.assertIn("may have nothing to do with it", note)
         self.assertIn("do not mention it", note)
 
-    def test_taken_off_in_the_bubble_it_does_not_go_with_the_message(self) -> None:
-        from types import SimpleNamespace
-
+    def test_the_picture_that_goes_is_told_to_the_side_panel(self) -> None:
+        """What goes with a side panel's message (routes.py, `front_for_chat(told)`): the words read in the picture in
+        the note, the picture among what is seen, and the panel told how it went - or, none taken, why."""
         from personalized_agent.ui.desktop import DesktopAgent
         self._event("application.focused", "chrome", pid=1, window_title="Tides")
-        desk = SimpleNamespace(app=self.app, _chat_bubble=SimpleNamespace(front_off=""))
-        self.assertIn("Tides", DesktopAgent._front_for_chat(desk)[0])
-        desk._chat_bubble.front_off = "Tides"
-        self.assertEqual(DesktopAgent._front_for_chat(desk), ("", []))
-        self._event("application.focused", "word", pid=1, window_title="Notes")
-        self.assertIn("Notes", DesktopAgent._front_for_chat(desk)[0], "another window goes again")
-
-    def test_the_picture_that_goes_is_handed_to_the_bubble_to_show(self) -> None:
-        """The user, 2026-11-08: the picture sent with a message shown under it - at once, small,
-        before its words are read ("你等识别，你可以先把图片截图发上来"); then said how it went."""
-        import queue
-        from personalized_agent.ui.desktop import DesktopAgent
-        self._event("application.focused", "chrome", pid=1, window_title="Tides")
-        shown = []
-        bubble = SimpleNamespace(front_off="", picture_sent=lambda *said: shown.append(("shown",) + said),
-                                 picture_settled=lambda *said: shown.append(("settled",) + said))
         order = []
-        small = object()
 
-        def for_a_message(title=""):
-            order.append("waited")
-            return {"path": "C:/shots/tides.png", "words": "High tide 6pm", "title": title}
+        def for_a_message(title="", words=None):
+            # The chat's, never read (2026-11-25).
+            order.append("waited" if words is False else "waited, read")
+            return {"path": "C:/shots/no-such-tides.png", "words": "High tide 6pm", "title": title}
         pictures = SimpleNamespace(
-            again_for_a_message=lambda: order.append("taken"),
-            preview=lambda: order.append("preview") or small, for_a_message=for_a_message,
+            again_for_a_message=lambda: order.append("taken"), for_a_message=for_a_message,
             why="", blocks=lambda shot: [{"media_type": "image/jpeg", "data": "AAAA"}]
             if shot.get("path") else [])
-        posted = queue.Queue()
         desk = SimpleNamespace(app=SimpleNamespace(db=self.app.db, config=self.app.config,
-                                                   front_pictures=pictures),
-                               _chat_bubble=bubble, queue=posted, _chat_model_sees=lambda: False)
-        note, seen = DesktopAgent._front_for_chat(desk)
-        self.assertEqual(order, ["taken", "preview", "waited"], "shown before it is waited for")
+                                                   front_pictures=pictures))
+        told = {}
+        # Its window's elements read beside it (2026-11-29) - a stand-in here: nothing of the real system read.
+        later = mock.patch.object(DesktopAgent, "_elements_later", staticmethod(lambda said: (lambda: "")))
+        later.start()
+        self.addCleanup(later.stop)
+        with mock.patch.object(DesktopAgent, "_chat_model_sees", lambda _self: False):
+            note, seen = DesktopAgent._front_for_chat(desk, told)
+        self.assertTrue(callable(told.get("elements")), "its window's elements, waited for when looked at")
+        self.assertEqual(order, ["taken", "waited"])
         self.assertIn("High tide 6pm", note)
         self.assertEqual(len(seen), 1)
-        while not posted.empty():
-            kind, call = posted.get_nowait()
-            self.assertEqual(kind, "call")
-            call()                               # on Tk's thread, in the application
-        self.assertEqual(shown, [("shown", small), ("settled", "words", "")],
-                         "the small one at once; then: its words only")
-        shown.clear()
-        pictures.for_a_message = lambda title="": {}
-        pictures.why = "something like a password was on it"
-        DesktopAgent._front_for_chat(desk)
-        while not posted.empty():
-            posted.get_nowait()[1]()
-        self.assertEqual(shown, [("shown", small), ("settled", "not", pictures.why)])
+        self.assertEqual((told.get("how"), told.get("why")), ("words", ""), "its words only")
+        told = {}
+        pictures.for_a_message = lambda title="", words=None: {}
+        from personalized_agent.common.privacy_folders import NO_PICTURE_PRIVATE_MODE
+        pictures.why = NO_PICTURE_PRIVATE_MODE
+        self.assertEqual(DesktopAgent._front_for_chat(desk, told)[1], [])
+        told.pop("elements", None)       # (given only beside a picture offered - none here)
+        self.assertEqual(told, {"withheld": NO_PICTURE_PRIVATE_MODE})
+        # Private mode itself: not even its window's elements read.
+        told = {}
+        with mock.patch("personalized_agent.common.privacy_folders.why_no_picture", lambda config=None: "private"):
+            DesktopAgent._front_for_chat(desk, told)
+        self.assertNotIn("elements", told)
 
     def test_nothing_while_the_listener_is_off_or_nothing_is_known(self) -> None:
         self.assertEqual(front_note(self.app.db, self.app.config), "")
@@ -590,29 +442,6 @@ chance:new Set([...Array(600)].map(()=>fresh(1)[0])).size};})()});});</script></
         self.assertFalse(said["sideBySide"], "no row the colour of the row above")
         self.assertGreater(said["chance"], said["kinds"] // 2,
                            "the same project, drawn anew: any fruit, not one from its id")
-
-
-class JumpingOutTests(unittest.TestCase):
-
-    def test_it_draws_back_flies_past_and_lands_where_it_was_going(self) -> None:
-        from personalized_agent.ui.avatar_tuck import LEAP_GATHER, LEAP_PAST, leap
-        self.assertEqual(leap(0.0).out, 0.0)
-        gathered = leap(LEAP_GATHER - 1e-6)
-        self.assertLess(gathered.out, 0)
-        self.assertLess(gathered.squash, 0.85, "flat against the side")
-        steps = [leap(n / 100) for n in range(101)]
-        self.assertGreater(max(one.lift for one in steps), 0.99)
-        self.assertAlmostEqual(max(one.out for one in steps), 1 + LEAP_PAST, places=2)
-        self.assertAlmostEqual(leap(1.0).out, 1.0)
-        self.assertEqual(leap(1.0).lift, 0.0)
-        self.assertAlmostEqual(leap(1.0).squash, 1.0)
-
-    def test_it_has_no_jump_in_it(self) -> None:
-        from personalized_agent.ui.avatar_tuck import leap
-        steps = [leap(n / 200) for n in range(201)]
-        for one, other in zip(steps, steps[1:]):
-            self.assertLess(abs(one.out - other.out), 0.05)
-            self.assertLess(abs(one.squash - other.squash), 0.15)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ class ChatCoreTests(unittest.TestCase):
         self.assertEqual(kinds[-1], "completion")
         request = next(data for kind, data in events if kind == "model_request")
         self.assertTrue(request["system"])
-        self.assertEqual(request["messages"][-1]["content"], "What have I been working on?")
+        self.assertEqual(agent_core.without_clock(request["messages"])[-1]["content"], "What have I been working on?")
         context = next(data for kind, data in events if kind == "context")
         self.assertEqual(context["history"], [])
         self.assertEqual(context["summary"], "")
@@ -94,7 +94,7 @@ class ChatCoreTests(unittest.TestCase):
         first = self.app.agent.handle_message("I prefer concise answers.", conversation_id)
         sent = self._recording()
         self.app.agent.handle_message("What style do I prefer?", conversation_id)
-        self.assertEqual(sent[0].messages, [
+        self.assertEqual(agent_core.without_clock(sent[0].messages), [
             {"role": "user", "content": "I prefer concise answers."},
             {"role": "assistant", "content": first["answer"]},
             {"role": "user", "content": "What style do I prefer?"}])
@@ -103,7 +103,7 @@ class ChatCoreTests(unittest.TestCase):
         self.app.agent.handle_message("My project is called Aurora.")
         sent = self._recording()
         self.app.agent.handle_message("What is my project called?")
-        self.assertEqual(sent[0].messages,
+        self.assertEqual(agent_core.without_clock(sent[0].messages),
                          [{"role": "user", "content": "What is my project called?"}])
         self.assertNotIn("Aurora", sent[0].system)
 
@@ -120,13 +120,14 @@ class ChatCoreTests(unittest.TestCase):
         self.assertEqual(len(contents), 71)
         self.assertEqual(contents[0], "old user 0")
         self.assertEqual(contents[-2], "old answer 34")
-        self.assertEqual(contents[-1], "current question")
+        self.assertEqual(agent_core.without_clock([{"role": "user", "content": contents[-1]}])[0]["content"], "current question")
         self.assertNotIn("Earlier in this conversation", sent[0].system)
         self.assertIsNone(self.app.conversations.summary(conversation_id))
 
     def _long_conversation(self, turns=20):
         conversation_id = self.app.conversations.create()
-        size = agent_core.HISTORY_BUDGET_CHARS // 12
+        # A third past the word-for-word window (2026-11-22: ~60k tokens), folded in one call.
+        size = agent_core.HISTORY_BUDGET_CHARS // 30
         for index in range(turns):
             self.app.conversations.add_message(conversation_id, "user",
                                                f"Question {index}: " + "q" * size)
@@ -160,7 +161,7 @@ class ChatCoreTests(unittest.TestCase):
         contents = [one["content"] for one in turn.messages]
         self.assertFalse(any(text.startswith("Question 0:") for text in contents))
         self.assertTrue(contents[-2].startswith("Answer 19:"))
-        self.assertEqual(contents[-1], "And the next one?")
+        self.assertEqual(agent_core.without_clock([{"role": "user", "content": contents[-1]}])[0]["content"], "And the next one?")
         # The kept part starts with something the user said.
         self.assertEqual(turn.messages[0]["role"], "user")
         # And what is given stays inside the budget.
@@ -211,6 +212,129 @@ class ChatCoreTests(unittest.TestCase):
         self.assertIn("could not be summarised", invoke.turn.system)
         self.assertIsNone(self.app.conversations.summary(conversation_id))
 
+    # -- THE MAIN CHAT'S LONG MEMORY (the user, 2026-11-22: "可以的") --------------------------------
+    def test_a_conversation_near_the_window_is_given_whole(self) -> None:
+        """About sixty thousand tokens word for word - ten times the old window."""
+        conversation_id = self.app.conversations.create()
+        size = agent_core.HISTORY_BUDGET_CHARS // 45
+        for index in range(20):
+            self.app.conversations.add_message(conversation_id, "user", f"Point {index}: " + "p" * size)
+            self.app.conversations.add_message(conversation_id, "assistant", f"Noted {index}: " + "n" * size)
+        asked = self._summarising()
+        self.app.agent.handle_message("And?", conversation_id)
+        self.assertEqual([one.task for one in asked], ["agent_instruction"], "nothing summarised")
+        contents = [one["content"] for one in asked[0].messages]
+        self.assertEqual(len(contents), 41)
+        self.assertTrue(contents[0].startswith("Point 0:"))
+        self.assertGreater(sum(len(text) for text in contents), 200_000)
+        self.assertNotIn("Earlier in this conversation", asked[0].system)
+
+    def test_a_pasted_file_is_still_cut(self) -> None:
+        conversation_id = self.app.conversations.create()
+        self.app.conversations.add_message(conversation_id, "user", "Here is the log: " + "L" * 50_000)
+        self.app.conversations.add_message(conversation_id, "assistant", "Read it.")
+        sent = self._recording()
+        self.app.agent.handle_message("What was in it?", conversation_id)
+        pasted = sent[0].messages[0]["content"]
+        self.assertLess(len(pasted), agent_core.MESSAGE_CHARS + 100)
+        self.assertIn("more characters not shown", pasted)
+
+    def _planning_conversation(self):
+        """A trip planned: a decision early on, then enough said that it is out of the window."""
+        conversation_id = self.app.conversations.create()
+        self.app.conversations.add_message(
+            conversation_id, "user", "For the Lundy trip, let's take the blue tent - the green one leaks.")
+        self.app.conversations.add_message(
+            conversation_id, "assistant", "Blue tent it is. 'Pack the blue tent' is on your calendar for Friday 18:00.")
+        size = agent_core.HISTORY_BUDGET_CHARS // 60
+        for index in range(32):
+            self.app.conversations.add_message(conversation_id, "user", f"Packing {index}: " + "k" * size)
+            self.app.conversations.add_message(conversation_id, "assistant", f"Packed {index}: " + "d" * size)
+        return conversation_id
+
+    STRUCTURED = ("## What the user asked for\n- 2026-11-20: plan the Lundy trip\n"
+                  "## Decisions\n- The blue tent (\"let's take the blue tent - the green one leaks\")\n"
+                  "## What the agent did\n- Calendar: pack the blue tent, Friday 18:00\n"
+                  "## Still open\n- none\n## Where things stand now\n- Packing.")
+
+    def test_past_the_window_the_old_part_is_folded_into_a_structured_summary(self) -> None:
+        conversation_id = self._planning_conversation()
+        asked = []
+
+        def invoke(request, role="primary"):
+            asked.append(request)
+            if request.task == "chat_history_summary":
+                return ModelResponse(text=self.STRUCTURED)
+            return ModelResponse(text="the answer")
+        self.app.models.invoke = invoke
+        self.app.agent.handle_message("What did we decide about the tent?", conversation_id)
+        [summary] = [one for one in asked if one.task == "chat_history_summary"]
+        [turn] = [one for one in asked if one.task == "agent_instruction"]
+        # Asked for the five sections, the user's own words quoted where they decided.
+        self.assertEqual(summary.system, agent_core.SUMMARY_SYSTEM)
+        for section in agent_core.SUMMARY_SECTIONS:
+            self.assertIn(f"## {section}", summary.system)
+        self.assertIn("their own words quoted exactly", summary.system)
+        self.assertEqual(summary.max_tokens, 5000)
+        content = summary.messages[0]["content"]
+        self.assertTrue(content.startswith("The summary so far: (none yet)"))
+        # (its time in the user's zone, the zone said after it - whatever zone the tests run in)
+        self.assertRegex(content, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?: \(UTC[+-]\d{1,2}(?::\d{2})?\))?\] User: "
+                                  r"For the Lundy trip, let's take the blue tent")
+        # The model is given the summary and told the exact words can be found again; the newest word for word.
+        self.assertIn("let's take the blue tent - the green one leaks", turn.system)
+        self.assertIn("search_conversations", turn.system[turn.system.index("Earlier in this conversation"):])
+        contents = [one["content"] for one in turn.messages]
+        self.assertFalse(any("blue tent" in text for text in contents[:-1]), "the decision is in the summary")
+        self.assertTrue(contents[-2].startswith("Packed 31:"))
+        self.assertEqual(turn.messages[0]["role"], "user")
+        self.assertEqual(self.app.conversations.summary(conversation_id)["summary"], self.STRUCTURED)
+
+    def test_the_windows_start_stays_put_from_turn_to_turn(self) -> None:
+        """For the prompt cache: between folds the conversation's opening is the same every turn."""
+        conversation_id = self._long_conversation()
+        asked = self._summarising()
+        self.app.agent.handle_message("One?", conversation_id)
+        self.app.agent.handle_message("Two?", conversation_id)
+        first, second = [one for one in asked if one.task == "agent_instruction"]
+        self.assertEqual(len([one for one in asked if one.task == "chat_history_summary"]), 1)
+        # All but the newest message (its clock is the newest's alone) the same from turn to turn.
+        self.assertEqual(second.messages[:len(first.messages)], agent_core.without_clock(first.messages))
+        opening = first.system.index("Earlier in this conversation")
+        self.assertEqual(second.system[second.system.index("Earlier in this conversation"):],
+                         first.system[opening:])
+
+    def test_a_failed_merge_keeps_the_old_summary_and_the_next_turn_tries_again(self) -> None:
+        conversation_id = self._long_conversation()
+        self._summarising()
+        self.app.agent.handle_message("Next?", conversation_id)
+        first = self.app.conversations.summary(conversation_id)
+        size = agent_core.HISTORY_BUDGET_CHARS // 6
+        for index in range(6):
+            self.app.conversations.add_message(conversation_id, "user", f"More {index}: " + "m" * size)
+            self.app.conversations.add_message(conversation_id, "assistant", "ok")
+
+        def failing(request, role="primary"):
+            if request.task == "chat_history_summary":
+                raise RuntimeError("no merge today")
+            failing.turn = request
+            return ModelResponse(text="answered anyway")
+        self.app.models.invoke = failing
+        self.assertEqual(self.app.agent.handle_message("Still there?", conversation_id)["answer"],
+                         "answered anyway")
+        kept = self.app.conversations.summary(conversation_id)
+        self.assertEqual((kept["summary"], kept["covered"]), (first["summary"], first["covered"]))
+        self.assertIn(first["summary"], failing.turn.system, "never dropped")
+        self.assertIn("could not be summarised into it this time", failing.turn.system)
+        contents = [one["content"] for one in failing.turn.messages]
+        self.assertTrue(any(text.startswith(f"Question {first['covered'] // 2}:") for text in contents),
+                        "what the summary does not cover yet stays word for word")
+        asked = self._summarising()
+        self.app.agent.handle_message("And now?", conversation_id)
+        [merge] = [one for one in asked if one.task == "chat_history_summary"]
+        self.assertTrue(merge.messages[0]["content"].startswith(f"The summary so far:\n{first['summary']}"))
+        self.assertGreater(self.app.conversations.summary(conversation_id)["covered"], first["covered"])
+
     # -- one turn of a conversation at a time ------------------------------------
     def test_turns_of_one_conversation_are_taken_one_at_a_time(self) -> None:
         conversation_id = self.app.conversations.create()
@@ -225,7 +349,7 @@ class ChatCoreTests(unittest.TestCase):
             with lock:
                 active += 1
                 peak = max(peak, active)
-                seen.append([m["content"] for m in request.messages])
+                seen.append([m["content"] for m in agent_core.without_clock(request.messages)])
                 first = len(seen) == 1
             if first:
                 entered.set()
@@ -270,7 +394,7 @@ class ChatCoreTests(unittest.TestCase):
         answered = []
 
         def held(request, role="primary"):
-            if request.messages[-1]["content"] == "slow":
+            if agent_core.without_clock(request.messages)[-1]["content"] == "slow":
                 entered.set()
                 release.wait(timeout=5)
             return original(request, role=role)

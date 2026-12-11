@@ -301,14 +301,13 @@ class ApiAccessTests(unittest.TestCase):
         self.assertEqual(self.ask("GET", f"{SIGN_IN_PATH}?{query}",
                                   {"Sec-Fetch-Site": "none"})[0], 401)
 
-    def test_the_extensions_host_is_given_a_ticket_marked_for_it(self) -> None:
-        status, _h, body = self.ask("POST", "/api/open_box", self.keyed_headers(),
-                                    body={"fragment": "/?solo=delegate&delegate_inbox=abc123",
-                                          "give": True})
-        self.assertEqual(status, 200)
-        url = json.loads(body)["url"]
-        ticket = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)[TICKET_PARAM][0]
-        self.assertTrue(self.app.api_access.for_extension(ticket))
+    def test_the_extensions_host_is_given_no_box_any_more(self) -> None:
+        """Its Delegate work box is gone (the user, 2026-11-23: "extension里这部分也要删除"): no
+        address of one is given to the host."""
+        status, _h, _body = self.ask("POST", "/api/open_box", self.keyed_headers(),
+                                     body={"fragment": "/?solo=delegate&delegate_inbox=abc123",
+                                           "give": True})
+        self.assertNotEqual(status, 200)
         # And the desktop's own links stay plain.
         plain = urllib.parse.parse_qs(urllib.parse.urlsplit(
             self.app.sign_in_url("/")).query)[TICKET_PARAM][0]

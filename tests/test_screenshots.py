@@ -165,6 +165,17 @@ class WhatIsNeverTakenTests(_Base):
         self.assertEqual(self._show("firefox.exe", "Slides — Mozilla Firefox",
                                     slide(), text=50), [])
 
+    def test_a_platforms_feed_is_never_taken(self) -> None:
+        # The user, 2026-12-04: "平台首页不读细节" - the extension says which pages (common/web_covered.py).
+        from personalized_agent.common import web_covered
+        web_covered.forget()
+        self.addCleanup(web_covered.forget)
+        web_covered.heard("Orchard videos home", characters=0, picture=False)
+        self.assertEqual(self._show("firefox.exe", "Orchard videos home — Mozilla Firefox", slide(), text=50), [])
+        web_covered.heard("A pear pruning video", characters=0)
+        self.assertNotEqual(self._show("firefox.exe", "A pear pruning video — Mozilla Firefox", slide(), text=50), [],
+                            "a video's page: the rule as before")
+
     def test_a_glance_is_not_looked_at(self) -> None:
         self.provider.DWELL = 3600
         self.assertEqual(self._show("POWERPNT.EXE", "deck.pptx - PowerPoint",

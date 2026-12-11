@@ -324,9 +324,11 @@ _VIDEO = ["av", "faster_whisper", "ctranslate2"]
 # pywebview's WebView2 window needs its .NET assemblies and pythonnet's loader as files (the side panel,
 # platform_layer/panel_host.py): bundled whole - without them the panel opens in the browser, as before.
 # (pystray is shipped as its own source - LGPL, replaceable: lgpl_source_arguments.)
+# Playwright (common/account_web.py: signing in with an account the user kept - the user, 2026-11-21: "打进安装包"):
+# whole, its driver with it; it drives the user's own Chrome, no browser of its own is shipped.
 COLLECT_ALL_PACKAGES = {"windows": ["winpty", "comtypes", "tzdata", "webview", "clr_loader",
-                                    "pythonnet", *_VIDEO],
-                        "macos": [*_VIDEO], "linux": ["tkinterdnd2", *_VIDEO]}
+                                    "pythonnet", "playwright", *_VIDEO],
+                        "macos": ["playwright", *_VIDEO], "linux": ["tkinterdnd2", "playwright", *_VIDEO]}
 
 
 def collect_arguments(target: str) -> List[str]:

@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -68,6 +69,35 @@ CALL_TIMEOUT_SECONDS = 600.0
 CHECK_TIMEOUT_SECONDS = 15.0
 #: A model list that could not be read is not asked for again before this.
 DISCOVERY_RETRY_SECONDS = 120.0
+#: Its balance read again after a call at most this often (`_read_plan_later`).
+BALANCE_READ_SECONDS = 600.0
+
+
+def parse_balance(said: Any, shape: str) -> Dict[str, Any]:
+    """A SERVICE'S BALANCE AS ITS API SAYS IT (the user, 2026-11-23): {"read", "amount", "currency", "available"}.
+    DeepSeek (api-docs.deepseek.com/api/get-user-balance): is_available, and per currency total_balance - a string -
+    the first currency's taken. Moonshot (platform.kimi.ai/docs/api/balance): data.available_balance - a number; at
+    or below 0 calls are refused."""
+    said = said if isinstance(said, dict) else {}
+    try:
+        if shape == "deepseek":
+            infos = [one for one in said.get("balance_infos") or [] if isinstance(one, dict)]
+            if not infos and "is_available" not in said:
+                return {"read": False, "how": "no balance in its answer"}
+            first = infos[0] if infos else {}
+            amount = float(first.get("total_balance") or 0.0)
+            return {"read": True, "amount": amount, "currency": str(first.get("currency") or ""),
+                    "available": bool(said.get("is_available", amount > 0)), "how": "GET /user/balance"}
+        if shape == "moonshot":
+            data = said.get("data") if isinstance(said.get("data"), dict) else {}
+            if "available_balance" not in data:
+                return {"read": False, "how": "no balance in its answer"}
+            amount = float(data.get("available_balance") or 0.0)
+            return {"read": True, "amount": amount, "currency": "", "available": amount > 0,
+                    "how": "GET /users/me/balance"}
+    except (TypeError, ValueError):
+        return {"read": False, "how": "its balance could not be read"}
+    return {"read": False, "how": "no balance reader for it"}
 
 
 #: HOW HARD A MODEL THINKS, where the service lets it be set: the levels
@@ -118,6 +148,17 @@ class Preset:
     #: How it caches a repeated prompt: "auto" (on its own), "marked" (only
     #: what the request marks - for some of its models), "unknown".
     caching: str = "auto"
+    #: ITS MODELS AS ITS DOCS NAME THEM (the user, 2026-11-23: "你这些都加上"),
+    #: (id, name) - the picker's hints only, offered once a key is given and
+    #: the service lists none; what it lists comes first.
+    models: Tuple[Tuple[str, str], ...] = ()
+    #: ITS SMALL MODEL, BY WHAT ITS NAMES SAY (the user, 2026-11-23: "要注意要有
+    #: 对应的小模型"): the words a fast, cheap model's name holds, in order of
+    #: preference - picked by code from what it lists (`small_model_for`).
+    fast_words: Tuple[str, ...] = ()
+    #: ITS BALANCE, WHERE ITS API SAYS IT ("token plan extraction"): the path
+    #: read with the key, and whose shape it is ("deepseek", "moonshot").
+    balance: Tuple[str, str] = ("", "")
 
 
 PRESETS: Tuple[Preset, ...] = (
@@ -128,15 +169,41 @@ PRESETS: Tuple[Preset, ...] = (
            "https://platform.openai.com/api-keys"),
     Preset("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
            ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "https://aistudio.google.com/apikey"),
-    Preset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", ("DEEPSEEK_API_KEY",),
-           "https://platform.deepseek.com/api_keys"),
+    # DEEPSEEK, MOONSHOT'S KIMI AND ALIBABA'S QWEN BY THEIR OWN APIs (the user,
+    # 2026-11-23: "另外国内的agent是不是也有cli/desktop (比如deepseek, kimi之类的)"
+    # - "你这些都加上"), as their docs said that day:
+    # - DeepSeek (api-docs.deepseek.com, /quick_start/pricing, /news/news260424):
+    #   base https://api.deepseek.com; deepseek-v4-pro and deepseek-flash (the
+    #   cheaper, faster one); deepseek-chat and deepseek-reasoner retired
+    #   2026-07-24; its balance at GET /user/balance (/api/get-user-balance).
+    #   No CLI of its own: the community ones are not used.
+    # - Moonshot (platform.kimi.ai/docs/models, /docs/api/balance): base
+    #   https://api.moonshot.cn/v1 in China, https://api.moonshot.ai/v1 outside
+    #   (keys of one do not work on the other); kimi-k3.1-pro and its faster
+    #   kimi-k3.1-pro-highspeed; its balance at GET /users/me/balance.
+    # - DashScope (help.aliyun.com/zh/model-studio/text-generation-model):
+    #   https://dashscope.aliyuncs.com/compatible-mode/v1 (Beijing),
+    #   dashscope-intl (Singapore); qwen4-max, qwen3.7-plus, qwen3.8-flash ("fast
+    #   and low cost"). No balance by its key: only Alibaba Cloud's billing API.
+    Preset("deepseek", "DeepSeek", "https://api.deepseek.com", ("DEEPSEEK_API_KEY",),
+           "https://platform.deepseek.com/api_keys",
+           models=(("deepseek-v4-pro", "DeepSeek V4 Pro"), ("deepseek-flash", "DeepSeek V4.1 Flash")),
+           fast_words=("flash", "lite", "mini"), balance=("/user/balance", "deepseek")),
     Preset("moonshot", "Moonshot (Kimi)", "https://api.moonshot.cn/v1", ("MOONSHOT_API_KEY",),
-           "https://platform.moonshot.cn/console/api-keys",
-           "Outside China: https://api.moonshot.ai/v1 as the address."),
+           "https://platform.kimi.com/console/api-keys",
+           "Outside China: https://api.moonshot.ai/v1 as the address (a key of "
+           "platform.kimi.ai). A Kimi Code membership key is for the Kimi Code CLI.",
+           models=(("kimi-k3.1-pro", "Kimi K3.1 Pro"), ("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro HighSpeed"),
+                   ("kimi-k3", "Kimi K3")),
+           fast_words=("highspeed", "turbo", "flash", "mini"), balance=("/users/me/balance", "moonshot")),
     Preset("qwen", "Alibaba Qwen (DashScope)",
            "https://dashscope.aliyuncs.com/compatible-mode/v1", ("DASHSCOPE_API_KEY",),
            "https://bailian.console.aliyun.com/",
-           "Outside China: https://dashscope-intl.aliyuncs.com/compatible-mode/v1."),
+           "Outside China: https://dashscope-intl.aliyuncs.com/compatible-mode/v1. "
+           "A Coding Plan key (sk-sp-...) is for https://coding.dashscope.aliyuncs.com/v1.",
+           models=(("qwen4-max", "Qwen4 Max"), ("qwen3.7-plus", "Qwen3.7 Plus"),
+                   ("qwen3.8-flash", "Qwen3.8 Flash")),
+           fast_words=("flash", "turbo", "lite", "mini")),
     Preset("zhipu", "Zhipu GLM", "https://open.bigmodel.cn/api/paas/v4",
            ("ZHIPUAI_API_KEY", "ZHIPU_API_KEY"), "https://open.bigmodel.cn/usercenter/apikeys"),
     Preset("xai", "xAI (Grok)", "https://api.x.ai/v1", ("XAI_API_KEY",), "https://console.x.ai"),
@@ -194,6 +261,9 @@ class OpenAICompatibleProvider(ModelProvider):
         #: The service turned down the marks that ask for caching: not
         #: asked for again (`_marked`).
         self._marks_refused = False
+        #: Its balance, last read when (`_read_plan_later`).
+        self._balance_read_at = 0.0
+        self._balance_reading = False
 
     # -- where, and with what ------------------------------------------------
     @property
@@ -223,7 +293,9 @@ class OpenAICompatibleProvider(ModelProvider):
                 "base_url": self.base_url(), "default_base_url": self.preset.base_url,
                 "needs_base_url": not self.preset.base_url,
                 "key_page": self.preset.key_page, "note": self.preset.note,
-                "caching": self.preset.caching, "billed_per_token": True}
+                "caching": self.preset.caching, "billed_per_token": True,
+                # ITS BALANCE READ, WHERE ITS API SAYS IT (the user, 2026-11-23): Settings' "Read its balance".
+                "balance_read": bool(self.preset.balance[0])}
 
     # -- the HTTP ------------------------------------------------------------------
     def _request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None,
@@ -300,8 +372,17 @@ class OpenAICompatibleProvider(ModelProvider):
         if code == 401:
             return verdict(AvailabilityState.CREDENTIAL_INVALID, FailureClass.USER_ACTION_REQUIRED,
                            f"the {self.display_name} key was not accepted: {said}", False)
-        if code == 402 or "insufficient_quota" in lowered or "insufficient credit" in lowered \
-                or "insufficient balance" in lowered:
+        # THEIR OWN WORDS (the user, 2026-11-23): DashScope's "insufficient_quota" is a 429 of tokens a minute
+        # (help.aliyun.com/zh/model-studio/error-code, Throttling.AllocationQuota) - it passes, it is no lack of
+        # credit; its "Arrearage" (403) is money owed. Moonshot's exceeded_current_quota_error (429) is its balance
+        # spent (platform.kimi.ai/docs/api/errors). DeepSeek's 402 is "Insufficient Balance".
+        throttled = self.provider_id == "qwen" and code == 429
+        if not throttled and (code == 402 or "insufficient_quota" in lowered or "insufficient credit" in lowered
+                              or "insufficient balance" in lowered or "arrearage" in lowered
+                              or "exceeded_current_quota" in lowered or "balance is insufficient" in lowered):
+            if self.preset.balance[0]:
+                from .. import usage_budget
+                usage_budget.seen_balance(self.provider_id, 0.0, "", False)
             return verdict(AvailabilityState.QUOTA_EXHAUSTED, FailureClass.USER_ACTION_REQUIRED,
                            f"the {self.display_name} account is out of credit: {said}")
         if code == 403:
@@ -333,15 +414,17 @@ class OpenAICompatibleProvider(ModelProvider):
             if self._models is not None:
                 return list(self._models)
             recently = time.time() - self._discovery_failed_at < DISCOVERY_RETRY_SECONDS
-        if recently or not self._api_key() or not self.base_url():
+        if not self._api_key() or not self.base_url():
             return []
+        if recently:
+            return self._hints()
         try:
             said = self._request("GET", "/models", timeout=CHECK_TIMEOUT_SECONDS)
         except ModelInvocationError:
             log.debug("could not list the models of %s", self.provider_id, exc_info=True)
             with self._lock:
                 self._discovery_failed_at = time.time()
-            return []
+            return self._hints()
         found = []
         for item in said.get("data") or said.get("models") or []:
             if not isinstance(item, dict) or not item.get("id"):
@@ -357,9 +440,75 @@ class OpenAICompatibleProvider(ModelProvider):
                     "max_completion_tokens") if isinstance(item.get("top_provider"), dict)
                     else None)))
         found.sort(key=lambda one: one.id)
+        if not found:
+            # IT LISTS NONE: its docs' names, as hints (`Preset.models`).
+            return self._hints()
         with self._lock:
             self._models = found
         return list(found)
+
+    def _hints(self) -> List[ModelDescriptor]:
+        """The models its docs name (`Preset.models`) - the picker's hints, never a list of what the key may use."""
+        return [ModelDescriptor(id=ident, display_name=name,
+                                reasoning_efforts=efforts_for(self.provider_id, ident))
+                for ident, name in self.preset.models]
+
+    def small_model_for(self, model_id: str) -> str:
+        """ITS SMALL MODEL, PICKED BY CODE FROM WHAT IT LISTS (the user, 2026-11-23: "要注意要有对应的小模型"): its
+        cheapest fast one - a name holding one of its `fast_words` (DeepSeek's "flash", Moonshot's "highspeed", Qwen's
+        "flash"), of the model's own family and version where it has one. Nothing fast listed, or a service with no
+        such words: the model itself. Its own list first; its docs' names only while it has listed none."""
+        if not self.preset.fast_words:
+            return model_id
+        from .cli_client import rank_small
+        with self._lock:
+            listed = [one.id for one in self._models or []]
+        listed = listed or [ident for ident, _name in self.preset.models]
+        if any(re.search(word, str(model_id or "").lower()) for word in self.preset.fast_words):
+            return model_id                       # already a fast one
+        return rank_small(listed, model_id, self.preset.fast_words) or model_id
+
+    # -- its balance (the user, 2026-11-23: "token plan extraction, 基于token plan的限制") ------------------
+    def read_plan(self) -> Dict[str, Any]:
+        """ITS BALANCE, WHERE ITS API SAYS IT WITH THE KEY (`Preset.balance`): DeepSeek's GET /user/balance
+        ({is_available, balance_infos: [{currency, total_balance, ...}]}, amounts as strings), Moonshot's GET
+        /users/me/balance ({data: {available_balance, voucher_balance, cash_balance}}). Told to the room kept for it
+        (models/usage_budget.py seen_balance): a low balance a limit - "save", none left "blocked". {"read",
+        "amount", "currency", "available", "how"}."""
+        path, shape = self.preset.balance
+        if not path:
+            return {"read": False, "how": f"{self.display_name}'s API reports no balance to its key"}
+        if not self._api_key():
+            return {"read": False, "how": "no API key"}
+        try:
+            said = self._request("GET", path, timeout=CHECK_TIMEOUT_SECONDS)
+        except ModelInvocationError as exc:
+            return {"read": False, "how": str(exc)[:200]}
+        out = parse_balance(said, shape)
+        if out.get("read"):
+            from .. import usage_budget
+            usage_budget.seen_balance(self.provider_id, out["amount"], out["currency"], out["available"])
+        return out
+
+    def _read_plan_later(self) -> None:
+        """Its balance read again in the background after a call, at most every BALANCE_READ_SECONDS, while the room
+        is kept (an application with a budget)."""
+        from .. import usage_budget
+        if not self.preset.balance[0] or usage_budget.BUDGET is None:
+            return
+        with self._lock:
+            if self._balance_reading or time.time() - self._balance_read_at < BALANCE_READ_SECONDS:
+                return
+            self._balance_reading, self._balance_read_at = True, time.time()
+
+        def read() -> None:
+            try:
+                self.read_plan()
+            except Exception:                      # pragma: no cover - a look, never in the way
+                log.debug("%s's balance could not be read", self.provider_id, exc_info=True)
+            finally:
+                self._balance_reading = False
+        threading.Thread(target=read, name=f"{self.provider_id}-balance", daemon=True).start()
 
     def _efforts_of(self, model: str) -> List[str]:
         """The levels `model` takes: as the catalog read says, or - not read
@@ -582,6 +731,7 @@ class OpenAICompatibleProvider(ModelProvider):
             self._usage.input_tokens += counted.input_tokens
             self._usage.output_tokens += counted.output_tokens
             self._usage.total_tokens += counted.total_tokens
+        self._read_plan_later()
         # The answer kept as the rest of the conversation is: in blocks.
         raw: List[Dict[str, Any]] = []
         if text:

@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "personalized-agent"
-version = "0.4.0"
+version = "0.4.1"
 description = "Cross-platform desktop AI agent with activity awareness, a knowledge graph and a scheduler"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -43,6 +43,8 @@ dependencies = [
     "keyring>=25.0",
     "tzdata>=2024.1",
     "certifi>=2024.2",
+    "playwright>=1.47",
+    "zstandard>=0.22",
 ]
 
 [project.optional-dependencies]
@@ -68,6 +70,8 @@ include = ["personalized_agent*"]
     "resources/characters/*/manifest.json",
     "resources/characters/*/*/*.png",
     "resources/browser_extension/*",
+    "resources/manual/*",
+    "resources/step_rules/*",
 ]
 
 [tool.pytest.ini_options]

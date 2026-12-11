@@ -229,21 +229,6 @@ class CalendarNature:
         log.info("notification lessons: %d carried over as a list", len(seen))
         return True
 
-    def let_go_of_records(self) -> int:
-        """Once: records kept whole before they were let go of, trimmed to
-        what names them, for every action already read."""
-        trimmed = 0
-        for row in self.db.query(
-                "SELECT id, event FROM calendar_actions "
-                "WHERE reasoned_at IS NOT NULL"):
-            raw = _raw_of(row.get("event"))
-            bare = _bare(raw)
-            if raw != bare:
-                self.db.execute("UPDATE calendar_actions SET event = ? WHERE id = ?",
-                                (json.dumps(bare, ensure_ascii=False), row["id"]))
-                trimmed += 1
-        return trimmed
-
     # -- what the user takes back --------------------------------------------
     def forget(self, ident: str) -> bool:
         """Take something back, AT ONCE: a lesson (its id) - rejected, never
@@ -300,7 +285,7 @@ class CalendarNature:
         asked to go on. Without one, each action is reasoned about alone, as
         it was before."""
         if self.engine is not None:
-            return                     # learned with the state heartbeat's round
+            return                     # kept as evidence; not learned (2026-11-22: work only)
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
                 # The worker running now picks this one up before it stops.
@@ -534,18 +519,6 @@ class CalendarNature:
             return engine.text("notifications")
         return "\n".join(f"- {one['content']}" for one in self.lessons())
 
-    #: THE ONE WAY OF FINDING LESSONS (heartbeat/lessons/retrieve.py), set by
-    #: the application.
-    retriever: Any = None
-
-    def relevant_text(self, query: str, k: int = 8, rewrite_task: str = "") -> str:
-        """The rules and examples like `query` - what a notification being set
-        up is about (the user, 2026-11-03: "做context retrieval"), not all."""
-        if self.retriever is None:
-            return self.text()
-        return self.retriever.text(("notifications", "recommendations", "general"), query, rules=k,
-                                   rewrite_task=rewrite_task)
-
     def summary(self) -> str:
         """Nothing is summarised any more: the lessons are kept a line each."""
         return ""
@@ -583,11 +556,11 @@ class CalendarNature:
             read = learned.pop("read")
             for one in lessons:
                 one["read"] = read.get(one["id"]) or []
-            return {"kind": "notifications", "title": "Notification lessons",
+            return {"kind": "notifications", "title": "Notification activity",
                     "text": self.text(), "engine": learned,
                     "actions": int((counts or {}).get("n") or 0),
                     "waiting": learned["waiting"], "lessons": lessons}
-        return {"kind": "notifications", "title": "Notification lessons",
+        return {"kind": "notifications", "title": "Notification activity",
                 "text": self.text(), "summary": self.summary(),
                 # The lessons in force, a line each, each one its own to delete.
                 "list": [{"id": one["id"], "text": one["content"],
@@ -610,7 +583,7 @@ def lesson_text(row: Dict[str, Any], lesson: str) -> str:
     """One lesson as the agent is given it: the guidance, and in a few words
     what it was learned from - never the record itself."""
     raw = _raw_of(row.get("event"))
-    when = _local(row["acted_at"]).rsplit(" ", 1)[0]
+    when = _local(row["acted_at"]).rsplit(" ", 2)[0]       # the day, without the hour and its zone
     return (f"- {lesson} (learned when the user {_verb(row['action'])} "
             f"\"{_title_of(raw)}\", {when})")
 
@@ -810,7 +783,9 @@ def _local(value: Any) -> str:
         return str(value or "")
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return when.astimezone().strftime("%a %d %b %Y %H:%M")
+    from ...common.times import zone_mark
+    there = when.astimezone()
+    return f"{there:%a %d %b %Y %H:%M} ({zone_mark(there)})"
 
 
 def _raw_of(value: Any) -> Dict[str, Any]:

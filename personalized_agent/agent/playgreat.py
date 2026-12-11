@@ -56,15 +56,26 @@ PART_SHAPES = ("ellipse", "blob", "rect", "hexagon", *shapes.OUTLINES)
 
 def shape_has(shape: Optional[Dict[str, Any]], box: Tuple[int, int, int, int], x: int, y: int) -> bool:
     """WHETHER A TILE IS IN THE SHAPE (play-regions.js playShapeHas: the same sums): `box` its left, top, width,
-    height; x, y the tile. No shape: the whole box."""
+    height; x, y the tile. No shape: the whole box. A GREAT GROUND GROWN WHERE IT STANDS (the user, 2026-12-02: a
+    rectangle larger, an outline with open ends LONGER along itself, else a ROUNDED LOBE joined to it - its outline and
+    its things as they were): its outline reckoned over its own "box" as it was laid - past that box only an open-ended
+    one (OPEN_ENDED) goes on - and each lobe it grew by ("added", [left, top, width, height]) a blob of its own box."""
     left, top, w, h = box
     if not (left <= x < left + w and top <= y < top + h):
         return False
     kind = str((shape or {}).get("kind") or "rect")
+    seed = float((shape or {}).get("seed") or 0) % 6.283
+    for i, a in enumerate((shape or {}).get("added") or []):
+        if a[0] <= x < a[0] + a[2] and a[1] <= y < a[1] + a[3] and (a[2] < 3 or a[3] < 3 or _blob_has(
+                (x + 0.5 - a[0]) / a[2] * 2 - 1, (y + 0.5 - a[1]) / a[3] * 2 - 1, (seed + 1.7 * (i + 1)) % 6.283)):
+            return True
+    if (shape or {}).get("box"):
+        left, top, w, h = shape["box"]
+        if not (left <= x < left + w and top <= y < top + h) and kind not in OPEN_ENDED:
+            return False
     if kind == "rect" or w < 3 or h < 3:
         return True
-    seed = float((shape or {}).get("seed") or 0) % 6.283
-    u = (x + 0.5 - left) / w * 2 - 1
+    u =(x + 0.5 - left) / w * 2 - 1
     v = (y + 0.5 - top) / h * 2 - 1
     d = u * u + v * v
     polygon = shapes.polygon_has(kind, u, v)
@@ -85,11 +96,20 @@ def shape_has(shape: Optional[Dict[str, Any]], box: Tuple[int, int, int, int], x
         su, sv = (1, -1, -1, 1)[corner], (-1, -1, 1, 1)[corner]
         return not (u * su > 0.15 and v * sv > 0.15)
     if kind == "blob":
-        angle = math.atan2(v, u)
-        reach = 0.88 + 0.08 * math.sin(3 * angle + seed) + 0.06 * math.sin(5 * angle + 2 * seed) + \
-            0.04 * math.sin(7 * angle + 3 * seed)
-        return math.sqrt(d) <= reach
+        return _blob_has(u, v, seed)
     return True
+
+
+#: Outlines that go on past their box, drawn the same (shape_has): a great ground of one grown LONGER along itself.
+OPEN_ENDED = ("rect", "band", "parallelogram")
+
+
+def _blob_has(u: float, v: float, seed: float) -> bool:
+    """A free, natural outline (play-regions.js playBlobHas: the same sums): u, v from -1 to 1 across its box."""
+    angle = math.atan2(v, u)
+    reach = 0.88 + 0.08 * math.sin(3 * angle + seed) + 0.06 * math.sin(5 * angle + 2 * seed) + \
+        0.04 * math.sin(7 * angle + 3 * seed)
+    return math.sqrt(u * u + v * v) <= reach
 
 
 def shape_tiles(shape: Optional[Dict[str, Any]], box: Tuple[int, int, int, int]) -> set:
@@ -153,7 +173,8 @@ def read_survey(found: Any) -> Dict[str, Any]:
 PLAN_SYSTEM = """You are the master planner of one great ground in a small world that pictures the user's life: ONE \
 project's work made one place - not blocks side by side, one design. You have the site survey and the human places to \
 draw from ("survey"), its outline as a coarse grid ("grid": each cell {coarse} x {coarse} tiles, "#" inside the \
-outline, "." outside), how it is built ("mode"), the project's idea and muses ("concept", "muses"), its tasks (each \
+outline, "." outside), how it is built ("mode"), the project's idea and the paintings it was designed from \
+("concept", "muses"), its tasks (each \
 with its time) and each task's work as a tree of cards ("work": each card's id, title, status, depth, how long it \
 took in minutes and in how many tries, how many of them a putting right).
 WHAT THE GROUND SHOWS:
@@ -180,6 +201,28 @@ id>", "kind": "<a kind>", "cell": [c, r, w, h], "shape": "<an outline>", "open_t
 "stages": [{{"title": "<a few words>", "cards": ["<card id>", ...], "cell": [c, r]}}, ...], "featured": [{{"card": \
 "<card id>", "why": "<what made it hard, at most 2 sentences>"}}, ...up to 2], "ways": "<how one walks through it, at \
 most 2 sentences>"}}"""
+
+
+#: EACH PART AS LARGE AS ITS WORK, BY THE CODE (the user, 2026-11-26: "为什么这个房间这么大呢" - a hall of six plain things
+#: laid 18 x 6 across the ground's widest part; "大场地里的厅按它要放的东西定大小，不按场地宽度拉满" - "是的"): its tiles
+#: at most what its task's cards need - PART_BASE_TILES and PART_TILES_A_CARD each, as the plan is told - and this much
+#: more for its walls and the way round; the cells the plan gave it cut down to that, from the right and the bottom.
+PART_BASE_TILES, PART_TILES_A_CARD, PART_ROOM_FOR_WALLS = 36, 9, 1.4
+
+
+def fitted_cell(w: int, h: int, cards: int) -> Tuple[int, int]:
+    """A part's cells (columns, rows of COARSE tiles) cut down to its work - never below what it needs, never below one
+    cell; the longer side cut first, so it stays as near square as the plan let it."""
+    need = (PART_BASE_TILES + PART_TILES_A_CARD * max(0, int(cards))) * PART_ROOM_FOR_WALLS
+    tile = COARSE * COARSE
+    while True:
+        wider = w >= h
+        for cw, ch in (((w - 1, h), (w, h - 1)) if wider else ((w, h - 1), (w - 1, h))):
+            if cw >= 1 and ch >= 1 and cw * ch * tile >= need:
+                w, h = cw, ch
+                break
+        else:
+            return w, h
 
 
 def plan_system(open_kinds: List[str], indoor_kinds: List[str], stages_most: int) -> str:
@@ -213,6 +256,7 @@ def read_plan(found: Any, grid: List[str], tasks: List[str], cards: Dict[str, Li
             continue
         if w < 1 or h < 1 or c < 0 or r < 0 or c + w > cols or r + h > rows:
             continue
+        w, h = fitted_cell(w, h, len(cards.get(task) or []))
         cells = {(c + dx, r + dy) for dx in range(w) for dy in range(h)}
         if len(cells & inside) < len(cells) * 0.6 or cells & taken:
             continue
@@ -254,6 +298,6 @@ def part_rect(part: Dict[str, Any], box: Tuple[int, int, int, int]) -> Tuple[int
     return x0, y0, min(cw * COARSE, left + w - x0), min(ch * COARSE, top + h - y0)
 
 
-__all__ = ["GREAT_AREA_LEAST", "GREAT_PLACES_LEAST", "GREAT_REDO_GROWN", "COARSE", "GREAT_ANSWER_MOST",
+__all__ = ["fitted_cell", "PART_BASE_TILES", "PART_TILES_A_CARD", "GREAT_AREA_LEAST", "GREAT_PLACES_LEAST", "GREAT_REDO_GROWN", "COARSE", "GREAT_ANSWER_MOST",
            "TASK_GREAT_SURVEY", "TASK_GREAT_PLAN", "SHAPES", "MODES", "PART_SHAPES", "shape_has", "shape_tiles",
            "coarse_grid", "survey_system", "read_survey", "plan_system", "read_plan", "part_rect"]

@@ -90,11 +90,8 @@ and those read off pictures; screen_picture_now: a picture of the screen, when i
 2026-11-17: "一般heads-up/co-play都是context有关，要快点说" - "标明...与什么content相关，这样模型可以判断" - "允许调用当前user的屏幕截图/\
 ocr或者text").
 
-Learned rules of how the user wants to be told things may be given ("learned_rules"). Name in "rules_used" the ones \
-that most decided this - at most three, the most important first, each copied as given - or none when none applied.
-
 Answer with JSON only: {"decision": "now" | "later" | "drop", "at": "<ISO time, only for later>", \
-"say": "<only for now>", "why": "<one sentence>", "rules_used": ["<rule>"]}"""
+"say": "<only for now>", "why": "<one sentence>"}"""
 
 CHAT_NOTE = """
 
@@ -227,15 +224,13 @@ class InformationQueue:
                  chatting: Callable[[], bool], context: Optional[Callable[[], str]] = None,
                  said: Optional[Callable[[], List[Dict[str, Any]]]] = None,
                  style: Optional[Callable[[], str]] = None,
-                 lessons: Optional[Callable[[str], str]] = None,
                  screen: Optional[Callable[[str], Dict[str, Any]]] = None) -> None:
         self.notifications, self.models, self.config = notifications, models, config
         #: THE USER'S SCREEN NOW, for the judge to look at when it needs to (app `_screen_now`): ("text") the window
         #: in front and its words, ("picture") a picture of the screen with the words read off it.
         self.screen = screen
         self.chatting, self.context, self.said, self.style = chatting, context, said, style
-        #: The learned rules like a piece of information (the lessons' retriever, its notifications' kind).
-        self.lessons = lessons
+        # (NO LESSONS - the user, 2026-12-08: "lessons应该是被完全弃用了": no learned rules given to the judge.)
         self._judging: set = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -255,6 +250,10 @@ class InformationQueue:
             return False
         meta = notification.metadata
         if meta.get("system"):
+            return False
+        # THE JUDGMENT SYSTEM'S, STRAIGHT TO THE SIDE PANEL (heartbeat/judgment/; the user, 2026-11-22: "Heads-up /
+        # recommendation / scam warning ... straight to the outlet (dedupe + quiet only)"): never held, never judged here.
+        if isinstance(meta.get("judgment"), dict):
             return False
         chatting = bool(self.chatting())
         own = self.own(meta)
@@ -280,7 +279,8 @@ class InformationQueue:
     def own(meta: Dict[str, Any]) -> bool:
         """Set by the user: one they made, or asked the agent for in a chat, or "Remind me later"."""
         made_by = str(meta.get("made_by") or "")
-        # A learning question too (heartbeat/lessons/questions.py): its moment judged, never dropped.
+        # A learning question too (heartbeat/lessons/questions.py, deleted 2026-11-23 - its old ones): its moment
+        # judged, never dropped.
         return made_by == "user" or str(meta.get("created_by") or "") in ("remind_later", "learning_question") \
             or (made_by == "agent" and str(meta.get("made_in") or "") == "agent")
 
@@ -315,6 +315,10 @@ class InformationQueue:
         now = _now()
         for row in self.notifications.held():
             meta = row.get("metadata") or {}
+            # HELD BY THE DELIVERY WHILE THE USER CHATS (delivery/outlet.py; the user, 2026-11-23): told by it when the
+            # chat is quiet, or in the chat - never judged, nor dropped, here.
+            if (meta.get("delivery") or {}).get("chat_hold"):
+                continue
             due = _when(meta.get("judge_by")) or now
             if due <= now:
                 self.judge(row)
@@ -384,13 +388,6 @@ class InformationQueue:
                 pass
         if meta.get("later_because"):
             given["judged_before"] = f"held for later because: {meta['later_because']}"
-        if self.lessons is not None:
-            try:
-                learned = self.lessons(f"{row.get('title') or ''}\n{row.get('message') or ''}")
-                if learned:
-                    given["learned_rules"] = learned
-            except Exception:
-                log.debug("the rules like it could not be read", exc_info=True)
         if self.style is not None:
             try:
                 talks = self.style()
@@ -398,7 +395,7 @@ class InformationQueue:
                     given["how_the_user_talks"] = talks
             except Exception:
                 pass
-        from ..common.languages import in_display, in_english
+        from ..common.languages import in_display
         from ..models.base import ToolSpec
         from ..models.vision import tool_content
         tools = []
@@ -422,7 +419,7 @@ class InformationQueue:
             response = self.models.invoke(ModelRequest(
                 system=JUDGE_SYSTEM + "\n" + IN_THEIR_TIME, messages=messages, task=TASK, max_tokens=1500, builtin_web=False,
                 tools=tools, tool_runner=run if tools else None,
-                language=in_display('"say" and "why"') + in_english('"rules_used", as the rules were given')),
+                language=in_display('"say" and "why"')),
                 role="primary")
             calls = list(getattr(response, "tool_calls", None) or [])
             if not calls:

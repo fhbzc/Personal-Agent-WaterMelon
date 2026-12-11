@@ -117,14 +117,16 @@ def _modules():
              "of_automatic": 40.0, "of_all": 30.0}
     before = {"calls": 1, "total_tokens": 900, "estimated_cost": 0.07, "by": "cost",
               "of_automatic": 58.3, "of_all": 41.2}
-    return dict(modules.described(None, {"calendar": spent,
+    always = {"calls": 2, "total_tokens": 4000, "estimated_cost": 0.02, "by": "cost",
+              "of_automatic": 20.0, "of_all": 15.0}
+    return dict(modules.described(None, {"connections": spent, "core": always,
                                           "heartbeat (before modules)": before}), hours=72)
 
 
 MODULES = _modules()
 
 
-def _render(engine, steps, with_i18n=False):
+def _render(engine, steps, with_i18n=False, extra=None, scripts=()):
     page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
                   (WEB / "index.html").read_text(encoding="utf-8"))
     stub = {"/api/settings": SETTINGS, "/api/models": MODELS,
@@ -134,6 +136,7 @@ def _render(engine, steps, with_i18n=False):
             "/api/ocr": OCR,
             "/api/modules": MODULES,
             "/api/ocr/add": dict(OCR, started=True)}
+    stub.update(extra or {})
     if with_i18n:
         # The interface's table for the display language (i18n.js asks for it).
         stub["/lang/zh.json"] = json.loads((WEB / "lang" / "zh.json").read_text(encoding="utf-8"))
@@ -147,7 +150,8 @@ def _render(engine, steps, with_i18n=False):
         + ("<script>" + (WEB / "i18n.js").read_text(encoding="utf-8") + "</script>"
            if with_i18n else "")
         + "<script>" + (WEB / "app.js").read_text(encoding="utf-8") + "</script>"
-        "<script>window.addEventListener('load',async()=>{let err='';const out={};"
+        + "".join("<script>" + (WEB / one).read_text(encoding="utf-8") + "</script>" for one in scripts)
+        + "<script>window.addEventListener('load',async()=>{let err='';const out={};"
         "const wait=(ms)=>new Promise(r=>setTimeout(r,ms||150));"
         "const click=(el)=>el.dispatchEvent(new MouseEvent('click',{bubbles:true}));"
         "const text=(el)=>el?el.textContent.replace(/\\s+/g,' ').trim():'';"
@@ -182,7 +186,7 @@ class SettingsViewsTests(unittest.TestCase):
             "out.first=shown();"
             "out.general=text(document.querySelector('[data-settings-pane=\"general\"]'));"
             "out.display=text(document.querySelector('#settings-form-display'));"
-            "out.avatar=text(document.querySelector('#settings-form-avatar'));"
+            "out.avatar=!!document.querySelector('#settings-form-avatar');"
             "out.languages=[...document.querySelectorAll("
             "'#settings-form-display select option')].map(o=>o.textContent);"
             "out.avatarEditor=!document.querySelector('#avatar-editor')"
@@ -257,9 +261,8 @@ class SettingsViewsTests(unittest.TestCase):
         for gone in ("Interface language", "Agent name", "Primary model",
                      "Character / avatar"):
             self.assertNotIn(gone, out["display"])
-        # Avatar: which one, and what it is called - a view of its own.
-        for said in ("Character / avatar", "Agent name"):
-            self.assertIn(said, out["avatar"])
+        # THE AVATAR: on the Overview since 2026-12-03 ("你setting里换avatar放到overview里") - nowhere in Settings.
+        self.assertFalse(out["avatar"])
         # General: the models - no settings rows of its own.
         self.assertNotIn("Display language", out["general"])
         # Every other setting - the models' others too - in Others.
@@ -353,44 +356,55 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertEqual(out["sent"], [{"values": {"heartbeat_interval_seconds": 600}}])
         self.assertTrue(out["saveGone"])
 
-    def test_an_avatar_chosen_is_worn_at_once_and_its_name_saved_with_save(self) -> None:
-        """The user, 2026-11-10: "选中新的avatar之后切换" - the avatar is sent as it is chosen, no
-        Save; its name, typed in the same card, shows that card's Save (it had none)."""
-        from unittest import mock
-        chosen = json.loads(json.dumps(SETTINGS))
-        chosen["values"]["character"] = "watermelon"
-        for field in chosen["schema"]:
-            if field["key"] == "character":
-                field.update(type="dynamic_choice", choices_source="characters")
-        chosen["choices"] = {"characters": ["watermelon", "watermelon_flat"]}
-        chosen["choice_labels"]["character"] = {"watermelon": "Watermelon",
-                                                "watermelon_flat": "Flat watermelon"}
+    def test_the_avatars_on_the_overview_each_described_worn_at_once_its_name_with_save(self) -> None:
+        """The user, 2026-12-03: "你setting里换avatar放到overview里，里面每个avatar有一个description" - each avatar with
+        what it is like; one pressed is worn at once (2026-11-10: "选中新的avatar之后切换"), the name saved with Save."""
+        characters = {"characters": [
+            {"name": "watermelon", "display_name": "Watermelon", "label": "Watermelon",
+             "description": "A round watermelon on leafy feet.", "preview": ""},
+            {"name": "watermelon_flat", "display_name": "Watermelon", "label": "Flat watermelon",
+             "description": "The same watermelon in flat colours.", "preview": ""}], "selected": "watermelon"}
+        together = {"avatar": {"character": "watermelon", "name": "Watermelon"},
+                    "together": {"since": "2026-11-01", "days": 33, "days_at_computer": 20},
+                    "time": {"today": 30, "week": 300, "total": 1200, "from": "2026-11-01",
+                             "daily": [{"day": "2026-12-02", "minutes": 60, "with_agent": 15, "talking": 15,
+                                        "working": 0, "rate": 0.25},
+                                       {"day": "2026-12-03", "minutes": 0, "with_agent": 0, "talking": 0,
+                                        "working": 0, "rate": None}]},
+                    "involvement": {"rate": 0.25, "minutes": 60, "with_agent": 15, "talking": 15, "working": 0,
+                                    "today": None},
+                    "talked": {"messages": 3, "messages_today": 0, "conversations": 2, "answered": 1},
+                    "for_you": {"works_done": 1, "things_done": 0, "notifications": 4}}
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
-            "await loadSettings();await wait();"
-            "const card=document.querySelector('#settings-form-avatar');"
-            "const pick=card.querySelector('select[data-key=\"character\"]');"
-            "out.options=[...pick.options].map(o=>o.textContent);"
-            "pick.value='watermelon_flat';pick.dispatchEvent(new Event('change',{bubbles:true}));"
-            "await wait();"
+            "click(document.querySelector('#tabs button[data-tab=\"overview\"]'));"
+            "await togetherLoad();await wait();"
+            "out.inSettings=!!document.querySelector('#settings-form-avatar, [data-settings-view=\"avatar\"]');"
+            "out.picks=[...document.querySelectorAll('.tg-avatar-pick')].map(text);"
+            "out.worn=[...document.querySelectorAll('.tg-avatar-pick.worn')].map(b=>b.dataset.character);"
+            "out.rate=text(document.querySelector('#tg-rate'));"
+            "out.bars=document.querySelectorAll('#tg-chart .tg-bar-with').length;"
+            "out.line=!!document.querySelector('#tg-rate-chart path.tg-rate-line');"
+            "click(document.querySelector('[data-character=\"watermelon_flat\"]'));await wait();"
             "out.sent=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);"
-            "out.barAfterPick=!card.querySelector('[data-save-bar]').hidden;"
-            "const named=card.querySelector('input[data-key=\"agent_name\"]');"
+            "const named=document.querySelector('#tg-agent-name');"
             "named.value='Pip';named.dispatchEvent(new Event('input',{bubbles:true}));"
-            "out.barAfterName=!card.querySelector('[data-save-bar]').hidden;"
             "out.sentBeforeSave=window.__posts.filter(x=>x.p==='/api/settings').length;"
-            "click(card.querySelector('[data-settings-save=\"settings-form-avatar\"]'));"
-            "await wait();"
+            "click(document.querySelector('#tg-name-save'));await wait();"
             "out.sentAfterSave=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);")
-        with mock.patch(__name__ + ".SETTINGS", chosen):
-            result = _render(self.engine, steps)
+        result = _render(self.engine, steps, extra={"/api/characters": characters,
+                                                    "/api/overview/together": together},
+                         scripts=("together.js",))
         self.assertEqual(result["err"], "")
         out = result["out"]
-        self.assertEqual(out["options"], ["Watermelon", "Flat watermelon"])
-        self.assertEqual(out["sent"], [{"values": {"character": "watermelon_flat"}}],
-                         "sent as it is chosen")
-        self.assertFalse(out["barAfterPick"], "no Save for it")
-        self.assertTrue(out["barAfterName"], "the name: its card's Save")
+        self.assertFalse(out["inSettings"], "no longer in Settings")
+        self.assertEqual(len(out["picks"]), 2)
+        self.assertIn("A round watermelon on leafy feet.", out["picks"][0])
+        self.assertIn("Flat watermelon", out["picks"][1])
+        self.assertEqual(out["worn"], ["watermelon"])
+        self.assertEqual(out["rate"], "25%")
+        self.assertEqual(out["bars"], 2)
+        self.assertTrue(out["line"])
+        self.assertEqual(out["sent"], [{"values": {"character": "watermelon_flat"}}], "worn as it is pressed")
         self.assertEqual(out["sentBeforeSave"], 1, "the name held until Save")
         self.assertEqual(out["sentAfterSave"][-1], {"values": {"agent_name": "Pip"}})
 
@@ -460,9 +474,11 @@ class SettingsViewsTests(unittest.TestCase):
             "out.heat=[...card.querySelectorAll('.module-row')].map(r=>[r.querySelector('strong').textContent,"
             "  r.style.getPropertyValue('--heat'),getComputedStyle(r).borderLeftColor]);"
             "out.open=[...card.querySelectorAll('[data-module]')].every(b=>!b.disabled);"
+            "out.boxes=[...card.querySelectorAll('[data-module]')].map(b=>b.dataset.module);"
+            "out.always=[...card.querySelectorAll('.module-always strong')].map(s=>s.textContent);"
             "const bar=()=>card.querySelector('[data-modules-bar]');"
             "out.saveBefore=!bar().hidden;"
-            "const box=card.querySelector('[data-module=\"module_calendar_enabled\"]');"
+            "const box=card.querySelector('[data-module=\"module_connections_enabled\"]');"
             "box.checked=false;box.dispatchEvent(new Event('change',{bubbles:true}));"
             "out.saveAfter=!bar().hidden;"
             "box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));"
@@ -473,30 +489,139 @@ class SettingsViewsTests(unittest.TestCase):
         result = _render(self.engine, steps)
         self.assertEqual(result["err"], "")
         out = result["out"]
-        self.assertNotIn("Activity and states", out["text"], "always on: not shown")
-        self.assertNotIn("always on", out["text"])
+        # EXACTLY THE SIX SWITCHES (the user, 2026-11-22, the redesign's section 40), and what is always on listed as
+        # such, with no box; the old switches not shown.
+        self.assertEqual(out["boxes"], ["module_work_sessions_enabled", "module_judgment_enabled",
+                                        "module_society_checker_enabled", "module_connections_enabled",
+                                        "module_question_agent_enabled", "module_play_world_enabled",
+                                        "module_growth_enabled"])
+        # The agent heartbeat listed apart from the state heartbeat (the user, 2026-11-24: "我记得我本来是state heartbeat和
+        # heartbeat分开的" - "可以的").
+        self.assertEqual(out["always"], ["Heartbeat (screen and reminders)", "State heartbeat (tasks and projects)",
+                                         "Project pictures", "Work scheduler",
+                                         "Notification model", "Main chat", "Instruction",
+                                         "Learning from your work and feedback"])
+        # (the briefing no longer begun, the Instruction tab its own row - 2026-12-03)
+        self.assertIn("Always on", out["text"])
+        self.assertIn("These cannot be turned off", out["text"])
+        for gone in ("Activity and states", "Task organisation", "Calendar management", "The day's plan",
+                     "Work the plan hands to the agent", "When to tell you", "Learning from your answers",
+                     "Work learning", "Co-play", "Learning questions"):
+            self.assertNotIn(gone, out["text"], gone)
         # The bar's colour, beside the others: the most spent, deep red; one
         # that spent nothing, the plain line.
         heat = {name: (share, colour) for name, share, colour in out["heat"]}
-        self.assertEqual(heat["Calendar management"][0], "100%")
-        self.assertEqual(heat["Task organisation"][0], "0%")
-        self.assertNotEqual(heat["Calendar management"][1], heat["Task organisation"][1])
+        self.assertEqual(heat["Contacts"][0], "100%")
+        self.assertEqual(heat["Work sessions"][0], "0%")
+        self.assertEqual(heat["State heartbeat (tasks and projects)"][0], "56%")
+        self.assertEqual(heat["Heartbeat (screen and reminders)"][0], "0%", "spent nothing here")
+        self.assertNotEqual(heat["Contacts"][1], heat["Work sessions"][1])
         self.assertIn("deep red for the most", out["text"])
-        for words in ("Calendar management",
-                      "If turned off:", "your contacts and you yourself looked up on the web",
-                      "no one is looked up: an issue carries the news alone",
-                      "while Connections is on, what your contacts have been doing",
+        for words in ("Contacts", "Judgment system", "Society checker", "Question agent", "Play",
+                      "If turned off:", "No one is looked up on the web.",
+                      "Contacts are no longer added or updated from your screen.",
                       "last 72 hours: about $0.05 · 12,000 tokens · 40% of the "
                       "functions · 30% of everything", "What you started yourself",
                       "The agent heartbeat, before its steps were counted apart",
                       "58.3% of the functions"):
             self.assertIn(words, out["text"])
+        self.assertNotIn("Newspaper", out["text"])
         self.assertTrue(out["shown"], "the Functions view opens")
         self.assertTrue(out["open"], "ticked where it stands")
         self.assertFalse(out["saveBefore"])
         self.assertTrue(out["saveAfter"], "Save once one is changed")
         self.assertFalse(out["saveBack"], "changed back, nothing to save")
-        self.assertEqual(out["sent"], [{"values": {"module_calendar_enabled": False}}])
+        self.assertEqual(out["sent"], [{"values": {"module_connections_enabled": False}}])
+
+    def test_usage_per_class_with_its_cache_reads_and_per_project(self) -> None:
+        """SETTINGS > USAGE (the user, 2026-11-22, the redesign's section 39: "the usage panel shows calls / input /
+        cache read / output / cost / tier per class" - "work sessions ALSO per project"): a row a class, its tiers
+        and figures; Work sessions' projects under it; Play by cause; the whole at the foot."""
+        classes = {"hours": 168, "total": {"calls": 7, "input_tokens": 1500000, "cached_tokens": 1200000,
+                                           "output_tokens": 9000, "estimated_cost": 1.5},
+                   "classes": [
+                       {"key": "core", "name": "State heartbeat", "kind": "always", "tiers": ["important"],
+                        "calls": 3, "input_tokens": 250000, "cached_tokens": 200000, "output_tokens": 3000,
+                        "estimated_cost": 0.5, "on": True},
+                       {"key": "work_sessions", "name": "Work sessions", "kind": "switch",
+                        "tiers": ["important", "background"], "calls": 4, "input_tokens": 1200000,
+                        "cached_tokens": 1000000, "output_tokens": 6000, "estimated_cost": 1.0, "on": True,
+                        "parts_by": "project",
+                        "parts": [{"key": "project:p1", "name": "Harbour survey", "calls": 3,
+                                   "input_tokens": 900000, "cached_tokens": 800000, "output_tokens": 5000,
+                                   "estimated_cost": 0.8},
+                                  {"key": "small", "name": "The small items, together", "calls": 1,
+                                   "input_tokens": 300000, "cached_tokens": 200000, "output_tokens": 1000,
+                                   "estimated_cost": 0.2}]},
+                       {"key": "play_world", "name": "Play", "kind": "switch", "tiers": ["optional"], "calls": 0,
+                        "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "estimated_cost": 0.0,
+                        "on": False, "parts_by": "cause", "parts": []}]}
+        budget = {"keep_for_me": 30, "level": "normal", "known": False, "windows": {}, "levels": {}}
+        steps = (
+            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
+            "click(document.querySelector('[data-settings-view=\"usage\"]'));"
+            "await wait(300);"
+            "const card=document.querySelector('#usage-card');"
+            "out.shown=!card.closest('.settings-pane').hidden;"
+            "out.rows=[...card.querySelectorAll('tbody tr')].map(r=>[...r.children].map(c=>c.textContent.trim()));"
+            "out.head=[...card.querySelectorAll('thead th')].map(c=>c.textContent.trim());"
+            "out.foot=[...card.querySelectorAll('tfoot td, tfoot th')].map(c=>c.textContent.trim());"
+
+            "out.text=text(card);")
+        result = _render(self.engine, steps, extra={"/api/usage/budget": budget, "/api/usage/classes": classes})
+        self.assertEqual(result["err"], "")
+        out = result["out"]
+        self.assertTrue(out["shown"])
+        self.assertEqual(out["head"], ["What", "Tier", "Calls", "Input", "Cache read", "Output", "API-price equivalent"])
+        rows = out["rows"]
+        self.assertEqual(rows[0], ["State heartbeat", "Important", "3", "250k", "200k", "3k", "$0.50"])
+        self.assertEqual(rows[1], ["Work sessions", "Important · Background", "4", "1.2M", "1M", "6k", "$1.00"])
+        self.assertEqual(rows[2], ["Per project"])
+        self.assertEqual(rows[3], ["Harbour survey", "", "3", "900k", "800k", "5k", "$0.80"])
+        self.assertEqual(rows[4][0], "The small items, together")
+        self.assertEqual(rows[5][:2], ["Play off", "Optional"], "a class switched off says so")
+        self.assertEqual(len(rows), 6, "no parts row where there are none")
+        self.assertEqual(out["foot"], ["All of it", "", "7", "1.5M", "1.2M", "9k", "$1.50"])
+        for words in ("Where the tokens went", "its cache reads among it", "The tier is how a call waits"):
+            self.assertIn(words, out["text"])
+
+    def test_no_learning_view_and_what_it_spends_in_usage(self) -> None:
+        """NO LEARNING PANEL (the user, 2026-11-23: "学习面板整个搬进设置 › 学习（含「你的范例」）- 现在不需要有个explicit的
+        学习面板了。没有需要用户设置的地方"): Settings has no Learning view - no status, no Update now, no switch, no
+        limits, no examples; one remembered from before opens General. What learning spends is still its class row
+        in Settings > Usage."""
+        classes = {"hours": 168, "total": {"calls": 2, "input_tokens": 80000, "cached_tokens": 50000,
+                                           "output_tokens": 2000, "estimated_cost": 0.25},
+                   "classes": [
+                       {"key": "learning", "name": "Learning from your work and feedback", "kind": "always",
+                        "tiers": ["background"], "calls": 2, "input_tokens": 80000, "cached_tokens": 50000,
+                        "output_tokens": 2000, "estimated_cost": 0.25, "on": True}]}
+        budget = {"keep_for_me": 30, "level": "normal", "known": False, "windows": {}, "levels": {}}
+        steps = (
+            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
+            "out.views=[...document.querySelectorAll('[data-settings-view]')].map(b=>b.dataset.settingsView);"
+            "out.panes=[...document.querySelectorAll('[data-settings-pane]')].map(p=>p.dataset.settingsPane);"
+            "out.host=!!document.querySelector('#xp-learn');"
+            "settingsView('learning');await wait(100);"
+            "out.shown=[...document.querySelectorAll('[data-settings-pane]')].filter(p=>!p.hidden)"
+            ".map(p=>p.dataset.settingsPane);"
+            "out.remembered=localStorage.getItem('settings-view');"
+            "out.noFunctions=['loadLearning','drawLearning','learningDo'].filter(n=>typeof window[n]==='function');"
+            "click(document.querySelector('[data-settings-view=\"usage\"]'));"
+            "await wait(300);"
+            "out.rows=[...document.querySelectorAll('#usage-card tbody tr')]"
+            ".map(r=>[...r.children].map(c=>c.textContent.trim()));")
+        result = _render(self.engine, steps, extra={"/api/usage/budget": budget, "/api/usage/classes": classes})
+        self.assertEqual(result["err"], "")
+        out = result["out"]
+        self.assertNotIn("learning", out["views"])
+        self.assertNotIn("learning", out["panes"])
+        self.assertFalse(out["host"], "no Learning panel anywhere")
+        self.assertEqual(out["shown"], ["general"], "a Learning view remembered from before opens General")
+        self.assertEqual(out["remembered"], "general")
+        self.assertEqual(out["noFunctions"], [], "the panel's code is gone")
+        self.assertEqual(out["rows"], [["Learning from your work and feedback", "Background", "2", "80k", "50k",
+                                        "2k", "$0.25"]])
 
     def test_display_says_which_languages_pictures_are_read_in(self) -> None:
         """Display: each language supported or not yet; one not yet downloaded on its own, or
@@ -572,7 +697,7 @@ class SettingsViewsTests(unittest.TestCase):
             "box.innerHTML='<div class=\"msg-text\">Settings</div><button>Save</button>';"
             "document.body.appendChild(box);await wait(200);"
             "out.tab=text(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
-            "out.overview=text(document.querySelector('#tabs button[data-tab=\"overview\"]'));"
+            "out.calendar=text(document.querySelector('#tabs button[data-tab=\"achievements\"]'));"
             "out.button=text(box.querySelector('button'));"
             "out.message=text(box.querySelector('.msg-text'));"
             "out.placeholder=document.querySelector('#cx-search').placeholder;"
@@ -585,12 +710,15 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertEqual(result["err"], "")
         out = result["out"]
         self.assertEqual(out["tab"], "设置")
-        self.assertEqual(out["overview"], "概览")
+        # (No Overview tab - v4-light, 2026-11-25.)
+        self.assertEqual(out["calendar"], "成就")   # (no Calendar tab - 2026-12-03)
         self.assertEqual(out["button"], "保存")
         # The user's or the agent's words are not the application's.
         self.assertEqual(out["message"], "Settings")
         self.assertEqual(out["placeholder"], "搜索姓名、机构、标签…")
-        self.assertEqual(out["views"], ["通用", "显示", "头像", "功能", "隐私", "快捷键", "其他"])
+        # No Learning view (the user, 2026-11-23: "现在不需要有个explicit的学习面板了").
+        # (头像 on the Overview since 2026-12-03.)
+        self.assertEqual(out["views"], ["通用", "显示", "功能", "隐私", "快捷键", "账号", "用量", "其他"])
         self.assertIn("显示语言", out["labels"])
         self.assertEqual(out["lang"], "zh-CN")
 

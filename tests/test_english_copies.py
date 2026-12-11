@@ -1,23 +1,41 @@
 """An English copy beside what the user reads - only when they do not read
 English: what is compared and measured is read in English (the embedding
-model reads English only). And the user's say on stories - more like this,
-not interested - carried into the next issue's search and score."""
+model reads English only). (The stories of the Newspaper, measured by their
+English too, went with it, 2026-11-22.)"""
 
 from __future__ import annotations
 
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from support import TemporaryAgent
 
 from personalized_agent.common.languages import needs_english_copy
-from personalized_agent.heartbeat.connections import recommend
 from personalized_agent.models.base import ModelResponse
 
 
 class _Config(dict):
     def get(self, key, default=None):
         return super().get(key, default)
+
+
+def _task(db, ident, title, states, days_ago=1, concrete=True):
+    """A task of the state heartbeat, with its states - `days_ago` the latest."""
+    at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    ids = []
+    for n, (state_title, detail) in enumerate(states):
+        sid = f"{ident}_s{n}"
+        ids.append(sid)
+        db.execute("INSERT INTO states (id, title, detail, source, starts_at, ends_at, status, "
+                   "created_at, updated_at) VALUES (?, ?, ?, 'test', ?, ?, 'done', ?, ?)",
+                   (sid, state_title, detail, (at - timedelta(minutes=n)).isoformat(),
+                    (at - timedelta(minutes=n)).isoformat(), at.isoformat(), at.isoformat()))
+    described = {"title": title, "summary": f"About {title}.", "concrete": concrete,
+                 "importance": 3, "urgency": 2}
+    db.execute("INSERT INTO state_tasks (id, number, members, scope, described, created_at, "
+               "updated_at) VALUES (?, 1, ?, 'live', ?, ?, ?)",
+               (ident, json.dumps(ids), json.dumps(described), at.isoformat(), at.isoformat()))
 
 
 class OnlyWhenNotEnglishTests(unittest.TestCase):
@@ -32,68 +50,6 @@ class OnlyWhenNotEnglishTests(unittest.TestCase):
     def test_needed_only_when_the_user_reads_another_language(self) -> None:
         self.assertFalse(needs_english_copy(_Config(display_language="en")))
         self.assertTrue(needs_english_copy(_Config(display_language="zh")))
-
-    def test_a_task_summary_asks_for_it_only_then(self) -> None:
-        beat = self.app.state_heartbeat
-        self.app.config.set("display_language", "en")
-        english = beat._instruction()
-        self.assertNotIn('"in_english"', english, "nothing asked when the user reads English")
-        self.assertNotIn("{in_english}", english)
-        self.app.config.set("display_language", "zh")
-        self.assertIn('"in_english"', beat._instruction())
-
-    def test_the_model_is_told_not_to_repeat_what_is_english_already(self) -> None:
-        from personalized_agent.heartbeat.connections.recommend import STORY_ENGLISH
-        from personalized_agent.heartbeat.states import heartbeat as h
-        for said in (h.SUMMARY_ENGLISH, h.STATUS_ENGLISH, h.PROJECT_ENGLISH, STORY_ENGLISH):
-            self.assertIn("each word you write is paid for", " ".join(said.split()))
-            self.assertRegex(" ".join(said.split()).lower(), r"(in english already|already in english)")
-
-    def test_a_story_asks_for_it_only_then(self) -> None:
-        round_ = self.app.connections_round
-        self.app.config.set("display_language", "en")
-        self.assertEqual(round_._english_field(), "")
-        self.app.config.set("display_language", "zh")
-        self.assertIn('"english"', round_._english_field())
-
-
-class KeptAndUsedTests(unittest.TestCase):
-
-    def test_an_amendment_keeps_the_copy_it_does_not_send(self) -> None:
-        from personalized_agent.heartbeat.states.heartbeat import _amended
-        said = _amended({"status": "新的", "in_english": {"status": "the new one"}},
-                        {"title": "标题", "in_english": {"title": "The title",
-                                                        "status": "the old one"}})
-        self.assertEqual(said["in_english"], {"title": "The title", "status": "the new one"})
-
-    def test_a_story_is_measured_by_its_english(self) -> None:
-        self.assertEqual(recommend.story_text({"title": "钢琴", "detail": "踏板",
-                                               "english": "Piano pedalling"}),
-                         "Piano pedalling")
-        self.assertEqual(recommend.story_text({"title": "Piano", "detail": "Pedals"}),
-                         "Piano. Pedals")
-
-    def test_a_task_is_measured_by_its_english_copy_and_states(self) -> None:
-        from test_recommend import _task
-        agent = TemporaryAgent()
-        try:
-            db = agent.app.db
-            _task(db, "t1", "整理论文", [("Revising the replication scripts",
-                                          "The fetch step failed twice.")])
-            row = db.query_one("SELECT described FROM state_tasks WHERE id = 't1'")
-            described = json.loads(row["described"])
-            described["in_english"] = {"title": "Revise the paper",
-                                       "summary": "Revise the replication package."}
-            db.execute("UPDATE state_tasks SET described = ? WHERE id = 't1'",
-                       (json.dumps(described, ensure_ascii=False),))
-            found = recommend.subjects(db)[0]
-            self.assertTrue(found["measured"][0].startswith("Revise the paper."))
-            self.assertIn("Revising the replication scripts: The fetch step failed twice.",
-                          found["measured"])
-            self.assertTrue(all("整理" not in line for line in found["measured"]))
-        finally:
-            agent.cleanup()
-
 
 class NaturesSearchedInEnglishTests(unittest.TestCase):
 
@@ -115,79 +71,6 @@ class NaturesSearchedInEnglishTests(unittest.TestCase):
         self.assertEqual(unit["english"], "Revise the paper Submit it")
 
 
-class _Embed:
-    def embed(self, texts, while_ok=None):
-        return [[1.0, 0.0] if "piano" in text.lower() else [0.0, 1.0] for text in texts]
-
-
-class TheUsersSayTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.page = {"key": "p", "title": "Piano", "topic_ids": [],
-                     "anchors": [[1.0, 0.0], [0.0, 1.0]]}
-
-    def test_like_what_they_asked_for_more_of_scores_higher(self) -> None:
-        stories = [{"id": "a", "title": "A piano method", "gain": 4, "page": "p",
-                    "sources": ["https://x.example/a"]},
-                   {"id": "b", "title": "A recipe", "gain": 4, "page": "p",
-                    "sources": ["https://x.example/b"]}]
-        plain = {one["id"]: one["score"] for one in recommend.lay_out(
-            stories, [self.page], _Embed(), [], [], set())[0]}
-        said = {one["id"]: one["score"] for one in recommend.lay_out(
-            stories, [self.page], _Embed(), [], [], set(), liked=[[1.0, 0.0]],
-            disliked=[[0.0, 1.0]])[0]}
-        self.assertGreater(said["a"], plain["a"])
-        self.assertLess(said["b"], plain["b"])
-
-    def test_the_search_is_given_the_examples_near_its_page(self) -> None:
-        agent = TemporaryAgent()
-        try:
-            app = agent.app
-            ident = app.connections.save_briefing([], [
-                {"id": "know_1", "title": "钢琴踏板", "english": "Piano pedalling explained",
-                 "sources": ["https://x.example/1"]},
-                {"id": "know_2", "title": "菜谱", "english": "A recipe for soup",
-                 "sources": ["https://x.example/2"]}],
-                {"paper": {"front": [], "brief": [], "pages": []}})
-            recommend.record_feedback(app.db, app.connections, ident, "know_1", "more")
-            recommend.record_feedback(app.db, app.connections, ident, "know_2", "less")
-            round_ = app.connections_round
-            round_.embedder = _Embed()
-            examples = round_._examples()
-            self.assertEqual(sorted(one["action"] for one in examples), ["less", "more"])
-            piano = {"anchors": [[1.0, 0.0]]}
-            self.assertIn("Piano pedalling explained", round_._near(examples, piano, "more"))
-            self.assertEqual(round_._near(examples, piano, "less"), "None yet.",
-                             "not near this page")
-
-            asked = []
-
-            class _Models:
-                config = app.config
-
-                def invoke(self, request, role=""):
-                    asked.append(request.messages[0]["content"])
-                    return ModelResponse(text=json.dumps({"items": []}))
-
-            round_.models = _Models()
-            from datetime import datetime, timedelta, timezone
-            round_._page_branch({"calls": 0, "web": 0, "tokens_in": 0, "tokens_out": 0},
-                                lambda: True, [dict(piano, key="p", title="Piano",
-                                                    subjects=[{"kind": "interest",
-                                                               "title": "Piano"}],
-                                                    detail=["READ: a piano video"],
-                                                    topic_ids=[])], "today",
-                                datetime.now(timezone.utc) - timedelta(days=1))
-            self.assertIn("THEY ASKED FOR MORE LIKE THESE", asked[0])
-            self.assertIn("Piano pedalling explained", asked[0])
-        finally:
-            agent.cleanup()
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FilledWhereMissingTests(unittest.TestCase):
     """A copy missing, or of words since rewritten, translated - and only
     those; nothing when the user reads English."""
@@ -195,7 +78,6 @@ class FilledWhereMissingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        from test_recommend import _task
         _task(self.app.db, "t1", "整理论文", [("Revising the scripts", "Two failures.")])
         self.asked = []
         outer = self
@@ -251,3 +133,7 @@ class FilledWhereMissingTests(unittest.TestCase):
                             (json.dumps(said, ensure_ascii=False),))
         english_copies.fill(self.app.db, self.models, self.app.config)
         self.assertEqual(self.asked, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,9 +26,9 @@ patterns and principles are built again from them at once - the state
 heartbeat's step for it, asked for now rather than when enough new ones
 have come in.
 
-Times missed while the computer was off make ONE run when it is back, as an
-issue of the Newspaper does (connections/schedule.py, whose times these are
-read like).
+Times missed while the computer was off make ONE run when it is back, as the
+contacts' round does (connections/schedule.py, whose times these are read
+like).
 """
 
 from __future__ import annotations

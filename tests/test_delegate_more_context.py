@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import support  # noqa: F401
@@ -89,56 +88,26 @@ class MoreContextTests(unittest.TestCase):
                    "('n1', '2026-11-03', 'proactive', 'Check the Tidewatch nightly run', 'it ran at 8')")
         more = self.app.drafts._more_found(WORDS, self._draft())
         self.assertEqual([one["who"] for one in more["said_in_chat"]], ["user", "agent"])
-        self.assertEqual([one["title"] for one in more["learned"]], ["Tidewatch dashboard web app"])
+        # What the work's reading learned is no longer gathered (2026-11-24: "只需要留着example library和learning from my
+        # feedback就行了").
+        self.assertNotIn("learned", more)
         self.assertEqual(more["other_works"][0]["folder"], "C:/agent_work/invite")
         self.assertIn("drafted", more["other_works"][0]["report"])
         self.assertEqual(more["mail"][0]["title"], "tidewatch - inbox")
         self.assertEqual(more["calendar"][0]["title"], "Harbour sensor migration call")
         self.assertEqual(more["reminders"][0]["title"], "Check the Tidewatch nightly run")
-        told = "\n".join(dl.more_found_lines(dict(more, lessons="- When reporting a deploy, link the live page.")))
-        for heading in ("WHAT WAS SAID OF IT IN THE CHAT", "WHAT WAS LEARNED OF THE USER'S WORK ON IT",
-                        "OTHER WORK DONE ON THE SAME SUBJECT", "THE USER'S MAIL THREADS ON IT",
-                        "ON THE USER'S CALENDAR", "THE USER'S OWN RULES AND WAYS"):
+        told = "\n".join(dl.more_found_lines(dict(more)))
+        self.assertNotIn("WHAT WAS LEARNED OF THE USER'S WORK ON IT", told)
+        for heading in ("WHAT WAS SAID OF IT IN THE CHAT", "OTHER WORK DONE ON THE SAME SUBJECT", "THE USER'S MAIL THREADS ON IT",
+                        "ON THE USER'S CALENDAR"):
             self.assertIn(heading, told)
         self.assertIn("C:/agent_work/invite", told)
-        self.assertIn("link the live page", told)
+        self.assertNotIn("RULES AND WAYS", told, "no lessons (2026-12-08)")
 
-    def test_the_users_lessons_found_by_what_it_is_and_each_step(self) -> None:
-        asked = []
-
-        def in_parts(kinds, parts, **kw):
-            asked.append((tuple(kinds), list(parts)))
-            return "Rules:\n- When the work deploys a site, check it live before saying it is done."
-        with mock.patch.object(self.app, "lesson_retriever", SimpleNamespace(in_parts=in_parts)):
-            said = self.app.drafts._lessons_for(
-                {"id": "d", "text": "Tidewatch: finish it\nThe steps left:\n1. Deploy the dashboard\n"
-                                    "2. Write the calibration report", "options": {}},
-                {"sentence": "Finishing the Tidewatch dashboard"})
-        self.assertIn("check it live", said)
-        self.assertEqual(asked[0][0], dl.LESSON_KINDS)
-        self.assertEqual(asked[0][1], ["Finishing the Tidewatch dashboard", "Deploy the dashboard",
-                                       "Write the calibration report"])
-        with mock.patch.object(self.app, "lesson_retriever",
-                               SimpleNamespace(in_parts=lambda *a, **k: "None learned yet.")):
-            self.assertEqual(self.app.drafts._lessons_for({"id": "d", "text": "x", "options": {}},
-                                                          {"sentence": "x"}), "")
-
-    def test_rules_naming_its_subject_given_first(self) -> None:
-        """Measured on the user's own (2026-11-08): by meaning alone, rules naming the project were
-        left out for rules about another project's releases."""
-        cols = {r["name"] for r in self.db.query("pragma table_info(lesson_rules)")}
-        row = {"id": "rec_tide1", "kind": "work", "statement": "The user wants Tidewatch charts to "
-               "show local time.", "state": "candidate", "confidence": 0.63,
-               "created_at": "2026-11-01", "updated_at": "2026-11-01"}
-        row = {k: v for k, v in row.items() if k in cols}
-        self.db.execute(f"INSERT INTO lesson_rules ({', '.join(row)}) VALUES "
-                        f"({', '.join('?' for _ in row)})", tuple(row.values()))
-        with mock.patch.object(self.app, "lesson_retriever", SimpleNamespace(
-                in_parts=lambda *a, **k: "- [rec_other] When releasing, test the download first.")):
-            said = self.app.drafts._lessons_for({"id": "d", "text": "Tidewatch", "options": {}},
-                                                {"sentence": "Tidewatch", "keywords": WORDS})
-        self.assertLess(said.index("Tidewatch charts"), said.index("test the download"),
-                        "its own subject's rule first")
+    def test_no_lessons_read_for_a_work(self) -> None:
+        """2026-12-08: "lessons应该是被完全弃用了"."""
+        self.assertFalse(hasattr(self.app.drafts, "_lessons_for"))
+        self.assertFalse(hasattr(dl, "LESSON_KINDS"))
 
 
 class FromTheChatTests(unittest.TestCase):
@@ -150,7 +119,8 @@ class FromTheChatTests(unittest.TestCase):
 
     def test_work_handed_over_from_the_chat_starts_by_itself(self) -> None:
         spec = next(one for one in self.app.agent.tools.specs if one.name == "assign_work")
-        self.assertIn("Work assigned", spec.description)
+        # Said generally (the user, 2026-11-23: "相对复杂的，或者需要context的task都要进work assigned").
+        self.assertIn("relatively complex OR that needs context gathered", spec.description)
         calls = []
         drafts = self.app.drafts
         with mock.patch.object(drafts, "compose", lambda i, w, t="": calls.append(("compose", w, t))
@@ -165,13 +135,74 @@ class FromTheChatTests(unittest.TestCase):
         self.assertEqual(calls[0], ("compose", "Write the Tidewatch calibration report",
                                     "Calibration report"))
         self.assertEqual(calls[1][0], "start", "started, nothing more to approve")
-        self.assertIn("Work assigned", said["said"])
+        # The Overview going away: not named (the user, 2026-11-23).
+        self.assertIn("when it is done are said here in this chat - not in Work", said["said"])
         self.assertIn("error", self.app.agent.tools.call("assign_work", {"instruction": " "}))
 
-    def test_the_chat_keeps_lessons_without_being_asked(self) -> None:
-        spec = next(one for one in self.app.agent.tools.specs if one.name == "lesson_add")
+    def _assign(self, **args):
+        drafts = self.app.drafts
+        with mock.patch.object(drafts, "compose", lambda i, w, t="": {"draft": {}}), \
+                mock.patch.object(drafts, "start_apart", lambda i, plan=None, folders=None, options=None:
+                                  {"starting": True}):
+            return self.app.agent.tools.call("assign_work", dict({"instruction": "Draft Lin Yue's letter"}, **args))
+
+    def test_every_work_from_the_chat_hangs_on_a_thing_and_is_not_handed_over_twice(self) -> None:
+        """The user, 2026-11-27: "work 挂 thing ... 可以的" - one letter was drafted twice, from the chat and by its
+        thing's session; and the chat could not find a work."""
+        from personalized_agent.agent.things.works import works_of
+        thing = self.app.things.add("Lin Yue's recommendation letter", type_="recommendation letter request")
+        said = self._assign(thing=thing["id"])
+        self.assertEqual(said["thing"], thing["id"])
+        row = self.app.db.query_one("SELECT project FROM chat_works WHERE id = ?", (said["work"],))
+        self.assertEqual(row["project"], thing["id"])
+        [work] = works_of(self.app, thing["id"])
+        self.assertEqual((work["kind"], work["state"]), ("from the chat", "starting"))
+        again = self._assign(thing=thing["id"])
+        self.assertTrue(again.get("already"), again)
+        self.assertNotIn("assigned", again)
+        # Its work stage leaves it to that work.
+        self.assertIn("Lin Yue's letter", self.app.work_stage.chat_work_on(thing["id"], ""))
+        # None named: one made for it, for a session.
+        lone = self._assign(instruction="Summarise the orchard survey")
+        made = self.app.things.get(lone["thing"])
+        self.assertEqual((made["source"], made["class"], made["status"]), ("chat", "session", "open"))
+
+    def test_the_things_works_are_listed_with_their_instructions_link(self) -> None:
+        from personalized_agent.agent.things import works
+        thing = self.app.things.add("Lin Yue's recommendation letter")
+        run = {"id": "run_abc123def456", "status": "done", "plan": {"handed": [{"kind": "file", "title": "Letter"},
+                                                                              {"kind": "email", "title": "Cover"}]}}
+        with mock.patch.object(self.app.work, "run", lambda ident: run if ident == run["id"] else None), \
+                mock.patch.object(self.app.work, "run_going", lambda _ident: False):
+            self.app.work_activity.add({"work": "Letter", "project": thing["id"], "run": run["id"],
+                                        "title": "Lin Yue's letter: both drafts ready", "needs": "look"})
+            [one] = works.works_of(self.app, thing["id"])
+            # Found with the one search, its works shown (the user, 2026-11-28: "我觉得应该收拢search").
+            listed = self.app.agent.tools.call("search_context", {"words": "Lin Yue", "kinds": ["thing"],
+                                                                  "show": ["works"]})
+        self.assertEqual(one["open"], "agent://instructions/run_abc123def456/0")
+        self.assertEqual((one["kind"], one["made"]), ("its work session", ["Letter", "Cover"]))
+        self.assertEqual(listed["found"][0]["works"][0]["open"], one["open"])
+        self.assertTrue(works.LINK_SHAPE.match(one["open"]))
+
+    def test_a_work_from_the_chat_waiting_gives_its_instructions_link_too(self) -> None:
+        """The user, 2026-12-02: waiting on the user to send its draft, no link was given - "C ... 这个就行"."""
+        from personalized_agent.agent.things import works
+        thing = self.app.things.add("Ada's June talk")
+        said = self._assign(thing=thing["id"])
+        run = {"id": "run_feed12345678", "status": "waiting", "plan": {"handed": [{"kind": "email", "title": "Draft"}]}}
+        with mock.patch.object(self.app.chat_work, "state",
+                               lambda row: {"id": said["work"], "run": run["id"], "state": "waiting", "title": "Draft"}),                 mock.patch.object(self.app.work, "run", lambda ident: run if ident == run["id"] else None):
+            [one] = works.works_of(self.app, thing["id"])
+        self.assertEqual((one["state"], one["made"]), ("waiting", ["Draft"]))
+        self.assertEqual(one["open"], "agent://instructions/run_feed12345678/0")
+
+    def test_the_chat_keeps_its_memory_without_being_asked_and_no_lessons(self) -> None:
+        # No lesson tools in the chat (the user, 2026-11-22): what it learns goes to its memory.
+        names = {one.name for one in self.app.agent.tools.specs}
+        self.assertNotIn("lesson_add", names)
+        spec = next(one for one in self.app.agent.tools.specs if one.name == "memory_write")
         self.assertIn("WITHOUT BEING ASKED", spec.description)
-        self.assertIn("their own words", spec.description)
 
 
 if __name__ == "__main__":

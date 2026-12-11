@@ -96,7 +96,3 @@ class ApplicationRegistry:
             data[application_id]["permissions"] = sorted(set(permissions))
             self._save(data)
             return data[application_id]
-
-    def has_permission(self, application_id: str, permission: str) -> bool:
-        entry = self.get(application_id)
-        return bool(entry and permission in entry.get("permissions", []))

@@ -22,14 +22,20 @@ from typing import Any, Callable, Iterator
 from .governor import BUSY_CPU, SHORT_MEMORY, _psutil
 
 #: The tools that only read: run side by side with one another.
-READ_ONLY = frozenset({"list_dir", "read_file", "find_files", "find_in_files", "search_files",
-                       "search_records", "search_stages", "open_card", "open_stage",
-                       "open_case", "open_reason", "search_people", "open_person",
-                       "how_the_user_writes"})
+READ_ONLY = frozenset({"list_dir", "read_file", "find_files", "find_in_files",
+                       "search_context", "read_found", "around", "open_card", "open_stage",
+                       "open_case", "open_reason", "open_person",
+                       "how_the_user_writes",
+                       # the user's example library, looked in (learning/examples.py, 2026-11-22)
+                       "find_examples",
+                       # the user's own calendar, read (scheduler/core/agent_calendar.py, 2026-11-23)
+                       "calendar_read"})
 #: The tools that only WAIT - on a job, on a moment, on a helper agent: they
 #: take no place at all, so that nothing waits behind a wait (a helper's
 #: tools, a job's end being looked at).
-WAITING = frozenset({"job_status", "wait_for", "stop_job", "delegate"})
+WAITING = frozenset({"job_status", "wait_for", "stop_job", "delegate",
+                     # the user's click waited for (the user, 2026-11-22): the rest of the run goes on meanwhile
+                     "request_action_approval", "run_with_my_login"})
 #: At most this many at once.
 MOST_SIDE_BY_SIDE = 4
 #: The computer looked at no more often than this.

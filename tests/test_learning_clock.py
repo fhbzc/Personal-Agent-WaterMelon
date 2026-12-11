@@ -23,7 +23,7 @@ class _ClockBase(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.experience = self.app.state_heartbeat.experience
+        self.experience = self.app.experience
         self.clock = self.app.learning_clock
         from personalized_agent.api.routes import build_routes
         self.routes = build_routes(self.app)

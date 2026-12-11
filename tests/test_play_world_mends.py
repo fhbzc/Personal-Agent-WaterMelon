@@ -1,5 +1,7 @@
 """The Play world mended (the user, 2026-11-20): things never share an id; projects read however the answer wrote
-them; a room grown elsewhere, even a land of its own, when it cannot grow where it stands; a great ground never over
+them; a place never moved once put down - grown where it stands, else an annex beside it, a new land at the edge, the
+looks and the ways there kept, a redesign once a week, a mend moving only what is in the way, each room design's
+calls saying why (2026-11-22: "我觉得可以"); a great ground never over
 another's places; a land ridden across; music described as it sounds; private screens never hung; pictures found in
 their own files and from more than one place; the feeling of their field; themes counted; the way through in time;
 the side panel over the whole screen. Everything here is made up."""
@@ -23,6 +25,17 @@ from personalized_agent.agent import playworld as pw
 from personalized_agent.models.answers import json_objects
 
 CONFIG = SimpleNamespace(get=lambda key, default=None: default)
+
+
+def setUpModule() -> None:
+    # THE OLD FILLER'S OWN WORKINGS, TESTED AS THEY WERE (a room's card things, the story's stations, the materials'
+    # things, the ground thickened, the news): the keepsake way (agent/playkeepsakes.py; the user, 2026-11-24) - only
+    # the bare structure laid as plain things - is tested in test_play_keepsakes.py.
+    pw.PlayWorld.KEEPSAKE_WAY = False
+
+
+def tearDownModule() -> None:
+    pw.PlayWorld.KEEPSAKE_WAY = True
 WEB = support.ROOT / "personalized_agent" / "api" / "web"
 
 
@@ -34,7 +47,8 @@ class ByTask:
 
     def invoke(self, request, role=""):
         self.asked.append(request)
-        return SimpleNamespace(text=json.dumps(self.said.get(request.task, {})))
+        # a call tagged with its cause ("play_world_room:new", 2026-11-22) answered as its task
+        return SimpleNamespace(text=json.dumps(self.said.get(request.task, self.said.get(request.task.split(":")[0], {}))))
 
 
 def keeper_in(folder, said=None, **more):
@@ -81,23 +95,272 @@ class ProjectsReadHoweverWrittenTests(unittest.TestCase):
         self.assertIn('getattr(response, "text", "")', source)
 
 
-class ARoomGrowsElsewhereTests(unittest.TestCase):
-    def test_too_large_for_its_land_it_moves_to_a_land_of_its_own_in_the_same_theme(self) -> None:
+class APlaceStaysWhereItIsTests(unittest.TestCase):
+    """2026-11-22 ("我觉得可以" - asked why Play's layout changed so much each day): a place once put down never moves -
+    grown over the free ground beside it, else an annex beside it; a new land attached at the edge, the lands there
+    never moved; the looks and the ways of what is there kept; a redesign at most once a week, of a place marked full;
+    a mend moving only what is in the way; every room design's calls saying why they are made."""
+
+    CARDS = [{"id": "r", "parent": "", "title": "Goal", "statement": "", "type": "", "status": "working"}] + [
+        {"id": f"k{n}", "parent": "r", "title": f"Part {n}", "statement": "", "type": "code", "status": "open"}
+        for n in range(1, 20)]
+    ROOM = {"idea": "A bench to count bees at.", "legend": {"T": {"kind": "table", "name": "Bench", "why": "Counting."}},
+            "floor": ["TT"]}
+
+    @staticmethod
+    def _places(world):
+        return {one["id"]: (one["x"], one["y"]) for one in world["items"]}
+
+    def test_a_room_needing_more_grows_over_the_free_ground_beside_it_its_corner_door_and_things_kept(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             keeper = keeper_in(folder)
             world = keeper.world()
-            land = world["regions"][0]
-            land.update(scene="autumn_valley", weather="changing", look="low stone walls", closed=False)
-            zone = keeper._add_zone(world, "lab", "Lab", "Work.", "2026-10-01")
-            zone.update(task="t1")
-            with mock.patch.object(pw.PlayWorld, "_resize", return_value=False):   # no free ground here
-                self.assertTrue(keeper._fit_to_cards(world, zone, 40))
-            new = next(r for r in world["regions"] if r["id"] == zone["region"])
-            self.assertNotEqual(new["id"], land["id"])
-            self.assertEqual((new["scene"], new["weather"], new["look"]), ("autumn_valley", "changing", "low stone walls"))
-            want = keeper.ROOM_BASE_TILES + keeper.TILES_A_CARD * 40
-            self.assertGreaterEqual(len(keeper._floor_tiles(zone)), want, "as large as its work - never part way")
-            self.assertEqual(zone["grown"][-1]["how"], "moved to a land of its own")
+            home = world["zones"][0]
+            was = (home["x"], home["y"], home["door"])
+            things = self._places(world)
+            self.assertTrue(keeper._fit_to_cards(world, home, 20, "2026-11-22"))
+            self.assertEqual((home["x"], home["y"], home["door"]), was, "where it stood, its door where it was")
+            self.assertEqual(self._places(world), things, "every thing where it stood")
+            self.assertGreaterEqual(len(keeper._floor_tiles(home)), keeper.ROOM_BASE_TILES + keeper.TILES_A_CARD * 20)
+            self.assertEqual(len(world["zones"]), 1, "no annex needed")
+            self.assertEqual(home["grown"][-1]["how"], "where it stood")
+            self.assertNotIn("_to_new_land", Path(pw.__file__).read_text(encoding="utf-8"), "never a land of its own")
+
+    def test_no_free_ground_beside_it_an_annex_beside_it_the_room_as_it_was(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            world["regions"][0]["closed"] = False
+            lab = keeper._add_zone(world, "lab", "Bee lab", "Counting bees.", "2026-11-01")
+            lab["task"] = "t1"
+            keeper._add_item(world, lab, {"kind": "desk", "name": "Tally", "why": "w"}, "2026-11-01")
+            was = {k: lab[k] for k in ("x", "y", "w", "h", "door", "region")}
+            things, lands = self._places(world), len(world["regions"])
+            with mock.patch.object(pw.PlayWorld, "_grow_in_place", return_value=False):    # nothing free beside it
+                self.assertTrue(keeper._fit_to_cards(world, lab, 20, "2026-11-22"))
+            self.assertEqual({k: lab[k] for k in was}, was, "the room as it was, where it was")
+            self.assertEqual(self._places(world), things, "its things where they stood")
+            self.assertEqual(len(world["regions"]), lands, "never a land of its own")
+            annex = next(z for z in world["zones"] if z.get("annex_of") == lab["id"])
+            self.assertEqual((annex["kind"], annex["region"], annex["part_of"]), ("lab", lab["region"], "t1"))
+            self.assertEqual(lab["annexes"], [annex["id"]])
+            self.assertEqual(lab["grown"][-1]["how"], "an annex beside it")
+            held = (len(keeper._floor_tiles(lab)) - keeper.ROOM_BASE_TILES) // keeper.TILES_A_CARD
+            self.assertGreaterEqual(len(keeper._floor_tiles(annex)),
+                                    keeper.ROOM_BASE_TILES + keeper.TILES_A_CARD * (20 - held), "the rest of its work")
+            a = places.zone_rect(annex)
+            for other in world["zones"]:
+                if other is not annex:
+                    r = places.zone_rect(other)
+                    self.assertFalse(a[0] < r[2] + places.GAP and r[0] < a[2] + places.GAP
+                                     and a[1] < r[3] + places.GAP and r[1] < a[3] + places.GAP, other["name"])
+            self.assertFalse(places.on_the_road(annex), "no step of its own on the road of their life")
+        self.assertIn("zone.annex_of ||", (WEB / "play-regions.js").read_text(encoding="utf-8"))
+
+    def test_enlarged_with_no_free_ground_beside_it_an_annex_one_at_a_time(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            lab = keeper._add_zone(world, "lab", "Bee lab", "Counting bees.", "2026-11-01")
+            was = {k: lab[k] for k in ("x", "y", "w", "h", "door")}
+            with mock.patch.object(pw.PlayWorld, "_grow_in_place", return_value=False), \
+                    mock.patch.object(pw.PlayWorld, "_full", return_value=False):
+                self.assertTrue(keeper._enlarge(world, lab, "more room", "2026-11-22"))
+                self.assertFalse(keeper._enlarge(world, lab, "more still", "2026-11-23"), "its annex has room still")
+            self.assertEqual({k: lab[k] for k in was}, was, "never moved, never laid out again")
+            self.assertEqual(len(lab["annexes"]), 1)
+
+    def test_the_annex_is_designed_on_its_own_with_the_rest_of_the_work_and_each_call_says_why(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder, {muse.TASK_ROOM: self.ROOM})
+            world = keeper.world()
+            world["zones"][0]["designed"] = "before"
+            lab = keeper._add_zone(world, "lab", "Bee lab", "Counting bees.", "2026-11-01")
+            lab["task"] = "t1"
+            world["tasks"] = {"t1": {"minutes": 9000}}
+            world["work_trees"] = {"t1": muse.forest(self.CARDS)}
+            keeper.save(world)
+            with mock.patch.object(pw.PlayWorld, "_grow_in_place", return_value=False):
+                keeper._design_rooms("2026-11-22")
+            world = keeper.world()
+            annex = next(z for z in world["zones"] if z.get("annex_of") == lab["id"])
+            rooms = [one for one in keeper.models.asked if one.task.split(":")[0] == muse.TASK_ROOM]
+            causes = [one.task for one in rooms]
+            self.assertEqual(causes[0], "play_world_room:new", "the room's own first design")
+            self.assertIn("play_world_room:annex", causes, "the annex's own")
+            self.assertNotIn(muse.TASK_ROOM, [one.task for one in keeper.models.asked], "never a call without its why")
+            sent = [json.loads(one.messages[0]["content"]) for one in rooms]
+            mine = (len(keeper._floor_tiles(lab)) - keeper.ROOM_BASE_TILES) // keeper.TILES_A_CARD
+            self.assertEqual(len(sent[0].get("cards") or []), mine, "the room: what its floor holds")
+            self.assertEqual(sum(len(one.get("cards") or []) for one in sent[1:]), len(self.CARDS) - mine,
+                             "the annex: the rest, every card once")
+            self.assertTrue(next(z for z in world["zones"] if z["id"] == annex["id"]).get("designed"))
+
+    def test_a_new_land_at_the_edge_the_lands_there_never_moved(self) -> None:
+        from personalized_agent.agent import playregions as pr
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            first = "2026-11-01T08:00:00+00:00"
+            for name in ("Tide", "Kiln", "Harbour"):
+                pr.open_region(world, dict(pr.STARTER), name, "w", first, None, pw.CELL_W, pw.CELL_H)
+            for n, region in enumerate(world["regions"]):
+                keeper._add_zone(world, "study", f"Place {n}", "w", first, region=region)["task"] = f"t{n}"
+            days = {f"t{n}": {"minutes": 300 * (n + 1), "day_minutes": {"2026-10-01": 60, f"2026-10-0{n + 2}": 60}}
+                    for n in range(5)}
+            world["tasks"] = {k: v for k, v in days.items() if k in ("t0", "t1", "t2", "t3")}
+            keeper._lay_regions(world, first)
+            # One laid land grown onto another's cells, and one opened before this growth, not laid yet.
+            world["regions"][1]["spread"] = [2, 2]
+            late = pr.open_region(world, dict(pr.STARTER), "Orchard", "w", "2026-11-10T08:00:00+00:00", None,
+                                  pw.CELL_W, pw.CELL_H)
+            cells = {r["id"]: (list(r["cell"]), r["ox"], r["oy"], r.get("area"), r.get("from")) for r in world["regions"]}
+            spots = {z["id"]: (z["x"], z["y"]) for z in world["zones"]}
+            now = "2026-11-22T08:00:00+00:00"
+            new = pr.open_region(world, dict(pr.STARTER), "Meadow", "w", now, None, pw.CELL_W, pw.CELL_H)
+            keeper._add_zone(world, "study", "Place new", "w", now, region=new)["task"] = "t4"
+            world["tasks"]["t4"] = days["t4"]
+            keeper._lay_regions(world, now)
+            self.assertEqual({r["id"]: (list(r["cell"]), r["ox"], r["oy"], r.get("area"), r.get("from"))
+                              for r in world["regions"] if r["id"] in cells}, cells, "the lands there never moved")
+            self.assertTrue(late.get("laid"), "kept where it was opened, laid there")
+            self.assertEqual({z: spots[z] for z in spots}, {z["id"]: (z["x"], z["y"]) for z in world["zones"]
+                                                             if z["id"] in spots}, "nor their places")
+            mine = set(pr.cells_of(new))
+            others = {c for r in world["regions"] if r is not new for c in pr.cells_of(r)}
+            self.assertFalse(mine & others, "the new one over no one's")
+            self.assertTrue(any(max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 1 for a in mine for b in others),
+                            "attached at the edge")
+
+    def test_a_land_with_places_spreads_only_over_free_cells_one_with_none_goes_where_it_fits(self) -> None:
+        from personalized_agent.agent import playregions as pr
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            at = "2026-11-22T08:00:00+00:00"
+            a = pr.open_region(world, dict(pr.STARTER), "A", "w", at, None, pw.CELL_W, pw.CELL_H)
+            a.update(cell=[5, 5], **dict(zip(("ox", "oy"), pr.origin((5, 5), pw.CELL_W, pw.CELL_H))))
+            b = pr.open_region(world, dict(pr.STARTER), "B", "w", at, None, pw.CELL_W, pw.CELL_H)
+            b.update(cell=[6, 5], **dict(zip(("ox", "oy"), pr.origin((6, 5), pw.CELL_W, pw.CELL_H))))
+            keeper._add_zone(world, "study", "On A", "w", at, region=a)
+            keeper._spread(world, a, 2, 1)                 # over B's cell: not
+            self.assertEqual(pr.spread_of(a), (1, 1))
+            self.assertEqual(a["cell"], [5, 5], "never moved")
+            keeper._spread(world, a, 1, 2)                 # below it, free
+            self.assertEqual(pr.spread_of(a), (1, 2))
+            empty = pr.open_region(world, dict(pr.STARTER), "C", "w", at, None, pw.CELL_W, pw.CELL_H)
+            empty.update(cell=[4, 5], **dict(zip(("ox", "oy"), pr.origin((4, 5), pw.CELL_W, pw.CELL_H))))
+            keeper._spread(world, empty, 2, 2)             # nothing on it: on free cells where it fits
+            self.assertEqual(pr.spread_of(empty), (2, 2))
+            self.assertTrue(pr.spread_fits(world, empty, tuple(empty["cell"]), (2, 2)))
+            self.assertEqual((empty["ox"], empty["oy"]), pr.origin(tuple(empty["cell"]), pw.CELL_W, pw.CELL_H))
+
+    def test_the_ways_there_are_never_taken_away_nor_said_again(self) -> None:
+        now = {"lines": [{"vehicle": "train", "stops": ["r1", "r2"], "ring": False, "name": "Old"}],
+               "roads": [{"from": "r1", "to": "r2", "material": "dirt", "width": 1}],
+               "joins": [{"from": "r1", "to": "r2", "how": "one_shore"}]}
+        said = pw.PlayWorld._only_new_ways({"drop": ["L1", "R1"],
+                                            "roads": [{"from": "r2", "to": "r1", "material": "paving"},
+                                                      {"from": "r1", "to": "r3", "material": "paving"}],
+                                            "joins": [{"from": "r1", "to": "r2", "how": "cliff"},
+                                                      {"from": "r2", "to": "r3", "how": "strait"}]}, now)
+        self.assertNotIn("drop", said)
+        self.assertEqual([(one["from"], one["to"]) for one in said["roads"]], [("r1", "r3")])
+        self.assertEqual([(one["from"], one["to"]) for one in said["joins"]], [("r2", "r3")])
+        lands = [{"id": f"r{n}", "biome": "meadow"} for n in (1, 2, 3)]
+        ways = muse.read_transport(said, lands, [], now)
+        self.assertIn("Old", [one.get("name") for one in ways["lines"]])
+        self.assertIn({"from": "r1", "to": "r2", "how": "one_shore", "why": ""}, ways["joins"])
+        self.assertIn({"from": "r1", "to": "r2", "material": "dirt", "width": 1}, ways["roads"])
+
+    def test_a_redesign_once_a_week_and_only_of_a_place_marked_full(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            home = world["zones"][0]
+            other = keeper._add_zone(world, "study", "Den", "w", "2026-11-01")
+            said = {"style": "mansion", "why": "w"}
+            with mock.patch.object(pw.PlayWorld, "_full", return_value=False):
+                self.assertFalse(keeper._redesign(world, home, said, "2026-11-01T08:00:00"), "not full: not redesigned")
+            with mock.patch.object(pw.PlayWorld, "_full", return_value=True):
+                self.assertTrue(keeper._redesign(world, home, said, "2026-11-01T08:00:00"))
+                self.assertEqual(world["redesigned_at"], "2026-11-01T08:00:00")
+                style = other.get("style")
+                with self.assertLogs("personalized_agent.agent.playworld", "INFO") as said_so:
+                    self.assertFalse(keeper._redesign(world, other, said, "2026-11-06T08:00:00"), "a second within the week")
+                self.assertIn("passed over", "\n".join(said_so.output))
+                self.assertEqual(other.get("style"), style, "nothing of it changed")
+                self.assertTrue(keeper._redesign(world, other, said, "2026-11-08T09:00:00"), "a week after")
+                self.assertEqual(other["style"], "mansion")
+                was = (home["x"], home["y"])
+                self.assertTrue(keeper._redesign(world, home, {"scale": "estate", "why": "w"}, "2026-11-16T09:00:00"))
+                self.assertEqual((home["x"], home["y"]), was, "redesigned where it stands, never moved")
+
+    def test_a_mend_moves_only_the_thing_in_the_way(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            room = keeper._add_zone(world, "study", "Den", "w", "2026-11-01")
+            room.update(w=12, h=8, door=room["x"] + 1 + 6)
+            left, top, w, h = keeper.floor_of(room)
+            item = lambda kind, x, y: {"id": pw.new_item_id(world), "zone": room["id"], "kind": kind, "x": x, "y": y,  # noqa: E731
+                                       "name": "", "why": "w", "from": "", "made": "2026-11-01", "picture": ""}
+            row = [item("plant", left + n, top + 3) for n in range(w)]          # a row of pots across the room
+            for one in row:
+                world["items"].append(one)
+            for x, y in ((left + 2, top), (left + 8, top + 1), (left, top + 6), (left + w - 1, top + 6)):
+                world["items"].append(item("desk", x, y))                       # beyond it, and before it
+            before = self._places(world)
+            self.assertGreater(keeper._open_the_way(world, room), 0)
+            moved = [k for k, v in self._places(world).items() if before.get(k) != v]
+            self.assertEqual(len(moved), 1, "only one thing moved")
+            self.assertIn(moved[0], {one["id"] for one in row}, "a pot of the row that shut the room off")
+
+    def test_a_room_added_to_orders_only_its_new_things_by_time(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            room = keeper._add_zone(world, "study", "Den", "w", "2026-11-01")
+            left, top, _w, _h = keeper.floor_of(room)
+            world["work_trees"] = {"t1": [{"id": f"c{n}", "first": f"2026-0{n}-01"} for n in (1, 2, 3)]}
+            thing = lambda card, x: {"id": f"i-{card}", "zone": room["id"], "kind": "desk", "card": card,  # noqa: E731
+                                     "x": x, "y": top + 1, "name": "", "why": "w", "made": "2026-11-01"}
+            # the one there before stood farthest from the door though its card came first
+            world["items"] += [thing("c1", left + 9), thing("c3", left + 1), thing("c2", left + 2)]
+            keeper._order_by_time(world, room, only={"i-c3", "i-c2"})
+            by = {one["id"]: one["x"] for one in world["items"] if one.get("card")}
+            self.assertEqual(by["i-c1"], left + 9, "what stood there stays where it stood")
+            self.assertEqual({by["i-c2"], by["i-c3"]}, {left + 1, left + 2}, "the new among their own spots")
+
+    def test_every_room_design_call_says_why_it_is_made(self) -> None:
+        from personalized_agent.common import modules
+        self.assertEqual(pw.PlayWorld.cause_task(muse.TASK_ROOM, "grown"), "play_world_room:grown")
+        self.assertEqual(pw.PlayWorld.cause_task(muse.TASK_ROOM, ""), "play_world_room")
+        for cause in pw.PlayWorld.DESIGN_CAUSES:
+            for task in (muse.TASK_ROOM, muse.TASK_ROOM_LOOK, "play_world_piece", "play_world_piece_look"):
+                self.assertEqual(modules.module_of(f"{task}:{cause}"), "play_world", "counted the task's own")
+        self.assertEqual(modules.module_of("heartbeat:step_made_up"), "agent_heartbeat",
+                         "a heartbeat's step: the agent heartbeat's (apart from the state heartbeat, 2026-11-24)")
+        self.assertEqual(modules.module_of("heartbeat:step_monitor"), "other", "the Monitor deleted: history")
+        self.assertEqual(pw.role_of("play_world_room:annex"), "primary")
+        self.assertEqual(pw.role_of("play_world_translate:new"), "primary")
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            self.assertNotIn("redrawn", world)
+            zone = {"id": "z9"}
+            self.assertEqual(keeper._design_cause(world, zone, False), "new")
+            self.assertEqual(keeper._design_cause(world, zone, True), "grown")
+            self.assertEqual(keeper._design_cause(world, {"annex_of": "z1"}, False), "annex")
+            self.assertEqual(keeper._design_cause(world, {"design_cause": "redesigned"}, False), "redesigned")
+            (Path(folder) / pw.ROOM_DESIGNS_FILE).write_text("{}", encoding="utf-8")
+            (Path(folder) / "world.json").unlink()                 # drawn again from the start
+            again = keeper.world()
+            self.assertTrue(again.get("redrawn"))
+            keeper._drawing = ("2026-09-01", "2026-09-08")          # days the world before had drawn
+            self.assertEqual(keeper._design_cause(again, zone, False), "redrawn")
+            keeper._drawing = ("2099-01-01", "2099-01-08")
+            self.assertEqual(keeper._design_cause(again, zone, False), "new")
 
 
 class AGreatGroundNeverOverOthersTests(unittest.TestCase):
@@ -122,9 +385,216 @@ class AGreatGroundNeverOverOthersTests(unittest.TestCase):
                 r = places.zone_rect(zone)
                 self.assertFalse(r[0] < x1 and x0 < r[2] and r[1] < y1 and y0 < r[3], zone["name"])
 
+    def test_an_estate_never_lays_its_things_on_its_own_places_and_moves_those_it_did(self) -> None:
+        """2026-12-02: "A+ C" - fourteen of an estate's things stood over two gardens on it, and their things."""
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            region = world["regions"][0]
+            x, y = region.get("ox", 0), region.get("oy", 0)
+            estate = {"id": "zE", "kind": "estate", "plot": True, "great": "p1", "region": region["id"],
+                      "x": x, "y": y, "w": 30, "h": 20, "name": "Orchard Fair", "made": "2026-10-01"}
+            garden = {"id": "zG", "kind": "garden", "in_great": "p1", "region": region["id"],
+                      "x": x, "y": y, "w": 10, "h": 10, "name": "Seed Shed", "made": "2026-10-01"}
+            world["zones"] += [estate, garden]
+            theirs = {"id": "iG", "zone": "zG", "kind": "keepsake", "x": x + 2, "y": y + 2, "w": 1, "h": 1}
+            over = {"id": "iE", "zone": "zE", "kind": "keepsake", "x": x + 2, "y": y + 2, "w": 2, "h": 2}
+            big = {"id": "iP", "zone": "zE", "kind": "piece", "x": x + 4, "y": y + 4, "w": 4, "h": 3}
+            world["items"] += [theirs, over, big]
+            parts = keeper._great_parts_tiles(world, estate)
+            self.assertIn((x + 2, y + 2), parts, "an open place on it counts too, not only its halls")
+            self.assertEqual(keeper._great_parts_tiles(world, garden), set())
+            spot = keeper._keepsake_spot(world, estate, 1, 1)
+            self.assertIsNotNone(spot)
+            self.assertNotIn(spot, parts, "a new one never on its places' ground")
+            self.assertEqual(keeper._great_parts_apart(world), 2)
+            for one in (over, big):
+                self.assertFalse(keeper._tiles_of(one) & parts, one["id"])
+            self.assertEqual((theirs["x"], theirs["y"]), (x + 2, y + 2), "the garden's own thing stays")
+            self.assertEqual(keeper._great_parts_apart(world), 0, "once")
+            self.assertEqual([one["id"] for one in world["items"][-3:]], ["iG", "iE", "iP"], "drawn in the same order")
+
     def test_a_land_named_for_a_project_is_never_named_to_the_web(self) -> None:
         source = (support.ROOT / "personalized_agent" / "agent" / "playworld.py").read_text(encoding="utf-8")
         self.assertIn('if region.get("district_of") else', source)
+
+
+class AGreatGroundGrowsTests(unittest.TestCase):
+    """2026-12-02: "如果大地扩大地不够了怎么办" - then "长方形直接扩 → 能延长的就延长 → 不行就接弯边凸起", "整块重画做一个兜底，
+    只在完全做不出来的时候做（因为花很多token)"."""
+
+    def ground(self, keeper, kind):
+        world = keeper.world()
+        world["zones"] = []                              # the land to itself
+        world["items"] = []
+        region = world["regions"][0]
+        estate = {"id": "zE", "kind": "estate", "plot": True, "great": "p1", "region": region["id"], "x": -15,
+                  "y": -10, "w": 24, "h": 16, "name": "Orchard Fair", "made": "2026-10-01",
+                  "shape": {"kind": kind, "seed": 1.1}}
+        world["zones"].append(estate)
+        world["great"] = {"p1": {"area": 24 * 16, "box": [-15, -9, 24, 16], "tasks": ["t1"]}}
+        return world, estate
+
+    def test_a_rectangle_larger_a_band_longer_a_round_one_a_lobe_nothing_of_it_lost(self) -> None:
+        for kind, way in (("rect", "larger"), ("band", "longer"), ("ellipse", "lobe")):
+            with tempfile.TemporaryDirectory() as folder:
+                keeper = keeper_in(folder)
+                world, estate = self.ground(keeper, kind)
+                was = keeper._floor_tiles(estate)
+                self.assertTrue(keeper._grow_great(world, estate, 60), kind)
+                now = keeper._floor_tiles(estate)
+                self.assertTrue(was <= now, f"{kind}: every tile of it kept")
+                self.assertGreaterEqual(len(now - was), 60, kind)
+                shape = estate["shape"]
+                if way == "larger":
+                    self.assertNotIn("box", shape, "a rectangle stays one")
+                if way == "longer":
+                    self.assertEqual(shape["box"], [-15, -9, 24, 16], "its outline reckoned as it was laid")
+                    self.assertNotIn("added", shape, "no patch")
+                if way == "lobe":
+                    self.assertEqual(len(shape["added"]), 1)
+                self.assertGreater(world["great"]["p1"]["area"], 24 * 16, "its own growth never asks it designed again")
+
+    def test_the_ways_in_order_and_designed_again_only_when_none_did(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world, estate = self.ground(keeper, "band")
+            with mock.patch.object(keeper, "_grow_great", return_value=False), \
+                    mock.patch.object(keeper, "_add_annex", return_value=None) as annex, \
+                    mock.patch.object(keeper, "_move_great", return_value=False) as move:
+                self.assertFalse(keeper._enlarge_great(world, estate, "full", "2026-12-02T00:00:00+00:00", 50))
+            annex.assert_called_once()
+            self.assertEqual([c.kwargs["own_land"] for c in move.call_args_list], [False, True])
+            self.assertEqual(world["great"]["p1"]["redo"]["want"], 50, "the last way: designed again, at the next growth")
+            with mock.patch.object(keeper, "_grow_great", return_value=True):
+                world["great"]["p1"].pop("redo")
+                self.assertTrue(keeper._enlarge(world, estate, "full", "2026-12-02T00:00:00+00:00"))
+            self.assertNotIn("redo", world["great"]["p1"])
+
+    def test_laid_as_large_as_its_outline_needs(self) -> None:
+        from personalized_agent.agent import playgreat as great
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            world["zones"] = []
+            region = world["regions"][0]
+            shape = {"kind": "band", "seed": 1.6}
+            parts = [{"id": "a", "w": 12, "h": 12}]
+            box = keeper._great_box_for_shape(world, {"id": "p1", "name": "Orchard Fair"}, parts, region, (-20, -15, 30, 20),
+                                              shape)
+            self.assertEqual(box[:2], (-20, -15), "its corner where it was")
+            self.assertGreaterEqual(len(great.shape_tiles(shape, box)), great.GREAT_AREA_LEAST, "its outline, not its box")
+            world["zones"] = [{"id": "zX", "kind": "garden", "region": region["id"], "x": 12, "y": -15, "w": 8, "h": 8}]
+            self.assertEqual(keeper._great_box_for_shape(world, {"id": "p1"}, parts, region, (-20, -15, 30, 20), shape),
+                             (-20, -15, 30, 20), "no free ground: as it was")
+
+    def test_full_by_its_open_ground_and_the_page_draws_it_the_same(self) -> None:
+        source = (support.ROOT / "personalized_agent" / "agent" / "playworld.py").read_text(encoding="utf-8")
+        self.assertNotIn("self.clock()", source, "a keepsake with no room: enlarged, never an error")
+        self.assertIn("floor -= self._great_parts_tiles(world, zone)", source)
+        js = (WEB / "play-regions.js").read_text(encoding="utf-8")
+        self.assertIn('const PLAY_OPEN_ENDED = ["rect", "band", "parallelogram"];', js)
+        self.assertEqual(great_open_ended(), ("rect", "band", "parallelogram"))
+        self.assertIn("playBlobHas((x + 0.5 - a[0]) / a[2] * 2 - 1, (y + 0.5 - a[1]) / a[3] * 2 - 1, (seed + 1.7 * (i + 1)) % 6.283)", js)
+
+    def test_the_page_and_the_code_lay_the_same_tiles(self) -> None:
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        from personalized_agent.agent import playgreat as great
+        js = (WEB / "play-regions.js").read_text(encoding="utf-8")
+
+        def cut(name):
+            start = js.index(f"function {name}(")
+            depth, at = 0, js.index("{", js.index(")", start))
+            for i in range(at, len(js)):
+                depth += {"{": 1, "}": -1}.get(js[i], 0)
+                if depth == 0:
+                    return js[start:i + 1]
+        shapes_ = [{"kind": "band", "seed": 1.6, "box": [0, 0, 20, 12]},
+                   {"kind": "ellipse", "seed": 0.4, "box": [0, 0, 20, 12], "added": [[4, 10, 12, 8]]},
+                   {"kind": "parallelogram", "seed": 2.0, "box": [2, 1, 16, 10], "added": [[15, 3, 7, 6]]}]
+        box = (0, 0, 24, 20)
+        script = ('const PLAY_OPEN_ENDED = ["rect", "band", "parallelogram"];\nfunction playShapeHasPoly() { return null; }\n'
+                  + cut("playShapeHas") + "\n" + cut("playBlobHas") + "\n"
+                  + f"const shapes = {json.dumps(shapes_)};\n"
+                  + "console.log(JSON.stringify(shapes.map((s) => { const out = []; for (let y = 0; y < 20; y += 1) "
+                    "for (let x = 0; x < 24; x += 1) if (playShapeHas(s, [0, 0, 24, 20], x, y)) out.push([x, y]); return out; })));")
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        page = json.loads(done.stdout.strip().splitlines()[-1])
+        for shape, tiles in zip(shapes_, page):
+            self.assertEqual({tuple(t) for t in tiles}, great.shape_tiles(shape, box), shape["kind"])
+
+
+class ABuiltLandsWildTests(unittest.TestCase):
+    def test_sparse_far_from_places_and_a_streets_things_by_a_road_only(self) -> None:
+        """2026-12-02: a launch site's open pavement thick with hydrants, bins and robots the further from places -
+        "可以的" to a built land's own sparse wild and a street's things by a road only."""
+        js = (WEB / "play-regions.js").read_text(encoding="utf-8")
+        self.assertIn("const wild = PLAY_WILD[region.biome] || PLAY_BUILT_WILD[region.biome];", js)
+        self.assertIn("if (!byRoad && PLAY_STREET_THINGS.has(name)) name = \"\";", js)
+        table = js[js.index("const PLAY_BUILT_WILD = {"):js.index("};", js.index("const PLAY_BUILT_WILD = {"))]
+        for land in ("scifi", "city"):
+            self.assertIn(f"  {land}: {{", table)
+        self.assertNotIn("uHydrant", table)
+        self.assertNotIn("uTrash", table)
+        for thick in re.findall(r"thick: ([0-9.]+)", table):
+            self.assertLessEqual(float(thick), 0.04, "as thin far as near")
+
+    def test_each_land_its_own_way(self) -> None:
+        """2026-12-02: "每个不同的地形有不同的风格，有的是野外变密的，有的是随机出现的，有的是有特殊规则的"."""
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        js = (WEB / "play-regions.js").read_text(encoding="utf-8")
+
+        def cut(head):
+            a = js.index(head)
+            depth = 0
+            for i in range(js.index("{", a), len(js)):
+                depth += {"{": 1, "}": -1}.get(js[i], 0)
+                if depth == 0:
+                    return js[a:i + 1]
+        script = (cut("function playHash(") + "\nconst PLAY_WILD_FROM = 6;\n" + cut("const PLAY_LAND_STYLE = {") + ";\n"
+                  + cut("function playStyledThing(") + """
+const out = {};
+for (const land of Object.keys(PLAY_LAND_STYLE)) {
+  const near = [], far = [], tiles = [];
+  for (let y = 0; y < 120; y += 1) for (let x = 0; x < 160; x += 1) {
+    const a = playStyledThing(PLAY_LAND_STYLE[land], x, y, 0), b = playStyledThing(PLAY_LAND_STYLE[land], x, y, 14);
+    if (a) near.push(a);
+    if (b) { far.push(b); tiles.push([x, y, b]); }
+  }
+  out[land] = { near: near.length, far: far.length, kinds: [...new Set(far)], tiles };
+}
+console.log(JSON.stringify(out));""")
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        area = 160 * 120
+        for land in ("christmas", "halloween", "castle", "ruins"):
+            self.assertGreater(got[land]["far"], got[land]["near"] * 1.3, f"{land}: a wood or rocks thicker far")
+        for land in ("farmland", "botanical", "graveyard", "zoo", "chinese", "wasteland"):
+            self.assertEqual(got[land]["far"], got[land]["near"], f"{land}: alike near and far")
+        for land, one in got.items():
+            self.assertLess(one["far"] / area, 0.2, f"{land}: never thick")
+        graves = {(x, y) for x, y, kind in got["graveyard"]["tiles"] if kind.startswith("grave")}
+        self.assertTrue(any((x + 2, y) in graves and (x, y + 2) in graves for x, y in graves), "graves in rows and columns")
+        crops = [(x, y) for x, y, kind in got["farmland"]["tiles"] if kind in ("berryBush", "orangeFruit", "townSprout")]
+        self.assertTrue(any((x + 1, y) in set(crops) for x, y in crops), "crops side by side in a row")
+        fences = sum(1 for _x, _y, kind in got["zoo"]["tiles"] if kind.startswith("fence"))
+        animals = sum(1 for _x, _y, kind in got["zoo"]["tiles"] if kind not in ("fence", "fence2", "townTree", "bush", "owl"))
+        self.assertGreater(fences, animals, "an enclosure: a fence round a few")
+        self.assertIn("lantern", js[js.index("const PLAY_STREET_THINGS"):js.index("]);", js.index("const PLAY_STREET_THINGS"))])
+        self.assertIn("} else if (PLAY_LAND_STYLE[region.biome]) {", js)
+
+
+def great_open_ended():
+    from personalized_agent.agent import playgreat as great
+    return great.OPEN_ENDED
 
 
 class ALandRiddenAcrossTests(unittest.TestCase):
@@ -183,37 +653,64 @@ class PicturesFromTheirFilesTests(unittest.TestCase):
             self.assertTrue(playfind.from_file(root, Path(folder) / "tree.png"))
             self.assertTrue(playfind.from_file(root / "README.md", Path(folder) / "text.png"))
 
-    def test_their_files_are_offered_by_name_from_the_index(self) -> None:
+    def test_their_files_are_offered_by_name_from_the_projects_folders(self) -> None:
+        asked = []
         with tempfile.TemporaryDirectory() as folder:
-            keeper = keeper_in(folder, files=lambda words: [{"path": str(Path(folder) / "pkg" / "README.md")}])
-            found = keeper._their_files("replication package")
+            keeper = keeper_in(folder, files=lambda words, task: asked.append((words, task)) or [
+                {"path": str(Path(folder) / "pkg" / "README.md")}])
+            found = keeper._their_files("replication package", "p1")
+        self.assertEqual(asked, [("replication package", "p1")], "the card's words and the project it is of")
         self.assertEqual([one["kind"] for one in found], ["file", "folder"])
         self.assertTrue(all(one["id"].startswith("file-") for one in found))
+
+    def test_found_by_their_names_in_the_folders_no_file_opened(self) -> None:
+        """The local index gone (the user, 2026-11-22: "remove it"): a project's folders looked through for files
+        whose NAME holds the card's words - the most words first; never a folder a walk leaves alone, nor a secret."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "replication"
+            for one in ("code", "__pycache__", ".git", "docs"):
+                (root / one).mkdir(parents=True)
+            (root / "docs" / "replication_package_notes.md").write_text("made up", encoding="utf-8")
+            (root / "code" / "package_build.py").write_text("print('made up')", encoding="utf-8")
+            (root / "__pycache__" / "replication_package.pyc").write_bytes(b"\0")
+            (root / ".git" / "replication_package").write_text("x", encoding="utf-8")
+            (root / "replication_package_token.txt").write_text("x", encoding="utf-8")
+            (root / "unrelated.txt").write_text("replication package, inside only", encoding="utf-8")
+            found = [Path(one["path"]).name for one in pw.names_in([root], "a picture of the replication package")]
+            self.assertEqual(found, ["replication_package_notes.md", "package_build.py"])
+            self.assertEqual(pw.names_in([root], "the picture"), [], "no word that finds a file by its name")
+            self.assertEqual(len(pw.names_in([root], "replication package", most=1)), 1)
+            self.assertEqual(pw.files_by_name(None, None, None, "replication", "p1"), [], "no places: nothing")
 
 
 class TheFeelingOfTheirFieldTests(unittest.TestCase):
     def test_the_field_is_searched_their_words_known_to_the_guard(self) -> None:
-        said = {muse.TASK_MOOD: {"mood": "Steady days; their field in a storm.",
-                                 "fields": [{"field": "AI", "events": "A big release.", "feeling": "turmoil"}]},
-                muse.TASK_MOOD_SCENE: {"theme": "water", "scene": "misty_lake", "land_name": "Still Water", "why": "w"}}
+        said = {muse.TASK_LAND_CHECK: {"switch": True, "mood": "Steady days; their field in a storm.",
+                                       "fields": [{"field": "AI", "events": "A big release.", "feeling": "turmoil"}],
+                                       "land": {"theme": "water", "scene": "misty_lake", "land_name": "Still Water",
+                                                "why": "w"}}}
         with tempfile.TemporaryDirectory() as folder:
-            keeper = keeper_in(folder, said, feelings=lambda s, u: {"their_words": ["one more bug"], "their_rhythm": ["d"]})
-            keeper._important_info = {"t1": {"title": "A made-up model"}}
-            mood = keeper._mood(keeper.world(), "2026-11-01", "2026-11-08")
-            first, second = keeper.models.asked
+            keeper = keeper_in(folder, said, feelings=lambda s, u: {"their_words": ["one more bug"] * 5,
+                                                                    "their_rhythm": ["d"] * 4})
+            world = keeper.world()
+            world["tasks"] = {"t1": {"title": "A made-up model", "day_minutes": {"2026-11-02": 200}}}
+            keeper._land_check(world, "2026-11-08T00:00:00")
+            [first] = keeper.models.asked
         self.assertTrue(first.builtin_web, "the field's events searched")
         self.assertIsNotNone(first.web_guard, "their words known to the search's guard")
         # 2026-11-20: "搜索检查只查密码邮箱之类，项目名人名都不拦" - only what is secret stopped.
         self.assertIsNone(first.web_guard.check_query("A made-up model news"), "names let through")
         self.assertIsNotNone(first.web_guard.check_query("mail someone@example.org"), "a mail address stopped")
-        self.assertIn("their_work", first.messages[0]["content"])
-        self.assertEqual(mood["fields"][0]["field"], "AI")
-        self.assertIn("FIELD", second.system)
+        self.assertIn("A made-up model", first.messages[0]["content"], "what their days went to")
+        self.assertEqual(world["moods"][-1]["fields"][0]["field"], "AI")
+        self.assertIn("FIELD", first.system)
+        self.assertIn("never a reason to switch", first.system)
 
-    def test_each_theme_and_scene_says_how_often_it_was_a_land(self) -> None:
-        text = muse.mood_scene_system(open_now=muse.scenes_open([]), used=["autumn_valley", "autumn_valley"])
-        self.assertIn("autumn_valley [used 2 times]", text)
-        self.assertIn("never used", text)
+    def test_no_theme_or_scene_is_counted_or_pushed(self) -> None:
+        """2026-11-24: a land is a main theme of their life - its look what fits; no scene told how often it was one."""
+        text = muse.scenes_told()
+        self.assertIn("autumn_valley", text)
+        self.assertNotIn("never used", text)
 
     def test_the_themes_call_is_told_how_often_each_was_chosen(self) -> None:
         self.assertIn("themes_used_before", pw.THEMES_SYSTEM)
@@ -231,7 +728,7 @@ class TheWayThroughInTimeTests(unittest.TestCase):
         self.assertEqual(routes["rooms"]["z1"], ["i2", "i1", "i3"], "by when first worked on; a card once")
         self.assertEqual(routes["grounds"]["g"], ["b", "a"], "a project's parts as they began")
         play = (WEB / "play.js").read_text(encoding="utf-8")
-        self.assertIn('layer("routes", () => playRoutesDraw(size));', play)
+        self.assertIn('{ name: "routes", h: 1.3, near: true, draw: (v) => playRoutesDraw(v.size) }', play)
         self.assertIn("ITS WAY THROUGH, AS IT WAS LIVED", muse.ROOM_SYSTEM)
 
 
@@ -257,22 +754,24 @@ class TheSidePanelTests(unittest.TestCase):
         self.assertIn('strip.bind("<ButtonPress-1>", lambda _event: DesktopAgent._side_edge_pressed(self))', desktop)
 
 
-class ANewFeelingOpensANewLandTests(unittest.TestCase):
-    def test_the_first_lands_age_is_in_the_worlds_days(self) -> None:
+class ANewMainThemeOpensANewLandTests(unittest.TestCase):
+    def test_the_lands_age_is_in_the_worlds_days(self) -> None:
         """2026-11-20: "你现在怎么样会换场景主题，我看我上个生成的世界好像一直没换" - the first land kept the clock's day it
-        was made, so a September stretch was always before it and no new land ever opened."""
+        was made, so a September stretch was always before it; its look (2026-11-24) counts from its own first day."""
         with tempfile.TemporaryDirectory() as folder:
             keeper = keeper_in(folder)
             world = keeper.world()
             land = world["regions"][0]
-            land.update(scene="autumn_valley", made="2026-11-19T21:13:00+00:00", starter=False)
+            land.update(scene="autumn_valley", made="2026-11-19T21:13:00+00:00", starter=False, days=["2026-08-31", "2026-09-14"])
             land.pop("closed", None)
-            world["moods"] = [{"since": "2026-08-31", "until": "2026-09-14", "scene": "autumn_valley"}]
-            mood = {"since": "2026-09-14", "until": "2026-09-28", "scene": "golden_farmland", "changed": True}
-            self.assertTrue(keeper._mood_opens_land(world, mood, "2026-09-28"))
+            self.assertEqual(keeper._land_check_due(world, "2026-09-15T00:00:00"), "2026-08-31")
+            self.assertIsNone(keeper._land_check_due(world, "2026-09-14T00:00:00"), "fourteen days: not yet")
+            land.pop("days")
+            self.assertEqual(keeper._land_check_due(world, "2026-09-28T00:00:00"), world["drawn_from"][:10],
+                             "made after these days: from where the world was drawn")
             world["regions"].append({"id": "r9", "scene": "autumn_valley", "district_of": "t1",
                                      "made": "2026-11-20T01:00:00+00:00"})
-            self.assertTrue(keeper._mood_opens_land(world, mood, "2026-09-28"), "a project's own land is not the feeling's")
+            self.assertIs(keeper._land_now(world), land, "a project's own land is not the main theme's")
 
     def test_the_first_land_opened_keeps_its_days(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -283,12 +782,15 @@ class ANewFeelingOpensANewLandTests(unittest.TestCase):
             self.assertEqual(world["regions"][0]["days"], ["2026-08-31", "2026-09-14"])
 
 
-class LandsChangeMoreOftenTests(unittest.TestCase):
-    def test_three_days_and_a_small_swing_counts(self) -> None:
-        """2026-11-20: "这个改成3天就行"; "心情小起伏也行，变的更频繁一点挺好的"; then "每隔1天就允许变化（而不是3天）"."""
-        self.assertEqual(muse.MOOD_LAND_DAYS, 1)
-        self.assertIn("A SMALL SWING COUNTS TOO", muse.MOOD_SCENE_SYSTEM)
-
+class LandsChangeOnlyForAMainThemeTests(unittest.TestCase):
+    def test_fifteen_days_and_a_small_swing_is_no_change(self) -> None:
+        """2026-11-24: "only significant topic change 才变land ... land expansion 每15天做一个check是否变化。没有就等下一个
+        15天" - it was "每隔1天就允许变化" and "心情小起伏也行" (2026-11-20)."""
+        self.assertEqual(muse.LAND_CHECK_DAYS, 15)
+        self.assertFalse(hasattr(muse, "MOOD_LAND_DAYS"))
+        self.assertNotIn("A SMALL SWING COUNTS TOO", muse.LAND_CHECK_SYSTEM)
+        self.assertIn("SIGNIFICANT change", muse.LAND_CHECK_SYSTEM)
+        self.assertIn("when in doubt, false", muse.LAND_CHECK_SYSTEM)
 
 
 class TheLibraryOfPiecesTests(unittest.TestCase):
@@ -375,7 +877,8 @@ class StationsAndPlacesTests(unittest.TestCase):
         # 2026-11-20: "还是一团" - a road told from paved ground; "play 的按钮要根据是否on /off 变色".
         play = (WEB / "play.js").read_text(encoding="utf-8")
         self.assertIn('if (apart(wx, wy - 1)) context.fillRect(tx * 16, ty * 16, 16, 2);', play)
-        self.assertIn('return !there || (there.material || "") !== (here.material || "");', play, "two roads apart too")
+        self.assertIn("return along(wx, wy, mine, across) && along(nx, ny, theirs, across);", play,
+                      "two roads side by side apart too - not where one runs into the other (2026-11-21, a T)")
         self.assertIn('button?.setAttribute("data-power", playPowered() ? "on" : "off");', play)
         css = (WEB / "styles.css").read_text(encoding="utf-8")
         self.assertIn('#side-play-open[data-power="on"] { color: #3fb950; }', css)
@@ -384,7 +887,9 @@ class StationsAndPlacesTests(unittest.TestCase):
     def test_no_fringe_on_a_road_dragging_lays_nothing_a_bus_turns_square(self) -> None:
         # 2026-11-20: a jagged strip beside a road; "view很大的时候 ... 拖动还是卡"; "bus ... 应该是拐直角弯的".
         regions = (WEB / "play-regions.js").read_text(encoding="utf-8")
-        self.assertIn("      if (paths.has(`${x},${y}`)) continue;\n      for (let dy = 0; dy < w; dy += 1) {", regions)
+        # 2026-11-24: a wider way on a road already its stuff over it (playRoadTileTake), still not widened there.
+        self.assertIn("      if (paths.has(`${x},${y}`)) { playRoadTileTake(paths, `${x},${y}`, road); continue; }\n"
+                      "      for (let dy = 0; dy < w; dy += 1) {", regions.replace("\r", ""))
         play = (WEB / "play.js").read_text(encoding="utf-8")
         self.assertIn("const moving = playMoving() || (play.lastLook && performance.now() - play.lastLook < 400);", play)
         act = (WEB / "play-act.js").read_text(encoding="utf-8")
@@ -411,12 +916,6 @@ class StationsAndPlacesTests(unittest.TestCase):
         self.assertIn("play.me.x = p.x; play.me.y = p.y;\n        if (typeof playActMeOn", play, "a drawn track's car carries the walker")
         self.assertEqual(play.count("play.lookAt = null;                        // the view on the walker again"), 2)
         self.assertIn("  play.lookAt = null;\n  if (play.pan) play.pan.clear();", act)
-
-    def test_zoomed_out_the_land_holds_still(self) -> None:
-        # 2026-11-20: "view很大的时候(比如1/2个world), 整个地图很卡" - the motion layer 43 of 55 ms a frame at a half.
-        play = (WEB / "play.js").read_text(encoding="utf-8")
-        self.assertIn("if (scale >= 1) layer(\"motion\", () => playMotionDraw(size, c0, c1, r0, r1));", play)
-        self.assertIn("else play.motionSeen = false;", play)
 
     def test_the_view_moves_faster_with_shift(self) -> None:
         # 2026-11-20: "wasd 移动view的时候按住shift也可以加速".
@@ -473,7 +972,6 @@ class StationsAndPlacesTests(unittest.TestCase):
         self.assertIn("return { order, follows, posts, routes };", regions_js)
         play = (WEB / "play.js").read_text(encoding="utf-8")
         self.assertIn("for (const path of (map.life && map.life.routes) || [])", play)
-
 
 
 class RealmsAndCitiesTests(unittest.TestCase):
@@ -533,13 +1031,14 @@ class RealmsAndCitiesTests(unittest.TestCase):
         self.assertIn("civic", places.OUTDOOR)
 
 
-
 class TheLandMovesTests(unittest.TestCase):
     def test_water_clouds_stars_and_drift_in_sight_only_slowly_only_with_play_open(self) -> None:
         """2026-11-20: "水...能不能用动画做出流动感"; "云也会飘动（争取每个场景都有一些地形运动的元素）"; "低帧率就行";
         "所有动画都是只在play打开"; "只有视野内的才画流动"; "内陆湖的河流颜色和海水可以不一样"."""
         play = (WEB / "play.js").read_text(encoding="utf-8")
-        self.assertIn('layer("motion", () => playMotionDraw(size, c0, c1, r0, r1));', play)
+        # Zoomed out, the land holds still (2026-11-20: "view很大的时候(比如1/2个world), 整个地图很卡" - the motion layer
+        # 43 of 55 ms a frame at a half).
+        self.assertIn('if (v.scale >= 1) playMotionDraw(v.size, v.c0, v.c1, v.r0, v.r1); else play.motionSeen = false;', play)
         self.assertIn("const PLAY_MOTION_FPS = 6;", play)
         self.assertIn("if (!play.on) { play.motionTimer = null; return; }", play)
         self.assertIn('if (piece.startsWith("waterFresh")) {', play)
@@ -601,8 +1100,16 @@ class PlayLoadsLessAndSoonerTests(unittest.TestCase):
         self.assertIn("playLetGoFar(c0, c1, r0, r1, half);", self.page)
         self.assertIn("if (made) made.seenAt = performance.now();", self.page, "a piece drawn is kept")
         self.assertIn("playFree(play.svgPieces.get(oldest));", self.page)
-        self.assertEqual(self.page.count("play.chunks.clear();"), 1, "every clearing frees first - only in playChunksClear")
-        self.assertIn("for (const one of play.chunks.values()) playFree(one);\n  play.chunks.clear();", self.page)
+        self.assertEqual(self.page.count("play.chunks.clear();"), 0, "every clearing frees first - only in playChunksClear")
+        # each freed - or kept aside to stand in till it is drawn again (2026-11-23, "一闪一闪的"), freed then; a block
+        # whose mark did not change kept as it is (2026-11-24, "你现在的play还是一闪一闪的": `same`)
+        clear = self.page[self.page.index("function playChunksClear(keepShown = true, same = null) {"):]
+        clear = clear[:clear.index("\n}\n")]
+        self.assertIn("play.chunks.delete(key);", clear)
+        self.assertIn("if (!keepShown) { playFree(one); continue; }", clear)
+        self.assertIn("if (!keepShown) { for (const one of before.values()) playFree(one); before.clear(); }", clear)
+        self.assertIn("if (before !== play.chunks.get(key)) playFree(before);", self.page, "its old one freed once drawn")
+        self.assertIn("if (play.chunks) playChunksClear(false);", self.page, "all freed when Play lets go")
 
     def test_far_out_a_block_is_drawn_at_half_its_pixels(self):
         self.assertIn("canvas.width = canvas.height = PLAY_CHUNK * PLAY_TILE * (half ? 0.5 : 1);", self.page)
@@ -615,7 +1122,7 @@ class PlayLoadsLessAndSoonerTests(unittest.TestCase):
         self.assertIn("part.width * k, part.height * k", self.page)
 
     def test_a_block_drawn_is_kept_with_its_mark_and_read_back_off_the_thread(self):
-        self.assertIn('const PLAY_CHUNK_KEPT_VERSION = 1, PLAY_CHUNK_DB = "play-blocks", PLAY_CHUNKS_STORED_MOST = 1500;', self.page)
+        self.assertIn('const PLAY_CHUNK_KEPT_VERSION = 2, PLAY_CHUNK_DB = "play-blocks", PLAY_CHUNKS_STORED_MOST = 1500;', self.page)
         self.assertIn("read.result && read.result.mark === mark ? read.result.blob : null", self.page, "another mark: drawn anew")
         self.assertIn("createImageBitmap(blob)", self.page)
         self.assertIn("if (play.chunkIncomplete || (play.tilesLoading || 0) > 0) return;", self.page, "nothing half-drawn kept")
@@ -657,7 +1164,10 @@ class PlayLoadsLessAndSoonerTests(unittest.TestCase):
         self.assertIn("const PLAY_MUSIC_AHEAD = 1.5;", (WEB / "play-sound.js").read_text(encoding="utf-8"))
 
     def test_laid_one_frame_and_drawn_the_next(self):
-        self.assertIn("playBlock(play.map, waiting[toLay][0], waiting[toLay][1]);", self.page)
+        # the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的" - a block laid and painted a little each frame
+        self.assertIn("function* playLaySteps(index, cx, cy) {", self.regions)
+        self.assertIn("if (!laid && !playBlockSlice(map, cx, cy, enough)) {", self.page)
+        self.assertIn("if (!playChunkSlice(cx, cy, half, enough)) {", self.page)
 
     def test_the_ways_found_are_kept_and_given_back_by_what_was_asked(self):
         self.assertIn("function playRouteFind(blocked, from, to, wobble, salt, paths) {", self.regions)
@@ -666,7 +1176,9 @@ class PlayLoadsLessAndSoonerTests(unittest.TestCase):
 
     def test_the_lands_motion_lays_nothing(self):
         self.assertIn("function playCellIfLaid(map, x, y) {", self.regions)
-        self.assertIn("const cell = playCellIfLaid(map, x, y); if (!cell) continue;", self.page)
+        # its block found once a row of it, from the blocks laid only (2026-11-24, "走路会一卡一卡的")
+        self.assertIn("lastBlock = map.laid ? map.laid.get(`${cx},${cy}`) || null : null;", self.page)
+        self.assertIn("rowBlock = (map.laid && map.laid.get(`${bx},${by}`)) || null;", self.page)
 
 
 class TheWayToTheNextMapTests(unittest.TestCase):
@@ -871,9 +1383,11 @@ class EveryPartOfARoomWalkedToTests(unittest.TestCase):
         # 2026-11-21: "钢琴下面的椅子，我好像是访问不到的" - within reach, never the nearest
         play = (WEB / "play.js").read_text(encoding="utf-8")
         act = (WEB / "play-act.js").read_text(encoding="utf-8")
-        self.assertIn("if (reach.length) near = reach[(play.nearTurn || 0) % reach.length][1];", play)
+        self.assertIn("if (play.reach.length) near = play.reach[(play.nearTurn || 0) % play.reach.length];", play)
+        self.assertIn("play.reach = [...(stopNear ? [stopNear] : []), ...reach.map(([, one]) => one), ...(signNear ? [signNear] : [])];", play,
+                      "a stop near taken first, the things beside it after, a sign near last - in the turn too (2026-11-21)")
         self.assertIn('if (!typing && ["q", "Q", "Tab"].includes(event.key) && play.reach && play.reach.length > 1) {', play)
-        self.assertIn("if (reachIds !== play.reachIds) { play.reachIds = reachIds; play.nearTurn = 0; }", play)
+        self.assertIn("if (reachIds !== play.reachIds) { play.reachIds = reachIds; play.nearTurn = 0; play.nearMarked = false; }", play)
         self.assertIn('return ` · Q ${playWords("Next")}', act)
 
     def test_every_lines_rails_first_every_vehicle_on_top(self) -> None:
@@ -888,7 +1402,12 @@ class EveryPartOfARoomWalkedToTests(unittest.TestCase):
         # 2026-11-21: "按 Q 换选 这个能不能高亮当前选中的item"
         act = (WEB / "play-act.js").read_text(encoding="utf-8")
         self.assertIn("function playNearMarkDraw(size) {", act)
-        self.assertIn("if (!near || near.at || near.zone === undefined || near.x === undefined || play.ride || play.sit) return;", act)
+        self.assertIn("if (near.at || near.zone === undefined || near.x === undefined) return;", act)
+        self.assertIn("if (!near || play.ride || play.sit || !play.nearMarked) return;", act,
+                      "the outline only once Q is pressed (2026-11-21: \"那个黄框，只在按Q选择的时候才会弹出\")")
+        self.assertIn("play.nearMarked = true;", (WEB / "play.js").read_text(encoding="utf-8"))
+        self.assertIn("if (near.at && !near.stop && !near.portal && near.name && typeof playSignBox === \"function\") {", act,
+                      "a sign's board outlined too (2026-11-21: \"现在能读到但是没有高亮\")")
         self.assertLess(act.index("  playNearMarkDraw(size);"), act.index("  playActHintDraw(size);\n  // A portal gone through"))
 
     def test_where_ways_meet_one_arrow_of_its_own_colour(self) -> None:
@@ -943,6 +1462,255 @@ console.log(JSON.stringify({ out, fine }));
         self.assertEqual(said["out"], [None, None, None])
         self.assertEqual(said["fine"], [[0, 0], [1, 0], [2, 0], [3, 0]])
 
+    def test_each_region_its_own_night_not_the_walkers(self) -> None:
+        """2026-11-21: "你整个地图的图现在也都是夜晚呀" - the walker in a place of eternal night, the whole world dark at
+        17:03; and the status bar says "Eternal night" there."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not here")
+        sky = (WEB / "play-sky.js").read_text(encoding="utf-8")
+
+        def func(name):
+            start = sky.index(f"function {name}(")
+            return sky[start:sky.index("\n}\n", start) + 3]
+        script = "\n".join([
+            "const PLAY_GAME_MINUTE_MS = 1000, PLAY_NIGHT_CELL_PX = 12, PLAY_TILE = 16;",
+            func("playGameTime"), func("playSkyDaylight"), func("playRegionNights"), func("playNightFill"),
+            func("playNightLaidMark"), func("playNightBeyond"), "const PLAY_NIGHT_BEYOND_RGB = [6, 7, 10];",
+            func("playHexRgb"), func("playNightLook"),
+            sky[sky.index("const PLAY_NIGHT_LOOKS = {"):sky.index("\n};\n", sky.index("const PLAY_NIGHT_LOOKS = {")) + 4],
+            sky[sky.index("const PLAY_ETERNAL_NIGHT_LOOK"):sky.index(";\n", sky.index("const PLAY_ETERNAL_NIGHT_LOOK")) + 2],
+            """
+const play = { scale: 1, camera: { x: 0, y: 0 },
+  map: { regions: [{ id: "a", weather: "changing", biome: "meadow" }, { id: "b", weather: "eternal_night", biome: "city" }] } };
+const playSky = {};
+function playWhoseWinding(_map, x, _y) { return { a: x < 20 ? 0 : 1 }; }   // the left half day land, the right night
+let image = null;
+const document = { createElement: () => ({ getContext: () => ({
+  createImageData: (w, h) => (image = { w, h, data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => {} }) }) };
+const afternoon = (17 * 60 + 3) * 60 * 1000;                               // the game's 17:03
+const nights = playRegionNights(afternoon);
+playNightFill({ drawImage: () => {} }, { width: 640, height: 160 }, nights);
+const alpha = (col) => image.data[(2 * image.w + col) * 4 + 3];
+console.log(JSON.stringify({ nights, left: alpha(2), right: alpha(image.w - 2) }));
+"""])
+        done = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = json.loads(done.stdout)
+        self.assertEqual(said["nights"][0], 0, "17:03 is day in a changing land")
+        self.assertAlmostEqual(said["nights"][1], 0.66)
+        self.assertEqual(said["left"], 0, "the day land not darkened")
+        self.assertGreater(said["right"], 150, "the land of eternal night dark")
+        page = (WEB / "play.js").read_text(encoding="utf-8")
+        self.assertIn('eternal_night: "Eternal night"', page)
+        self.assertIn('"Eternal night": "永夜"', (WEB / "lang" / "zh.json").read_text(encoding="utf-8"))
+
+
+class ZoomRoundThePointerTests(unittest.TestCase):
+    def test_what_is_under_the_pointer_stays_under_it(self) -> None:
+        """2026-11-21: "鼠标view放大的时候 ... 要改成以我鼠标为中心放大"."""
+        page = (WEB / "play.js").read_text(encoding="utf-8")
+        start = page.index('play.canvas.addEventListener("wheel"')
+        wheel = page[start:page.index("{ passive: false });", start)]
+        self.assertIn("const under = [middle[0] + px / before, middle[1] + py / before];", wheel)
+        self.assertIn("play.lookAt = [under[0] - px / after, under[1] - py / after];", wheel)
+        # the sums: a point 100 px right of the middle at 32 px a tile, zoomed to 48, stays 100 px right
+        before, after, middle, px = 32, 48, 10.0, 100
+        under = middle + px / before
+        look = under - px / after
+        self.assertAlmostEqual((under - look) * after, px)
+
+
+class ALandOpenedFromTheHouseIsCalledByItsNameTests(unittest.TestCase):
+    """2026-11-23: the land the house opened into kept its starting words ("Home" / "家") and was shown by them."""
+
+    def test_opened_its_old_words_let_go_and_a_world_kept_so_mended_when_read(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+            world = keeper.world()
+            region = world["regions"][0]
+            if not region.get("words"):
+                self.skipTest("this start gives the land no words")
+            self.assertEqual(region["words"]["zh"]["name"], "家")
+            keeper._open_outside(world, {"scene": "launch_site", "land_name": "A made-up launch field", "why": "made up"},
+                                 world["born"])
+            self.assertNotIn("words", region)
+            self.assertEqual(region["name"], "A made-up launch field")
+            # a world kept before this: opened, its words still the house's - let go when it is read
+            region["words"] = {"en": {"name": "Home"}, "zh": {"name": "家"}, "rule": 2}
+            self.assertTrue(keeper._opened_land_words(world))
+            self.assertNotIn("words", region)
+            self.assertFalse(keeper._opened_land_words(world))
+            region.update(closed=True, name="Home", words={"en": {"name": "Home"}, "zh": {"name": "家"}})
+            self.assertFalse(keeper._opened_land_words(world), "the house alone keeps its own")
+
+
+
+class ALandLooksAsEachStretchFeltTests(unittest.TestCase):
+    """2026-12-02: the land stays, its light, sky, lamps, drift and music as each stretch felt ("这个我觉得可以";
+    "补上"; music "要的")."""
+
+    def test_the_look_read_only_of_its_lists_and_the_season_by_the_dates(self) -> None:
+        self.assertEqual(muse.season_of("2026-11-14", "2026-11-29"), "autumn")
+        self.assertEqual(muse.season_of("2026-12-20", "2027-01-04"), "winter")
+        self.assertEqual(muse.season_of("2026-04-01", "2026-04-16"), "spring")
+        sky = muse.read_sky({"light": "Night", "weather": "rainy", "lamps": "purple", "drift": "leaves",
+                             "music": {"track": "not-a-track"}}, pw.tune_of, "autumn")
+        self.assertEqual(sky, {"light": "night", "weather": "rainy", "drift": "leaves", "season": "autumn"})
+        self.assertIsNone(muse.read_sky({"light": "neon"}, pw.tune_of, "autumn"))
+        self.assertIsNone(muse.read_sky("night", pw.tune_of))
+
+    def test_the_lands_look_asks_it_and_keeps_it(self) -> None:
+        prompt = muse.land_check_system(tracks="a (x)", instruments="piano", arrangements="waltz")
+        self.assertIn('"sky": {"light": one of dawn', prompt)
+        self.assertNotIn("{sky}", prompt)
+        read = muse.read_land_check({"switch": False, "why": "w", "theme": "t", "mood": "m", "sky": {"light": "dusk"}})
+        self.assertEqual(read["sky_said"], {"light": "dusk"})
+
+    def test_the_stretches_before_dressed_once_in_one_call(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+        world = {"regions": [{"id": "r1", "scene": "launch_site", "biome": "scifi"}],
+                 "moods": [{"since": "2026-10-30", "until": "2026-11-14", "scene": "launch_site", "mood": "late"},
+                           {"since": "2026-11-14", "until": "2026-11-29", "scene": "launch_site", "mood": "a breath"}]}
+        calls = []
+
+        def answer(system, task, content, most, words, **_more):
+            calls.append(json.loads(content))
+            return {"looks": [{"since": "2026-11-14", "sky": {"light": "dawn", "weather": "bright", "drift": "none"}}]}
+        keeper._call = answer
+        self.assertTrue(keeper._moods_dressed(world))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([one["season"] for one in calls[0]["stretches"]], ["autumn", "autumn"])
+        self.assertEqual(world["regions"][0]["mood_look"],
+                         {"light": "dawn", "weather": "bright", "drift": "none", "season": "autumn"})
+        self.assertFalse(keeper._moods_dressed(world), "one left out by the answer is not asked again")
+        self.assertEqual(len(calls), 1)
+
+    def test_the_page_draws_it(self) -> None:
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        regions = (WEB / "play-regions.js").read_text(encoding="utf-8")
+        sky = (WEB / "play-sky.js").read_text(encoding="utf-8")
+        page = (WEB / "play.js").read_text(encoding="utf-8")
+        self.assertIn("const pa = playPaletteAt(regions[a], x, y);", regions)
+        self.assertIn("music: look.music || region.music", page)
+
+        def cut(js, head):
+            a = js.index(head)
+            depth = 0
+            for i in range(js.index("{", a), len(js)):
+                depth += {"{": 1, "}": -1}.get(js[i], 0)
+                if depth == 0:
+                    return js[a:i + 1]
+        script = (cut(regions, "const PLAY_PALETTES = {") + ";\n" + cut(regions, "function playPaletteOf(")
+                  + "\nconst PLAY_SKY_LEANINGS = " + cut(sky, "{ bright:") + ";\n" + cut(sky, "function playSkyLeaning(")
+                  + "\n" + cut(sky, "function playHexRgb(") + "\nconst PLAY_LAMP_STRENGTHS = {};\n"
+                  + cut(sky, "function playLampTint(") + "\nconst PLAY_MOTES = { scifi: { colour: 'cyan' } };\n"
+                  + "const PLAY_MOOD_MOTES = " + cut(page, "{\n  leaves:") + ";\n" + cut(page, "function playMoteOf(") + """
+const own = { palette: "dawn", biome: "scifi" };
+console.log(JSON.stringify({
+  own: playPaletteOf(own), night: playPaletteOf({ ...own, mood_look: { light: "night" } }),
+  autumn: playPaletteOf({ ...own, mood_look: { season: "autumn" } }),
+  rainy: playSkyLeaning([0.5, 0.2, 0.2, 0, 0.1], { mood_look: { weather: "rainy" } }),
+  snowless: playSkyLeaning([0.5, 0.2, 0.2, 0, 0.1], { mood_look: { weather: "bright" } }),
+  warm: playLampTint("#8fe9ff", "warm"),
+  none: playMoteOf({ biome: "scifi", mood_look: { drift: "none" } }),
+  leaves: playMoteOf({ biome: "scifi", mood_look: { drift: "leaves" } }), bare: playMoteOf({ biome: "scifi" }),
+}));""")
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["own"], [[255, 226, 214], [255, 170, 150, 0.1]])
+        self.assertLess(got["night"][0][0], 200, "the night's light in place of the land's dawn")
+        self.assertNotEqual(got["autumn"], got["own"], "the season's tint over it")
+        self.assertAlmostEqual(sum(got["rainy"]), 1.0, places=6)
+        self.assertGreater(got["rainy"][2], 0.35, "rain from a fifth to near two fifths")
+        self.assertEqual(got["snowless"][3], 0, "never a kind the land has not")
+        self.assertNotEqual(got["warm"], "#8fe9ff")
+        self.assertIsNone(got["none"])
+        self.assertEqual(got["leaves"]["colour"], "#d9822b")
+        self.assertEqual(got["bare"], {"colour": "cyan"})
+
+    def test_each_place_in_the_look_of_its_own_days(self) -> None:
+        """The user, 2026-12-03: "心情是不同地的景色不同" - "可以": every stretch's look sent with its land; each place lit
+        by the stretch its days fall in, the ground between blended; the walker's sky and music by the nearest place."""
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = keeper_in(folder)
+        world = {"regions": [{"id": "r1"}, {"id": "r2"}],
+                 "moods": [{"since": "2026-09-01", "until": "2026-09-16", "land": "r1", "sky": {"light": "dawn"}},
+                           {"since": "2026-09-16", "until": "2026-10-01", "land": "r1", "sky": {"light": "night"}},
+                           {"since": "2026-10-01", "until": "2026-10-16", "land": "r2", "sky": {"light": "day"}}]}
+        keeper._mood_looks(world)
+        self.assertEqual([one["since"] for one in world["regions"][0]["mood_looks"]], ["2026-09-01", "2026-09-16"])
+        self.assertEqual(world["regions"][0]["mood_look"], {"light": "night"}, "the last, as before")
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        regions = (WEB / "play-regions.js").read_text(encoding="utf-8")
+
+        def cut(js, head):
+            a = js.index(head)
+            depth = 0
+            for i in range(js.index("{", a), len(js)):
+                depth += {"{": 1, "}": -1}.get(js[i], 0)
+                if depth == 0:
+                    return js[a:i + 1]
+        script = (cut(regions, "const PLAY_PALETTES = {") + ";\n" + "".join(
+            cut(regions, f"function {name}(") + "\n" for name in (
+                "playPaletteOf", "playStretchLookOf", "playPaletteAt", "playLookAt")) + """
+const looks = %s;
+const region = { palette: "day", mood_look: looks[1].sky, mood_looks: looks, spots: [] };
+region.spots.push({ x: 0, y: 0, look: playStretchLookOf(looks, ["2026-09-03", "2026-09-05"]) });
+region.spots.push({ x: 40, y: 0, look: playStretchLookOf(looks, ["2026-09-20", "2026-09-22"]) });
+console.log(JSON.stringify({
+  before: playStretchLookOf(looks, ["2026-08-01", "2026-08-02"]), first: playPaletteAt(region, 0, 0)[0],
+  second: playPaletteAt(region, 40, 0)[0], between: playPaletteAt(region, 20, 0)[0],
+  here: playLookAt(region, 35, 0), bare: playPaletteAt({ palette: "day" }, 0, 0)[0],
+}));""" % json.dumps(world["regions"][0]["mood_looks"]))
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["before"], {"light": "dawn"}, "days before every stretch: the nearest")
+        self.assertGreater(got["first"][0], 240, "the dawn place warm")
+        self.assertLess(got["second"][0], 160, "the night place blue")
+        self.assertTrue(got["second"][0] < got["between"][0] < got["first"][0], "the ground between blended")
+        self.assertEqual(got["here"], {"light": "night"}, "the walker's look: the nearest place's")
+        self.assertEqual(got["bare"], [255, 255, 255], "a land with no place of known days as before")
+
+
+class AGreatGroundsSignTests(unittest.TestCase):
+    """2026-12-02: "大地的牌子要比里面小地的牌子大" and two signs both read the project's name - "做"."""
+
+    def test_a_part_named_as_its_ground_takes_its_own_blocks_name(self) -> None:
+        world = {"zones": [
+            {"id": "z9", "kind": "estate", "great": "p1", "name": "Melon Works"},
+            {"id": "z2", "kind": "garden", "in_great": "p1", "name": "melon  works", "concept": {"block": "The seed vault"},
+             "words": {"zh": {"name": "old", "task_title": "t"}}},
+            {"id": "z3", "kind": "garden", "in_great": "p1", "name": "Melon Works", "concept": {"block": "Melon Works"}},
+            {"id": "z4", "kind": "garden", "in_great": "p1", "name": "The pier", "concept": {"block": "Other"}},
+            {"id": "z5", "kind": "garden", "name": "Melon Works", "concept": {"block": "Elsewhere"}}]}
+        self.assertTrue(pw.PlayWorld._parts_own_names(world))
+        names = {z["id"]: z["name"] for z in world["zones"]}
+        self.assertEqual(names, {"z9": "Melon Works", "z2": "The seed vault", "z3": "Melon Works", "z4": "The pier",
+                                 "z5": "Melon Works"})
+        self.assertEqual(world["zones"][1]["words"], {"zh": {"task_title": "t"}}, "its old name's words let go")
+        self.assertFalse(pw.PlayWorld._parts_own_names(world), "once")
+
+    def test_the_great_grounds_board_the_larger_and_placed_first(self) -> None:
+        js = (WEB / "play.js").read_text(encoding="utf-8")
+        self.assertIn("...(zone.great ? { great: true } : {})", js)
+        self.assertIn("const PLAY_GREAT_SIGN = 1.5;", js)
+        self.assertIn("fontPx = playSignFont(sign, fontPx);", js)          # where its board is (playSignBox)
+        self.assertIn("fontPx = playSignFont(sign, baseFont);", js)        # as it is drawn
+        self.assertIn("(Boolean(b.sign.great) - Boolean(a.sign.great))", js)
+        self.assertIn("apart = self._parts_own_names(world) or apart",
+                      (support.ROOT / "personalized_agent" / "agent" / "playworld.py").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()

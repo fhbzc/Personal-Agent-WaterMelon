@@ -149,6 +149,7 @@ def _a_round(title: str, concrete: bool) -> dict:
     }
 
 
+@unittest.skip("v4-light (the user, 2026-11-25: no grouping): the state heartbeat's tasks and projects, the project pictures and the Overview are not run - kept for the way back to v0.4.1")
 class TheStateHeartbeatPanelRendersTests(unittest.TestCase):
 
     def setUp(self) -> None:
@@ -2083,9 +2084,10 @@ class TheStateHeartbeatPanelRendersTests(unittest.TestCase):
         # And both from the start, before anything has been written.
         self.assertEqual(verdict["bare"], 2)
 
-    def test_the_steps_after_a_round_have_bars_of_their_own(self) -> None:
-        """What the user needs to know, and each kind of lesson: a bar each,
-        how far while it runs, and where it stands between rounds."""
+    def test_no_lesson_bars_the_state_heartbeat_learns_none(self) -> None:
+        """The user, 2026-11-22: the state heartbeat learns no lessons - the work's are learned
+        at the end of each learning update, the others not at all - so it shows no bar for any
+        kind of lesson, whatever it is handed."""
         picture = {"plan": {"nodes": [{"id": "task_1", "title": "A",
                                        "summary": {"title": "A"}}], "edges": []},
                    "layers": [], "running": False, "at_work": False,
@@ -2117,12 +2119,12 @@ class TheStateHeartbeatPanelRendersTests(unittest.TestCase):
         # not in the state round.
         self.assertNotIn("Newspaper", verdict["share"])
         self.assertNotIn("searching the web", verdict["said"])
-        self.assertIn("Notification lessons=width:40%", verdict["share"])
-        self.assertIn("matching them to the lessons (10 of 30)", verdict["said"])
-        self.assertIn("Connection lessons=width:0%", verdict["share"])
-        self.assertIn("5 new to learn from · 1 in force", verdict["said"])
-        self.assertIn("Work nature lessons=width:100%", verdict["share"])
-        self.assertIn("up to date · 12 in force, 4 forming", verdict["said"])
+        for gone in ("Notification lessons", "Connection lessons", "Work nature lessons",
+                     "Plan and task allocation lessons"):
+            self.assertNotIn(gone, verdict["share"])
+        self.assertNotIn("matching them to the lessons", verdict["said"])
+        self.assertNotIn("new to learn from", verdict["said"])
+        self.assertIn("Tasks and projects=", verdict["share"])
 
 
     def test_the_overview_shows_how_you_work_and_when_each_was_last_seen(self) -> None:

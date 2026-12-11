@@ -26,7 +26,7 @@ from personalized_agent.learning.places import Places
 from personalized_agent.learning.reading import UnitReader
 from personalized_agent.learning.reasons import Reasons
 from personalized_agent.learning.scrub import scrub
-from personalized_agent.learning.service import LAST_SLOT, Learning
+from personalized_agent.learning.service import Learning
 from personalized_agent.learning.store import LearningStore
 from personalized_agent.learning.vocab import Vocabulary
 
@@ -37,10 +37,11 @@ _temp_roots = mock.patch.object(records, "_temp_roots", lambda: [str(_PASSING)])
 
 
 def reading_prompts():
-    """The prompts a unit is read with: the user's own work, someone else's, the earlier learning."""
+    """The prompts a unit is read with: the user's own work, the earlier learning. (Someone
+    else's went with the learning list, 2026-11-22.)"""
     from personalized_agent.learning.activity import EARLIER_PROMPT
-    from personalized_agent.learning.reading import READ_OTHERS_PROMPT, READ_PROMPT
-    return READ_PROMPT, READ_OTHERS_PROMPT, EARLIER_PROMPT
+    from personalized_agent.learning.reading import READ_PROMPT
+    return READ_PROMPT, EARLIER_PROMPT
 
 
 def setUpModule() -> None:
@@ -55,9 +56,7 @@ class _Config:
     """Settings in memory: what a test sets, else the default asked for."""
 
     def __init__(self, **values) -> None:
-        # No place of this computer's: never set, the places would be Claude Code's and Codex's
-        # real records (learning/places.py, `default_places`).
-        self.values = dict({"learning_places": []}, **values)
+        self.values = dict(values)
 
     def get(self, key, default=None):
         return self.values.get(key, default)
@@ -248,6 +247,9 @@ class TheAgentsRecordsTests(unittest.TestCase):
 
 
 class ThePlacesTests(unittest.TestCase):
+    """WHERE IT READS: the user's own work alone (the user, 2026-11-22: "所有的learning只从user自己的
+    work (就是开始存heartbeat 数据里的task)和对应directory的代码学习，不允许用户自己指定directory") - each
+    Work project from the directories its tasks name, with the conversations that worked in them."""
 
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="places-"))
@@ -256,56 +258,119 @@ class ThePlacesTests(unittest.TestCase):
         self.project = self.dir / "work" / "coastal-grant"
         (self.project / "talk").mkdir(parents=True)
         (self.project / "README.md").write_text("A grant on coastal erosion.", encoding="utf-8")
+        self.figures = self.dir / "work" / "erosion-figures"
+        self.figures.mkdir(parents=True)
+        (self.figures / "plot.py").write_text("print('the shoreline')\n", encoding="utf-8")
+        (self.figures / "notes.txt").write_text("what the chat said", encoding="utf-8")
+        (self.figures / "README.md").write_text("The erosion figures.", encoding="utf-8")
         self.config = _Config()
         self.places = Places(self.config, never=[self.app_data])
+        self.db = Database(self.dir / "agent.db")
+        # Never this computer's own rules for its agents.
+        self._rules = mock.patch.object(records, "global_rule_files", lambda: [])
+        self._rules.start()
 
     def tearDown(self) -> None:
+        self._rules.stop()
+        self.db.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def test_by_default_claudes_and_codexs_records_and_learning_each_morning(self) -> None:
-        """The user, 2026-11-08: on by default at 8; no folder by default, Claude Code's and Codex's
-        records where they are; at most 100 pieces an update."""
+    def _state(self, *places, about="user", status="active", days_ago=0.0):
+        """One of the user's states, resting on these places (its sources)."""
+        at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+        self.db.execute("INSERT INTO states (id, title, about, status, created_at, updated_at, metadata) "
+                        "VALUES (?, 'working', ?, ?, ?, ?, ?)",
+                        (f"st_{abs(hash((places, about, status, days_ago)))}", about, status, at, at,
+                         json.dumps({"sources": [str(one) for one in places]})))
+
+    def test_on_by_default_every_12_hours_and_at_most_100_pieces(self) -> None:
+        """The user, 2026-11-08: on by default; 2026-11-22: every 12 hours, no times of day."""
         from personalized_agent.common.config import schema
-        defaults = {key: schema.SCHEMA_BY_KEY[key].default for key in (
-            "learning_auto_on", "learning_times", "learning_reads_per_update")}
-        self.assertEqual(defaults, {"learning_auto_on": True, "learning_times": "08:00",
-                                    "learning_reads_per_update": 100})
-        claude, codex = self.dir / "claude-projects", self.dir / "codex-sessions"
-        claude.mkdir()
-        never_set = Places(_Config(), never=[self.app_data])
-        never_set.config.values.pop("learning_places")
-        with mock.patch.object(records, "claude_sessions_root", lambda: claude), \
-                mock.patch.object(records, "codex_sessions_root", lambda: codex):
-            self.assertEqual([(one["kind"], one["path"]) for one in never_set.listed()],
-                             [("claude", str(claude))], "Codex's not on this computer: not listed")
-            never_set.config.set("learning_places", [])
-            self.assertEqual(never_set.listed(), [], "once set by the user, theirs")
+        from personalized_agent.learning.service import EVERY_HOURS
+        from personalized_agent.learning.service import READS_PER_UPDATE
+        self.assertTrue(schema.SCHEMA_BY_KEY["learning_auto_on"].default)
+        self.assertNotIn("learning_times", schema.SCHEMA_BY_KEY)
+        self.assertEqual(schema.SCHEMA_BY_KEY["learning_reads_per_update"].default, 100)
+        self.assertEqual(READS_PER_UPDATE, 100, "read as its default")
+        # NOTHING OF THE LEARNING TO SET (the user, 2026-11-23): its settings kept - an older file still loads -
+        # but hidden.
+        for key in ("learning_auto_on", "learning_daily_input_tokens", "learning_daily_output_tokens",
+                    "learning_reads_per_update"):
+            self.assertTrue(schema.SCHEMA_BY_KEY[key].hidden, key)
+        self.assertEqual(EVERY_HOURS, 12)
+        for gone in ("listed", "add", "remove", "set_excluded", "found_folders", "folders",
+                     "index_roots", "record_tools", "default_places", "work_tab"):
+            self.assertFalse(hasattr(self.places, gone), f"no place of the user's own: {gone}")
 
-    def test_a_folder_is_listed_once_and_the_apps_own_never(self) -> None:
-        self.places.add(self.project)
-        self.places.add(self.project)
-        self.assertEqual(len(self.places.listed()), 1)
-        with self.assertRaises(ValueError):
-            self.places.add(self.app_data)
-        with self.assertRaises(ValueError):
-            self.places.add(self.dir / "no such folder")
+    def test_its_folders_are_where_their_own_states_rest(self) -> None:
+        """The state heartbeat's projects and tasks went with the grouping (the user, 2026-11-28): the folders of the
+        files the user's own states of the last days rest on."""
+        self._state(self.project / "talk", self.figures / "plot.py", "https://example.org/coastal",
+                    self.dir / "no such folder" / "a.csv", self.app_data)
+        elsewhere = self.dir / "work" / "orchard"
+        elsewhere.mkdir(parents=True)
+        self._state(elsewhere, about="agent")
+        self._state(elsewhere, status="retired")
+        self._state(elsewhere, days_ago=40)
+        [recent] = self.places.work_projects(self.db)
+        self.assertEqual(recent["id"], "recent_work")
+        self.assertEqual([Path(one) for one in recent["folders"]], [self.project, self.figures],
+                         "a folder - up to its project's root, by its README - and a file's folder; never a page, "
+                         "what is not there, the agent's own, a state of the agent's, a retired one, an old one")
 
-    def test_a_record_folder_brings_the_project_its_conversations_worked_in(self) -> None:
-        session = records.Session(path="s1.jsonl", tool="claude", id="s1",
-                                  cwd=str(self.project / "talk"),
-                                  touched=[str(self.project / "talk" / "slides.md")])
-        own = records.Session(path="s2.jsonl", tool="claude", id="s2",
-                              cwd=str(self.app_data / "runs"))
-        with mock.patch.object(records, "all_sessions", lambda tools=(): [session, own]), \
-                mock.patch.object(records, "claude_sessions_root", lambda: self.dir):
-            self.places.add(self.dir, "claude")
-            found = self.places.found_folders()
-        self.assertEqual([Path(one["path"]) for one in found], [self.project],
-                         "its project's root, by its README - never the app's own runs")
-        self.assertEqual(found[0]["via"], ["claude"])
-        self.places.set_excluded(self.project, True)
-        with mock.patch.object(records, "all_sessions", lambda tools=(): [session]):
-            self.assertEqual(self.places.found_folders(), [], "left out")
+    def test_a_folder_given_to_a_piece_of_work_is_one(self) -> None:
+        self.db.execute("INSERT INTO work_folders (unit_id, path, added_at) VALUES ('work_1', ?, ?)",
+                        (str(self.figures), datetime.now(timezone.utc).isoformat()))
+        self.assertEqual([Path(one) for one in self.places.work_projects(self.db)[0]["folders"]], [self.figures])
+
+    def test_a_unit_of_each_project_with_the_conversations_in_its_folders(self) -> None:
+        from personalized_agent.learning.reading import UnitReader
+        self._state(self.project)
+        inside = records.Session(path="s1.jsonl", tool="claude", id="s1",
+                                 cwd=str(self.project / "talk"), started="2026-05-01T09:00:00+00:00")
+        inside.turns.append(records.Turn(datetime.now(timezone.utc).isoformat(), "user",
+                                         "Shorter slides, please."))
+        outside = records.Session(path="s2.jsonl", tool="codex", id="s2",
+                                  cwd=str(self.dir / "elsewhere"))
+        learning = Learning(self.db, self.config, None, self.dir / "data", never=[self.app_data])
+        update_id = learning.store.save_update({"cutoff": datetime.now(timezone.utc).isoformat(),
+                                                "by": "you", "state": "running", "plan": {}})
+        reader = UnitReader(self.db, lambda *a, **k: {}, self.dir / "copies", learning.places,
+                            learning.never)
+        cutoff = datetime.now(timezone.utc).isoformat()
+        plan = learning._plan(update_id, None, reader, [inside, outside], cutoff)
+        units = [learning.store.unit(one["id"]) for one in plan["units"]]
+        self.assertEqual([(one["kind"], one["title"]) for one in units],
+                         [("work", "Recent work"), ("rules", "Rules for every agent")])
+        self.assertEqual(units[0]["folders"], [str(self.project)])
+        pieces, _marks = reader.pending(units[0], cutoff, [inside, outside])
+        talk = [one for one in pieces if one.mark[0] == "sessions"]
+        self.assertEqual([one.mark[1] for one in talk], ["s1.jsonl"],
+                         "the conversation that worked in its folder, not the other")
+        self.assertIn("Shorter slides, please.", talk[0].text)
+
+    def test_the_rules_for_every_agent_with_no_record_folder_listed(self) -> None:
+        rules = self.dir / "CLAUDE.md"
+        rules.write_text("Always write tests first.", encoding="utf-8")
+        learning = Learning(self.db, self.config, None, self.dir / "data", never=[self.app_data])
+        update_id = learning.store.save_update({"cutoff": datetime.now(timezone.utc).isoformat(),
+                                                "by": "you", "state": "running", "plan": {}})
+        reader = UnitReader(self.db, lambda *a, **k: {}, self.dir / "copies", learning.places, [])
+        with mock.patch.object(records, "global_rule_files", lambda: [rules]):
+            learning._plan(update_id, None, reader, [], datetime.now(timezone.utc).isoformat())
+        self.assertEqual(learning.store.unit("rules:global")["state"], "new",
+                         "~/.claude/CLAUDE.md and AGENTS.md read, nothing listed for it")
+
+    def test_no_local_index_folders_any_more(self) -> None:
+        """The local index removed (the user, 2026-11-22: "remove it"): no folders of its own,
+        nor the folders a project lists itself, which only it read."""
+        listed = self.dir / "work" / "survey-data"
+        listed.mkdir(parents=True)
+        self._state(self.project)
+        self.assertFalse(hasattr(self.places, "index_folders"))
+        [project] = self.places.work_projects(self.db)
+        self.assertEqual([Path(one) for one in project["folders"]], [self.project])
+        self.assertNotIn("listed", project)
 
     def test_never_a_conversation_a_program_started_nor_one_in_passing_files(self) -> None:
         mine = records.Session(path="s1.jsonl", tool="claude", id="s1",
@@ -324,6 +389,87 @@ class ThePlacesTests(unittest.TestCase):
         outside = records.Session(path="b", tool="codex", id="b", cwd=str(self.dir / "elsewhere"))
         found = self.places.sessions_in(self.project, [inside, outside])
         self.assertEqual([one.id for one in found], ["a"])
+
+
+class TheNeverListTests(_Base):
+    """THE NEVER LIST, KEPT (learning/never.py; moved from the learning list's tests, the list gone
+    2026-11-22): a lesson turned off, or deleted - and then never read nor searched again."""
+
+    def _learning(self):
+        learning = Learning(self.db, _Config(), None, self.dir / "data")
+        learning.places.sessions = lambda *a, **k: []
+        return learning
+
+    def _learned(self, unit_id, kind="place", folder="/home/sam/orchard"):
+        self.store.save_unit({"id": unit_id, "kind": kind, "key": folder, "title": "orchard",
+                              "folders": [folder], "marks": {}, "state": "read",
+                              "first_read": "2026-01-01"})
+        cases = [self.store.save_case({"unit_id": unit_id, "title": f"Plan {n}"}) for n in (1, 2)]
+        ids = [self.store.save_judgment({"case_id": case, "aspect": "output",
+                                         "object": "object:length", "direction": "short",
+                                         "strength": "changed", "state": "linked"})
+               for case in cases]
+        rid = self.store.save_reason({"statement": "Plans stay short", "source": "inferred",
+                                      "state": "active", "condition": {"text": "plans"}})
+        for one in ids:
+            self.store.link(rid, one, "supports")
+        Reasons(self.db, lambda *a, **k: {}).rescore(rid)
+        return cases, rid
+
+    def test_turned_off_nothing_of_it_given_and_not_read(self) -> None:
+        cases, rid = self._learned("place:orchard")
+        learning = self._learning()
+        self.assertTrue(Finder(self.db)._giveable(self.store.reason(rid)))
+        learning.set_active("place:orchard", False)
+        finder = Finder(self.db)
+        self.assertEqual(finder.out(), set(cases))
+        self.assertFalse(finder._giveable(self.store.reason(rid)), "its reasons rest on nothing given")
+        learning.set_active("place:orchard", True)
+        self.assertTrue(Finder(self.db)._giveable(self.store.reason(rid)))
+
+    def test_deleted_for_good_and_on_the_never_list(self) -> None:
+        cases, rid = self._learned("place:orchard")
+        learning = self._learning()
+        learning.delete("place:orchard")
+        self.assertIsNone(self.store.unit("place:orchard"))
+        self.assertEqual([one for one in self.store.cases() if one["id"] in cases], [])
+        self.assertIsNone(self.store.reason(rid), "a reason with nothing left to rest on goes")
+        self.assertTrue(learning.never_list.on_never("/home/sam/orchard/rows"))
+        names = [one["title"] for one in learning.lessons()["never"]]
+        self.assertIn("/home/sam/orchard", names)
+
+    def test_a_deleted_project_its_folders_never_read_nor_searched(self) -> None:
+        folder = self.dir / "work" / "orchard"
+        folder.mkdir(parents=True)
+        (folder / "README.md").write_text("The orchard.", encoding="utf-8")   # its own root, wherever the test runs
+        now = datetime.now(timezone.utc).isoformat()
+        self.db.execute("INSERT INTO states (id, title, created_at, updated_at, metadata) VALUES "
+                        "('st_1', 'pruning', ?, ?, ?)", (now, now, json.dumps({"sources": [str(folder)]})))
+        learning = self._learning()
+        self.assertEqual(learning.places.work_projects(self.db)[0]["folders"], [str(folder)])
+        from personalized_agent.learning.service import _unit_id
+        unit_id = _unit_id("work", "p1")
+        self.store.save_unit({"id": unit_id, "kind": "work", "key": "p1", "title": "Orchard",
+                              "folders": [str(folder)], "marks": {}, "state": "read"})
+        learning.delete(unit_id)
+        self.assertTrue(learning.never_list.unit_never(unit_id))
+        self.assertTrue(learning.never_list.on_never(str(folder)))
+        self.assertEqual(learning.places.work_projects(self.db)[0]["folders"], [],
+                         "its folders not read")
+
+    def test_what_the_learning_list_brought_is_given_no_more(self) -> None:
+        """The learning list gone (2026-11-22): what its items brought - someone else's work among
+        it - is held back whole, kept as it was; nothing of an item is read."""
+        from personalized_agent.learning.reading import UnitReader
+        self.store.save_unit({"id": "item:L-1", "kind": "item", "key": "L-1", "title": "A guide",
+                              "folders": [str(self.dir)], "marks": {}, "state": "read"})
+        case = self.store.save_case({"unit_id": "item:L-1", "title": "The writing guide"})
+        orphan = self.store.save_case({"unit_id": "item:L-2", "title": "A page gone"})
+        self.assertEqual(Finder(self.db).out(), {case, orphan})
+        reader = UnitReader(self.db, lambda *a, **k: {}, self.dir / "copies", Places(_Config()), [])
+        self.assertEqual(reader.pending(self.store.unit("item:L-1"),
+                                        datetime.now(timezone.utc).isoformat(), [])[0], [])
+        self.assertNotIn("item:L-1", [one["id"] for one in self._learning().lessons()["yours"]])
 
 
 class CoverageTests(_Base):
@@ -568,8 +714,7 @@ class ReadingTests(_Base):
 
     def test_a_continued_case_says_only_what_changed_and_keeps_the_rest(self) -> None:
         self.assertIn("ONLY what changed", reading_prompts()[0])
-        self.assertIn("ONLY what changed", reading_prompts()[1])
-        self.assertIn("ONLY what this pattern changes", reading_prompts()[2])
+        self.assertIn("ONLY what this pattern changes", reading_prompts()[1])
         case_id = self.store.save_case({
             "unit_id": "place:1", "title": "Grant defence slides",
             "facets": {"deliverable": ["deliverable:slides"]}, "looks_like": "Twelve pages.",
@@ -599,7 +744,7 @@ class ReadingTests(_Base):
         reader = self._reader(ask)
         pieces, marks = reader.pending(self.unit, datetime.now(timezone.utc).isoformat(), [])
         reader.read(self.unit, pieces, marks)
-        reader._ask_part(self.unit, None, ["THE UNIT: Coastal grant"], pieces)
+        reader._ask_part(self.unit, ["THE UNIT: Coastal grant"], pieces)
         (_k, first, text), (_k2, second, _text2) = ask.asked
         listing = self.vocab.listing(["deliverable", "audience", "presentation", "purpose",
                                       "environment", "object"])
@@ -844,6 +989,8 @@ class ReasonsTests(_Base):
 
 
 class TheClockTests(_Base):
+    """EVERY 12 HOURS (the user, 2026-11-22: "你之前的learning是个loop吗，每天一次这样？现在改成每12h
+    一次"): an update starts once the last one ended 12 hours ago - none yet: at once."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -854,42 +1001,63 @@ class TheClockTests(_Base):
         # Started is going: the clock does not start it again.
         self.learning.running = lambda: bool(self.started)
 
-    def _at(self, hour, minute=0):
-        return datetime.now().astimezone().replace(hour=hour, minute=minute, second=0,
-                                                   microsecond=0)
+    def _ended(self, hours_ago, state="done"):
+        at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        return self.store.save_update({"cutoff": at, "by": "schedule", "state": state, "plan": {},
+                                       "started_at": at, "finished_at": at})
 
-    def test_nothing_by_itself_while_off_or_with_no_time(self) -> None:
-        self.learning.look(self._at(23))
-        self.config.set("learning_times", "03:00")
-        self.learning.look(self._at(23))
-        self.assertEqual(self.started, [], "off at first")
-        self.config.set("learning_auto_on", True)
-        self.config.set("learning_times", "")
-        self.learning.look(self._at(23))
-        self.assertEqual(self.started, [])
+    def test_no_switch_stops_it(self) -> None:
+        # NOTHING OF IT TO SET (the user, 2026-11-23: "没有需要用户设置的地方"): its own switch, off from before, is
+        # read as its default - on.
+        self.config.set("learning_auto_on", False)
+        self.assertTrue(self.learning.auto_on())
+        self.assertNotEqual(self.learning.status()["next"], "")
+        # LEARNING LOSES ITS OLD SWITCH (the user, 2026-11-22, the redesign's section 40: learning cannot be turned
+        # off): the Work learning module's setting, off, is read as on.
+        self.config.set("module_experience_enabled", False)
+        self.assertTrue(self.learning.clock_on())
+        self.learning.look()
+        self.assertEqual(len(self.started), 1, "it learns by itself all the same")
 
-    def test_a_missed_time_starts_one_update_cut_off_at_that_time(self) -> None:
-        self.config.set("learning_auto_on", True)
-        self.config.set("learning_times", "03:00, 14:00")
-        self.learning.look(self._at(20))
+    def test_on_by_default_the_first_update_at_once(self) -> None:
+        self.learning.look()
         self.assertEqual(len(self.started), 1)
         update = self.store.update(self.started[0])
         self.assertEqual(update["by"], "schedule")
-        self.assertEqual(datetime.fromisoformat(update["cutoff"]),
-                         self._at(14).astimezone(timezone.utc))
-        self.learning.look(self._at(20, 30))
-        self.assertEqual(len(self.started), 1, "the same time is not started twice")
+        cutoff = datetime.fromisoformat(update["cutoff"])
+        self.assertLess(abs((datetime.now(timezone.utc) - cutoff).total_seconds()), 60)
 
-    def test_a_time_passing_while_an_update_is_open_is_skipped_and_said(self) -> None:
-        self.config.set("learning_auto_on", True)
-        self.config.set("learning_times", "03:00, 14:00")
-        self.learning.look(self._at(4))
-        self.assertEqual(len(self.started), 1)
-        self.learning.look(self._at(15))
-        self.assertEqual(len(self.started), 1, "no second update while one is open")
-        update = self.store.update(self.started[0])
-        self.assertEqual(len(update["skipped"]), 1)
-        self.assertTrue(self.config.get(LAST_SLOT))
+    def test_twelve_hours_after_the_last_one_ended(self) -> None:
+        self._ended(11)
+        self.learning.look()
+        self.assertEqual(self.started, [], "11 hours: not yet")
+        status = self.learning.status()
+        self.assertEqual(status["every_hours"], 12)
+        next_at = datetime.fromisoformat(status["next"])
+        self.assertLess(abs((next_at - datetime.now(timezone.utc)).total_seconds() - 3600), 60,
+                        "in an hour: 12 after the last ended")
+        self._ended(12.1)
+        self.learning.look()
+        self.assertEqual(self.started, [], "the last to end counts, not an older one")
+        self.store.db.execute("DELETE FROM learn_updates")
+        self._ended(12.1)
+        self.learning.look()
+        self.assertEqual(len(self.started), 1, "12 hours: one started")
+
+    def test_a_failed_one_counts_never_tried_again_every_minute(self) -> None:
+        self._ended(1, state="failed")
+        self.learning.look()
+        self.assertEqual(self.started, [])
+
+    def test_not_while_one_is_open(self) -> None:
+        self._ended(20)
+        paused = self.store.save_update({"cutoff": datetime.now(timezone.utc).isoformat(),
+                                         "by": "you", "state": "paused", "plan": {}})
+        self.learning.look()
+        self.assertEqual(self.started, [], "a paused one waits for Continue: none beside it")
+        status = self.learning.status()
+        self.assertEqual((status["next"], status["after_this"]), ("", True))
+        self.assertEqual(status["update"]["id"], paused)
 
     def test_update_now_pause_and_continue(self) -> None:
         self.learning.update_now()
@@ -902,10 +1070,68 @@ class TheClockTests(_Base):
         self.learning.resume()
         self.assertEqual(self.store.open_update()["state"], "running")
 
-    def test_setting_the_clock_does_not_count_times_already_passed_as_missed(self) -> None:
-        self.learning.set_auto(on=True, times="00:00")
-        self.learning.look()
-        self.assertEqual(self.started, [])
+    def test_always_on_and_the_limits_as_they_were(self) -> None:
+        """No learning panel (the user, 2026-11-23): always on; its limits as before ("还是用之前的上限就行") - an
+        older settings file's day's limits hold, unset none."""
+        self.assertFalse(hasattr(self.learning, "set_auto"))
+        self.assertEqual(self.learning.daily_limits(), {"input": 0, "output": 0}, "unset: none")
+        self.config.set("learning_auto_on", False)
+        self.config.set("learning_daily_input_tokens", 1000)
+        self.config.set("learning_daily_output_tokens", 10)
+        self.assertEqual((self.learning.auto_on(), self.learning.daily_limits()),
+                         (True, {"input": 1000, "output": 10}))
+
+
+class TheWorksLessonsAtTheEndTests(_Base):
+    """ONE LOOP (the user, 2026-11-22: the only learning kept is the work's): the lessons engine's
+    round - the work's natures and the stages since - at the end of each update, every 12 hours,
+    no longer with the state heartbeat's round. Once an update; a failure of it fails nothing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.learning = Learning(self.db, _Config(), None, self.dir / "data")
+        # Nothing of this computer read: no conversations, one unit already read.
+        self.learning.places.sessions = lambda *args, **kwargs: []
+        self.learning._plan = lambda *args, **kwargs: {
+            "units": [{"id": "work:made-up", "size": 0, "done_recent": True}], "reasoned": True}
+        self.calls = []
+
+    def _update(self) -> str:
+        return self.store.save_update({"cutoff": datetime.now(timezone.utc).isoformat(),
+                                       "by": "you", "state": "running", "plan": {}})
+
+    def test_learned_once_at_the_end_of_an_update(self) -> None:
+        self.learning.after_update = lambda: self.calls.append("lessons") or {
+            "work": {"decided": {"promoted": 1}}}
+        ident = self._update()
+        self.learning._go(ident)
+        update = self.store.update(ident)
+        self.assertEqual(update["state"], "done")
+        self.assertEqual(self.calls, ["lessons"])
+        self.assertTrue(update["plan"]["lessons_learned"])
+        self.assertEqual(update["plan"]["lessons"]["work"]["decided"]["promoted"], 1)
+        # The same update carried on again (after a pause, a restart): not learned twice.
+        update["state"] = "running"
+        self.store.save_update(update)
+        self.learning._go(ident)
+        self.assertEqual(self.calls, ["lessons"])
+
+    def test_a_failure_of_the_lessons_never_fails_the_update(self) -> None:
+        def failing():
+            raise RuntimeError("the made-up model is away")
+        self.learning.after_update = failing
+        ident = self._update()
+        self.learning._go(ident)
+        update = self.store.update(ident)
+        self.assertEqual(update["state"], "done")
+        self.assertIn("the made-up model is away", update["plan"]["lessons"]["failed"])
+
+    def test_none_set_none_learned(self) -> None:
+        ident = self._update()
+        self.learning._go(ident)
+        update = self.store.update(ident)
+        self.assertEqual(update["state"], "done")
+        self.assertNotIn("lessons_learned", update["plan"])
 
 
 class WhatTheReviewerIsGivenTests(_Base):
@@ -1067,34 +1293,43 @@ class LearningAgainTests(_Base):
         self.assertTrue(config.get(AGAIN))
 
 
-class TheNewspapersSwitchTests(unittest.TestCase):
+class TheWalkRulesTests(unittest.TestCase):
+    """What a walk of the user's folders leaves alone (common/walk_rules.py - the local
+    index's rules once, kept for the learning's walk when it was taken out, 2026-11-22)."""
 
-    def test_no_issue_by_itself_unless_switched_on(self) -> None:
-        from personalized_agent.heartbeat.connections.schedule import IssueClock
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="pa-walk-rules-"))
 
-        class _Store:
-            def briefing(self):
-                return {}
+    def tearDown(self) -> None:
+        shutil.rmtree(self.folder, ignore_errors=True)
 
-            def latest_daily(self):              # a special issue is not the day's
-                return {}
+    def test_folders_never_gone_into(self) -> None:
+        from personalized_agent.common import walk_rules as rules
+        for name in (".git", "node_modules", "__pycache__", ".venv", ".ssh", "build"):
+            self.assertTrue(rules.skipped_folder(self.folder / name), name)
+        venv = self.folder / "myenv"
+        venv.mkdir()
+        (venv / "pyvenv.cfg").write_text("home = x")
+        self.assertTrue(rules.skipped_folder(venv))
+        # A folder of the user's called "library" is theirs.
+        self.assertFalse(rules.skipped_folder(self.folder / "library"))
+        self.assertFalse(rules.skipped_folder(self.folder / "notes"))
+        # The places it may never go.
+        self.assertTrue(rules.skipped_folder(self.folder / "data" / "sub",
+                                             never=[self.folder / "data"]))
 
-        config = _Config(recommend_times="08:00")
-        clock = IssueClock(config, mock.Mock(running=lambda: False), _Store())
-        late = datetime.now().astimezone().replace(hour=23, minute=0)
-        self.assertFalse(clock.due(late))
-        config.set("recommend_auto_on", True)
-        self.assertTrue(clock.due(late))
+    def test_secrets_and_files_only_in_the_cloud(self) -> None:
+        from personalized_agent.common import walk_rules as rules
+        self.assertTrue(rules.secret_name("api_key.txt"))
+        self.assertTrue(rules.secret_name(".env"))
+        self.assertFalse(rules.secret_name("notes.md"))
 
-    def test_an_install_that_made_issues_keeps_making_them(self) -> None:
-        from personalized_agent.heartbeat.connections.schedule import carry_over
-        config = _Config()
-        carry_over(config, made_before=True)
-        self.assertTrue(config.get("recommend_auto_on"))
-        self.assertEqual(config.get("recommend_times"), "08:00")
-        fresh = _Config()
-        carry_over(fresh, made_before=False)
-        self.assertFalse(fresh.get("recommend_auto_on", False))
+        class Info:
+            st_file_attributes = 0x00400000
+        self.assertTrue(rules.cloud_only(Info(), "report.docx"))
+        self.assertTrue(rules.cloud_only(type("I", (), {})(), ".report.docx.icloud"))
+        self.assertFalse(rules.cloud_only(type("I", (), {"st_file_attributes": 0})(),
+                                          "report.docx"))
 
 
 if __name__ == "__main__":

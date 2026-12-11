@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import gc
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest import mock
+
+try:
+    import tkinter as tk
+    _root = tk.Tk()
+    _root.destroy()
+    HAVE_TK = True
+except Exception:                                  # pragma: no cover - no display
+    HAVE_TK = False
 
 from support import TemporaryAgent, asking
 
 from personalized_agent.common.events.models import ScheduledTask, utcnow
 from personalized_agent.ui import desktop
+from personalized_agent.ui import window_parts as wp
 
 
 class _FakeBubble:
@@ -342,6 +353,196 @@ class ABubbleButtonCanBeReadTests(unittest.TestCase):
             with self.subTest(option=option):
                 label = str(option.get("label") or option.get("key") or "OK")
                 self.assertTrue(label.strip())
+
+
+
+class BesideTheAvatarTests(unittest.TestCase):
+    """The user, 2026-11-01: a bubble comes up beside the avatar."""
+
+    def test_at_its_left_level_with_its_middle(self) -> None:
+        x, y = wp.beside((1500, 700, 120, 120), (340, 200), (1920, 1080))
+        self.assertEqual(x, 1500 - 340 - wp.GAP)
+        self.assertEqual(y + 100, 760, "its middle at the avatar's")
+
+    def test_at_its_right_where_the_left_has_no_room(self) -> None:
+        x, _y = wp.beside((40, 500, 120, 120), (340, 200), (1920, 1080))
+        self.assertEqual(x, 40 + 120 + wp.GAP)
+
+    def test_always_on_the_screen(self) -> None:
+        x, y = wp.beside((1500, 1000, 120, 120), (340, 400), (1920, 1080))
+        self.assertLessEqual(y + 400, 1080 - wp.MARGIN)
+        x, y = wp.beside((1500, -50, 120, 120), (340, 400), (1920, 1080))
+        self.assertGreaterEqual(y, wp.MARGIN)
+
+    def test_above_the_taskbar_however_tall_it_is(self) -> None:
+        """The user, 2026-11-02: its buttons could not be pressed - under
+        the taskbar. Kept in the part of the screen windows may use."""
+        _x, y = wp.beside((1732, 832, 128, 128), (400, 360), (1920, 1080),
+                          area=(0, 0, 1920, 1000))
+        self.assertLessEqual(y + 360, 1000 - wp.MARGIN)
+
+
+@unittest.skipUnless(HAVE_TK, "no display for Tk here")
+class TheNotificationBubbleOnTheScreenTests(unittest.TestCase):
+    """The user, 2026-11-02: "notification是不是太靠下了，我都不能点击button
+    了 (而且notification无法移动)"."""
+
+    def setUp(self) -> None:
+        import collections
+        from personalized_agent.ui import desktop
+        # WHERE THERE IS NO SIDE PANEL - the bubble, as before (on Windows and a Mac the side panel is the chat now).
+        from personalized_agent.ui.desktop import DesktopAgent as _Desk
+        _here = mock.patch.object(_Desk, "_side_panel_here", return_value=False)
+        _here.start()
+        self.addCleanup(_here.stop)
+        self.root = tk.Tk()
+        self.root.withdraw()
+        root = self.root
+
+        class Harness(desktop.DesktopAgent):
+            def __init__(self) -> None:              # no super().__init__: no avatar
+                self.root = root
+                self._bubble_queue = collections.deque()
+                self._bubble, self._bubble_count, self._showing = None, None, None
+                self.app = SimpleNamespace(REMIND_LATER_MINUTES=30)
+
+            def _popup_font(self):
+                return ("Segoe UI", 12)
+
+            def _words(self, text):
+                return text
+
+            def _fill(self, text, *args):
+                return text.format(*args)
+
+            def _avatar_box(self):
+                return (1732, 832, 128, 128)        # low on the right, as the user's
+
+            def _options_for(self, _question):
+                return [{"key": "", "label": "Got it", "primary": True}]
+        self.agent = Harness()
+
+    def tearDown(self) -> None:
+        self.root.destroy()
+        del self.root, self.agent
+        gc.collect()
+
+    def test_all_of_it_above_the_taskbar_and_dragged_by_its_words(self) -> None:
+        area = (0, 0, 1920, 1000)
+        with mock.patch("personalized_agent.ui.window_parts.work_area", return_value=area):
+            self.agent.notify_bubble(
+                "Delegated work did not start: The garden plan could not start because "
+                "its folder is in use - open it, change it and start it again.",
+                notification_id="n1", template="reminder")
+        bubble = self.agent._bubble
+        self.root.update()
+        self.assertGreater(bubble.winfo_height(), 200, "its whole card, buttons and all")
+        self.assertLessEqual(bubble.winfo_y() + bubble.winfo_height(), area[3],
+                             "its buttons above the taskbar")
+        card = bubble.winfo_children()[0]
+        words = next(one for one in card.winfo_children() if isinstance(one, tk.Frame))
+        x0, y0 = bubble.winfo_x(), bubble.winfo_y()
+        words.event_generate("<ButtonPress-1>", x=5, y=5, rootx=x0 + 30, rooty=y0 + 60)
+        words.event_generate("<B1-Motion>", x=5, y=5, rootx=x0 - 170, rooty=y0 - 40)
+        self.root.update()
+        self.assertEqual((bubble.winfo_x(), bubble.winfo_y()), (x0 - 200, y0 - 100), "moved")
+        # Its buttons are pressed, never dragged.
+        got_it = next(one for one in self._all(card) if isinstance(one, tk.Label)
+                      and str(one.cget("text")).startswith("Got it"))
+        self.assertNotIn("grab", str(got_it.bind("<B1-Motion>")) or "")
+        self.assertEqual(got_it.bind("<B1-Motion>"), "")
+
+    def _texts(self):
+        return [one for one in self._all(self.agent._bubble) if isinstance(one, tk.Text)]
+
+    def test_its_title_and_words_can_be_selected_and_copied_never_dragged(self) -> None:
+        self.agent.notify_bubble("High water: The gauge reads 3.2 metres at noon, and rising "
+                                 "through the afternoon along the whole of the north coast.",
+                                 notification_id="n1", template="passive")
+        self.root.update()
+        title, words = self._texts()
+        self.assertEqual(title.get("1.0", "end-1c"), "High water")
+        self.assertIn("north coast.", words.get("1.0", "end-1c"))
+        self.assertEqual(str(words.cget("state")), "disabled", "read, not edited")
+        self.assertEqual(words.bind("<B1-Motion>"), "", "dragging selects, it moves nothing")
+        self.assertGreater(int(words.cget("height")), 1, "all of its lines show")
+        self.assertTrue(words.bind("<Button-3>"), "copied from the right button")
+        from personalized_agent.ui.on_top import copy_to_clipboard, selected_words
+        words.tag_add("sel", "1.0", "1.3")
+        self.assertEqual(selected_words(words), "The")
+        copy_to_clipboard(words, selected_words(words))
+        self.assertEqual(self.root.clipboard_get(), "The")
+
+    def test_it_says_why_it_is_told(self) -> None:
+        self.agent.notify_bubble("High water: At noon", notification_id="n1", template="passive",
+                                 reason="You opened the tide tables.")
+        self.root.update()
+        said = [one.get("1.0", "end-1c") for one in self._texts()]
+        self.assertIn("Why: You opened the tide tables.", said)
+
+    def test_with_no_reason_nothing_is_said_of_it(self) -> None:
+        self.agent.notify_bubble("High water: At noon", notification_id="n1", template="passive")
+        self.root.update()
+        self.assertFalse(any("Why:" in one.get("1.0", "end-1c") for one in self._texts()))
+
+    def test_lines_are_counted_by_the_font(self) -> None:
+        from personalized_agent.ui.desktop import lines_of
+        by_eight = lambda piece: 8 * len(piece)      # noqa: E731 - a font of even width
+        self.assertEqual(lines_of("", by_eight, 80), 1)
+        self.assertEqual(lines_of("one two", by_eight, 80), 1)
+        self.assertEqual(lines_of("aaaa bbbb cccc dddd", by_eight, 80), 2)
+        self.assertEqual(lines_of("one\ntwo", by_eight, 80), 2)
+        self.assertEqual(lines_of("潮" * 25, by_eight, 80), 3, "wrapped with no spaces")
+        self.assertEqual(lines_of("x" * 25, by_eight, 80), 3, "one word wider than the line")
+
+    def test_a_word_written_under_it_goes_and_it_closes(self) -> None:
+        told = []
+        self.agent.app.notification_chat = lambda ident, said: told.append((ident, said))
+        self.agent.notify_bubble("High water: At noon", notification_id="n1", template="passive")
+        self.root.update()
+        box = next(one for one in self._all(self.agent._bubble) if isinstance(one, tk.Entry))
+        box.delete(0, "end")
+        box.insert(0, "Not on weekends, please")
+        box.focus_force()
+        self.root.update()
+        box.event_generate("<Return>")
+        self.root.update()
+        import time
+        time.sleep(0.1)
+        self.assertIsNone(self.agent._bubble, "it closes")
+        self.assertEqual(told, [("n1", "Not on weekends, please")])
+
+    def test_the_hint_alone_is_not_sent(self) -> None:
+        told = []
+        self.agent.app.notification_chat = lambda *one: told.append(one)
+        self.agent.notify_bubble("High water: At noon", notification_id="n1", template="passive")
+        self.root.update()
+        box = next(one for one in self._all(self.agent._bubble) if isinstance(one, tk.Entry))
+        box.focus_force()
+        self.root.update()
+        box.event_generate("<Return>")
+        self.root.update()
+        self.assertEqual(told, [])
+        self.assertIsNotNone(self.agent._bubble)
+
+    def test_a_reply_in_a_notification_opens_in_the_chat(self) -> None:
+        opened = []
+        self.agent.open_chat = lambda: opened.append(self.agent._conversation_id)
+        self.agent.app.notification_got_it = lambda _ident: None
+        self.agent.notify_bubble("Reply from your chat: On the calendar", notification_id="n1",
+                                 template="passive", conversation="conv_9")
+        self.root.update()
+        button = next(one for one in self._all(self.agent._bubble) if isinstance(one, tk.Label)
+                      and str(one.cget("text")) == "Read the whole reply")
+        self.assertTrue(button)
+        self.agent._bubble_read_reply(self.agent._showing)
+        self.assertEqual(opened, ["conv_9"])
+
+    def _all(self, widget):
+        out = []
+        for child in widget.winfo_children():
+            out += [child] + self._all(child)
+        return out
 
 
 if __name__ == "__main__":

@@ -145,10 +145,6 @@ class SystemRegistry:
             self._connections[connection.id] = connection
         return connection
 
-    def unregister_component(self, component_id: str) -> None:
-        with self._lock:
-            self._components.pop(component_id, None)
-
     # -- lookup -------------------------------------------------------------
     def component(self, component_id: str) -> Optional[SystemComponent]:
         with self._lock:

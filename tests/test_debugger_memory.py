@@ -89,5 +89,3 @@ class LessMemoryTests(unittest.TestCase):
         self.assertIn('kept[state_id] = array.array("f", row["vector"])', embedding)
         text = (root / "platform_layer" / "window_text.py").read_text(encoding="utf-8")
         self.assertIn("fresh = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)", text)
-        desktop = (root / "ui" / "desktop.py").read_text(encoding="utf-8")
-        self.assertIn('if getattr(self, "character_hidden", False):\n            self._animate_job = self.root.after(1000, self._animate)', desktop)

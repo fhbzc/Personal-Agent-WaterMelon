@@ -2,6 +2,7 @@
   "name": "watermelon_flat",
   "display_name": "Watermelon",
   "label": "Flat watermelon",
+  "description": "The same watermelon in flat, soft colours - a calm, sleepy face and simple shapes, quieter on the eye.",
   "version": "2.0.0",
   "author": "Personal Agent WaterMelon",
   "states": [

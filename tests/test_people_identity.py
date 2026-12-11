@@ -164,15 +164,14 @@ class WhoIsInTheWindowTests(unittest.TestCase):
         from personalized_agent.agent.work.tools import WorkTools
         self.store.add_writing(self.mei["id"], "Thank you, 学姐!", channel="WeChat")
         tools = SimpleNamespace(people=self.store)
-        found = WorkTools.search_people(tools, {"query": "Northmoor"})["people"]
+        # Found with the one search now (search_context, kinds ["person"]; the user, 2026-11-28) - and opened here.
+        found = self.store.search("Northmoor")
         self.assertEqual([one["name"] for one in found], ["Wang Mei"])
-        self.assertIn("classmate", found[0]["to_the_user"])
         whole = WorkTools.open_person(tools, {"id": self.mei["id"]})
         self.assertEqual([one["text"] for one in whole["writing"]], ["Thank you, 学姐!"])
         self.assertNotIn("actions", whole)
         me = self.store.me()
         self.assertIn("error", WorkTools.open_person(tools, {"id": me["id"]}), "never the user")
-        self.assertIn("error", WorkTools.search_people(SimpleNamespace(people=None), {}))
 
     def test_a_contact_the_work_names_is_who_it_is_for_by_default(self) -> None:
         from test_delegate import PLAN, _Models

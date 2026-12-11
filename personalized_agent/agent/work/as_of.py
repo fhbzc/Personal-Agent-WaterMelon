@@ -59,14 +59,14 @@ TABLES: Dict[str, Sequence[str]] = {
     "learn_reasons": ("created_at", "updated_at"),
     "learn_links": ("at",),
     "learn_overrides": ("at",),
-    "learn_items": ("added_at", "updated_at"),
+    # (The learning list's own, learn_items, no more: the list is gone - 2026-11-22.)
     "learn_terms": ("created_at",),
 }
 #: Of these, only the user's own: not the stages of the agent's runs.
 WHERE = {"experience_stages": "scope = 'live'"}
 #: Taken out when no longer kept at all, by their id.
 BY_ID = ("states", "state_tasks", "experience_stages", "learn_units", "learn_cases",
-         "learn_judgments", "learn_reasons", "learn_items", "learn_terms")
+         "learn_judgments", "learn_reasons", "learn_terms")
 #: A PROJECT REWRITTEN AFTER THE CUTOFF keeps only the folders it is worked
 #: in - what tells the folders left out of a way (leave_out.project_folders)
 #: - and none of its words.

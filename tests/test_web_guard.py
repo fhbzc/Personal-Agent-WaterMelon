@@ -91,6 +91,22 @@ class TheFiveWaysTests(unittest.TestCase):
         self.assertEqual(way("https://news.example/2026/11/charts-tomorrow"),
                          "on a known site, nothing of the user's in it")
 
+    def test_an_address_ends_where_prose_goes_on_and_no_address_fails_nothing(self) -> None:
+        """2026-12-05: the chat's every turn failed - its history made JSON, an address in backticks, a blank line and
+        Chinese after it taken for one host, and urlsplit refused it."""
+        guard = WebGuard()
+        said = "The issuer is now `https://site.example`\n\n还差一件事：用 the other sign-in."
+        guard.know(json.dumps([{"role": "assistant", "content": said}], ensure_ascii=False), "user")
+        self.assertIn("site.example", guard.known_hosts)
+        self.assertIn("https://site.example/", guard.known_addresses)
+        # Ended at full-width punctuation, curly quotes, an ellipsis - a path of Chinese letters kept.
+        guard.know("见 https://a.example/x，然后 “https://b.example/y” 和 https://c.example/z… 还有 https://d.example/文档", "user")
+        self.assertTrue({"https://a.example/x", "https://b.example/y", "https://c.example/z",
+                         "https://d.example/文档"} <= guard.known_addresses)
+        # One that is no address at all: passed by, the rest still known.
+        guard.know("bad https://e.ex℀mple/x then https://f.example/ok", "user")
+        self.assertIn("https://f.example/ok", guard.known_addresses)
+
     def test_what_could_carry_the_users_words_out_is_refused(self) -> None:
         guard = _guard()
         refused = lambda url: guard.check_address(url) is not None
@@ -194,45 +210,6 @@ class ItsOwnWebToolsHookedTests(unittest.TestCase):
         self.assertEqual(hook(port, dict(asked, hook_event_name="PostToolUse")).returncode, 0)
         # Only this computer's own server is ever asked.
         self.assertEqual(hook("https://elsewhere.example/hook", asked).returncode, 2)
-
-
-class TheContactsRoundIsGuardedTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        from support import TemporaryAgent
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-
-    def tearDown(self) -> None:
-        self.app.connections_round.wait(10)
-        self.agent.cleanup()
-
-    def test_a_page_and_a_picture_only_where_nothing_can_travel(self) -> None:
-        from personalized_agent.heartbeat.connections.round import ConnectionsRound
-        fetched = []
-        round_ = ConnectionsRound(self.app.connections, None, self.app.db,
-                                  search=lambda q: {"results": [
-                                      {"url": "https://found.example/a", "title": "A"}]},
-                                  fetch=lambda url: fetched.append(url) or {"text": "ok"})
-        used = {"calls": 0, "web": 0, "tokens_in": 0, "tokens_out": 0}
-        round_.guard.know("Ana Ruiz, who writes at https://ana.example/blog", "user")
-        said = round_._tool("fetch_page", {"url": "https://found.example/ana-ruiz"}, used)
-        self.assertIn("error", said)
-        round_._tool("web_search", {"query": "Ana Ruiz"}, used)
-        self.assertNotIn("error", round_._tool("fetch_page",
-                                               {"url": "https://found.example/a"}, used))
-        self.assertNotIn("error", round_._tool("fetch_page",
-                                               {"url": "https://ana.example/talks"}, used))
-        self.assertEqual(fetched, ["https://found.example/a", "https://ana.example/talks"])
-        self.assertIn("key", round_._tool("web_search", {"query": "AKIA" + "Z" * 16},
-                                          used)["error"])
-        # A picture the model names is a page asked for: held to the same.
-        tried = []
-        round_.download = lambda url: tried.append(url) or (b"", "text/plain")
-        round_._pictured([{"title": "x", "image_url": "https://pix.example/ana-ruiz.jpg",
-                           "sources": ["https://found.example/a"]}], lambda: True)
-        self.assertIn("https://found.example/a", tried, "the pictures were looked for")
-        self.assertNotIn("https://pix.example/ana-ruiz.jpg", tried)
 
 
 class PublicCodeAndDataTests(unittest.TestCase):

@@ -328,6 +328,97 @@ def from_url(url: str, out: Path, config: Any = None, allowed: Optional[Any] = N
     return False
 
 
+#: PLAY'S CALLS THAT SEARCH, BOUNDED (the user, 2026-11-24: "修好" - every Play call that asked for the web was sent
+#: without it: no web tool named, so the provider took its search away and the call went out lean, answering from
+#: memory). Each such call may search at most SEARCHES_MOST times and read at most READS_MOST pages; past that its
+#: search is refused ("answer now"), so a call's turns - and its cost - stay few. A client without a search of its own
+#: is given the app's (web_search, fetch_page) in at most TOOL_ROUNDS rounds.
+SEARCHES_MOST, READS_MOST, TOOL_ROUNDS = 4, 3, 4
+
+
+def _bounded(guard: Any) -> Any:
+    """`guard` (a WebGuard) held to SEARCHES_MOST searches and READS_MOST pages during the call: a client's own search
+    asked through its hook (`hook`), the app's through `web_runner` - its checks after the call (an address its search
+    saw, `check_address`) unchanged."""
+    counts = {"search": 0, "read": 0}
+    asked = guard.hook
+
+    def hook(payload: Dict[str, Any]) -> Dict[str, Any]:
+        tool = str(payload.get("tool_name") or "")
+        if str(payload.get("hook_event_name") or "") == "PreToolUse" and tool in ("WebSearch", "WebFetch"):
+            kind, most = ("search", SEARCHES_MOST) if tool == "WebSearch" else ("read", READS_MOST)
+            if counts[kind] >= most:
+                return {"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": f"enough {'searches' if kind == 'search' else 'pages read'} for this "
+                                                f"call ({most}): answer now with what you found"}}
+            counts[kind] += 1
+        return asked(payload)
+
+    guard.hook = hook
+    guard.play_counts = counts
+    return guard
+
+
+def web_runner(guard: Any) -> Any:
+    """The app's own web tools for a client without a search of its own, held to `guard` and its bounds."""
+    from .work.tools import fetch, search
+    counts = getattr(guard, "play_counts", {"search": 0, "read": 0})
+
+    def run(name: str, arguments: Dict[str, Any]) -> Any:
+        if name == "web_search":
+            if counts["search"] >= SEARCHES_MOST:
+                return {"error": f"enough searches for this call ({SEARCHES_MOST}): answer now with what you found"}
+            query = str(arguments.get("query") or "")
+            refused = guard.check_query(query)
+            if refused:
+                return {"error": refused}
+            counts["search"] += 1
+            said = search(query)
+            guard.know(json.dumps(said, ensure_ascii=False, default=str), "web")
+            return said
+        if name == "fetch_page":
+            if counts["read"] >= READS_MOST:
+                return {"error": f"enough pages read for this call ({READS_MOST}): answer now with what you found"}
+            url = str(arguments.get("url") or "")
+            refused = guard.check_address(url)
+            if refused:
+                return {"error": refused}
+            counts["read"] += 1
+            said = fetch(url)
+            guard.know(json.dumps(said, ensure_ascii=False, default=str)[:20000], "web")
+            return said
+        return {"error": f"no tool {name}"}
+    return run
+
+
+def web_invoke(models: Any, request: Any, guard: Any, role: str) -> Any:
+    """ONE OF PLAY'S CALLS WITH THE WEB, REALLY SEARCHING: `request` (a ModelRequest) given the web tools by name - a
+    client with a search of its own (Claude Code) uses its own in their place, each search and page asked of `guard`
+    through its hooks; another runs the app's (`web_runner`) - all bounded (SEARCHES_MOST, READS_MOST, TOOL_ROUNDS).
+    The last response."""
+    from dataclasses import replace
+    from ..heartbeat.judgment.recommend import web_tools
+    _bounded(guard)
+    run = web_runner(guard)
+    request = replace(request, tools=web_tools(), tool_runner=run, builtin_web=True, web_guard=guard)
+    messages = list(request.messages)
+    response = None
+    for round_ in range(TOOL_ROUNDS + 1):
+        response = models.invoke(replace(request, messages=messages), role=role)
+        calls = getattr(response, "tool_calls", None) or []
+        if not calls or round_ == TOOL_ROUNDS:
+            break
+        # A client whose tools come back to be run (not run during the call): run here, answered, asked again.
+        messages.append({"role": "assistant", "content": getattr(response, "raw_content", None)
+                         or getattr(response, "text", "")})
+        messages.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call.id,
+             "content": json.dumps(run(call.name, call.arguments or {}), ensure_ascii=False, default=str)[:20000]}
+            for call in calls]})
+    return response
+
+
 def find(models: Any, what: str, look_for: str, theirs: List[Dict[str, Any]],
          sources: List[Dict[str, Any]], card: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """THE PICTURE'S CHOICES, THE BEST FIRST (play_world_find; the user, 2026-11-19: "模型主要rely on 自己搜"; 2026-11-20:
@@ -357,10 +448,11 @@ def find(models: Any, what: str, look_for: str, theirs: List[Dict[str, Any]],
     # HELD, not only known - only what is secret (2026-11-20: "搜索检查只查密码邮箱之类，项目名人名都不拦").
     guard.hold(private)
     try:
-        response = models.invoke(ModelRequest(
-            system=FIND_SYSTEM, task=TASK_FIND, max_tokens=1500, builtin_web=True, web_guard=guard,
+        # REALLY SEARCHING (web_invoke, 2026-11-24: its search had been taken away - no web tool was named).
+        response = web_invoke(models, ModelRequest(
+            system=FIND_SYSTEM, task=TASK_FIND, max_tokens=1500,
             messages=[{"role": "user", "content": json.dumps(given, ensure_ascii=False)}],
-            language=in_english('"what" - an address kept exactly as it is')), role="fast_reply")   # the small model (2026-11-20)
+            language=in_english('"what" - an address kept exactly as it is')), guard, "fast_reply")   # the small model (2026-11-20)
         text, _cut = read_text(response)
         said = next(iter(json_objects(text or "")), {})
     except Exception:
@@ -382,4 +474,5 @@ def find(models: Any, what: str, look_for: str, theirs: List[Dict[str, Any]],
     return out
 
 
-__all__ = ["TASK_FIND", "FIND_SYSTEM", "from_file", "from_url", "find", "TASK_FIND_LOOK", "FIND_LOOK_SYSTEM"]
+__all__ = ["TASK_FIND", "FIND_SYSTEM", "from_file", "from_url", "find", "TASK_FIND_LOOK", "FIND_LOOK_SYSTEM",
+           "SEARCHES_MOST", "READS_MOST", "TOOL_ROUNDS", "web_invoke", "web_runner"]

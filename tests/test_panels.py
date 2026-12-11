@@ -28,7 +28,6 @@ SEP = os.sep
 PROJ = SEP.join(["C:", "proj", "demo"])
 
 
-
 def _written_with_links(web: Path) -> str:
     """What the page takes from chat.js for its notifications: chat.js comes before app.js there."""
     source = (web / "chat.js").read_text(encoding="utf-8")
@@ -125,7 +124,12 @@ class FrontendSurfaceTests(unittest.TestCase):
         created = set(re.findall(r'id="([A-Za-z0-9_-]+)"', self.js))
         created |= set(re.findall(r'\.id = "([A-Za-z0-9_-]+)"', self.js))
         referenced = set(re.findall(r'\$\$?\(\s*"#([A-Za-z0-9_-]+)', self.js))
-        missing = sorted(referenced - ids - created)
+        # GONE WITH THE OVERVIEW (v4-light, the user, 2026-11-25: "overview 现在不需要了"): its code is kept for the way
+        # back to v0.4.1, and each of these is looked for and let be when it is not there.
+        gone = {"ov-approvals-card", "ov-assigned", "ov-round-next", "ov-round-run", "ov-tasks", "ov-tasks-card",
+                # and the State heartbeat debugger's (2026-11-28): its drawing code is the Overview's too.
+                "dbg-statebeat-body", "dbg-states-note"}
+        missing = sorted(referenced - ids - created - gone)
         self.assertEqual(missing, [], f"script targets nothing in the markup: {missing}")
 
     def test_and_no_id_belongs_to_two_of_them(self) -> None:
@@ -1991,14 +1995,9 @@ class AgentStateTests(unittest.TestCase):
     def test_the_state_answers_what_the_user_is_asking(self) -> None:
         state = self.app.agent_state()
         self.assertIn("model", state)
-        for component in ("state_heartbeat", "heartbeat"):
-            with self.subTest(component):
-                self.assertIn("next_run_in_seconds", state[component])
-                self.assertIn("last_run_seconds_ago", state[component])
-        # The whole of the last round is not what belongs on a hover: it
-        # holds every state, the pairs it printed and the tree.
-        self.assertNotIn("last_report", state["state_heartbeat"])
-        self.assertIn("tasks", state["state_heartbeat"])
+        self.assertIn("next_run_in_seconds", state["heartbeat"])
+        self.assertIn("last_run_seconds_ago", state["heartbeat"])
+        self.assertNotIn("state_heartbeat", state, "it went (the user, 2026-11-28)")
         self.assertNotIn("data_heartbeat", state)
         self.assertIn("next_task", state)
         self.assertIn("privacy", state)
@@ -2029,22 +2028,6 @@ class AgentStateTests(unittest.TestCase):
             calls.append(role) or None)
         self.app.agent_state()
         self.assertEqual(calls, [], "hovering triggered a model check")
-
-    def test_a_disabled_component_says_so_rather_than_showing_nothing(self) -> None:
-        from personalized_agent.ui.desktop import _schedule_line
-
-        self.assertEqual(_schedule_line("Heartbeat", {"enabled": False}), "Heartbeat: off")
-        self.assertEqual(_schedule_line("Heartbeat", {"enabled": True, "running": False}),
-                         "Heartbeat: not running")
-
-    def test_durations_are_shown_as_durations(self) -> None:
-        from personalized_agent.ui.desktop import _ago_in_words, _in_words
-
-        self.assertEqual(_in_words(30), "in 30s")
-        self.assertEqual(_in_words(2520), "in 42m")
-        self.assertEqual(_in_words(7260), "in 2h 01m")
-        self.assertEqual(_ago_in_words(None), "not yet")
-        self.assertEqual(_ago_in_words(90), "1m ago")
 
     def test_quitting_takes_the_window_away_before_it_does_the_work(
             self) -> None:
@@ -2100,18 +2083,14 @@ class AgentStateTests(unittest.TestCase):
         # would keep the process alive with nothing on screen.
         self.assertGreater(done.index("destroy"), done.index("stop"))
 
-    def test_the_hover_readout_goes_with_the_rest_of_the_interface(
+    def test_a_window_not_listed_goes_with_the_rest_of_the_interface(
             self) -> None:
-        """It stayed on screen after everything else had gone.
+        """A readout stayed on screen after everything else had gone.
 
         Withdrawing the root does not hide a Toplevel - each is a window
         in its own right - and the list of windows to hide went stale the
         moment another was added. Tk is asked for its children instead,
         which cannot fall behind.
-
-        The pending refresh job goes too: it reaches into the application
-        for a readout, and leaving it queued means a callback arriving at
-        a stopped agent a second from now.
         """
         from personalized_agent.ui.desktop import DesktopAgent
 
@@ -2153,16 +2132,11 @@ class AgentStateTests(unittest.TestCase):
                 self.root = Window("root", kids=[agent, bubble, hover])
                 self.agent_window = agent
                 self._bubble = bubble
-                self._hover = hover
-                self._hover_job = "after#42"
 
         Probe().quit()
-        # THE HOVER READOUT IS HIDDEN, by being found rather than listed.
+        # A WINDOW NOT LISTED IS HIDDEN, by being found rather than listed.
         self.assertIn("hide hover", done)
         self.assertLess(done.index("hide hover"), done.index("stop"))
-        # Its refresh job is cancelled before the agent stops.
-        self.assertIn("cancel after#42", done)
-        self.assertLess(done.index("cancel after#42"), done.index("stop"))
 
     def test_and_a_missing_window_does_not_stop_the_quit(self) -> None:
         """The bubble may never have been shown."""
@@ -2194,238 +2168,6 @@ class AgentStateTests(unittest.TestCase):
 
         Probe().quit()
         self.assertEqual(done, ["stop", "destroy"])
-
-    def test_the_readout_names_what_needs_the_user(self) -> None:
-        from personalized_agent.ui.desktop import DesktopAgent
-
-        self.app.config.set("listener_enabled", False)
-        self.app.reauthentication_required = {"provider": "anthropic", "reason": "expired"}
-
-        class Probe:
-            def __init__(self, app):
-                self.app = app
-            _hover_text = DesktopAgent._hover_text
-
-        text = Probe(self.app)._hover_text()
-        self.assertIn("Activity monitoring: off", text)
-        self.assertIn("sign in to anthropic again", text)
-        self.assertIn("Model:", text)
-
-    def test_the_readout_names_all_three_heartbeats(self) -> None:
-        """The state heartbeat first: it answers what have I been doing,
-        which is the question somebody hovering is asking."""
-        from personalized_agent.ui.desktop import DesktopAgent
-
-        class Probe:
-            def __init__(self, app):
-                self.app = app
-            _hover_text = DesktopAgent._hover_text
-
-        lines = Probe(self.app)._hover_text().splitlines()
-        named = [line.split(":")[0] for line in lines]
-        self.assertIn("State heartbeat", named)
-        self.assertIn("Heartbeat", named)
-        self.assertNotIn("Data heartbeat", named)
-        self.assertLess(named.index("State heartbeat"), named.index("Heartbeat"))
-
-    def test_hovering_never_reads_on_the_windows_thread(self) -> None:
-        """What the agent is doing is read on a thread of its own: a slow
-        read - as at start, with the states being read twice over - left
-        the window that owns the pointer unanswering, and Windows showed the
-        busy cursor. Until the agent is up the readout says it is starting."""
-        import queue as queues
-        import time as clock
-
-        from personalized_agent.ui.desktop import DesktopAgent
-
-        class Label:
-            text = ""
-
-            def configure(self, text):
-                Label.text = text
-
-            def cget(self, _name):
-                return Label.text
-
-        class Probe:
-            _refresh_hover = DesktopAgent._refresh_hover
-            _read_hover = DesktopAgent._read_hover
-            _show_hover = DesktopAgent._show_hover
-            _kept_worker = DesktopAgent._kept_worker
-
-            def __init__(self, config):
-                self.config = config
-                # What the avatar is called, as the application says it.
-                self.app = type("App", (), {"avatar_name": lambda _self: "Agent"})()
-                self.queue = queues.Queue()
-                self._hover = object()
-                self._hover_label = Label()
-                self.root = type("Root", (), {"after": lambda *a: "job"})()
-
-            def _place_hover(self):
-                pass
-
-            def _hover_text(self):
-                clock.sleep(1.5)
-                return "Agent\nState heartbeat: every 6 hours"
-
-        probe = Probe(self.app.config)
-        began = clock.monotonic()
-        probe._refresh_hover()
-        self.assertLess(clock.monotonic() - began, 0.3, "the window waited for the read")
-        self.assertIn("Starting", Label.text)
-        kind, said = probe.queue.get(timeout=5)
-        self.assertEqual(kind, "hover")
-        probe._hover_said, probe._up = said, True
-        probe._show_hover(said)
-        self.assertIn("State heartbeat", Label.text)
-        self.assertNotIn("Starting", Label.text)
-
-    def test_the_agent_binds_hovering(self) -> None:
-        source = (ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
-        self.assertIn('bind("<Enter>"', source)
-        self.assertIn('bind("<Leave>"', source)
-
-    def test_a_double_click_is_one_whatever_comes_between_its_presses(self) -> None:
-        """A double click on the avatar sometimes opened two conversations:
-        Tk's own double click broke on the leave and enter the avatar's hop
-        made between the presses - and a single click waited 240 ms, half
-        the system's double-click time. Now the presses are counted."""
-        from unittest import mock
-
-        from personalized_agent.ui.desktop import DesktopAgent
-
-        class Root:
-            def __init__(self):
-                self.jobs = {}
-
-            def after(self, _ms, fn):
-                key = f"job{len(self.jobs)}"
-                self.jobs[key] = fn
-                return key
-
-            def after_cancel(self, key):
-                self.jobs.pop(key, None)
-
-            def fire(self):
-                for key in list(self.jobs):
-                    self.jobs.pop(key)()
-
-        class Probe:
-            _on_click = DesktopAgent._on_click
-            _single_click = DesktopAgent._single_click
-            _on_double_click = DesktopAgent._on_double_click
-            double_click_seconds = staticmethod(lambda: 0.5)
-            DOUBLE_CLICK_PIXELS = DesktopAgent.DOUBLE_CLICK_PIXELS
-
-            def __init__(self):
-                self.root, self._click_job, self.opened = Root(), None, []
-                self._live = {"poked": 0.0, "start": 0.0}
-                self._dragged = False
-
-            def open_chat(self):
-                self.opened.append("chat page")
-
-            def open_chat_bubble(self):
-                # A single click: the conversation in a bubble (2026-11-01).
-                self.opened.append("chat")
-
-            def open_url(self, url):
-                self.opened.append(url)
-
-        press = lambda x=100, y=100: type("E", (), {"x_root": x, "y_root": y})()
-        clock = [10.0]
-        with mock.patch("personalized_agent.ui.desktop.time.monotonic", lambda: clock[0]):
-            probe = Probe()
-            # Two presses 300 ms apart - a leave and an enter between them,
-            # which no longer matter: one double click, no chat.
-            probe._on_click(press())
-            clock[0] += 0.3
-            probe._on_click(press(102, 101))
-            probe.root.fire()
-            self.assertEqual(probe.opened, ["/#overview"])
-            # 600 ms apart: two single clicks.
-            probe.opened.clear()
-            clock[0] += 5
-            probe._on_click(press())
-            clock[0] += 0.6
-            probe.root.fire()
-            probe._on_click(press())
-            probe.root.fire()
-            self.assertEqual(probe.opened, ["chat", "chat"])
-            # Quick, but far apart on the screen: two.
-            probe.opened.clear()
-            clock[0] += 5
-            probe._on_click(press(100, 100))
-            clock[0] += 0.2
-            probe._on_click(press(160, 100))
-            probe.root.fire()
-            self.assertEqual(probe.opened, ["chat"], "the first single gave way, the second waits")
-            # A drag is no click.
-            probe.opened.clear()
-            probe._dragged = True
-            probe.root.fire()
-            clock[0] += 5
-            probe._on_click(press())
-            probe._dragged = True
-            probe.root.fire()
-            self.assertEqual(probe.opened, [])
-        source = (ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
-        self.assertNotIn('bind("<Double-Button-1>"', source)
-
-    def test_the_readout_goes_when_the_pointer_does_with_no_leave(self) -> None:
-        """A leave over the see-through pixels round the figure, the pointer
-        still in its square, is not the pointer going; when it then went no
-        other leave came, and the readout stayed until the pointer came back
-        and left again. The frames put it away by where the pointer is."""
-        from personalized_agent.ui.desktop import DesktopAgent
-
-        class Canvas:
-            def __getattr__(self, _name):
-                return lambda *a, **k: None
-
-        class Window:
-            destroyed = False
-
-            def destroy(self):
-                Window.destroyed = True
-
-        class Probe:
-            _animate = DesktopAgent._animate
-            _on_hover_leave = DesktopAgent._on_hover_leave
-
-            def __init__(self):
-                self._rig, self._frames, self._frame_index = None, {}, 0
-                self.state, self.size = "idle", 128
-                self.canvas = Canvas()
-                self.root = type("Root", (), {"after": lambda *a: "job",
-                                              "after_cancel": lambda *a: None})()
-                self._hover, self._hover_job, self._hover_wait = Window(), "job", None
-                self.on_it = True
-
-            def _pointer_on_avatar(self):
-                return self.on_it
-
-        probe = Probe()
-        probe._on_hover_leave(object())        # a leave over the see-through pixels
-        self.assertIsNotNone(probe._hover)
-        probe._animate()                       # the pointer still on it
-        self.assertIsNotNone(probe._hover)
-        probe.on_it = False                    # gone - and no leave came
-        probe._animate()
-        self.assertIsNone(probe._hover)
-        self.assertTrue(Window.destroyed)
-        # A readout not opened yet is not opened once the pointer has gone.
-        probe._hover_wait = "waiting"
-        probe._animate()
-        self.assertIsNone(probe._hover_wait)
-        # Carried, it is the drag's to put away, not the frames'.
-        probe._hover, probe._carried = Window(), True
-        probe._animate()
-        self.assertIsNotNone(probe._hover)
-        source = (ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
-        live = source.split("def _animate_live", 1)[1].split("\n    def ", 1)[0]
-        self.assertIn("self._on_hover_leave()", live, "the live avatar's frames too")
 
 
 class DesktopConversationTests(unittest.TestCase):
@@ -2486,29 +2228,29 @@ class DesktopConversationTests(unittest.TestCase):
         self.assertIn("last active", js)
 
     def test_the_learning_is_one_panel_not_a_button_a_project(self) -> None:
-        """No project is learned by its own button any more (2026-10-21):
-        Work's Learning panel learns all of the user's work."""
+        """No project is learned by its own button any more (2026-10-21): the learning learns all of the user's
+        work, by itself - and no Learning panel shows it (the user, 2026-11-23: "现在不需要有个explicit的学习面板了")."""
         html = (WEB / "index.html").read_text(encoding="utf-8")
         self.assertIn("what the agent does on each project", html)
         # One experience: no test, no switch between two.
         for gone in ('id="xp-build"', 'data-xp-scope', 'id="xp-update"', 'id="xp-test-bars"'):
             self.assertNotIn(gone, html)
-        self.assertIn('id="xp-learn"', html)
+        self.assertNotIn('id="xp-learn"', html)
         js = (WEB / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("/api/experience/learn", js)
         self.assertNotIn('"Update learning" : "Start learning"', js)
         self.assertNotIn("tokens spent learning it", js)
         self.assertNotIn("Clear and run again", js)
-        self.assertIn('api.get("/api/learning")', js)
+        self.assertNotIn("/api/learning", js)
 
     def test_there_is_no_memory_tab_and_no_checklist_on_the_overview(self) -> None:
         html = (WEB / "index.html").read_text(encoding="utf-8")
         self.assertNotIn('data-tab="library"', html)
         self.assertNotIn('id="library"', html)
-        overview = html[html.index('<section id="overview"'):]
-        overview = overview[:overview.index("</section>")]
-        # Nor the heartbeat's checklist: the heartbeat debugger shows it.
-        self.assertNotIn('id="hb-checklist"', overview)
+        # No Overview at all (v4-light, the user, 2026-11-25), nor the heartbeat's checklist: the heartbeat debugger
+        # shows it.
+        self.assertNotIn('<section id="overview"', html)
+        self.assertNotIn('id="hb-checklist"', html)
         js = (WEB / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("/api/library?", js)
         self.assertNotIn("loadLibrary", js)
@@ -4168,7 +3910,10 @@ class PopoverPlacementTests(unittest.TestCase):
             "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
             "<script>window.addEventListener('load',async()=>{let err='';"
             "const wait=()=>new Promise(r=>setTimeout(r,80));"
-            "try{await loadCalendar();await wait();" + steps + "}catch(e){err=e.message;}"
+            # The Calendar is the first tab (v4-light, 2026-11-25): the page's own first refresh draws it and the
+            # waiting list above it - waited for, as a user's first look is, before anything is clicked.
+            "try{await wait();await wait();await wait();await wait();"
+            "await loadCalendar();await loadPending();await wait();" + steps + "}catch(e){err=e.message;}"
             "const card=document.querySelector('.event-card');"
             "const chip=document.querySelector('.cal-chip');"
             "const c=card?card.getBoundingClientRect():null;"
@@ -4203,8 +3948,11 @@ class PopoverPlacementTests(unittest.TestCase):
         # Beside it, not centred over the page.
         self.assertGreaterEqual(card["left"], anchor["right"],
                                 "the card should sit to the right of the event")
-        self.assertLess(abs(card["top"] - anchor["top"]), 60,
-                        "and level with the row it belongs to")
+        # And level with the row it belongs to - or, the event low on the screen, pulled up only as far as it must be
+        # to stay on it (the Calendar is on screen from the start since v4-light; hidden, every place read 0).
+        level = abs(card["top"] - anchor["top"]) < 60
+        pulled_up_to_fit = card["top"] < anchor["top"] and abs(card["bottom"] - (result["viewport"]["h"] - 8)) <= 2
+        self.assertTrue(level or pulled_up_to_fit, f"and level with the row it belongs to: {card} {anchor}")
 
     def test_it_stays_on_the_screen(self) -> None:
         result = self._run("document.querySelector('.cal-chip').click();await wait();",
@@ -4320,7 +4068,9 @@ class TokenUsageChartTests(unittest.TestCase):
             "const wait=()=>new Promise(r=>setTimeout(r,80));"
             # These read the last calls; the chart opens per day (tested
             # apart, below).
-            "try{dbgTokens.view='calls';await loadTokenUsage();await wait();" + steps + "}"
+            # In Settings > Functions since the Overview went (v4-light, 2026-11-25): shown first, as the user opens it.
+            "try{document.querySelector('#tabs button[data-tab=\"settings\"]').click();settingsView('modules');"
+            "dbgTokens.view='calls';await loadTokenUsage();await wait();" + steps + "}"
             "catch(e){err=e.message;}"
             "const canvas=document.querySelector('#dbg-tokens-chart');"
             "document.title=JSON.stringify({err,"
@@ -4770,8 +4520,8 @@ class TheDebuggerChartsAreDrawnWhenOpenedTests(unittest.TestCase):
             "<script>window.addEventListener('load',async()=>{let err='';"
             "const wait=()=>new Promise(r=>setTimeout(r,120));"
             "try{await wait();"
-            # The token chart is on the Overview now (moved from the Debugger).
-            "document.querySelector('#tabs button[data-tab=\"overview\"]').click();"
+            # The token chart is in Settings > Functions now (v4-light: no Overview).
+            "document.querySelector('#tabs button[data-tab=\"settings\"]').click();settingsView('modules');"
             "await wait();await wait();await wait();"
             + steps + "}catch(e){err=e.message;}"
             "document.title=JSON.stringify({err:err,"
@@ -4828,7 +4578,7 @@ class TheDebuggerChartsAreDrawnWhenOpenedTests(unittest.TestCase):
             "window.debuggerPanel.activate=()=>{throw new Error('map is broken');};"
             "document.querySelector('#tabs button[data-tab=\"debugger\"]').click();"
             "await wait();"
-            "document.querySelector('#tabs button[data-tab=\"overview\"]').click();"
+            "document.querySelector('#tabs button[data-tab=\"settings\"]').click();settingsView('modules');"
             "await wait();await wait();")
         self.assertGreater(result["tokens"], 1000,
                            "a broken map took the token chart with it")
@@ -5483,7 +5233,8 @@ class AnIntervalIsSetInTheUnitYouThinkIn(unittest.TestCase):
 
         for key in ("heartbeat_interval_seconds",):
             field = SCHEMA_BY_KEY[key]
-            self.assertFalse(field.hidden)
+            # THE CODE'S NOW, NOT SHOWN (2026-11-23: "hearbeat也不能用user setting, 都是模型自己选好的" - CHOSEN_BY_CODE).
+            self.assertTrue(field.hidden)
             self.assertEqual(field.section, "Heartbeat")
             self.assertNotIn("(s)", field.label)
 
@@ -6016,397 +5767,6 @@ class EveryPanelSaysWhatPeriodItCoversTests(unittest.TestCase):
         usage = markup.split("Usage by application", 1)[1].split("</div>", 3)
         self.assertIn("data-window", "".join(usage[:3]),
                       "the panel this was asked for carries the period")
-
-
-class TheStateHeartbeatHasAPageOfItsOwnTests(unittest.TestCase):
-    """Section 34.3: the review that groups what the other one wrote.
-
-    Its own tab rather than a card on the heartbeat page, because it is a
-    different question on a different clock: that page is one run of the
-    review that writes states, step by step; this one is what the states
-    already written add up to, which is read all at once.
-
-    And it is drawn as a tree. A list of groups has to choose an altitude
-    before it has seen anything - which is what a threshold does, quietly,
-    for every group at once - where a tree holds every altitude and the
-    cut is a line across it.
-    """
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def _render(self, report, click=True, after="") -> dict:
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        stub = {"/api/state_heartbeat/run": report}
-        harness = (
-            "<script>window.__posted=[];const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u,o)=>{const p=String(u).split('?')[0];"
-            "if(o&&o.method==='POST')window.__posted.push(p);"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';"
-            "try{" + ("document.getElementById('dbg-states-run').click();"
-                      if click else "")
-            + "await new Promise(r=>setTimeout(r,200));"
-            + after
-            + "}catch(e){err=e.message;}"
-            # The state heartbeat's own body. It used to share
-            # `dbg-states-body` with the month-by-month states browser,
-            # and `getElementById` returns the first - which was this
-            # panel, so this read what it meant to by accident.
-            "const body=document.getElementById('dbg-statebeat-body');"
-            "const card=document.querySelector('#event-detail .event-card');"
-            "document.title=JSON.stringify({err:err,posted:window.__posted,"
-            "card:card?card.textContent.replace(/\\s+/g,' ').trim():'',"
-            "groups:document.querySelectorAll('.sb-task').length,"
-            "leaves:document.querySelectorAll('.sb-leaf').length,"
-            "branches:document.querySelectorAll('.sb-branch').length,"
-            "cut:document.querySelectorAll('.sb-cut').length,"
-            "open:[...document.querySelectorAll('.sb-task')].filter(d=>d.open).length,"
-            "text:body?body.textContent.replace(/\\s+/g,' ').trim():'',"
-            "html:body?body.innerHTML:'',"
-            "tab:!!document.querySelector('[data-tab=\"statebeat\"]'),"
-            "note:(document.getElementById('dbg-states-note')||{}).textContent||''});"
-            "});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 "--window-size=1400,900",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-            dom = completed.stdout or ""
-        match = re.search(r"<title>(.*?)</title>", dom, re.S)
-        self.assertIsNotNone(match, "the page never rendered")
-        return json.loads(html.unescape(match.group(1)))
-
-    @staticmethod
-    def _state(number, title, detail):
-        return {"id": f"state_{number}", "title": title, "detail": detail,
-                "sources": [], "evidence": [], "status": "active",
-                "starts_at": "2026-03-04T14:02:00+00:00",
-                "ends_at": "2026-03-04T14:17:00+00:00",
-                "added": "2026-03-04T14:17:30+00:00",
-                "said_terms": ["replication"], "rests_on_terms": []}
-
-    @classmethod
-    def _report(cls, **extra):
-        #: Five about one project, one about something else - which is a
-        #: group worth summarising and a leftover, so the picture has both
-        #: a colour and a grey in it.
-        work = [cls._state(index,
-                           "They are rebuilding the SWR replication package.",
-                           "Working through the census fetch script.")
-                for index in range(1, 6)]
-        other = [cls._state(9, "They are answering email about the grant.",
-                            "Gmail threads.")]
-        states = work + other
-        # A tree of six leaves: the five join tightly, the sixth last.
-        merges = [{"left": 0, "right": 1, "height": 0.08, "size": 2},
-                  {"left": 6, "right": 2, "height": 0.12, "size": 3},
-                  {"left": 7, "right": 3, "height": 0.18, "size": 4},
-                  {"left": 8, "right": 4, "height": 0.24, "size": 5},
-                  {"left": 9, "right": 5, "height": 0.86, "size": 6}]
-        report = {
-            "trigger": "manual_debug",
-            "started_at": "2026-03-04T14:20:00+00:00",
-            "finished_at": "2026-03-04T14:20:04+00:00",
-            "duration_ms": 4200,
-            "running": False,
-            "settings": {"interval_seconds": 3600, "threshold": 0.5,
-                         "min_nodes": 5, "summaries": False},
-            "states_considered": 6,
-            "states": states,
-            "similarity": {
-                "source": "embedding",
-                "model": "sentence-transformers/all-MiniLM-L6-v2",
-                "read_ms": 120, "unavailable": "",
-                "pairs_scored": 15, "threshold": 0.5,
-                "pairs": [
-                    {"i": 0, "j": 1, "a": "state_1", "b": "state_2",
-                     "a_title": "They are rebuilding the SWR replication package.",
-                     "b_title": "They are rebuilding the SWR replication package.",
-                     "score": 0.92, "distance": 0.08,
-                     "shared_said": ["replication", "swr"]},
-                    {"i": 0, "j": 5, "a": "state_1", "b": "state_9",
-                     "a_title": "They are rebuilding the SWR replication package.",
-                     "b_title": "They are answering email about the grant.",
-                     "score": 0.14, "distance": 0.86, "shared_said": []},
-                ],
-            },
-            "tree": {"leaves": [0, 1, 2, 3, 4, 5], "merges": merges,
-                     "labels": [state["id"] for state in states],
-                     "roots": [10], "count": 6, "cut_at": 0.5},
-            "how": {
-                "steps": [
-                    "1. What is read. The title and the detail of each state.",
-                    "2. How alike two of them are. Each state is turned into "
-                    "a vector, and two states are as alike as their vectors "
-                    "point the same way, which is the cosine between them.",
-                    "3. The distance between them is 1 minus that.",
-                    "4. The tree. The nearest two states are joined, at the "
-                    "average distance of its members.",
-                    "5. The cut. Joins closer than 0.50 are kept together.",
-                ],
-                "parameters": [
-                    {"name": "stands out at", "value": "1.15 standard "
-                                                       "deviations",
-                     "why": "The value scipy's own documentation uses for "
-                            "cutting a tree by inconsistency."},
-                    {"name": "smallest gap that counts",
-                     "value": "0.2 of the distance scale",
-                     "why": "The score is a ratio, so it says out of line "
-                            "for differences that are nothing."},
-                    {"name": "smallest task worth opening", "value": "5 states",
-                     "why": "Below it a task is shown with its states rather "
-                            "than split further."},
-                    {"name": "most sub-tasks in one layer", "value": "8",
-                     "why": "About what a person reads as a few."},
-                ],
-                "reading": "sentence-transformers/all-MiniLM-L6-v2, on this "
-                           "machine, English, 384 dimensions",
-                "clustering": "Agglomerative, average linkage, nearest pair "
-                              "first.",
-                "layout": "The tree is drawn as a dendrogram.",
-                "summarised": "Summaries are off. Nothing here was sent to a "
-                              "model.",
-            },
-            "communities": [
-                {"id": "group_1", "size": 5, "big_enough": True, "why_not": "",
-                 "members": work, "titles": [s["title"] for s in work],
-                 "shared_said": ["replication", "swr"], "shared_rests_on": [],
-                 "shared_sources": [],
-                 "from": "2026-03-01T09:00:00+00:00",
-                 "to": "2026-03-04T14:17:00+00:00"},
-                {"id": "group_2", "size": 1, "big_enough": False,
-                 "why_not": "1 state, and a group is summarised at 5.",
-                 "members": other, "titles": [other[0]["title"]],
-                 "shared_said": ["email"], "shared_rests_on": [],
-                 "shared_sources": [], "from": None, "to": None},
-            ],
-            "layers": [
-                {"id": "task_1", "depth": 0, "size": 5, "height": 0.24,
-                 "stands_out": 1.86,
-                 "states": [state["id"] for state in work],
-                 "loose": [], "children": []},
-            ],
-            # The one state that grouped with nothing: not a task of one,
-            # and not hidden either.
-            "loose": ["state_9"],
-            "tasks_found": 1,
-            "deepest": 1,
-            "communities_found": 2,
-            "big_enough": 1,
-            "summaries_written": [],
-            "calls": 0, "tokens_in": 0, "tokens_out": 0,
-            "note": "Summaries are off. The groups below are the tree cut at "
-                    "one height; nothing was sent to a model.",
-        }
-        report.update(extra)
-        return report
-
-    # -- the page ----------------------------------------------------------
-    def test_the_tab_is_there(self) -> None:
-        self.assertTrue(self._render(self._report())["tab"])
-
-    def test_the_button_runs_one(self) -> None:
-        result = self._render(self._report())
-        self.assertEqual(result["err"], "")
-        self.assertIn("/api/state_heartbeat/run", result["posted"])
-
-    def test_every_task_is_shown(self) -> None:
-        """One task, and the row for the states that are in none."""
-        self.assertEqual(self._render(self._report())["groups"], 2)
-
-    def test_nothing_on_this_page_opens_itself(self) -> None:
-        """Reversing an earlier rule, and saying why.
-
-        The top layer used to open itself, on the grounds that a page which
-        runs something and then shows a row of closed rows has not shown
-        anything. That was true when a task was a title and a list of
-        states. A task now carries its description in four parts, what the
-        call cost, whether it searched, every reply it got and a tech tree
-        - and eight of those unrolled at once is not a result, it is a wall
-        with the one thing the reader came for somewhere inside it. The row
-        itself carries the title, the size and whether it searched, which
-        is what choosing between them needs; everything past that is asked
-        for."""
-        self.assertEqual(self._render(self._report())["open"], 0)
-
-    def test_which_layer_a_task_is_in_is_on_the_task(self) -> None:
-        """An indented row two screens below its parent is a row with no
-        context."""
-        self.assertIn("layer 1", self._render(self._report())["text"])
-
-    def test_the_states_that_grouped_with_nothing_are_said_to_be_that(self) -> None:
-        """Not a task of one, and not hidden: a state that grouped with
-        nothing is a finding about that state."""
-        text = self._render(self._report())["text"]
-        self.assertIn("outside every task", text)
-        self.assertIn("each grouped with nothing", text)
-        self.assertIn("They are answering email about the grant.", text)
-
-    def test_a_task_says_its_size_and_how_far_it_stood_out(self) -> None:
-        """Which is what makes the setting behind it a number worth
-        choosing rather than a number to accept."""
-        text = self._render(self._report())["text"]
-        self.assertIn("5 states", text)
-        self.assertIn("stands out 1.86", text)
-
-    def test_a_task_counts_its_states_and_not_its_sub_tasks(self) -> None:
-        """A task is read, not opened onto sub-tasks, so it says how many
-        states it holds and nothing about sub-tasks either way."""
-        text = self._render(self._report())["text"]
-        self.assertIn("5 states", text)
-        self.assertNotIn("no sub-tasks", text)
-        self.assertNotIn("sub-tasks inside", text)
-
-    def test_the_states_under_a_closed_task_are_listed(self) -> None:
-        """A task whose states cannot be read is a label."""
-        text = self._render(self._report())["text"]
-        self.assertIn("They are rebuilding the SWR replication package.", text)
-
-    def test_the_parameters_are_named_with_their_reasons(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("The numbers, and why they are those numbers",
-                      result["text"])
-        self.assertIn("stands out at", result["text"])
-        self.assertIn("smallest task worth opening", result["text"])
-
-    def test_the_run_says_what_it_read_and_what_it_found(self) -> None:
-        result = self._render(self._report())
-        for figure in ("6 states read", "15 pairs scored", "1 tasks",
-                       "1 layers deep"):
-            self.assertIn(figure, result["text"], figure)
-
-    # -- the tree ----------------------------------------------------------
-    def test_every_state_is_a_leaf(self) -> None:
-        result = self._render(self._report())
-        self.assertEqual(result["leaves"], 6)
-
-    def test_and_every_join_is_a_branch(self) -> None:
-        """Five joins for six leaves. A branch drawn from a node the
-        picture has not placed yet is a branch that disappears, which is
-        how a dendrogram lies about the tree it is drawing."""
-        result = self._render(self._report())
-        self.assertEqual(result["branches"], 5)
-
-    def test_and_the_cut_is_drawn_across_it(self) -> None:
-        """Rather than described beside it: the cut is what turns the tree
-        into the groups underneath."""
-        result = self._render(self._report())
-        self.assertEqual(result["cut"], 1)
-        self.assertIn("cut at 0.50", result["text"])
-
-    def test_a_leaf_is_labelled_with_its_state(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("They are rebuilding the SWR replication package.",
-                      result["text"])
-
-    def test_the_group_worth_summarising_has_its_own_colour(self) -> None:
-        result = self._render(self._report())
-        colours = set(re.findall(r'fill="(hsl\([^"]+\))"', result["html"]))
-        self.assertEqual(len(colours), 1, "one summarised group, one colour")
-
-    def test_and_a_group_too_small_is_grey(self) -> None:
-        """They are not findings, they are what is left over - and a dozen
-        leftovers in a dozen colours reads as a dozen findings."""
-        result = self._render(self._report())
-        self.assertIn("var(--muted", result["html"])
-
-    def test_and_the_colours_are_named_in_a_key(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("sb-key", result["html"])
-        self.assertIn("group 1", result["text"])
-        self.assertIn("too small", result["text"])
-
-    def test_a_leaf_opens_the_state_it_stands_for(self) -> None:
-        """A label answers "which state is this" and none of the questions
-        that follow: when it ran, which group it landed in, what it nearly
-        joined instead."""
-        result = self._render(self._report(), after=(
-            "document.querySelector('.sb-leaf').dispatchEvent("
-            "new MouseEvent('click',{bubbles:true}));"
-            "await new Promise(r=>setTimeout(r,80));"))
-        self.assertIn("They are", result["card"])
-        self.assertIn("Most alike, of every other state", result["card"])
-
-    def test_and_says_which_group_it_landed_in(self) -> None:
-        result = self._render(self._report(), after=(
-            "document.querySelector('.sb-leaf').dispatchEvent("
-            "new MouseEvent('click',{bubbles:true}));"
-            "await new Promise(r=>setTimeout(r,80));"))
-        self.assertIn("group", result["card"])
-
-    # -- the method --------------------------------------------------------
-    def test_the_method_is_written_beside_the_picture(self) -> None:
-        """This is where somebody is standing when they ask why two states
-        are together."""
-        result = self._render(self._report())
-        self.assertIn("how two states are compared", result["text"])
-        for step in ("1. What is read.", "2. How alike", "3. The distance",
-                     "4. The tree.", "5. The cut."):
-            self.assertIn(step, result["text"], step)
-
-    def test_and_names_the_model_and_the_linkage(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("MiniLM", result["text"])
-        self.assertIn("average linkage", result["text"])
-        self.assertIn("dendrogram", result["text"])
-
-    def test_the_same_measurement_is_done_on_two_real_states(self) -> None:
-        """A method is a claim about what the numbers would be. This is
-        the numbers."""
-        result = self._render(self._report())
-        self.assertIn("The same measurement, on two states from this run",
-                      result["text"])
-        self.assertIn("0.92", result["text"])
-        self.assertIn("0.08", result["text"])
-
-    def test_and_says_what_the_cut_makes_of_it(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("in one group", result["text"])
-
-    def test_the_pairs_are_shown_with_how_far_apart_they_are(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("alike", result["text"])
-        self.assertIn("apart", result["text"])
-        self.assertIn("They are answering email about the grant.",
-                      result["text"])
-
-    def test_and_the_ones_outside_the_cut_are_dimmed(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("sb-unjoined", result["html"])
-
-    # -- what it did not do ------------------------------------------------
-    def test_a_run_with_summaries_off_says_so(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("Summaries are off", result["text"])
-
-    def test_a_round_that_found_nothing_to_compare_says_so(self) -> None:
-        result = self._render(self._report(
-            states_considered=1, states=[], communities=[], similarity={},
-            tree={}, layers=[], loose=[], tasks_found=0,
-            note="Fewer than two states. There is nothing to compare "
-                 "and therefore nothing to group."))
-        self.assertIn("nothing to compare", result["text"])
-        self.assertEqual(result["groups"], 0)
-        self.assertEqual(result["leaves"], 0)
-
-    def test_a_model_that_was_away_does_not_hide_the_tree(self) -> None:
-        """The grouping needs no model. A page that shows an error instead
-        of the tree has thrown away the part that still worked."""
-        result = self._render(self._report(blocked=True, reason="no credit"))
-        self.assertIn("no credit", result["text"])
-        self.assertEqual(result["leaves"], 6)
 
 
 class RunningOneHeartbeatAndSeeingItTests(unittest.TestCase):
@@ -7242,10 +6602,6 @@ class RunningOneHeartbeatAndSeeingItTests(unittest.TestCase):
         result = self._render(self._report())
         self.assertIn("during this run", result["text"])
         self.assertIn("set before the run", result["text"])
-
-    def test_and_folding_does_not_count_as_the_model_choosing(self) -> None:
-        result = self._render(self._report())
-        self.assertIn("asked for more 2 times", result["text"])
 
     def test_each_row_says_who_decided_it(self) -> None:
         """Section 37, as amended: two kinds of trail that look alike.

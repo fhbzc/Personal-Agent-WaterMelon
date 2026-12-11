@@ -186,8 +186,7 @@ class TheSharedWindowsFunctionsTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows' own screens")
     def test_the_panels_screen_read_after_the_avatar_was_tucked(self) -> None:
-        from personalized_agent.ui import avatar_tuck, chat_bubble  # noqa: F401 - each sets its own types
-        avatar_tuck._windows(100, 100)
+        from personalized_agent.ui import window_parts  # noqa: F401 - it sets its own types
         (left, top, right, bottom), dpi = aw._cursor_work_area()
         self.assertGreater(right, left)
         self.assertGreater(dpi, 0)
@@ -240,16 +239,27 @@ class TheDesktopTests(unittest.TestCase):
         host = mock.Mock()
         desk = SimpleNamespace(app=SimpleNamespace(sign_in_url=lambda path: "http://here" + path, config=None),
                                NOTES_TITLE=DesktopAgent.NOTES_TITLE, NOTES_PATH=DesktopAgent.NOTES_PATH,
+                               PROJECT_POP_TITLE=DesktopAgent.PROJECT_POP_TITLE,
+                               PROJECT_POP_PATH=DesktopAgent.PROJECT_POP_PATH,
+                               PROJECT_POP_SIZE=DesktopAgent.PROJECT_POP_SIZE,
                                panel_host=host)
         desk._notes_titles = lambda: DesktopAgent._notes_titles(desk)
-        with mock.patch.object(aw, "_windows_page", return_value=None):
+        project = (desk, DesktopAgent.PROJECT_POP_TITLE, DesktopAgent.PROJECT_POP_PATH, *DesktopAgent.PROJECT_POP_SIZE)
+        # The drawer's window and a card's project's window (b42da62): each its own test - here only asked for.
+        with mock.patch.object(aw, "_windows_page", return_value=None), \
+                mock.patch.object(DesktopAgent, "_prepare_drawer"), \
+                mock.patch.object(DesktopAgent, "_prepare_window") as window:
             DesktopAgent._prepare_notes(desk)
         self.assertEqual(host.open.call_args[1], {"hidden": True})
         self.assertEqual(host.open.call_args[0][:2], ("http://here/notes.html?placed=1", DesktopAgent.NOTES_TITLE))
+        window.assert_called_once_with(*project)
         host.reset_mock()
-        with mock.patch.object(aw, "_windows_page", return_value=1234):
+        with mock.patch.object(aw, "_windows_page", return_value=1234), \
+                mock.patch.object(DesktopAgent, "_prepare_drawer"), \
+                mock.patch.object(DesktopAgent, "_prepare_window") as window:
             DesktopAgent._prepare_notes(desk)
         host.open.assert_not_called()
+        window.assert_called_once_with(*project)
 
 
 class TheShellToldWhenItIsActivatedTests(unittest.TestCase):
@@ -269,6 +279,62 @@ class TheShellToldWhenItIsActivatedTests(unittest.TestCase):
         import inspect
         self.assertIn("tell_the_shell_when_active(shown)", inspect.getsource(panel_host.serve))
 
+
+
+class OwnWindowsFoundByTitleTests(unittest.TestCase):
+    """2026-12-02: the window's thread stood still one to three seconds, every window on the screen looked at in
+    Python to find the agent's own - "改": found by title, the one found kept."""
+
+    def _user32(self, windows):
+        import ctypes
+
+        class Find:
+            restype = argtypes = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, parent, after, kind, title):
+                self.calls += 1
+                order = [h for h, (_k, t, _v) in windows.items() if t == title]
+                if after is None:
+                    return order[0] if order else None
+                at = order.index(after) + 1 if after in order else len(order)
+                return order[at] if at < len(order) else None
+
+        def text_of(field):
+            def put(handle, buffer, _size):
+                ctypes.memmove(buffer, ctypes.create_unicode_buffer(windows[handle][field]),
+                               2 * (len(windows[handle][field]) + 1))
+                return len(windows[handle][field])
+            return put
+        find = Find()
+        user32 = SimpleNamespace(FindWindowExW=find, IsWindow=lambda h: h in windows,
+                                 IsWindowVisible=lambda h: windows[h][2], GetClassNameW=text_of(0),
+                                 GetWindowTextW=text_of(1),
+                                 EnumWindows=lambda *a: self.fail("never every window"))
+        return user32, find
+
+    def test_found_by_title_of_its_kinds_shown_and_kept(self) -> None:
+        import ctypes
+        from personalized_agent.platform_layer import app_window as aw
+        windows = {11: ("Notepad", "Side drawer", True), 12: ("WindowsForms10.Window.8.app.0.1", "Side drawer", False),
+                   13: ("WindowsForms10.Window.8.app.0.1", "Side drawer", True),
+                   14: ("Chrome_WidgetWin_1", "WaterMelon", True)}
+        user32, find = self._user32(windows)
+        aw._FOUND.clear()
+        with mock.patch.object(ctypes, "windll", SimpleNamespace(user32=user32), create=True):
+            self.assertEqual(aw._windows_page({"Side drawer", "侧边抽屉"}), 13, "of its kinds, shown")
+            self.assertEqual(aw._windows_page({"Side drawer", "侧边抽屉"}, hidden=True), 12, "hidden too")
+            self.assertEqual(aw._windows_page(), 14)
+            calls = find.calls
+            self.assertEqual(aw._windows_page({"Side drawer", "侧边抽屉"}), 13)
+            self.assertEqual(find.calls, calls, "the one kept, not looked for again")
+            windows[13] = ("WindowsForms10.Window.8.app.0.1", "Side drawer", False)
+            self.assertIsNone(aw._windows_page({"Side drawer", "侧边抽屉"}), "put away: looked for again, none shown")
+            del windows[14]
+            self.assertIsNone(aw._windows_page())
+        aw._FOUND.clear()
 
 if __name__ == "__main__":
     unittest.main()

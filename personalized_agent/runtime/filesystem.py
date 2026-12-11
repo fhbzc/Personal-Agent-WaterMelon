@@ -430,47 +430,6 @@ def safe_delete(requested_path: PathLike, policy: WorkspacePolicy) -> Path:
     return target
 
 
-def safe_move(source: PathLike, destination: PathLike, policy: WorkspacePolicy) -> Path:
-    src = validate_write_path(source, policy)
-    dst = validate_write_path(destination, policy)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src), str(dst))
-    return dst
-
-
-def safe_extract_archive(archive_path: PathLike, destination: PathLike,
-                         policy: WorkspacePolicy) -> Path:
-    """Archive extraction with per member validation (section 31)."""
-    import tarfile
-    import zipfile
-
-    archive = validate_read_path(archive_path, policy)
-    target_dir = validate_write_path(destination, policy)
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    def check_member(name: str) -> None:
-        candidate = target_dir / name
-        validate_write_path(candidate, policy)
-
-    if zipfile.is_zipfile(archive):
-        with zipfile.ZipFile(archive) as zf:
-            for member in zf.namelist():
-                check_member(member)
-            zf.extractall(target_dir)
-    elif tarfile.is_tarfile(archive):
-        with tarfile.open(archive) as tf:
-            for member in tf.getmembers():
-                if member.issym() or member.islnk():
-                    raise SecurityViolation(
-                        "archive contains a link member", str(member.name), str(policy.workspace_root)
-                    )
-                check_member(member.name)
-            tf.extractall(target_dir)
-    else:
-        raise ValueError("unsupported archive format")
-    return target_dir
-
-
 def workspace_tree(policy: WorkspacePolicy, max_entries: int = 500) -> list:
     """Listing used by the agent tools and the Overview panel."""
     entries = []
@@ -513,8 +472,7 @@ def unreadable_for(policy: WorkspacePolicy) -> Optional[List[str]]:
     beside it denied. Absolute paths, folders and files. None when they
     are too many to list (`DENY_PER_FOLDER`, `DENY_IN_ALL`): then the
     client's own reading tools are not offered - never offered unbounded."""
-    import string
-    roots = [real_of_existing_ancestor(Path(one)) for one in
+    roots =[real_of_existing_ancestor(Path(one)) for one in
              [policy.workspace_root, *policy.readable_paths,
               *(getattr(policy, "extra_writable", None) or []), policy.write_root]
              if one]
@@ -557,11 +515,7 @@ def unreadable_for(policy: WorkspacePolicy) -> Optional[List[str]]:
             else:
                 denied.append(real)
 
-    if os.name == "nt":
-        drives = [Path(f"{letter}:/") for letter in string.ascii_uppercase
-                  if os.path.exists(f"{letter}:/")]
-    else:
-        drives = [Path("/")]
+    drives = _drives()
     if getattr(policy, "read_anywhere", False):
         # Every drive readable: only what is excluded inside them is denied.
         roots.extend(real_of_existing_ancestor(drive) for drive in drives)
@@ -575,6 +529,17 @@ def unreadable_for(policy: WorkspacePolicy) -> Optional[List[str]]:
         if text not in out:
             out.append(text)
     return out
+
+
+def _drives() -> List[Path]:
+    """The machine's drives (Windows) or its one root - on their own so a
+    test can give fake ones (the user, 2026-11-24: the reading-tools test
+    must not depend on how many things this machine's drives hold)."""
+    import string
+    if os.name == "nt":
+        return [Path(f"{letter}:/") for letter in string.ascii_uppercase
+                if os.path.exists(f"{letter}:/")]
+    return [Path("/")]
 
 
 def _deny_all(drives: List[Path], holds_a_root: Any, deny_beside: Any, denied: List[Path],

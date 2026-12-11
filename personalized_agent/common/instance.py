@@ -55,35 +55,6 @@ class AlreadyRunning(RuntimeError):
         self.holder = holder or {}
 
 
-def _process_alive(pid: int) -> bool:
-    """Whether a process id still refers to something running."""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:                        # exists, owned by someone else
-        return True
-    return True
-
-
 class SingleInstance:
     """The guard itself. Acquire before opening any state; release on exit."""
 
@@ -275,13 +246,3 @@ class SingleInstance:
 
     def __exit__(self, *_exc: Any) -> None:
         self.release()
-
-
-def stale_lock_holder(root: Path) -> Optional[Dict[str, Any]]:
-    """A lock left behind by a process that is no longer running."""
-    guard = SingleInstance(root)
-    holder = guard.holder()
-    pid = holder.get("pid")
-    if holder and isinstance(pid, int) and not _process_alive(pid):
-        return holder
-    return None

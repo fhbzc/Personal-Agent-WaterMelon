@@ -152,7 +152,7 @@ def review(app: Any, what: str, actions: List[Dict[str, Any]], outside: Any,
             language=in_display("\"why\" and each change's \"because\" - what an action should "
                                 "become (\"what\") keeps the language that action is written in")),
             role=role)
-        from ..heartbeat.states.heartbeat import _as_json
+        from ..heartbeat.states.answers import _as_json
         from ..models import answers
         read = answers.read(response, parse=_as_json)
     except Exception:
@@ -236,7 +236,7 @@ def _revise(app: Any, made: Dict[str, Any], asked: str, outside: Any, task: str,
             max_tokens=3000, task=f"{task}_revise",
             language=in_display("what the user reads of the proposal - each part of it stays in "
                                 "the language it was written in")), role=role)
-        from ..heartbeat.states.heartbeat import _as_json
+        from ..heartbeat.states.answers import _as_json
         from ..models import answers
         read = answers.read(response, parse=_as_json)
     except Exception:

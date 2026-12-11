@@ -165,19 +165,22 @@ ALREADY_WITHIN_HOURS = 24
 ALREADY_ALIKE_AT = 0.5
 
 
-def already_on_calendar(scheduler: Any, words: str, when: Any) -> list:
-    """What is waiting on the calendar within a day of `when` that shares most of the words - by
-    the shorter text's terms, as the heartbeat's check (heartbeat/core/heartbeat.py)."""
+def already_on_calendar(scheduler: Any, words: str, when: Any, place: str = "") -> list:
+    """What is waiting on the calendar within a day of `when` that may be the same thing - the same day, place or
+    people, or most of the words (scheduler/core/same_thing.py) - each with why it was listed."""
     return [{"task_id": task.id, "title": task.title,
              "at": task.scheduled_at.isoformat() if task.scheduled_at else "",
-             "notifies": bool((task.task_payload or {}).get("notify_user"))}
-            for task in alike_on_calendar(scheduler, words, when)]
+             "notifies": bool((task.task_payload or {}).get("notify_user")),
+             "why_listed": list(getattr(task, "maybe_same_why", []) or [])}
+            for task in alike_on_calendar(scheduler, words, when, place)]
 
 
-def alike_on_calendar(scheduler: Any, words: str, when: Any) -> list:
-    """The waiting tasks themselves that `already_on_calendar` says."""
+def alike_on_calendar(scheduler: Any, words: str, when: Any, place: str = "") -> list:
+    """The waiting tasks themselves that `already_on_calendar` says: within a day, and the same day, the same place,
+    the same people OR most of the words (the user, 2026-11-26: "同一天，地点，人有一个重合就判断，再加上关键词判断" - a
+    Chinese and an English reminder of one get-together shared no word) - each to be put to the model."""
     from datetime import timedelta
-    from ..overview.keywords import terms
+    from ...scheduler.core import same_thing
     store = getattr(scheduler, "store", None)
     if store is None or when is None:
         return []
@@ -186,17 +189,8 @@ def alike_on_calendar(scheduler: Any, words: str, when: Any) -> list:
         waiting = store.list(status="pending", start=when - near, end=when + near, limit=200)
     except Exception:                                # pragma: no cover - added unchecked
         return []
-    mine = set(terms(words))
-    out = []
-    for task in waiting:
-        if task.execution_type != "notification":
-            continue
-        theirs = set(terms(f"{task.title}\n{task.description or ''}"))
-        if not mine or not theirs:
-            continue
-        if len(mine & theirs) / min(len(mine), len(theirs)) >= ALREADY_ALIKE_AT:
-            out.append(task)
-    return out[:6]
+    return same_thing.maybe_same(words, "", when, [task for task in waiting if task.execution_type == "notification"],
+                                 place=place)
 
 
 def build_registry(
@@ -218,6 +212,25 @@ def build_registry(
                  _schema({"limit": {"type": "integer"}}, [])),
         list_workspace,
     )
+
+    # A FILE FOUND BY ITS NAME, WHEREVER THE USER KEEPS IT (agent/find_files.py; the user, 2026-11-23: "为什么你不能找到
+    # 这个sop") - what read_file may read, and nothing it refuses.
+    def find_user_files(args: Dict[str, Any]) -> Any:
+        from ...runtime.filesystem import validate_read_path
+        from ..find_files import search
+
+        def allowed(path: Any) -> bool:
+            try:
+                validate_read_path(str(path), runtime.policy)
+                return True
+            except Exception:
+                return False
+        return search(str(args.get("name") or ""), days=float(args.get("days") or 0),
+                      kinds=args.get("where") or (), workspace=getattr(runtime.policy, "workspace_root", None),
+                      allowed=allowed)
+
+    from ..find_files import DESCRIPTION as _FIND_WORDS, SCHEMA as _FIND_SCHEMA
+    registry.add(ToolSpec("find_user_files", _FIND_WORDS, _FIND_SCHEMA), find_user_files)
 
     def read_file(args: Dict[str, Any]) -> Any:
         from ...runtime import documents
@@ -367,8 +380,8 @@ def build_registry(
             metadata["rationale"] = rationale
         if event in ("going", "explore"):
             metadata["event"] = event
-        # WHERE IT IS, KEPT (the user, 2026-11-09: "如果有地点可以留下"): the day's agenda plans the
-        # way there and back by it (heartbeat/agenda/items.py reads details' place).
+        # WHERE IT IS, KEPT (the user, 2026-11-09: "如果有地点可以留下"): in the reminder's details. (The day's
+        # agenda that planned the way there and back by it was deleted, the user, 2026-11-23.)
         place = " ".join(str(args.get("place") or "").split())[:300]
         if place:
             metadata["details"] = dict(metadata.get("details") or {}, place=place)
@@ -378,7 +391,7 @@ def build_registry(
         # there within a day of it, alike in words, is put to the heartbeat's own check
         # (`registry.same_check`, heartbeat._is_it_the_same); "different", or no answer, it goes on.
         if not args.get("even_so"):
-            alike = alike_on_calendar(scheduler, f"{title}\n{description}", when)
+            alike = alike_on_calendar(scheduler, f"{title}\n{description}", when, place)
             checking = getattr(registry, "same_check", None)
             if alike and checking is not None:
                 verdict = checking({"type": "reminder" if notify == "notify" else "notice",
@@ -395,7 +408,7 @@ def build_registry(
             elif alike:
                 # No check to ask: the model that asked judges, told what is there.
                 return {"error": "something like it is on the calendar already",
-                        "already": already_on_calendar(scheduler, f"{title}\n{description}", when),
+                        "already": already_on_calendar(scheduler, f"{title}\n{description}", when, place),
                         "said": "If one of these is the same thing, do not add it: say it is "
                                 "there. If it is a different thing, call again with even_so: "
                                 "true and say in rationale how it differs."}
@@ -548,6 +561,17 @@ def build_registry(
                          ["task_id", "reason"])),
         cancel_task,
     )
+
+    # THE USER'S OWN CALENDAR, READ AND CLOSED - NEVER DELETED (the user, 2026-11-23: "不能直接删，只能close, 这样可以时刻
+    # maintain自己的calender (所有的calender都以自己的为准)"; scheduler/core/agent_calendar.py). Its "calendar_add" is
+    # schedule_task above - the work's calendar_add goes through it.
+    from ...scheduler.core import agent_calendar
+
+    registry.add(ToolSpec("calendar_read", agent_calendar.READ_WORDS, agent_calendar.READ_SCHEMA),
+                 lambda args: agent_calendar.read(scheduler, args))
+    registry.add(ToolSpec("calendar_close", agent_calendar.CLOSE_WORDS, agent_calendar.CLOSE_SCHEMA),
+                 lambda args: agent_calendar.close(scheduler, args, by="the agent (chat)"),
+                 answers_for_itself=True)
 
     # -- user interaction ---------------------------------------------------
     # NO TOOL TO INTERRUPT THE USER (the user, 2026-11-13: "所有的通知必须在monitor里 ... 其它都取消"): what the agent

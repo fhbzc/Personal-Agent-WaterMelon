@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 from ...common.titles import same_title
 from ...common.events.models import ListenerEvent
 from ...platform_layer import get_platform
+from ...platform_layer.base import attention_clock
+from ...version import names_the_agent, own_process
 from ..core.provider import ListenerProvider, PluginManifest
 from ..core.manager import STOPPING_GRACE_SECONDS
 
@@ -117,8 +119,16 @@ class ApplicationProvider(ListenerProvider):
         if (current and current["application"] == app
                 and same_title(current.get("title"), window.title)):
             return
+        # THE APPLICATION'S OWN WINDOWS - ITS SIDE PANEL ABOVE ALL - ARE NOT RECORDED (the user, 2026-11-27: "所有侧边栏
+        # agent都不会读（也不会记录，截屏忽略）"): the window before ends there; nothing is said of the time in them.
+        ours = own_process(window.pid) or names_the_agent(app, window.title or "")
+        if ours and current and current.get("ours"):
+            return
         if current:
             self._close_current(now)
+        if ours:
+            self._current = {"application": app, "title": window.title, "ours": True, "started": now}
+            return
         self._current = {
             "application": app,
             "title": window.title,
@@ -148,6 +158,8 @@ class ApplicationProvider(ListenerProvider):
         now = now or time.time()
         duration = max(0.0, now - current["started"])
         self._current = None
+        if current.get("ours"):
+            return                                   # never said to have begun
         self.emit(
             ListenerEvent(
                 event_type="application.focus_ended",
@@ -176,7 +188,7 @@ class ApplicationProvider(ListenerProvider):
     def _watch_hands(self, idle: float) -> None:
         """When the hands leave the keyboard and mouse and come back, sooner
         than being away: beside an agent at work, it tells whose work it is
-        (heartbeat/monitor/windows.py). The moment only, as with presence."""
+        (heartbeat/activity/windows.py). The moment only, as with presence."""
         off = idle >= float(self.config.get("listener_hands_seconds", 120))
         if off == getattr(self, "_hands_off", None):
             return
@@ -206,6 +218,16 @@ class ApplicationProvider(ListenerProvider):
         if idle is None:
             return
         self._watch_hands(float(idle))
+        # Away is not the hands alone: a video playing in the window in front is someone
+        # watching it (platform_layer/base.py seconds_since_attention; the user, 2026-11-24).
+        attention = attention_clock(self.platform.activity)
+        if attention is not None and attention != ask:
+            try:
+                seen = attention()
+            except Exception:
+                seen = None
+            if seen is not None:
+                idle = min(float(idle), float(seen))
         limit = float(self.config.get("listener_presence_seconds", 300))
         away = idle >= limit
         if away == self._away:

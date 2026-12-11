@@ -29,8 +29,10 @@ class RemarkNameTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_told_that_the_remark_gives_the_main_name(self) -> None:
-        self.assertIn("THE USER'S OWN REMARK", people.INSTRUCTION)
-        self.assertIn("THEIR MAIN NAME COMES FROM IT", people.INSTRUCTION)
+        # The instructions made shorter (524f917) wrap their lines anew: read as one line.
+        said = " ".join(people.INSTRUCTION.split())
+        self.assertIn("THE USER'S OWN REMARK", said)
+        self.assertIn("THEIR MAIN NAME COMES FROM IT", said)
         self.assertIn('"rename_to"', people.INSTRUCTION)
         self.assertIn("rename_to", people.RETURNS)
 

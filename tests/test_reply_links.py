@@ -15,9 +15,8 @@ from unittest import mock
 from support import ROOT
 from test_chat_debugger_ui import _browser, _run_browser_probe
 
-from personalized_agent.ui import chat_bubble as cb
-from personalized_agent.ui.avatar_buttons import QuickPanel
-from personalized_agent.ui.chat_bubble import links_in
+from personalized_agent.ui import window_parts as wp
+from personalized_agent.ui.window_parts import links_in
 from personalized_agent.ui.desktop import BUBBLE_LOOK, DesktopAgent
 
 WEB = ROOT / "personalized_agent" / "api" / "web"
@@ -67,52 +66,6 @@ class ReadingThemTests(unittest.TestCase):
         self.assertEqual(said, "a b c https://y.org, d")
 
 
-class InTheChatBoxTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.bubble = cb.ChatBubble(self.root, name="Fern", family="Segoe UI", size=10,
-                                    send=lambda text, c: {"answer": ""}, post=lambda fn: fn(),
-                                    open_full=lambda _c: None, words=lambda text: text)
-        self.bubble.show()
-        self.root.update()
-
-    def tearDown(self) -> None:
-        self.bubble.close()
-        self.root.destroy()
-        del self.bubble, self.root
-        gc.collect()
-
-    def _pressed(self) -> list:
-        opened = []
-        with mock.patch.object(cb.threading, "Thread", lambda target, args, **_more: SimpleNamespace(
-                start=lambda: opened.append(args[0]))):
-            self.bubble._open_link("https://example.org/a")
-        return opened
-
-    def test_its_words_show_and_it_opens(self) -> None:
-        self.bubble._write_reply("See [the filing](https://example.org/a) today", "")
-        said = self.bubble.said.get("1.0", "end-1c")
-        self.assertIn("See the filing today", said)
-        self.assertNotIn("https://", said)
-        self.assertEqual(self._pressed(), ["https://example.org/a"])
-
-    def test_the_end_of_selecting_words_opens_nothing(self) -> None:
-        self.bubble._write_reply("See [the filing](https://example.org/a)", "")
-        self.bubble.said.tag_add("sel", "1.0", "1.3")
-        self.assertEqual(self._pressed(), [])
-
-    def test_in_a_fold_its_title_stays_above_and_it_stays_folded(self) -> None:
-        fold = {"turn": "t1"}
-        self.bubble._fold_begin(fold)
-        self.bubble._fold_done(fold, {"answer": "More at [this](https://example.org/a) page"})
-        said = self.bubble.said
-        self.assertLess(said.index(f"{fold['head']}.first"), said.index(f"{fold['body']}.first"))
-        link = next(one for one in said.tag_names() if one.startswith("link"))
-        self.assertIn(fold["body"], said.tag_names(f"{link}.first"), "folded with what it is in")
-
-
 class InANotificationTests(unittest.TestCase):
     """The user, 2026-11-06: a call's address in a notification, to be pressed."""
 
@@ -138,7 +91,7 @@ class InANotificationTests(unittest.TestCase):
         link = next(one for one in box.tag_names() if one.startswith("link"))
         self.assertEqual(box.get(f"{link}.first", f"{link}.last"), "meet.google.com/abc-defg-hij")
         opened = []
-        with mock.patch.object(cb.threading, "Thread", lambda target, args, **_more: SimpleNamespace(
+        with mock.patch.object(wp.threading, "Thread", lambda target, args, **_more: SimpleNamespace(
                 start=lambda: opened.append(args[0]))):
             self.bound[(link, "<ButtonRelease-1>")](None)
         return opened
@@ -150,16 +103,6 @@ class InANotificationTests(unittest.TestCase):
         self.assertEqual(box.get("1.0", "end-1c"), self.SAID)
         self.assertEqual(box.cget("state"), "disabled")
         self.assertEqual(self._pressed(box), [self.ADDRESS])
-
-    def test_in_the_waiting_list(self) -> None:
-        panel = QuickPanel(self.root, "Waiting", lambda: [], lambda fn: fn(), lambda text: text,
-                           ("Segoe UI", 10), "Nothing is waiting.")
-        self.addCleanup(panel.close)
-        panel._build()
-        panel._got([{"name": "", "rows": [{"id": "n", "title": "Your meeting", "detail": self.SAID,
-                                           "actions": []}]}])
-        self.assertIn(self.SAID, panel.list.get("1.0", "end"))
-        self.assertEqual(self._pressed(panel.list), [self.ADDRESS])
 
 
 class InTheChatPageTests(unittest.TestCase):
@@ -259,8 +202,6 @@ class StillOpenTests(unittest.TestCase):
                   "const PJ_OPEN_KINDS={notification:'Notification',todo:'To do',assigned:'Work assigned'};"
                   "const opened=[],read=[],told=[];const toast=w=>told.push(w);"
                   "const openTask=id=>opened.push(id);const openPopover=(_a,words)=>read.push(words);"
-                  "const startOfDay=d=>d;const calendarState={tasks:[{id:'k1'}]};"
-                  "const loadCalendar=async()=>{};"
                   "const api={get:async()=>({notifications:["
                   "{id:'n1',title:'From the calendar',created_at:'2026-11-04T10:00:00',"
                   "metadata:JSON.stringify({task_id:'k1'})},"
@@ -299,10 +240,11 @@ class StillOpenTests(unittest.TestCase):
             "await pjGoTo('notification','n1');await pjGoTo('notification','n2');"
             "await pjGoTo('notification','n3');await pjGoTo('notification','gone');"
             "const out={opened,read,told};")
-        self.assertEqual(out["opened"], ["k1"], "its entry on the calendar")
-        self.assertEqual(len(out["read"]), 2, "no entry, or none left: its words")
-        self.assertIn("Only &lt;words>", out["read"][0])
-        self.assertIn("Still to read", out["read"][1])
+        # NO CALENDAR TAB TO TURN TO (the user, 2026-12-03: "calender作为一个panel也删掉"): each one read where it is.
+        self.assertEqual(out["opened"], [], "no calendar entry opened")
+        self.assertEqual(len(out["read"]), 3, "its words, each")
+        self.assertIn("Only &lt;words>", out["read"][1])
+        self.assertIn("Still to read", out["read"][2])
         self.assertEqual(out["told"], ["This notification is no longer waiting"])
 
     def test_it_goes_to_its_line_or_its_list(self) -> None:

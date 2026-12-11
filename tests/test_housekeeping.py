@@ -123,22 +123,17 @@ class TheDefaultWindowTests(unittest.TestCase):
         self.assertEqual(self._open({"raw_activity_keep_days": 14})
                          .get("raw_activity_keep_days"), 8)
 
-    def test_moved_once_so_fourteen_chosen_later_stays(self) -> None:
-        config = self._open({"raw_activity_keep_days": 14})
-        self.assertEqual(config.get("raw_activity_keep_days"), 8)
-        config.set("raw_activity_keep_days", 14)         # chosen in Settings
-        again = ConfigStore(self.dir, path=self.settings)
-        self.assertEqual(again.get("raw_activity_keep_days"), 14)
-
-    def test_states_every_twelve_hours(self) -> None:
-        config = self._open({"state_task_min_hours": 2.0,
-                             "state_heartbeat_every_hours": 6.0})
-        self.assertEqual(config.get("state_task_min_hours"), 2.0)
-        self.assertEqual(config.get("state_heartbeat_every_hours"), 12.0)
-        # Chosen in Settings, kept.
-        chosen = self._open({"state_heartbeat_every_hours": 6.0},
-                            chosen={"state_heartbeat_every_hours": 6.0})
-        self.assertEqual(chosen.get("state_heartbeat_every_hours"), 6.0)
+    def test_the_heartbeats_settings_are_the_codes(self) -> None:
+        # THE HEARTBEAT'S SETTINGS ARE THE CODE'S (schema.CHOSEN_BY_CODE, 96300b6): whatever the file holds - an old
+        # default, a value chosen in Settings, any other - the code's value is the one used.
+        for stored, chosen in (({"raw_activity_keep_days": 14}, None),
+                               ({"raw_activity_keep_days": 14}, {"raw_activity_keep_days": 14}),
+                               ({"raw_activity_keep_days": 30}, None), ({"raw_activity_keep_days": 0}, None)):
+            self.assertEqual(self._open(stored, chosen).get("raw_activity_keep_days"), 8, (stored, chosen))
+        config = self._open({"state_heartbeat_every_hours": 6.0}, chosen={"state_heartbeat_every_hours": 6.0})
+        self.assertEqual(config.get("state_heartbeat_every_hours"),
+                         schema.SCHEMA_BY_KEY["state_heartbeat_every_hours"].default)
+        self.assertIn("state_heartbeat_every_hours", schema.CHOSEN_BY_CODE)
 
     def test_conversations_from_every_assistant_once(self) -> None:
         # Empty - the old default, even kept among the user's own - becomes
@@ -155,17 +150,6 @@ class TheDefaultWindowTests(unittest.TestCase):
         ticked = self._open({"listener_assistant_content_tools": "Claude Code",
                              "assistant_conversations_all": False})
         self.assertEqual(ticked.get("listener_assistant_content_tools"), "Claude Code")
-
-    def test_fourteen_chosen_is_kept(self) -> None:
-        config = self._open({"raw_activity_keep_days": 14},
-                            chosen={"raw_activity_keep_days": 14})
-        self.assertEqual(config.get("raw_activity_keep_days"), 14)
-
-    def test_any_other_value_is_kept(self) -> None:
-        self.assertEqual(self._open({"raw_activity_keep_days": 30})
-                         .get("raw_activity_keep_days"), 30)
-        self.assertEqual(self._open({"raw_activity_keep_days": 0})
-                         .get("raw_activity_keep_days"), 0)
 
 
 class TheProcessedIndexesAreGoneTests(unittest.TestCase):

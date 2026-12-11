@@ -13,10 +13,6 @@ from collections import defaultdict
 from statistics import median
 
 
-def _distance(a, b):
-    return max(abs(int(x) - int(y)) for x, y in zip(a, b))
-
-
 def _middle(colors):
     return tuple(int(median(c[i] for c in colors)) for i in range(3))
 

@@ -15,7 +15,7 @@ FORMER_NAMES = ("Personalized Agent",)
 PAGE_TITLE = "WaterMelon"
 #: ITS PAGES, EXACTLY, AND NOTHING THAT ONLY HOLDS ITS NAME (the user, 2026-11-06): a call named after
 #: the project, "Meet - Personalized Agent", went unread for 42 minutes as the agent's own window.
-OWN_TITLES = (PAGE_TITLE, f"Conversation - {APP_NAME}", f"Delegate work - {APP_NAME}",
+OWN_TITLES = (PAGE_TITLE, APP_NAME, f"Conversation - {APP_NAME}", f"Delegate work - {APP_NAME}",
               f"Learn - {APP_NAME}")
 BROWSERS = ("Google Chrome", "Mozilla Firefox", "Microsoft Edge", "Microsoft\u200b Edge", "Chromium",
             "Safari", "Brave", "Opera")
@@ -31,7 +31,41 @@ def names_the_agent(application: str, title: str) -> bool:
     said = re.sub(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)? [-\u2013\u2014] ", "",
                   str(title or "").strip())
     browser = r"(?: [-\u2013\u2014] (?:" + "|".join(re.escape(one) for one in BROWSERS) + "))?"
-    return any(re.fullmatch(re.escape(own) + browser, said) for own in OWN_TITLES)
+    if any(re.fullmatch(re.escape(own) + browser, said) for own in OWN_TITLES):
+        return True
+    # ITS SIDE PANEL'S WINDOWS, IN A PROCESS OF THEIR OWN (the user, 2026-11-27: "\u6240\u6709\u4fa7\u8fb9\u680fagent\u90fd\u4e0d\u4f1a\u8bfb\uff08\u4e5f\u4e0d\u4f1a\u8bb0\u5f55\uff0c
+    # \u622a\u5c4f\u5ffd\u7565\uff09"): "Waiting notifications - Personal Agent WaterMelon", "Side drawer - ...", its host - known by
+    # the name its titles end in, out of a browser only (a page or a call named after it is the user's).
+    if said == PANEL_HOST_TITLE:
+        return True
+    in_a_browser = any(one.split()[-1].lower() in program.lower() for one in BROWSERS)
+    return not in_a_browser and said.endswith(f" - {APP_NAME}")
+
+
+#: The side panel's host's own window (platform_layer/panel_host.py), kept off the screen.
+PANEL_HOST_TITLE = "WaterMelon panel host"
+
+
+def own_process(pid: object) -> bool:
+    """WHETHER A WINDOW'S PROCESS IS THIS APPLICATION'S: this one, or one of its others - the side panel's host
+    (platform_layer/windows.py OTHER_OWN_PROCESSES, as its pictures of the screen leave them out)."""
+    import os
+    import sys
+    try:
+        number = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if not number:
+        return False
+    if number == os.getpid():
+        return True
+    if sys.platform == "win32":
+        try:
+            from .platform_layer import windows
+            return number in windows.OTHER_OWN_PROCESSES
+        except Exception:
+            return False
+    return False
 APP_SLUG = "personalized-agent"
 APP_ID = "com.personalizedagent.app"
 #: The name as a file is named - the program, its downloads, the folders it
@@ -48,14 +82,6 @@ APP_DIR_NAME = FILE_NAME
 FORMER_DIR_NAMES = ("PersonalizedAgent",)
 PUBLISHER = "Personal Agent WaterMelon Project"
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 VERSION = __version__
 VERSION_TUPLE = tuple(int(part) for part in __version__.split("."))
-
-
-def version_info() -> dict:
-    return {
-        "name": APP_NAME,
-        "version": __version__,
-        "application_id": APP_ID,
-    }

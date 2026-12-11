@@ -20,7 +20,7 @@ from typing import Any, Optional
 from ...common.events.models import KnowledgeNode
 from ...data_manage.library import USER_FEEDBACK, Record
 from .store import ANSWERED, TaskQuestion
-from .templates import (COMPLETE, DELAY, RUN, TO_CHECK, TO_TODO,
+from .templates import (COMPLETE, DELAY, RUN, TO_CHECK,
                         effect_of, meaning_of)
 
 log = logging.getLogger(__name__)
@@ -29,10 +29,8 @@ class FeedbackService:
     """Answers a question, records the judgement, and acts on it."""
 
     def __init__(self, *, questions: Any, library: Any = None, scheduler: Any = None,
-                 recorder: Any = None, bus: Any = None, todos: Any = None) -> None:
+                 recorder: Any = None, bus: Any = None) -> None:
         self.questions = questions
-        #: The user's to-do list, where "Add to to-do" puts the thing.
-        self.todos = todos
         self.library = library
         self.scheduler = scheduler
         self.recorder = recorder
@@ -43,14 +41,6 @@ class FeedbackService:
         question = self.questions.answer(question_id, answer, comment)
         if question is None:
             return None
-        if answer == TO_TODO and self.todos is not None:
-            # No more notifications about it (the effect below settles the
-            # task), and it is on the list until it is done.
-            try:
-                self.todos.add(question.question, question.task_detail,
-                               notification_id=notification_id, task_id=question.task_id)
-            except Exception:
-                log.exception("could not put %s on the to-do list", question.id)
         node_id = self._remember(question)
         if node_id:
             self.questions.attach_node(question.id, node_id)

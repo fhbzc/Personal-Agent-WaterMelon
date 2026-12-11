@@ -99,10 +99,6 @@ class RawEditRecorder:
         return self.record(event_type, source="scheduler", task_id=task_id, action=action,
                            result=_short(result, 800), metadata=metadata or {})
 
-    def model_operation(self, task_id: str, description: str, metadata: Dict[str, Any]) -> RawEdit:
-        return self.record("agent.model_operation", task_id=task_id, action=description,
-                           metadata=metadata)
-
 
 def _short(value: Any, limit: int = 300) -> str:
     text = value if isinstance(value, str) else repr(value)

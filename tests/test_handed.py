@@ -290,6 +290,19 @@ class AReplyInItsThreadTests(unittest.TestCase):
         self.assertEqual((reply["found"], reply["check"], reply["matched"]),
                          ("thread", "unchecked", ""))
 
+    def test_a_reply_in_anothers_thread_is_searched_by_who_wrote_it(self) -> None:
+        """2026-11-27: a reply to a person in the thread someone else wrote them was searched from the person's address."""
+        named = handed.checked(dict(EMAIL, to=["jo@example.com"], cc=[], subject="Re: Follow-up on the letter",
+                                    reply_to={"from": "Lin Yue", "subject": "Follow-up on the letter"}),
+                               lambda path: None)
+        url = handed.actions(named, GMAIL, self.app.db)["reply"]["url"]
+        self.assertNotIn("from%3A", url, "her address unknown: the subject alone")
+        self.assertIn("subject%3A%28Follow-up%20on%20the%20letter%29", url)
+        addressed = handed.checked(dict(named, reply_to={"from": "Lin Yue <lin@example.com>",
+                                                         "subject": "Follow-up on the letter"}), lambda path: None)
+        self.assertIn("from%3Alin%40example.com",
+                      handed.actions(addressed, GMAIL, self.app.db)["reply"]["url"])
+
     def _one_subject_many_threads(self):
         """One subject sent to several people, as the user's was (2026-11-04):
         two threads read without the one it is for, others never read."""
@@ -481,7 +494,9 @@ class HowAndWhatToCheckTests(unittest.TestCase):
                     edited_at="2026-11-01T12:00:00+00:00")
         said = handed.users_version([handed.checked(EMAIL, lambda p: None), mine])
         self.assertTrue(said.startswith(handed.USERS_VERSION))
-        self.assertIn("EMAIL - Reply to Ada (changed by the user 2026-11-01T12:00)", said)
+        # (when, in the user's own zone and said so - whatever zone the tests run in)
+        self.assertRegex(said, r"EMAIL - Reply to Ada \(changed by the user 2026-11-0[12] \d{2}:\d{2}"
+                               r"(?: \(UTC(?:[+-]\d{1,2}(?::\d{2})?)?\))?\)")
         self.assertIn("<<<\nDear Ada, Thursday?\n>>>", said)
         self.assertNotIn("下周三可以吗", said, "only what the user changed")
         self.assertEqual(handed.users_version([handed.checked(EMAIL, lambda p: None)]), "")
@@ -644,6 +659,19 @@ class HandedOverByTheWorkTests(unittest.TestCase):
         self.assertEqual(notes[-1]["scope"], "todo", "its own panel, the project's left")
         self.assertNotIn("items", notes[-1])
         self.assertTrue(notes[-1]["item"]["editable"])
+        # A THING'S PANEL (agent/work_stage/work_record.py; the user, 2026-12-01): what all its runs handed that still
+        # matters, each with its run, the obsolete folded under it said why; its one link opens the newest that matters.
+        kept = {"current": [{"run": "run_old", "n": 2, "kind": "text", "title": "Store words"},
+                            {"run": run["id"], "n": 0, "kind": "email", "title": "Reply"}],
+                "obsolete": [{"run": "run_old", "n": 0, "kind": "text", "title": "0.0.11 notes", "why": "0.0.12 is out"}]}
+        with mock.patch.object(self.app, "thing_of_run", return_value="th_ext", create=True), \
+                mock.patch.object(self.app.work_record, "handed", return_value=kept), \
+                mock.patch.object(self.app.work_record, "newest", return_value=(run["id"], 0)):
+            panel = routes[("POST", "/api/work/handed/note")](_Ask(thing="th_ext"))
+        self.assertEqual((panel["note"]["run"], panel["note"]["n"]), (run["id"], 0), "its one link: the newest")
+        self.assertEqual([(one["run"], one["n"]) for one in panel["note"]["items"]], [("run_old", 2), (run["id"], 0)])
+        self.assertEqual(panel["note"]["obsolete"][0]["why"], "0.0.12 is out")
+        self.assertTrue(panel["note"]["many"])
         # SAVE (the user, 2026-11-01): the words as the user changed them, kept
         # where the work keeps them - opened again, they are these.
         saved = self.app.work.save_handed(run["id"], 0, "Dear Ada,\n\nThursday instead?")
@@ -659,7 +687,7 @@ class HandedOverByTheWorkTests(unittest.TestCase):
         told = Run._alone_brief(SimpleNamespace(
             plan={"handed": again["handed"]}, unit={"name": "Email to Ada"},
             _description_text=lambda: "", instruction="write Ada an email",
-            _quick_learned=lambda: "", folder="C:/work", resumed=False))
+            _quick_learned=lambda: "", folder="C:/work", resumed=False, _judged_work=lambda: False))
         self.assertIn("THE USER CHANGED WHAT YOU HANDED OVER", told)
         self.assertIn("Dear Ada,\n\nThursday instead?", told)
         # Not while the work goes again: neither opened nor saved over it.
@@ -668,9 +696,13 @@ class HandedOverByTheWorkTests(unittest.TestCase):
                 return True
         self.app.work._running[run["id"]] = _Going()
         self.assertEqual(self.app.work.save_handed(run["id"], 0, "x"), {"error": "going"})
+        # Carried on, its record says so (since 2026-11-25 a run whose record is done opens, its process winding down).
+        was = self.app.db.query_one("SELECT status FROM work_runs WHERE id = ?", (run["id"],))["status"]
+        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?", ("running", run["id"]))
         from personalized_agent.api.errors import ApiError
         with self.assertRaises(ApiError):
             routes[("POST", "/api/work/handed/open")](_Ask(run=run["id"], n=0))
+        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?", (was, run["id"]))
         del self.app.work._running[run["id"]]
         self.app.work.save_handed(run["id"], 0, EMAIL["body"])     # as it was, for what follows
         self.assertEqual((said["opened"], said["copy"]), ("reply", EMAIL["body"]))

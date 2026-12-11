@@ -17,7 +17,6 @@
      page is drawn, so the rest of it never shows while app.js loads -
      opened from the shortcut, it looked like the home page first. -->
 <script>if (/[?&]solo=delegate(&|$)/.test(location.search)) document.documentElement.classList.add("delegate-solo");
-if (/[?&]solo=learn(&|$)/.test(location.search)) document.documentElement.classList.add("learn-solo");
 if (/[?&]solo=report(&|$)/.test(location.search)) document.documentElement.classList.add("report-solo");
 /* THE WAITING NOTIFICATIONS are their own page now (notes.html): a window opened at the old address goes there. */
 if (/[?&]solo=notifications(&|$)/.test(location.search)) location.replace("/notes.html" + (/[?&]placed=1/.test(location.search) ? "?placed=1" : ""));
@@ -33,19 +32,36 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
 <header>
   <h1>WaterMelon</h1>
   <nav id="tabs">
+    <!-- (THE OVERVIEW WENT - v4-light, the user, 2026-11-25: "overview 现在不需要了，可以整个panel删掉。token消耗那个图放进
+         settings -> functions里". Its token chart, prompt cache and lessons package are in Settings > Functions.) -->
+    <!-- THE REPORT TAB, NO LONGER SHOWN (the user, 2026-11-22, the redesign: "Report tab (HTML report instead)"): the
+         daily report is a page of its own now, opened from the side panel (agent/notify_model/report.py). Kept for
+         what still opens it - a notification's "Go to it" (app.go_to_in_report) and ?solo=report. -->
+    <button data-tab="report" hidden>Report</button>
+    <!-- THE TABS OF THE NEW DESIGN (the user, 2026-11-22, the redesign's section 9): Overview, Calendar, Society, Chat,
+         Settings. NO COLLECTIONS PAGE ("Collections tab (side panel)"; its page deleted 2026-11-23): the side panel's
+         Collections - with its search, Remove and groups (notes.js sideCollectionsDraw) - is where they are kept.
+         CONNECTIONS is a part of the Society page now ("放到society里" -
+         society-view-connections, below): an address naming it opens it there (app.js MOVED_TABS). LEARNING has no
+         page or view at all (the user, 2026-11-23): an address naming it opens Settings. -->
+    <!-- THE OVERVIEW, NEW (the user, 2026-12-03: "你做一个新的overview panel( 在那个打开的main panel里)。 里面是avatar的形象，
+         然后有使用时长，和avatar的互动次数，等等"): what the Main panel button opens (ui/desktop.py open_main_panel, #overview). -->
     <button data-tab="overview" class="active">Overview</button>
-    <button data-tab="recommend">Newspaper</button>
-    <button data-tab="report">Report</button>
-    <button data-tab="collections">Collections</button>
-    <button data-tab="calendar">Calendar</button>
-    <button data-tab="connections">Connections</button>
-    <button data-tab="learning">Learning</button>
-    <button data-tab="monitor">Monitor</button>
+    <!-- THE DAILY REPORT, A PANEL OF ITS OWN (the user, 2026-12-03: "你把report 做成一个panel"): the issue as it was
+         opened in the browser (agent/notify_model/report.py), here - the issues before it beside it. -->
+    <button data-tab="dailyreport">Report</button>
+    <!-- ACHIEVEMENTS (the user, 2026-12-03: "再加一个panel，是成就系统，有2类（2个view)"): what was unlocked together
+         (achievements.js) and the path of the user's activities, with Play's keepsakes on it (activitypath.js). -->
+    <button data-tab="achievements">Achievements</button>
+    <!-- (CALENDAR AND RECORD LOG ARE NO PANELS ANY MORE - the user, 2026-12-03: "calender作为一个panel也删掉", "record log
+         作为一个panel删掉". Their sections stay for what still reads them; an address naming one opens the Overview -
+         app.js MOVED_TABS.) -->
+    <!-- (THE MONITOR TAB WENT WITH THE MONITOR - the user, 2026-11-23: "monitor删掉". The quiet of meetings and the
+         summaries are built in - personalized_agent/delivery/, agent/notify_model/summaries.py; its "No notifications"
+         is in Settings > Notifications.) -->
     <button data-tab="society">Society</button>
     <button data-tab="chat">Chat</button>
     <button data-tab="settings">Settings</button>
-    <!-- What was recorded, by which Privacy switch: the user's, in every build. -->
-    <button data-tab="recordlog">Record log</button>
     <!-- FOR WHOEVER DEVELOPS THE AGENT: the Debugger, then every debugger.
          An installed build has none of them (applyDebuggerAvailability). -->
     <button data-tab="debugger">Debugger</button>
@@ -53,16 +69,13 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     <button data-tab="resourcedebug">Resource debugger</button>
     <!-- The lessons: how the agent reads what the user did - for whoever
          develops it, not shown in an installed build. -->
-    <button data-tab="lessons">Lessons debugger</button>
+    <button data-tab="lessons">Past activity debugger</button>
     <button data-tab="naturedebug">Nature debugger</button>
     <button data-tab="connectiondebug">Connection debugger</button>
-    <button data-tab="readingdebug">Reading debugger</button>
-    <button data-tab="recommenddebug">Recommendation debugger</button>
     <button data-tab="languagedebug">Language debugger</button>
     <button data-tab="listenerdebug">Listener debugger</button>
     <button data-tab="chatdebug">Chat debugger</button>
     <button data-tab="heartbeat">Heartbeat debugger</button>
-    <button data-tab="statebeat">State heartbeat debugger</button>
   </nav>
     <div id="status-pill" class="pill">connecting…</div>
 </header>
@@ -71,144 +84,26 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
   aria-controls="tabs" aria-expanded="true">&#9776;</button>
 
 <main>
-  <!-- ------------------------------------------------------- Overview -->
-  <section id="overview" class="tab active">
-    <!-- THE REPORT'S LATEST, IN A LINE (the user, 2026-11-12): the issue itself in its own tab. -->
-    <div class="card report-line" id="ov-approvals-card" hidden></div>
-        <!-- FIRST ON THE PAGE, because it is the answer to the question the
-         page is opened with: what am I in the middle of. The numbers
-         under it - hours used, pending rows, record counts - are about
-         the agent's own machinery, and reading them first means scrolling
-         past the housekeeping to reach the work. -->
-    <div class="card" id="ov-tasks-card">
-      <!-- SUMMARY TASK AND TO DO, side by side and level: the round's bars
-           under the one, what the user took off a notification to do in the
-           other (app.js, ovPlaceTodos). -->
-      <div class="ov-tasks-top">
-        <div class="ov-tasks-intro">
-          <h3 class="ov-head">Projects</h3>
-          <!-- RUN NOW: a round at once; the next regular one is counted
-               from when this one finishes (app.js, refreshOvRound). A
-               button of the card's own, as "Make an issue now" is - not a
-               small grey one beside the text. -->
-          <div class="ov-lp-buttons ov-round-now">
-            <button type="button" id="ov-round-run">Update projects now</button>
-            <span id="ov-round-next" class="muted"></span>
-          </div>
-          <div class="muted">What you have been working on, grouped from what
-            the agent has seen, with how long each was worked on. Click one to
-            read it.</div>
-          <div class="ov-strip-slot"></div>
-        </div>
-        <!-- WORK ASSIGNED (the user, 2026-11-02): the work delegated not from
-             a to-do, left of To do, as To do lays its to-dos out. -->
-        <aside id="ov-assigned" class="ov-todo ov-assigned"></aside>
-        <aside id="ov-todo" class="ov-todo"></aside>
-      </div>
-      <div id="ov-tasks">
-        <p class="muted">Reading the last grouping&hellip;</p>
-      </div>
-    </div>
-    <!-- WHAT THE MODELS SPENT, on the Overview: moved from the Debugger. Loaded
-         at start and every half minute (app.js, loadTokenUsage). -->
-    <div class="card ov-tokens-card">
-      <!-- Section 14.33, as amended: what the model time was spent on.
 
-           One line per MODULE - each a switch in Settings (the user,
-           2026-11-02: "token usage 只有by module ... 本质上是要setting里让大家知道
-           关什么"): the total on its own says a number went up and not what to
-           do about it; by module, it says which part to turn off. -->
-      <div class="dbg-tokens" id="dbg-tokens">
-        <div class="dbg-timeline-head">
-          <strong>Token usage</strong>
-          <span class="muted">by the part of the agent that spent it - each can be turned off
-            in Settings</span>
-          <label>View
-            <select id="dbg-tokens-view">
-              <option value="calls">last 600 calls</option>
-              <option value="days" selected>per day</option>
-            </select>
-          </label>
-          <label id="dbg-tokens-days-label">Over
-            <select id="dbg-tokens-days" aria-label="How many days">
-              <option value="7">last 7 days</option>
-              <option value="14">last 14 days</option>
-              <option value="30" selected>last 30 days</option>
-              <option value="90">last 90 days</option>
-            </select>
-          </label>
-          <label>Show
-            <select id="dbg-tokens-metric">
-              <option value="total_tokens">total tokens</option>
-              <option value="input_tokens">input tokens</option>
-              <option value="output_tokens">output tokens</option>
-              <option value="estimated_cost" selected>estimated cost</option>
-            </select>
-          </label>
-          <span class="muted" id="dbg-tokens-note"></span>
-          <button class="small secondary" id="dbg-tokens-collapse" title="Collapse">&#8964;</button>
-        </div>
-        <div class="dbg-tokens-body" id="dbg-tokens-body">
-          <canvas id="dbg-tokens-chart"></canvas>
-          <div class="dbg-tokens-band" id="dbg-tokens-band" hidden></div>
-          <div class="dbg-tokens-tip" id="dbg-tokens-tip" hidden></div>
-          <div class="dbg-tokens-legend" id="dbg-tokens-legend"></div>
-          <div class="muted dbg-cost-note" id="dbg-cost-note" hidden>Each call at the list
-            price of the model that answered it - as Claude Code reports it, or from the
-            model's price. On Claude Code or Codex your subscription pays, not this: it is
-            what the same calls would cost on the API. Calls to a model whose price is not
-            known count nothing.</div>
-        </div>
-      </div>
+  <!-- ------------------------------------------------------------ Achievements (2026-12-03) -->
+  <section id="achievements" class="tab">
+    <div class="ach-views" role="tablist" aria-label="Achievements">
+      <button type="button" role="tab" class="ach-view-tab active" data-ach-view="badges" aria-selected="true">Achievements</button>
+      <button type="button" role="tab" class="ach-view-tab" data-ach-view="path" aria-selected="false">Activity path</button>
+      <button type="button" role="tab" class="ach-view-tab" data-ach-view="growth" aria-selected="false">Growth</button>
     </div>
-    <!-- EVERY LESSON, PACKED TO BE CARRIED: the experience, each work
-         project's tree, the notification lessons and the natures, in one
-         folder of the workspace updated in place, and a zip of it to upload;
-         and a package from another computer loaded - merged - here. -->
-    <div class="card" id="ov-lessons-card">
-      <h3>Lessons package</h3>
-      <div class="muted">Everything learned about how you work - experience,
-        each work project, notification lessons, natures, and the files they
-        point to - packed into one folder, updated with only what is new, and
-        a zip of it you can carry to another computer and load there.</div>
-      <div class="ov-lp-buttons">
-        <button type="button" id="ov-lp-package">Package all lessons</button>
-        <button type="button" id="ov-lp-cancel" class="secondary" hidden>Cancel</button>
-        <button type="button" id="ov-lp-load" class="secondary">Load lessons</button>
-        <button type="button" id="ov-lp-load-folder" class="small secondary"
-          title="Load a package folder instead of its zip">from a folder&hellip;</button>
-        <button type="button" id="ov-lp-open" class="secondary">Open package folder</button>
-      </div>
-      <div id="ov-lp-progress" class="muted"></div>
-      <div id="ov-lp-last"></div>
-      <div id="ov-lp-report"></div>
-      <div id="ov-lp-history"></div>
-    </div>
+    <!-- the unlocked and the still locked, Steam-like (achievements.js) -->
+    <div id="ach-badges" class="ach-pane" data-ach-pane="badges"></div>
+    <!-- the tree of the user's activities, their keepsakes on it (activitypath.js) -->
+    <div id="ach-path" class="ach-pane" data-ach-pane="path" hidden></div>
+    <!-- how the user grew over time, and where each attribute stands (growth.js; the user, 2026-12-03: "这个要放到
+         achievement里，关键是longitudinal 的growth") -->
+    <div id="ach-growth" class="ach-pane" data-ach-pane="growth" hidden></div>
   </section>
 
-  <!-- ------------------------------------------ Newspaper -->
-  <!-- WHAT YOU WOULD LEARN THE MOST FROM: an issue a day (or at the times you
-       chose), a page per topic - the pages and the issues down the left, the
-       page chosen on the right, as the Experience tab. -->
-  <section id="recommend" class="tab">
-    <div class="card rec-head" id="ov-know-card">
-      <div class="ov-lp-buttons ov-know-tools">
-        <button type="button" id="ov-know-run">Make an issue now</button>
-        <span id="ov-know-when" class="muted"></span>
-      </div>
-      <!-- When an issue is made: the times of day, set here. -->
-      <div class="rec-times" id="rec-times"></div>
-      <div id="ov-know-progress"></div>
-    </div>
-    <div class="rec-grid">
-      <nav class="card rec-side" id="rec-pages" aria-label="Pages"></nav>
-      <div class="rec-main-col">
-        <!-- A NEW ISSUE BEING MADE (the user, 2026-11-03): said above the
-             issue shown, with a picture, while it is made. -->
-        <div class="rec-making" id="rec-making" role="status" aria-live="polite" hidden></div>
-        <div class="card rec-main" id="ov-know"><p class="muted">Reading&hellip;</p></div>
-      </div>
-    </div>
+  <!-- ------------------------------------------------------------ The daily report (2026-12-03) -->
+  <section id="dailyreport" class="tab">
+    <iframe id="dr-frame" class="dr-frame" title="Report"></iframe>
   </section>
 
   <!-- ------------------------------------------------------------ Report -->
@@ -223,8 +118,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
             <span id="report-when" class="muted"></span>
           </div>
           <div class="report-times" id="report-times"></div>
-          <label class="report-notify" id="report-notify-row" hidden><input type="checkbox" id="report-notify">
-            <span>Notify me at these times</span></label>
         </div>
         <!-- THE ISSUE CHOSEN, TOP RIGHT (the user, 2026-11-12): the report the whole width below. -->
         <div class="report-issues" id="report-issues"></div>
@@ -288,11 +181,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
   </section>
 
-  <!-- -------------------------------------------------- Reading debugger -->
-  <!-- WHAT YOU READ, AS THE AGENT KEPT IT: each thing read or watched, in
-       English - its topics, the points it made, how long you spent - and the
-       topics they fall into, the weightiest first. What Customized
-       Recommendation recommends from. -->
   <section id="languagedebug" class="tab">
     <div class="card">
       <h3>Which language each output is written in</h3>
@@ -320,187 +208,207 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
   </section>
 
-  <!-- WHAT IS KEPT READY TO RECOMMEND, the words that set each off, and what matched
-       (recommendation-debugger.js, debugger/recommendation.py). -->
-  <section id="recommenddebug" class="tab">
-    <div class="rd-shell">
-      <div class="rd-head rec-head">
-        <div><h2>Recommendation debugger</h2>
-          <p class="muted">What is kept ready to recommend, the words that set each off, and what
-            matched. Reading this changes nothing and asks no model.</p></div>
-        <button type="button" class="small secondary" id="rec-read">Read again</button>
-      </div>
-      <section class="card"><h3>Now</h3>
-        <div id="rec-now"><p class="muted">Reading&hellip;</p></div></section>
-      <section class="card">
-        <div class="rd-section-head"><h3>Candidates</h3>
-          <select id="rec-state" aria-label="Which candidates"></select>
-          <input type="search" id="rec-find" placeholder="Find a word" aria-label="Find a word">
-        </div>
-        <div id="rec-items" class="rd-scroll"></div></section>
-      <section class="card"><h3>Matches</h3>
-        <div id="rec-hits" class="rd-scroll"></div></section>
-      <section class="card"><h3>What was learned from your answers</h3>
-        <div id="rec-learned" class="rd-scroll"></div></section>
-    </div>
-  </section>
-
-  <section id="readingdebug" class="tab">
-    <div class="card">
-      <div class="card-head-row">
-        <h3>What you read</h3>
-        <button type="button" class="small secondary" id="reading-run">Update now</button>
-      </div>
-      <p class="muted" id="reading-status"></p>
-      <h4>Topics</h4>
-      <div id="reading-topics"><p class="muted">Reading&hellip;</p></div>
-      <h4>Latest pieces</h4>
-      <div id="reading-pieces"></div>
-    </div>
-  </section>
-
-  <!-- ---------------------------------------------------- Connections -->
-  <!-- THE PEOPLE AROUND YOU: added by the agent from what was on your
-       screen, looked up on the public web, or added by you. Every change you
-       make here - with its reason, if you give one - is evidence the agent
-       learns from, listed under "Your changes". -->
-  <section id="connections" class="tab">
-    <!-- As the Experience tab: the people down the left, the one chosen -
-         their profile and what they have been doing - on the right. -->
-    <div class="xp-head">
-      <strong>Connections</strong>
-      <span class="muted">the people around you. The agent adds them from what
-        you had on screen and from public pages; what you set here is yours, and
-        each change you make teaches the agent how you want them kept.</span>
-    </div>
-    <!-- What the boxes suggest as one types: the labels and organisations
-         already in use, so one thing is written one way. -->
-    <datalist id="cx-label-list"></datalist>
-    <datalist id="cx-org-list"></datalist>
-    <datalist id="cx-rel-list"></datalist>
-    <div class="row cx-top">
-    <div class="card" id="cx-inbox-card">
-      <h3>Inbox <span id="cx-inbox-count" class="badge"></span></h3>
-      <p class="panel-note">Things for you to check. A change to your own profile
-        details the agent found on a public page - your name, role, organisation,
-        a profile link - is never made until you accept it here. Your contacts are
-        updated without asking.</p>
-      <div id="cx-inbox"></div>
-    </div>
-    </div>
-    <div class="cx-grid">
-      <div class="card cx-side">
-        <!-- YOU, on top and on your own; the contacts, with the + that adds
-             one, below - so the + reads as adding a person, not changing you. -->
-        <div class="cx-me-row">
-          <button type="button" class="cx-me-open" id="cx-me-open"
-            title="Your own profile" aria-label="Your own profile"></button>
-          <span class="muted">Your profile</span>
-        </div>
-        <h2>Contacts
-          <button type="button" class="small xp-plus" id="cx-add-open"
-            title="Add a person" aria-label="Add a person">+</button>
-          <span id="cx-count" class="muted cx-count"></span></h2>
-        <form id="cx-add" class="cx-form cx-add-box" hidden>
-          <div class="grid">
-            <label>Name <input id="cx-add-name" required autocomplete="off"></label>
-            <label>Relationship <select id="cx-add-relationship"></select></label>
-            <label>Closeness <select id="cx-add-closeness"></select></label>
-            <label>Organisation <input id="cx-add-org" autocomplete="off"
-              list="cx-org-list"></label>
-            <label>Role <input id="cx-add-role" autocomplete="off"></label>
-            <label>Job / profession <input id="cx-add-profession" autocomplete="off"></label>
-            <label>Tags (comma separated) <input id="cx-add-tags" autocomplete="off"></label>
-            <label class="wide">Reason (optional) <input id="cx-add-reason" autocomplete="off"></label>
+  <!-- ------------------------------------------------------- Overview (together.js; agent/together.py) -->
+  <section id="overview" class="tab active">
+    <!-- THE MELON PATCH (the user, 2026-12-03, of the mockups: "我觉得V2最好"): the patch at dusk - its name on a sign,
+         today's time on a taped note, the avatar alive on its mound, the agent's share on a wooden dial; three seed
+         packets for the parts it is weighed from; the harvest ledger; the time as a raised bed, one plant a day; the
+         share as a vine, one flower a day; the avatars on the shed's shelf. Painted in its own colours; what is outside
+         the painting in the theme's. -->
+    <div class="tg-page">
+      <div class="tg-hero">
+        <svg class="tg-stars" viewBox="0 0 1300 170" preserveAspectRatio="xMidYMin slice" aria-hidden="true" focusable="false">
+          <g fill="#fff6dc">
+            <circle cx="120" cy="40" r="1.4" opacity=".8"/><circle cx="260" cy="70" r="1" opacity=".6"/><circle cx="430" cy="30" r="1.6" opacity=".85"/>
+            <circle cx="560" cy="62" r="1" opacity=".5"/><circle cx="700" cy="26" r="1.3" opacity=".75"/><circle cx="820" cy="58" r="1" opacity=".55"/>
+            <circle cx="610" cy="110" r=".9" opacity=".4"/><circle cx="350" cy="120" r="1" opacity=".4"/><circle cx="1240" cy="84" r="1.1" opacity=".6"/>
+            <circle cx="980" cy="36" r="1.2" opacity=".6"/><circle cx="60" cy="110" r="1" opacity=".5"/>
+            <path class="tg-twinkle" d="M455 88 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2z" opacity=".75"/>
+            <path class="tg-twinkle" d="M1180 130 l1.6 4 4 1.6 -4 1.6 -1.6 4 -1.6 -4 -4 -1.6 4 -1.6z" opacity=".6"/>
+          </g>
+        </svg>
+        <div class="tg-sun" aria-hidden="true"></div>
+        <svg class="tg-land" viewBox="0 170 1300 300" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="tg-hill-far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d7a8e"/><stop offset="1" stop-color="#5f6476"/></linearGradient>
+            <linearGradient id="tg-hill-mid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5d7552"/><stop offset="1" stop-color="#3f5739"/></linearGradient>
+            <linearGradient id="tg-ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f7a3c"/><stop offset=".5" stop-color="#3a5e2e"/><stop offset="1" stop-color="#26301f"/></linearGradient>
+          </defs>
+          <g fill="#f8c9a6" opacity=".45">
+            <ellipse cx="300" cy="190" rx="90" ry="14"/><ellipse cx="350" cy="180" rx="50" ry="14"/>
+            <ellipse cx="1040" cy="236" rx="120" ry="12"/><ellipse cx="990" cy="226" rx="60" ry="13"/>
+          </g>
+          <path d="M0 300 C120 255 230 262 330 285 C430 308 520 262 640 270 C780 280 860 240 980 252 C1100 264 1200 250 1300 262 L1300 470 L0 470Z" fill="url(#tg-hill-far)" opacity=".85"/>
+          <path d="M0 330 C140 300 260 318 380 326 C520 336 600 300 760 312 C900 322 1020 296 1160 308 C1230 314 1270 318 1300 316 L1300 470 L0 470Z" fill="url(#tg-hill-mid)"/>
+          <g fill="#2f4630">
+            <ellipse cx="96" cy="316" rx="16" ry="22"/><ellipse cx="122" cy="320" rx="12" ry="17"/>
+            <ellipse cx="1088" cy="300" rx="18" ry="26"/><ellipse cx="1116" cy="306" rx="12" ry="18"/><ellipse cx="1260" cy="306" rx="14" ry="20"/>
+          </g>
+          <rect x="0" y="352" width="1300" height="6" fill="#6a4426"/>
+          <rect x="0" y="370" width="1300" height="6" fill="#5c3a20"/>
+          <g fill="#7b5030">
+            <rect x="20" y="340" width="10" height="56" rx="2"/><rect x="110" y="340" width="10" height="56" rx="2"/><rect x="200" y="340" width="10" height="56" rx="2"/>
+            <rect x="290" y="340" width="10" height="56" rx="2"/><rect x="380" y="340" width="10" height="56" rx="2"/><rect x="470" y="340" width="10" height="56" rx="2"/>
+            <rect x="830" y="340" width="10" height="56" rx="2"/><rect x="920" y="340" width="10" height="56" rx="2"/><rect x="1010" y="340" width="10" height="56" rx="2"/>
+            <rect x="1100" y="340" width="10" height="56" rx="2"/><rect x="1190" y="340" width="10" height="56" rx="2"/><rect x="1280" y="340" width="10" height="56" rx="2"/>
+          </g>
+          <path d="M0 384 C200 372 420 380 650 376 C880 372 1080 380 1300 374 L1300 470 L0 470Z" fill="url(#tg-ground)"/>
+          <g fill="#5d9142">
+            <path d="M60 470 l6 -22 4 22z M70 470 l10 -28 2 28z M84 470 l4 -18 4 18z"/>
+            <path d="M1150 470 l6 -24 4 24z M1162 470 l10 -30 2 30z M1176 470 l4 -16 4 16z"/>
+            <path d="M380 470 l5 -16 3 16z M392 470 l7 -22 2 22z"/>
+            <path d="M940 470 l5 -18 3 18z M950 470 l8 -24 2 24z"/>
+          </g>
+          <g fill="#fff3a8" class="tg-fireflies">
+            <circle cx="360" cy="330" r="2.2" opacity=".9"/><circle cx="944" cy="350" r="2" opacity=".8"/><circle cx="1200" cy="396" r="2.4" opacity=".85"/>
+            <circle cx="240" cy="402" r="1.8" opacity=".7"/>
+          </g>
+        </svg>
+        <div class="tg-crumb"><span>Overview</span><small>Your patch, and how it grew</small></div>
+        <div class="tg-hud"><span class="tg-hud-moon" aria-hidden="true"></span><span id="tg-hud-day"></span><span class="tg-hud-sep" aria-hidden="true">|</span><span id="tg-hud-season"></span></div>
+        <div class="tg-hero-in">
+          <div class="tg-sign">
+            <div class="tg-post" aria-hidden="true"></div>
+            <div class="tg-board">
+              <div class="tg-kicker">The patch of</div>
+              <h2 id="tg-name" class="tg-name"></h2>
+              <div class="tg-board-row"><span>Together since</span><b id="tg-since"></b></div>
+              <div class="tg-board-row"><span>Days together</span><b id="tg-day"></b></div>
+            </div>
+            <div class="tg-taped"><span id="tg-today"></span><b id="tg-today-time"></b></div>
           </div>
-          <div class="cx-add-profiles">
-            <span class="muted">Public profiles (optional)</span>
-            <div id="cx-add-links">
-              <div class="cx-link-row">
-                <input type="url" class="cx-add-link" placeholder="https://&hellip;"
-                  aria-label="Address of a public profile">
-                <input class="cx-add-label" list="cx-label-list" placeholder="Label (e.g. LinkedIn)"
-                  aria-label="Label of the profile" autocomplete="off">
+          <!-- ALIVE AS IN SETTINGS IT WAS (app.js drawAvatarStage): its eyes on the pointer, a smile when pointed at,
+               a hop when clicked - standing on its mound. -->
+          <div class="tg-patch">
+            <div class="tg-bubble">Look how our patch has grown!</div>
+            <svg class="tg-mound" viewBox="0 0 460 100" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="tg-soil" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a5236"/><stop offset="1" stop-color="#4b301d"/></linearGradient>
+                <pattern id="tg-rind-s" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#4a9a3e"/><rect width="4" height="10" fill="#2a6a2c"/></pattern>
+              </defs>
+              <ellipse cx="230" cy="56" rx="226" ry="36" fill="url(#tg-soil)"/>
+              <g stroke="#3d2716" stroke-width="3" fill="none" opacity=".55" stroke-linecap="round">
+                <path d="M35 50 C120 40 340 40 425 50"/><path d="M50 64 C140 74 320 74 410 64"/>
+              </g>
+              <ellipse cx="230" cy="44" rx="96" ry="12" fill="#2b1b10" opacity=".45"/>
+              <g fill="none" stroke="#3f7b30" stroke-width="3" stroke-linecap="round">
+                <path d="M100 50 C80 34 58 48 42 34"/><path d="M360 52 C388 34 406 50 432 32"/>
+              </g>
+              <path d="M50 26 q-14 -10 -24 2 q12 8 24 -2z" fill="#6fae47"/>
+              <path d="M422 22 q14 -12 26 0 q-12 10 -26 0z" fill="#6fae47"/>
+              <ellipse cx="80" cy="58" rx="18" ry="12" fill="url(#tg-rind-s)" stroke="#1f4d22" stroke-width="1.5"/>
+              <ellipse cx="388" cy="62" rx="13" ry="9" fill="url(#tg-rind-s)" stroke="#1f4d22" stroke-width="1.5"/>
+              <circle cx="446" cy="38" r="5" fill="#f7d24a"/><circle cx="446" cy="38" r="2" fill="#d98b1c"/>
+              <circle cx="32" cy="44" r="4" fill="#f7d24a"/>
+            </svg>
+            <div id="avatar-stage" class="avatar-stage tg-avatar-stage" aria-label="Your avatar"></div>
+          </div>
+          <div class="tg-dial">
+            <div class="tg-plaque">
+              <svg id="tg-dial-svg" viewBox="0 0 300 300" aria-hidden="true" focusable="false"></svg>
+              <div class="tg-face">
+                <div class="tg-rate" id="tg-rate"></div>
+                <div class="tg-face-cap"><b>With the agent</b><span>last 30 days</span></div>
               </div>
             </div>
-            <button type="button" class="small secondary" id="cx-add-link-more">+ Another profile</button>
+            <div class="tg-dial-key" id="tg-dial-key"></div>
           </div>
-          <div class="ov-lp-buttons">
-            <button type="submit">Add person</button>
-            <button type="button" id="cx-add-cancel" class="secondary">Cancel</button>
-          </div>
-        </form>
-        <div class="cx-side-tools">
-          <input type="search" id="cx-search" placeholder="Search names, organisations, tags&hellip;"
-            aria-label="Search people">
-          <label class="cx-inline">Group by
-            <select id="cx-group">
-              <option value="relationship">Relationship</option>
-              <option value="closeness">Closeness</option>
-              <option value="org">Organisation</option>
-            </select>
-          </label>
         </div>
-        <div id="cx-list" class="cx-list"><p class="muted">Reading&hellip;</p></div>
       </div>
-      <div class="card cx-main">
-        <div id="cx-person" class="cx-person">
-          <p class="muted">Choose a person on the left to see who they are, what
-            they have been doing, and to change what is known about them.</p>
+
+      <!-- THE SHARE, WEIGHED (the user, 2026-12-03: "最终参与率是时间/activity等等的一系列加权"): a seed packet a part -
+           its weight, its share as a furrow, what it counts and what it adds. -->
+      <div class="tg-plank"><h3>How the share is weighed</h3><span>Three seeds, each with its weight</span></div>
+      <div id="tg-parts" class="tg-packets"></div>
+      <p class="tg-sum"><span id="tg-sum"></span></p>
+
+      <div class="tg-plank"><h3>The harvest ledger</h3><span>What grew together</span></div>
+      <div class="tg-ledger">
+        <div class="tg-tag">
+          <svg class="tg-tag-icon" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M6 18 h28 l-3 16 h-22z" fill="#c98f4f"/><path d="M8 22 h24 M9 27 h22" stroke="#8a5a32" stroke-width="2"/><path d="M12 18 q8 -14 16 0" fill="none" stroke="#8a5a32" stroke-width="2.5"/><path d="M14 17 q-4 -8 2 -10 q2 6 -2 10z M22 17 q2 -10 8 -8 q-2 7 -8 8z" fill="#5fae4a"/></svg>
+          <h3>Activities it took part in, last 30 days</h3>
+          <div class="tg-big" id="tg-acts-with"></div>
+          <div class="tg-kv"><span>Of your activities</span><b id="tg-acts-all"></b></div>
+          <div class="tg-kv"><span>Events</span><b id="tg-events"></b></div>
+          <div class="tg-kv"><span>Matters taken on</span><b id="tg-taken"></b></div>
         </div>
+        <div class="tg-tag">
+          <svg class="tg-tag-icon" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><ellipse cx="14" cy="16" rx="9" ry="7" fill="#3f8f3a"/><ellipse cx="26" cy="15" rx="8" ry="6" fill="#4a9a3e"/><path d="M10 12 v8 M15 10 v12 M24 10 v10 M29 11 v8" stroke="#24612a" stroke-width="1.6"/><rect x="5" y="20" width="30" height="14" rx="2" fill="#b07a48"/><path d="M5 25 h30 M5 30 h30" stroke="#7d4f2c" stroke-width="1.6"/></svg>
+          <h3>Done with its help, last 30 days</h3>
+          <div class="tg-big" id="tg-done-help"></div>
+          <div class="tg-kv"><span>Works finished</span><b id="tg-works"></b></div>
+          <div class="tg-kv"><span>Matters seen through</span><b id="tg-things"></b></div>
+        </div>
+        <div class="tg-tag">
+          <svg class="tg-tag-icon" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><circle cx="20" cy="21" r="14" fill="#f2b53c"/><circle cx="20" cy="21" r="10" fill="#fff4d6"/><path d="M20 21 v-7 M20 21 l5 3" stroke="#5e3a1f" stroke-width="2.2" stroke-linecap="round"/><path d="M20 3 v4 M34 7 l-3 3 M6 7 l3 3" stroke="#f2b53c" stroke-width="2.4" stroke-linecap="round"/></svg>
+          <h3>Time together</h3>
+          <div class="tg-big tg-big-time" id="tg-time-total"></div>
+          <div class="tg-kv"><span>Last 7 days</span><b id="tg-time-week"></b></div>
+          <div class="tg-kv"><span>Days at the computer</span><b id="tg-days-at"></b></div>
+          <div class="tg-kv"><span>Counted from</span><b id="tg-time-from"></b></div>
+        </div>
+        <div class="tg-tag">
+          <svg class="tg-tag-icon" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><rect x="18" y="22" width="4" height="16" fill="#7d4f2c"/><path d="M6 12 q0 -8 9 -8 h12 q8 0 8 8 v12 h-29z" fill="#5c8fc9"/><path d="M6 12 q0 -8 9 -8 q8 0 8 8 v12 h-17z" fill="#3f6ea8"/><rect x="28" y="6" width="2" height="12" fill="#5e3a1f"/><rect x="30" y="6" width="7" height="5" fill="#e5534b"/><rect x="10" y="14" width="10" height="6" rx="1" fill="#fff4d6"/></svg>
+          <h3>Messages to it</h3>
+          <div class="tg-big" id="tg-messages"></div>
+          <div class="tg-kv"><span>Conversations</span><b id="tg-conversations"></b></div>
+          <div class="tg-kv"><span>Today</span><b id="tg-messages-today"></b></div>
+        </div>
+        <div class="tg-tag">
+          <svg class="tg-tag-icon" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M8 18 h20 v14 q0 4 -4 4 h-12 q-4 0 -4 -4z" fill="#6c9fd1"/><path d="M28 22 l9 -8" stroke="#6c9fd1" stroke-width="4" stroke-linecap="round"/><path d="M12 18 q6 -10 12 0" fill="none" stroke="#3f6ea8" stroke-width="2.5"/><circle cx="37" cy="18" r="1.6" fill="#8ec5f0"/><circle cx="35" cy="23" r="1.4" fill="#8ec5f0"/><circle cx="38" cy="26" r="1.2" fill="#8ec5f0"/></svg>
+          <h3>Your answers</h3>
+          <div class="tg-big" id="tg-answered"></div>
+          <div class="tg-plain">Approvals, questions and requests you answered</div>
+        </div>
+      </div>
+
+      <!-- (HOW THE USER IS GROWING went to the Achievements, its Growth view - the user, 2026-12-03: "这个要放到achievement里，
+           关键是longitudinal 的growth".) -->
+
+      <div class="tg-plank"><h3>Time at the computer, last 30 days</h3><span>One plant a day: its height is your time, the striped rind the agent's part</span></div>
+      <div class="tg-bed">
+        <div class="tg-bed-head">
+          <div class="tg-legend">
+            <span><i class="tg-key tg-key-with"></i>With the agent</span>
+            <span><i class="tg-key tg-key-rest"></i>Without it</span>
+          </div>
+          <div class="tg-facts" id="tg-bed-facts"></div>
+        </div>
+        <div class="tg-bed-in">
+          <div id="tg-chart" class="tg-chart" role="group"></div>
+          <div id="tg-tip" class="tg-tip" hidden></div>
+        </div>
+      </div>
+
+      <div class="tg-plank"><h3>The agent's share, day by day</h3><span>Each day's share, weighed as above</span></div>
+      <div class="tg-trellis">
+        <div class="tg-bed-head">
+          <div class="tg-legend"><span><i class="tg-key tg-key-mean"></i><span id="tg-mean-label"></span></span></div>
+          <div class="tg-facts" id="tg-vine-facts"></div>
+        </div>
+        <div id="tg-rate-chart" class="tg-rate-chart" role="group"></div>
+        <div id="tg-rate-tip" class="tg-tip" hidden></div>
+      </div>
+      <details class="tg-table-view"><summary>As a table</summary><table id="tg-table"></table></details>
+
+      <div class="tg-notes">
+        <p class="tg-note"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true" focusable="false"><circle cx="13" cy="13" r="11" fill="#f2b53c"/><path d="M13 13 v-6 M13 13 l4 2" stroke="#5e3a1f" stroke-width="2" stroke-linecap="round"/></svg><span>Time is counted only while you were at the computer with the app running. A quarter hour is with the agent when you wrote to it or answered it then, or it was working for you.</span></p>
+        <p class="tg-note"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true" focusable="false"><path d="M4 13 q9 -14 18 0 q-9 12 -18 0z" fill="#5fae4a"/><path d="M5 13 h16" stroke="#2f7430" stroke-width="1.5"/></svg><span>Activities are what you did on the computer, as the app saw it; matters are what it noticed in them - a deadline, a request, a promise. An event is a matter with a time.</span></p>
+      </div>
+
+      <!-- THE AVATARS ON THE SHED'S SHELF: each with what it is like; the one worn marked, another worn at once. -->
+      <div class="card tg-avatars-card" id="tg-avatars-card">
+        <div class="tg-plank tg-plank-in"><h3>Avatars</h3><span>Who stands in your patch</span></div>
+        <div class="tg-name-row">
+          <label for="tg-agent-name">What it is called</label>
+          <input id="tg-agent-name" type="text" maxlength="40" autocomplete="off">
+          <button type="button" id="tg-name-save" class="small" disabled>Save</button>
+        </div>
+        <div id="tg-avatars" class="tg-avatars" role="list"></div>
       </div>
     </div>
   </section>
 
-  <!-- ------------------------------------------------------- Calendar -->
-  <section id="calendar" class="tab">
-    <!-- Section 10, as amended: the grid is the panel's primary surface and is
-         drawn from the date, so it is there whether or not anything is scheduled. -->
-    <div class="card">
-      <div class="cal-toolbar">
-        <div class="cal-nav">
-          <button type="button" id="cal-prev" class="small secondary" aria-label="Previous">‹</button>
-          <button type="button" id="cal-today" class="small secondary">Today</button>
-          <button type="button" id="cal-next" class="small secondary" aria-label="Next">›</button>
-        </div>
-        <h3 id="cal-period"></h3>
-        <span style="flex:1"></span>
-        <!-- CURRENT OR PLANNED, AND UNDER EITHER A DAY OR A MONTH (the user, 2026-11-09: "day 和month
-             view是在planned/current view 之下的"): what is on the calendar, or that with every
-             thing the agent planned on it (app.js, renderPlanned / renderPlannedDay). -->
-        <div class="cal-views" role="group" aria-label="Which calendar">
-          <button type="button" class="small secondary" data-cal-mode="current">Current</button>
-          <button type="button" class="small secondary" data-cal-mode="planned">Planned</button>
-        </div>
-        <div class="cal-views" role="group" aria-label="View">
-          <button type="button" class="small secondary" data-cal-view="month">Month</button>
-          <button type="button" class="small secondary" data-cal-view="day">Day</button>
-        </div>
-        <button type="button" class="small" id="cal-add">+ Add event</button>
-        <!-- THE PLANNING BUTTON, ON THE CALENDAR (the user, 2026-11-09: "就把planning 按钮拿过来就行"):
-             held, saying what it does, while the agenda's thread works. -->
-        <button type="button" class="small" id="cal-plan" data-ag-plan>Plan now</button>
-        <span id="cal-plan-status" class="muted"></span>
-      </div>
-      <div id="calendar-surface"></div>
-    </div>
-    <!-- THE PLAN'S DETAILS (app.js, agendaBox): the three kinds, what is at risk, every thing as sorted
-         - its kind changed in place - and what the check and the reviewer said. A preview. -->
-    <div class="card" id="ov-agenda-card"><div id="ov-agenda" class="ag-scope"><p class="muted">Loading the plan&hellip;</p></div></div>
-    <!-- WAITING FOR A TIME: what you agreed whose time is not known yet - put
-         on the calendar when its time is seen. -->
-    <div class="card" id="pending-card">
-      <h3>Waiting for a time</h3>
-      <p class="panel-note">Agreed, but the time was not on your screen - "the time
-        works for me", the message with the time folded away. When the agent sees
-        the time, it puts it on the calendar and takes it off this list.</p>
-      <div id="pending-list"><p class="muted">Reading&hellip;</p></div>
-    </div>
-    <div class="card">
-      <h3 id="cal-day-title">Selected day</h3>
-      <div id="cal-day-tasks"></div>
-    </div>
-  </section>
 
   <!-- ---------------------------------------------------------- Lessons -->
   <!-- Lessons are not experience: each kind is learned from one thing the
@@ -508,17 +416,16 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
        of the agent it is for. Nothing here is grouped or retrieved. -->
   <section id="lessons" class="tab">
     <div class="card">
-      <h2>Lessons debugger</h2>
-      <p class="muted">What the agent has learned from what you did, kind by
-        kind. Each lesson is a reading of one thing you did, with the complete
-        record it was read from. Unlike your experience, lessons are never
-        grouped into patterns or principles.</p>
+      <h2>Past activity debugger</h2>
+      <p class="muted">Your past activity, kind by kind: each record is one
+        thing you did, with the complete record it was read from. Kept to be
+        read and written - never grouped into patterns or principles.</p>
     </div>
     <div id="lessons-kinds"></div>
     <!-- THE LESSON CARDS: each question a Work run's reviewer answered of the
          user's work, with what the answer rests on (lesson_cards.py). -->
     <div class="card" id="lesson-cards-card">
-      <h3>Lesson cards</h3>
+      <h3>Activity cards</h3>
       <p class="muted">Each question answered while your work was done: the
         question, its answer, and what the answer rests on - your own words,
         code or decisions, or the model's own knowledge. An answer that rests
@@ -530,11 +437,11 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
          first, by site (debugger.js, heartbeat/lessons/retrieve.py). -->
     <div class="card" id="lesson-retrievals-card">
       <div class="card-head-row">
-        <h3>What the lessons gave each decision</h3>
+        <h3>What past activity gave each decision</h3>
         <select id="lret-site" aria-label="Which site"></select>
         <button type="button" class="small secondary" id="lret-read">Read again</button>
       </div>
-      <p class="muted">Every time the lessons were looked for, newest first: where it was
+      <p class="muted">Every time past activity was looked for, newest first: where it was
         asked from, what it was asked with, and what came back with its score. Nothing below
         the floor is given, so some come back with none. Kept only in a build with the
         Debugger.</p>
@@ -653,8 +560,8 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     <div class="xp-head">
       <strong>Work</strong>
       <span class="muted">what the agent does on each project, as the stages it
-        went through. What is learned of how you work - in the Learning tab - is
-        used by the agent, not shown here.</span>
+        went through. What is learned of how you work is used by the agent, not
+        shown here.</span>
       <span id="xp-status" class="muted"></span>
     </div>
     <div class="xp-grid">
@@ -699,50 +606,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
   </section>
 
-  <!-- LEARNING (learning/), a tab of its own (the user, 2026-10-24): every
-       lesson - the user's own folders and projects, what they added, what
-       the heartbeat added - each turned on or off or deleted; the never
-       list; when it learns, how far it is, and what it spent. -->
-  <!-- COLLECTIONS (the user, 2026-11-04): what was kept, grouped and searched. -->
-  <section id="collections" class="tab">
-    <div class="card col-card">
-      <h2>Collections</h2>
-      <p class="muted">What you kept from the newspaper and from recommended content.</p>
-      <div class="col-search">
-        <input type="search" id="col-words" placeholder="Search by word" aria-label="Search by word">
-        <label>Added from <input type="date" id="col-from"></label>
-        <label>to <input type="date" id="col-to"></label>
-        <button type="button" class="small secondary" id="col-clear">Clear</button>
-      </div>
-      <ul id="col-list" class="ov-todo-list col-list"></ul>
-    </div>
-  </section>
-  <!-- THE MONITOR (the user, 2026-11-03): the real-time signals, the
-       Activators the agent writes and code runs on them, and what they did.
-       The user's two switches on each: on, and protected. -->
-  <section id="monitor" class="tab">
-    <div class="card mon-card">
-      <h2>Right now</h2>
-      <p class="muted">What the agent reads of your day, every few seconds - by code, no model.</p>
-      <div id="mon-signals" class="mon-signals"></div>
-    </div>
-    <div class="card mon-card">
-      <h2>Activators</h2>
-      <p class="muted">What the agent watches for, and what it does then. It writes and changes
-        them itself - tell it in Chat, or mark a notification as bad. A protected one it can
-        neither change nor delete.</p>
-      <div id="mon-tree"></div>
-    </div>
-    <div class="card mon-card">
-      <h2>What they did</h2>
-      <div id="mon-firings"></div>
-    </div>
-  </section>
-
-  <section id="learning" class="tab">
-    <div class="card xp-learn" id="xp-learn"></div>
-  </section>
-
   <!-- SOCIETY (society/service.py): the agent among other people's agents -
        its id, its email confirmed, the user's profile published; people;
        the inbox; drafts - which only the user sends. -->
@@ -760,6 +623,7 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
       <!-- THE ACCOUNT'S CALENDAR (the user, 2026-11-14): invitations, events, one setting for the agent. -->
       <button type="button" class="society-view-button" data-society-view="calendar">Calendar
         <span class="society-count" id="society-cal-waiting" hidden></span></button>
+      <button type="button" class="society-view-button" data-society-view="connections">Connections</button>
       <button type="button" class="society-view-button" data-society-view="settings">Settings</button>
     </nav>
     <div id="society-view-chats" class="society-view">
@@ -794,166 +658,127 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     <div id="society-view-calendar" class="society-view" hidden>
       <div id="society-cal" class="society-cal"></div>
     </div>
+    <!-- CONNECTIONS, A PART OF THE SOCIETY PAGE (the user, 2026-11-22: "放到society里"): the same people, the same
+         inbox and the same actions as on the tab it was - only where it is changed (app.js societyView). -->
+    <div id="society-view-connections" class="society-view" hidden>
+      <!-- THE PEOPLE AROUND YOU: added by the agent from what was on your
+           screen, looked up on the public web, or added by you. Every change you
+           make here - with its reason, if you give one - is evidence the agent
+           learns from, listed under "Your changes". -->
+      <div id="connections" class="society-connections">
+        <!-- As the Experience tab: the people down the left, the one chosen -
+             their profile and what they have been doing - on the right. -->
+        <div class="xp-head">
+          <strong>Connections</strong>
+          <span class="muted">the people around you. The agent adds them from what
+            you had on screen and from public pages; what you set here is yours, and
+            each change you make teaches the agent how you want them kept.</span>
+        </div>
+        <!-- What the boxes suggest as one types: the labels and organisations
+             already in use, so one thing is written one way. -->
+        <datalist id="cx-label-list"></datalist>
+        <datalist id="cx-org-list"></datalist>
+        <datalist id="cx-rel-list"></datalist>
+        <div class="row cx-top">
+        <div class="card" id="cx-inbox-card">
+          <h3>Inbox <span id="cx-inbox-count" class="badge"></span></h3>
+          <p class="panel-note">Things for you to check. A change to your own profile
+            details the agent found on a public page - your name, role, organisation,
+            a profile link - is never made until you accept it here. Your contacts are
+            updated without asking.</p>
+          <div id="cx-inbox"></div>
+        </div>
+        </div>
+        <div class="cx-grid">
+          <div class="card cx-side">
+            <!-- YOU, on top and on your own; the contacts, with the + that adds
+                 one, below - so the + reads as adding a person, not changing you. -->
+            <div class="cx-me-row">
+              <button type="button" class="cx-me-open" id="cx-me-open"
+                title="Your own profile" aria-label="Your own profile"></button>
+              <span class="muted">Your profile</span>
+            </div>
+            <h2>Contacts
+              <button type="button" class="small xp-plus" id="cx-add-open"
+                title="Add a person" aria-label="Add a person">+</button>
+              <span id="cx-count" class="muted cx-count"></span></h2>
+            <form id="cx-add" class="cx-form cx-add-box" hidden>
+              <div class="grid">
+                <label>Name <input id="cx-add-name" required autocomplete="off"></label>
+                <label>Relationship <select id="cx-add-relationship"></select></label>
+                <label>Closeness <select id="cx-add-closeness"></select></label>
+                <label>Organisation <input id="cx-add-org" autocomplete="off"
+                  list="cx-org-list"></label>
+                <label>Role <input id="cx-add-role" autocomplete="off"></label>
+                <label>Job / profession <input id="cx-add-profession" autocomplete="off"></label>
+                <label>Tags (comma separated) <input id="cx-add-tags" autocomplete="off"></label>
+                <label class="wide">Reason (optional) <input id="cx-add-reason" autocomplete="off"></label>
+              </div>
+              <div class="cx-add-profiles">
+                <span class="muted">Public profiles (optional)</span>
+                <div id="cx-add-links">
+                  <div class="cx-link-row">
+                    <input type="url" class="cx-add-link" placeholder="https://&hellip;"
+                      aria-label="Address of a public profile">
+                    <input class="cx-add-label" list="cx-label-list" placeholder="Label (e.g. LinkedIn)"
+                      aria-label="Label of the profile" autocomplete="off">
+                  </div>
+                </div>
+                <button type="button" class="small secondary" id="cx-add-link-more">+ Another profile</button>
+              </div>
+              <div class="ov-lp-buttons">
+                <button type="submit">Add person</button>
+                <button type="button" id="cx-add-cancel" class="secondary">Cancel</button>
+              </div>
+            </form>
+            <div class="cx-side-tools">
+              <input type="search" id="cx-search" placeholder="Search names, organisations, tags&hellip;"
+                aria-label="Search people">
+              <label class="cx-inline">Group by
+                <select id="cx-group">
+                  <option value="relationship">Relationship</option>
+                  <option value="closeness">Closeness</option>
+                  <option value="org">Organisation</option>
+                </select>
+              </label>
+            </div>
+            <div id="cx-list" class="cx-list"><p class="muted">Reading&hellip;</p></div>
+          </div>
+          <div class="card cx-main">
+            <div id="cx-person" class="cx-person">
+              <p class="muted">Choose a person on the left to see who they are, what
+                they have been doing, and to change what is known about them.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
     <div id="society-view-settings" class="society-view" hidden>
       <div id="society-me"></div>
     </div>
   </section>
 
-  <section id="statebeat" class="tab">
-    <!-- NOT THIS WORK: what the summary and status calls said is about
-         something else - taken out to the pile once switched on; until
-         then only shown here (app.js, loadNotThisWork). -->
-    <details class="card" id="ntw-card">
-      <summary><strong>Not this work</strong>
-        <span class="muted" id="ntw-count"></span></summary>
-      <p class="panel-note" id="ntw-note"></p>
-      <div id="ntw-list"></div>
-    </details>
-    <div class="dbg-beat" id="dbg-statebeat">
-      <div class="dbg-timeline-head">
-        <strong>State heartbeat</strong>
-        <span class="muted">states grouped by what they are about, and a
-          summary per group. <strong>Every button below is marked (real
-          data) or (sandbox)</strong> - the two are the same code over
-          different folders, and only the first kind changes anything of
-          yours. The page follows a round while it runs and stops when it
-          stops, so there is nothing to refresh.</span>
-        <button class="small" id="dbg-states-run">Run one now (real data)</button>
-        <span class="muted" id="dbg-states-note"></span>
-      </div>
-      <!-- What the connections part of the round is doing: unobtrusive, one
-           line, with a bar only while it runs. -->
-      <div id="dbg-states-connections" class="cx-beat muted"></div>
-      <!-- What each control does, written here rather than left to be
-           worked out. ONE of these buttons changes the user's real records
-           and four cannot, and that is not a difference to leave a person
-           to infer from the labels. -->
-      <dl class="dbg-keys">
-        <dt>Run one now (real data)</dt>
-        <dd>One real round, immediately, instead of waiting for the hour.
-          It reads your states, appends the new ones to the tasks already
-          there, and rebuilds only if a signal says appending has stopped
-          being honest. <strong>It writes real records</strong> - tasks in
-          the library, rows in the database - and costs a model call for
-          each task whose summary has gone out of date. What it writes is
-          the tasks themselves. The working-out - the instruction, each
-          reply unaltered, whether it chose to search and what came back -
-          is shown here while the round is on the page and is not written
-          anywhere: copy what you want to keep.</dd>
-      </dl>
-      <!-- The sandbox: the same algorithm over a copy of the calendar, in
-           its own library, with invented states only where there were not
-           enough real ones to copy. -->
-      <div class="dbg-sandbox" id="dbg-states-sandbox">
-        <strong>Sandbox</strong>
-        <span class="muted">the same code, a different pair of folders - so
-          the grouping can be judged against the shape that went in. It READS
-          your states, to copy them in; it writes nothing of yours - not your
-          states, not your library, not your tasks.</span>
-        <label class="small">states
-          <input id="dbg-sb-count" type="number" value="60" min="2" max="1000">
-        </label>
-        <label class="small">over days
-          <input id="dbg-sb-days" type="number" value="14" min="1" max="365">
-        </label>
-        <button class="small" id="dbg-sb-make">Make some up (sandbox)</button>
-        <button class="small" id="dbg-sb-run">Run one now (in sandbox)</button>
-        <button class="small" id="dbg-sb-rehearse">Rehearse appending (sandbox)</button>
-        <button class="small secondary" id="dbg-sb-clear">Empty it (sandbox)</button>
-        <div class="muted" id="dbg-sb-where"></div>
-        <dl class="dbg-keys">
-          <dt>states / over days (sandbox)</dt>
-          <dd>How many states to put in, and how far back to spread them.
-            Real ones are copied first; any shortfall is invented, and the
-            invented ones are worded several ways within each subject on
-            purpose, because a sandbox whose states repeat one sentence
-            tests nothing - matching identical text is not what the
-            grouping does.</dd>
-          <dt>Make some up (sandbox)</dt>
-          <dd>Fills the sandbox's own <code>states/</code> folder:
-            <strong>copies of your real states first</strong>, and invented
-            ones only to make up a shortfall. The copies are what make a
-            run worth reading - invented states are five sentences per
-            subject, and separating five sentences is an easier question
-            than the real one. A copy takes the words and the span and
-            nothing else. <strong>Nothing of yours is written to</strong>
-            - not your states, not your library, not your tasks.</dd>
-          <dt>Run one now (in sandbox)</dt>
-          <dd><strong>Empties the sandbox, fills it, and runs one round</strong>
-            - a whole demonstration in one press. It was half of one: it
-            ran over whatever happened to be in the sandbox, so on a
-            sandbox nobody had filled it read nothing and drew nothing,
-            which reads as a fault in the grouping rather than as an
-            empty folder. The same code as <em>Run one now (real
-            data)</em>, handed a different pair of folders and a different
-            set of task rows. Summaries are written here, as they now are
-            for the real round, because a summary is what you came to look
-            at - so this does cost model calls. They were off for the real
-            round while the grouping itself was what was being worked on,
-            which is no longer true. Two presses will not show
-            appending, and cannot: each is a fresh grouping of fresh
-            states. <em>Rehearse appending</em> is what shows that.</dd>
-          <dt>Rehearse appending (sandbox)</dt>
-          <dd>The whole mechanism in one press, and the only way to see all
-            of it. It empties the sandbox, writes <em>more states than the
-            window holds</em> so the cap is doing something, runs a round,
-            adds more and runs again, then adds more and runs a third time.
-            The second and third rounds are both appending rounds - a few
-            dot products against the task centres and no tree at all. There
-            were three because the second one used to rebuild every time,
-            which was a defect and is fixed; the third stays because a
-            second consecutive append is worth seeing, and because it is
-            where a pile of leftovers becomes a task of its own without a
-            rebuild. Each round gets its own overview, and the totals on
-            them are the folder's own count.</dd>
-          <dt>Empty it (sandbox)</dt>
-          <dd>Deletes everything in the sandbox and says what was in it.
-            Two kinds of thing, counted apart because they do not match
-            one to one: <em>files</em> are what you can open - the made-up
-            states, and the write-up of each task found from them -
-            and <em>rows</em> are the bookkeeping behind them: which tasks
-            there are, what each round did, and which states fitted
-            nowhere. One task is one row and one write-up over many state
-            files. Only the sandbox: it cannot reach the real ones, and
-            there is a test that says so.</dd>
-        </dl>
-      </div>
-      <!-- `dbg-beat-body`, not `dbg-states-body`: the month-by-month
-           states browser further down this page already had that id, and
-           two elements sharing one means every lookup finds whichever
-           comes first in the document - this one. So the browser's
-           contents were being written into this panel, its click handler
-           was bound to this panel, and its collapse button hid this
-           panel. -->
-      <div class="dbg-beat-body" id="dbg-statebeat-body">
-        <p class="muted">Nothing to show. The grouping itself needs no model
-          - each state is read as a vector, the closest are joined into a
-          tree, and the tree is read as two layers of tasks - but a model
-          call is made for each task that needs a summary, and only where
-          enough of what a task holds has turned over to make the summary it
-          already has wrong. The page follows a round while it runs.</p>
-      </div>
-    </div>
-  </section>
+  <!-- (The State heartbeat debugger went with it - the user, 2026-11-28.) -->
 
   <section id="settings" class="tab">
     <!-- The views: General - the models the agent thinks with and how
          it searches; Display - its language and the size of its text;
-         Avatar - how it looks on the desktop and what it is called; and
-         Others, every other setting. -->
+         and Others, every other setting. (The avatar: on the Overview.) -->
     <div class="settings-views" role="tablist" aria-label="Settings views">
       <button type="button" class="settings-view-tab active" role="tab"
         data-settings-view="general">General</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="display">Display</button>
       <button type="button" class="settings-view-tab" role="tab"
-        data-settings-view="avatar">Avatar</button>
-      <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="modules">Functions</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="privacy">Privacy</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="shortcuts">Shortcuts</button>
+      <button type="button" class="settings-view-tab" role="tab"
+        data-settings-view="accounts">Accounts</button>
+      <button type="button" class="settings-view-tab" role="tab"
+        data-settings-view="usage">Usage</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="others">Others</button>
     </div>
@@ -975,7 +800,7 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
           <label><input type="radio" name="kind" value="api" checked> An API, with a key
             <span class="muted">(OpenAI, Gemini, DeepSeek, OpenRouter, Anthropic ...)</span></label>
           <label><input type="radio" name="kind" value="client"> A service on this computer
-            <span class="muted">(Claude Code, Codex)</span></label>
+            <span class="muted">(Claude Code, Codex, Google Antigravity)</span></label>
         </fieldset>
         <label>Which one<select name="provider"></select></label>
         <label>Authentication method<select name="method"></select></label>
@@ -1040,9 +865,10 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
          (the user, 2026-11-02). -->
     <div class="card" id="extension-card">
       <h3>Browser extension</h3>
-      <p class="panel-note">The agent in your browser. Today: right-click any web page,
-        selected text, a link or a picture and pick Delegate work - more of the agent will
-        come in it.</p>
+      <!-- NO DELEGATE WORK ON ITS RIGHT-CLICK MENU ANY MORE (the user, 2026-11-23: "extension里这部分也要删除。
+           全部在chat里说就行"): it helps with the pages. -->
+      <p class="panel-note">The agent in your browser: it sees the page you read, fills the
+        forms it hands you to check, and fits pages beside its side panel.</p>
       <ul class="extension-rows" id="extension-rows"></ul>
       <div class="ov-lp-buttons">
         <button type="button" id="extension-refresh" class="secondary">Refresh</button>
@@ -1050,9 +876,9 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
       <p class="muted">Installed in a browser, it says so as it starts - press Refresh once
         it is added.</p>
       <!-- Added before the agent was made known to that browser, its word was
-           lost: a restart of the browser, or one Delegate work, says it again. -->
-      <p class="muted">Added it before pressing Install? Restart that browser, or use Delegate
-        work once, then press Refresh.</p>
+           lost: a restart of the browser says it again. -->
+      <p class="muted">Added it before pressing Install? Restart that browser, then press
+        Refresh.</p>
     </div>
     <div class="card" id="heartbeat-settings-card">
       <h3>Heartbeats</h3>
@@ -1081,33 +907,110 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     <!-- MODULES: what the agent does by itself, each of which can be turned off
          to spend fewer tokens - with what it does, what turning it off means,
          and what it spent lately. What you start yourself is not here. -->
-    <!-- THE AVATAR: which one sits on the desktop, alive here as it is
-         there - its eyes follow the pointer - and what it is called. -->
-    <div class="settings-pane" data-settings-pane="avatar" hidden>
-    <div class="card" id="avatar-settings-card">
-      <h3>Avatar</h3>
-      <p class="panel-note">How the agent appears on your desktop, and what it is
-        called. Move the pointer and it watches; point at it, click it, or try what
-        it does while it works.</p>
-      <div class="avatar-stage-wrap">
-        <div id="avatar-stage" class="avatar-stage" aria-label="Your avatar"></div>
-        <div class="avatar-moods" role="group" aria-label="Show what it does">
-          <button type="button" class="small secondary active" data-avatar-mood="idle">Waiting</button>
-          <button type="button" class="small secondary" data-avatar-mood="talking">Talking</button>
-          <button type="button" class="small secondary" data-avatar-mood="thinking">Thinking</button>
-          <button type="button" class="small secondary" data-avatar-mood="notification">Notifying</button>
+    <!-- (THE AVATAR - which one, what it is called - is on the Overview since 2026-12-03: "你setting里换avatar放到
+         overview里，里面每个avatar有一个description".) -->
+    <div class="settings-pane" data-settings-pane="modules" hidden>
+    <!-- WHAT THE MODELS SPENT, AT THE TOP OF Settings > Functions, above the switches (the user, 2026-11-25: "你把这个放在打开/关闭各个模块的最上面"; from the Overview, 2026-11-25; from the Debugger before). Loaded
+         at start and every half minute (app.js, loadTokenUsage). -->
+    <div class="card ov-tokens-card">
+      <!-- Section 14.33, as amended: what the model time was spent on.
+
+           One line per MODULE - each a switch in Settings (the user,
+           2026-11-02: "token usage 只有by module ... 本质上是要setting里让大家知道
+           关什么"): the total on its own says a number went up and not what to
+           do about it; by module, it says which part to turn off. -->
+      <div class="dbg-tokens" id="dbg-tokens">
+        <div class="dbg-timeline-head">
+          <strong>Token usage</strong>
+          <span class="muted">by the part of the agent that spent it - each can be turned off
+            in Settings</span>
+          <label>View
+            <select id="dbg-tokens-view">
+              <option value="calls">last 600 calls</option>
+              <option value="days" selected>per day</option>
+            </select>
+          </label>
+          <label id="dbg-tokens-days-label">Over
+            <select id="dbg-tokens-days" aria-label="How many days">
+              <option value="7">last 7 days</option>
+              <option value="14">last 14 days</option>
+              <option value="30" selected>last 30 days</option>
+              <option value="90">last 90 days</option>
+            </select>
+          </label>
+          <label>Show
+            <select id="dbg-tokens-metric">
+              <option value="total_tokens">total tokens</option>
+              <option value="input_tokens">input tokens</option>
+              <option value="output_tokens">output tokens</option>
+              <option value="estimated_cost" selected>API-price equivalent</option>
+            </select>
+          </label>
+          <span class="muted" id="dbg-tokens-note"></span>
+          <button class="small secondary" id="dbg-tokens-collapse" title="Collapse">&#8964;</button>
+        </div>
+        <div class="dbg-tokens-body" id="dbg-tokens-body">
+          <canvas id="dbg-tokens-chart"></canvas>
+          <div class="dbg-tokens-band" id="dbg-tokens-band" hidden></div>
+          <div class="dbg-tokens-tip" id="dbg-tokens-tip" hidden></div>
+          <div class="dbg-tokens-legend" id="dbg-tokens-legend"></div>
+          <div class="muted dbg-cost-note" id="dbg-cost-note" hidden>Each call at the list
+            price of the model that answered it - as Claude Code reports it, or from the
+            model's price. On Claude Code or Codex your subscription pays, not this: it is
+            what the same calls would cost on the API. Calls to a model whose price is not
+            known count nothing.</div>
         </div>
       </div>
-      <div id="settings-form-avatar"></div>
+      <!-- EACH CALL'S CACHE AND COST, in the Debugger's mode only (app.js loadCallCache; the user, 2026-11-24:
+           "所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay,
+           可以直接看到cost"): each kind of call summed from /api/debugger/call_cache - hidden in a build without the
+           Debugger and while it is not collecting. -->
+      <div class="dbg-call-cache" id="dbg-call-cache" hidden>
+        <div class="dbg-timeline-head">
+          <strong>Prompt cache</strong>
+          <span class="muted">each kind of call, as recorded in the Debugger's mode - what it read from the
+            cache and wrote to it, and its cost as the provider said it beside the estimate</span>
+          <label>Over
+            <select id="dbg-call-cache-hours" aria-label="How many hours">
+              <option value="1">last hour</option>
+              <option value="24" selected>last 24 hours</option>
+              <option value="168">last 7 days</option>
+              <option value="720">last 30 days</option>
+            </select>
+          </label>
+        </div>
+        <div class="dbg-call-cache-body" id="dbg-call-cache-body"></div>
+      </div>
     </div>
-    </div>
-    <div class="settings-pane" data-settings-pane="modules" hidden>
     <div class="card" id="modules-card">
       <h3>Functions</h3>
       <p class="panel-note">What the agent does by itself. Turn one off to spend fewer
         tokens - what you start yourself (a work run, a conversation) is always yours
         to start.</p>
       <div id="modules-list"><p class="muted">Reading&hellip;</p></div>
+    </div>
+    <!-- EVERY LESSON, PACKED TO BE CARRIED: the experience, each work
+         project's tree, the notification lessons and the natures, in one
+         folder of the workspace updated in place, and a zip of it to upload;
+         and a package from another computer loaded - merged - here. -->
+    <div class="card" id="ov-lessons-card">
+      <h3>Learning package</h3>
+      <div class="muted">Everything learned about how you work - experience,
+        each work project, your past activity, natures, and the files they
+        point to - packed into one folder, updated with only what is new, and
+        a zip of it you can carry to another computer and load there.</div>
+      <div class="ov-lp-buttons">
+        <button type="button" id="ov-lp-package">Package everything learned</button>
+        <button type="button" id="ov-lp-cancel" class="secondary" hidden>Cancel</button>
+        <button type="button" id="ov-lp-load" class="secondary">Load a learning package</button>
+        <button type="button" id="ov-lp-load-folder" class="small secondary"
+          title="Load a package folder instead of its zip">from a folder&hellip;</button>
+        <button type="button" id="ov-lp-open" class="secondary">Open package folder</button>
+      </div>
+      <div id="ov-lp-progress" class="muted"></div>
+      <div id="ov-lp-last"></div>
+      <div id="ov-lp-report"></div>
+      <div id="ov-lp-history"></div>
     </div>
     </div>
     <!-- PRIVACY: what is listened to, each its own switch - what it records,
@@ -1136,9 +1039,55 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
         reading the text on screen and taking pictures of windows cost the most.</p>
       <div id="settings-form-privacy"></div>
     </div>
+    <!-- WHAT THE BROWSER EXTENSION HAS KEPT (the user, 2026-11-24; app.js renderWebKept, GET /api/web/records): each
+         record's site, title, kind, when and a short look at what is kept; searched; deleted one by one or all
+         from a site (POST /api/web/forget); fifty to a page. -->
+    <div class="card" id="web-kept-card">
+      <h3>Kept from your browser</h3>
+      <p class="panel-note">What the browser extension read and kept for the agent, the newest first. Delete
+        any of it here - one page, or everything from a site. After 30 days the agent keeps only a summary.</p>
+      <div class="ov-lp-buttons">
+        <input type="search" id="web-kept-search" placeholder="Search what was kept"
+          aria-label="Search what was kept" autocomplete="off">
+      </div>
+      <div id="web-kept-list"><p class="muted">Reading&hellip;</p></div>
+      <div class="ov-lp-buttons" id="web-kept-pages" hidden>
+        <button type="button" class="small secondary" id="web-kept-newer">Newer</button>
+        <span class="muted" id="web-kept-where"></span>
+        <button type="button" class="small secondary" id="web-kept-older">Older</button>
+      </div>
+    </div>
+    </div>
+    <!-- ACCOUNTS THE AGENT MAY SIGN IN WITH (common/accounts.py, app.js renderAccounts): added by the user only, each
+         for its own site, its secrets in the system's keychain. -->
+    <div class="settings-pane" data-settings-pane="accounts" hidden>
+    <div class="card" id="accounts-card">
+      <h3>Accounts</h3>
+      <p class="panel-note">Accounts the agent may sign in with - each only for the site you give it, only for what
+        you allow. Passwords and tokens go into the system's keychain; the agent never sees them. Each sign-in, each use
+        of a key or token, and each send, post, delete, invite or share waits for your click in the side panel; the
+        agent never pays, and no bank, payment or other finance account can be added.</p>
+      <div id="accounts-said" class="accounts-said" hidden></div>
+      <div id="accounts-list"></div>
+      <h4>Add an account</h4>
+      <div id="accounts-add"></div>
+    </div>
+    </div>
+    <!-- THE SUBSCRIPTION'S ROOM (models/usage_budget.py, app.js renderUsage). -->
+    <div class="settings-pane" data-settings-pane="usage" hidden>
+    <div class="card" id="usage-card">
+      <h3>Usage</h3>
+      <p class="panel-note">When the agent uses your Claude subscription through Claude Code, it paces itself by the
+        5-hour and weekly windows, as Claude Code reports them: background work slows when a window fills faster than its
+        time goes, and waits when it is nearly full - your chat and the work you ask for always go. What you keep for
+        yourself is left for your own Claude Code.</p>
+      <div id="usage-body"></div>
+    </div>
     </div>
     <!-- SHORTCUTS: keys that work in every program, each the user's to set
          (app.js, renderShortcuts; platform_layer/hotkeys.py). -->
+    <!-- NO LEARNING VIEW (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"): learning
+         runs by itself every 12 hours, nothing of it to set; what it spends is its row in Usage. -->
     <div class="settings-pane" data-settings-pane="shortcuts" hidden>
     <div class="card" id="shortcuts-card">
       <h3>Shortcuts</h3>
@@ -1205,44 +1154,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
   </section>
 
-  <!-- RECORD LOG: what was recorded lately, from every source, each with
-       the Privacy switch that recorded it - the evidence for choosing which
-       to turn off - and what the filters kept out (app.js, loadRecordLog).
-       In every build: it is the user's, not the developer's. -->
-  <section id="recordlog" class="tab">
-    <div class="card">
-      <h3>Record log</h3>
-      <p class="panel-note">The latest 100 things the agent recorded, from every
-        source or of one kind. Each says which switch in Settings › Privacy recorded it:
-        turn that switch off and nothing like it is recorded again. Open one to see all
-        of it.</p>
-      <label>Show
-        <select id="recordlog-kind">
-          <option value="" selected>everything</option>
-          <option value="filesystem.">files</option>
-          <option value="screen.">text on the screen</option>
-          <option value="assistant.">conversations with Claude Code and Codex</option>
-          <option value="browser.">web pages</option>
-          <option value="application.">switching between windows</option>
-          <option value="agent.">the agent's own work</option>
-        </select>
-      </label>
-      <div id="recordlog-list"><p class="muted">Reading&hellip;</p></div>
-    </div>
-    <div class="card">
-      <h3>Hidden in what was kept</h3>
-      <p class="panel-note">The latest records a password or a code was cut out of
-        before they were kept, as they were kept: each field it was in, with the place
-        marked. What was there before is never stored, so it cannot be shown.</p>
-      <div id="recordlog-hidden"></div>
-    </div>
-    <div class="card">
-      <h3>Kept out</h3>
-      <p class="panel-note">What the Privacy rules kept out since the agent last
-        started: from which source and by which rule. What was in it is never kept.</p>
-      <div id="recordlog-dropped"></div>
-    </div>
-  </section>
 
   <!-- --------------------------------------------- Listener debugger -->
   <!-- WHETHER THE LISTENER READS, what is kept out and what is stored - read
@@ -1580,33 +1491,27 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
   </form>
 </dialog>
-<!-- LEARN: something handed to the learning - an address, a passage, a
-     folder, a file - and its learning plan, to check before anything is
-     learned (learning/plan.py). -->
-<dialog id="learn-box" class="delegate learn-box" aria-labelledby="learn-title">
-  <form method="dialog" class="delegate-form" id="learn-form">
-    <h3 id="learn-title">Learn</h3>
-    <div id="learn-body"></div>
-    <div class="delegate-actions">
-      <button type="button" class="secondary" id="learn-cancel">Cancel</button>
-      <button type="button" id="learn-draft" hidden>Learn</button>
-      <button type="button" class="secondary" id="learn-add" hidden>Add to the list</button>
-      <button type="button" id="learn-now" hidden>Add and learn now</button>
-      <button type="button" id="learn-save" hidden>Save</button>
-    </div>
-  </form>
-</dialog>
 <div id="toast"></div>
+<!-- EVERY HINT NAMING A PLACE OPENS IT (goto.js; 2026-12-03). -->
+<script src="/goto.js"></script>
 <script src="/chat-navigation.js"></script>
 <script src="/chat.js"></script>
 <script src="/i18n.js"></script>
 <script src="/sign-in-link.js"></script>
 <script src="/app.js"></script>
 <script src="/context-menu.js"></script>
+<!-- CTRL+F FINDS IN THE PAGE (find.js; the user, 2026-12-06). -->
+<script src="/find.js"></script>
 <script src="/debugger.js"></script>
 <script src="/chat-debugger.js"></script>
 <script src="/listener-debugger.js"></script>
-<script src="/recommendation-debugger.js"></script>
+<!-- A FEATURE'S "?" AND A PLACE THE INSTRUCTION CHAT POINTS AT (instruction.js; 2026-12-03). -->
+<script src="/instruction.js"></script>
+<!-- THE OVERVIEW (2026-12-03). -->
+<script src="/together.js"></script>
+<script src="/growth.js"></script>
+<script src="/achievements.js"></script>
+<script src="/activitypath.js"></script>
 <!-- AN UPDATE SEEN THROUGH: stays while the agent is closed (app.js). -->
 <section id="update-follow" class="update-follow" role="status" aria-live="polite" hidden></section>
 </body>

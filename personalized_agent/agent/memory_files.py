@@ -11,9 +11,13 @@ found wrong is taken out. Kept on this computer only, never sent anywhere but to
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import shutil
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +27,9 @@ log = logging.getLogger(__name__)
 
 KINDS = ("user", "feedback", "project", "reference")
 INDEX = "MEMORY.md"
+#: WHERE A FILE IS SET ASIDE, NEVER DELETED (the question agent, agent/question_agent/; the user, 2026-11-22): beside
+#: the others, never in the index nor listed with them; what was set aside and why, in its log.
+ASIDE, ASIDE_LOG = ".set_aside", "log.jsonl"
 #: The most of the index given with an answer; of one file; files kept.
 MOST_INDEX, MOST_FILE, MOST_FILES = 12000, 6000, 400
 
@@ -118,6 +125,110 @@ class MemoryFiles:
             lines.append(f"- [{title}]({ident}.md) — {description}")
         path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
 
+    # -- set aside, never deleted (the question agent's, agent/question_agent/; the user, 2026-11-22: a suspected
+    # injection "hidden at once" - "never delete"; every fix "versioned ... rollback") ---------------------------
+    def whole(self, name: str) -> Optional[str]:
+        """A file as it is kept, whole - frontmatter and all (`read` cuts it for the agent's prompt)."""
+        try:
+            return (self.root / f"{slug(name)}.md").read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+    def _aside_name(self, ident: str) -> str:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        name, count = f"{ident}.{stamp}.md", 1
+        while (self.root / ASIDE / name).exists():
+            count += 1
+            name = f"{ident}.{stamp}-{count}.md"
+        return name
+
+    def _aside_log(self, record: Dict[str, Any]) -> None:
+        (self.root / ASIDE).mkdir(parents=True, exist_ok=True)
+        with open(self.root / ASIDE / ASIDE_LOG, "a", encoding="utf-8", newline="\n") as out:
+            out.write(json.dumps(dict(record, at=datetime.now(timezone.utc).isoformat(timespec="seconds")),
+                                 ensure_ascii=False) + "\n")
+
+    def set_aside(self, name: str, why: str) -> Dict[str, Any]:
+        """THE FILE TAKEN OUT OF THE MEMORY - its line out of the index, so no answer is given it - and KEPT WHOLE in
+        .set_aside/, with when and why (`put_back` brings it back). {"aside": the kept file's name, "name"}."""
+        ident = slug(name)
+        with self._lock:
+            path = self.root / f"{ident}.md"
+            if not path.is_file():
+                return {"error": f"no memory called {ident}"}
+            aside = self._aside_name(ident)
+            (self.root / ASIDE).mkdir(parents=True, exist_ok=True)
+            os.replace(path, self.root / ASIDE / aside)
+            self._index_line(ident, None)
+            self._aside_log({"name": ident, "aside": aside, "how": "set aside", "why": " ".join(str(why).split())})
+        log.info("memory set aside: %s (%s)", ident, why)
+        return {"aside": aside, "name": ident}
+
+    def keep_copy(self, name: str, why: str) -> Dict[str, Any]:
+        """A COPY of the file as it is now kept in .set_aside/ - before it is written again - the file left in place.
+        {"aside": the copy's name, "name"}."""
+        ident = slug(name)
+        with self._lock:
+            path = self.root / f"{ident}.md"
+            if not path.is_file():
+                return {"error": f"no memory called {ident}"}
+            aside = self._aside_name(ident)
+            (self.root / ASIDE).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, self.root / ASIDE / aside)
+            self._aside_log({"name": ident, "aside": aside, "how": "copy kept", "why": " ".join(str(why).split())})
+        return {"aside": aside, "name": ident}
+
+    def write_whole(self, name: str, text: str, why: str) -> Dict[str, Any]:
+        """The file written whole as `text` (frontmatter and all) and its index line made again from its description -
+        for a fix the question agent makes, a copy of it kept first (`keep_copy`)."""
+        ident = slug(name)
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            (self.root / f"{ident}.md").write_text(str(text), encoding="utf-8")
+            self._index_line(ident, _description_of(text))
+            self._aside_log({"name": ident, "how": "written again", "why": " ".join(str(why).split())})
+        return {"written": ident}
+
+    def put_back(self, aside: str, why: str) -> Dict[str, Any]:
+        """A FILE SET ASIDE, OR A COPY KEPT, MADE THE MEMORY'S FILE AGAIN - in the index again; what is there under its
+        name now set aside first (nothing lost), the one put back left in .set_aside/ too. {"put_back": its name}."""
+        kept = str(aside or "")
+        if not kept or Path(kept).name != kept or kept.startswith(".") or not kept.endswith(".md"):
+            return {"error": "not a file set aside"}
+        with self._lock:
+            source = self.root / ASIDE / kept
+            if not source.is_file():
+                return {"error": f"nothing set aside as {kept}"}
+            ident = ""
+            try:
+                for line in (self.root / ASIDE / ASIDE_LOG).read_text(encoding="utf-8").splitlines():
+                    try:
+                        one = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(one, dict) and one.get("aside") == kept:
+                        ident = str(one.get("name") or "")
+            except OSError:
+                pass
+            ident = slug(ident or kept.split(".", 1)[0])
+            text = source.read_text(encoding="utf-8")
+            if (self.root / f"{ident}.md").is_file():
+                current = self._aside_name(ident)
+                os.replace(self.root / f"{ident}.md", self.root / ASIDE / current)
+                self._aside_log({"name": ident, "aside": current, "how": "set aside to put another back",
+                                 "why": " ".join(str(why).split())})
+            (self.root / f"{ident}.md").write_text(text, encoding="utf-8")
+            self._index_line(ident, _description_of(text))
+            self._aside_log({"name": ident, "aside": kept, "how": "put back", "why": " ".join(str(why).split())})
+        log.info("memory put back: %s (%s)", ident, why)
+        return {"put_back": ident}
+
+
+def _description_of(text: str) -> str:
+    """The one line a file's frontmatter says it is (its index line)."""
+    found = re.search(r"^description:[ \t]*(.*)$", str(text or ""), re.M)
+    return " ".join((found.group(1) if found else "").split())[:200]
+
 
 def add_tools(registry: Any, memory: MemoryFiles) -> None:
     for spec, run in tools_of(memory):
@@ -151,8 +262,7 @@ def tools_of(memory: MemoryFiles) -> List[Any]:
         "with every answer from now on. WITHOUT BEING ASKED, whenever the user says something worth knowing next "
         "time: who they are, what they work on and by when, how they want things done and why, where things are. "
         "One fact a file; a fact already kept (see the index) is written again under the same name, never twice. "
-        "Not what the files, the calendar or the conversation itself already hold, and nothing only for now. "
-        "Lessons on how to do things go with lesson_add as well.",
+        "Not what the files, the calendar or the conversation itself already hold, and nothing only for now.",
         {"type": "object", "properties": {
             "name": {"type": "string", "description": "short, lower case, words joined by - ; the same name updates it"},
             "description": {"type": "string", "description": "one line: what it is - the index's line"},

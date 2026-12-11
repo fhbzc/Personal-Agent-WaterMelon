@@ -5,7 +5,7 @@ NULL", the main thread in Tk's mainloop and nowhere else).
 Why it could: _tkinter keeps, for the thread Tk runs on, the Python thread state it takes back when Tcl calls
 Python (`tcl_tstate`). The main loop sets it before each event; every Tkinter call clears it on its way out
 (LEAVE_TCL). From a Tk callback that does not matter - the callback's own end sets it again. But Python that
-Windows calls directly within an event - a ctypes window procedure (ui/touch_zoom.py, ui/file_drop.py) - has
+Windows calls directly within an event - a ctypes window procedure (ui/touch_zoom.py) - has
 no such end: a Tkinter call from there leaves it empty, and the next Tk callback in that same event aborts
 Python. Our window procedures call no Tkinter themselves; what does is a finalizer - a Variable, an image or a
 font let go of while the garbage collector runs, which since Python 3.12 it may do as any Python function

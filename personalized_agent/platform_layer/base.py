@@ -9,11 +9,26 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 from ..common import children
+
+_MEDIA_LOCK = threading.Lock()
+
+
+def attention_clock(activity: Any) -> Optional[Callable[[], Optional[float]]]:
+    """What says how long since the user was last seen at the computer, for whatever decides
+    "away": a playing video in front counts (`PlatformActivityProvider.seconds_since_attention`);
+    anything else that only knows the keyboard and mouse gives that."""
+    if activity is None:
+        return None
+    if isinstance(activity, PlatformActivityProvider):
+        return activity.seconds_since_attention
+    return getattr(activity, "seconds_since_input", None)
 
 try:
     import psutil
@@ -145,6 +160,42 @@ class PlatformActivityProvider(ABC):
         and must not be read as "the user is here".
         """
         return None
+
+    #: Untouched this long, the program in front is asked whether it is playing a video, and
+    #: asked again at most this often - a look, not a watch.
+    MEDIA_ASK_AFTER_SECONDS = 60.0
+    MEDIA_ASK_EVERY_SECONDS = 10.0
+
+    def media_playing_in_front(self, window: "ActiveWindow") -> Optional[bool]:
+        """Whether the program in front is playing a video or sound now. None where the platform
+        cannot say."""
+        return None
+
+    def seconds_since_attention(self) -> Optional[float]:
+        """How long since the user was last SEEN at the computer: the keyboard or the mouse
+        touched, or the program in front playing a video or sound (the user, 2026-11-24: a
+        video watched without a touch read as away after five minutes, so nothing of it was
+        recorded until it was over - "option 1 可以的"). Only the program in front counts:
+        music left playing behind another window while nobody is there is not someone at the
+        computer. `seconds_since_input` stays the hands alone - whose work a change is."""
+        idle = self.seconds_since_input()
+        if idle is None or idle < self.MEDIA_ASK_AFTER_SECONDS:
+            return idle
+        now = time.monotonic()
+        with _MEDIA_LOCK:
+            seen = self.__dict__.setdefault("_media_seen", {"asked": None, "watched": None})
+            if seen["asked"] is None or now - seen["asked"] >= self.MEDIA_ASK_EVERY_SECONDS:
+                seen["asked"] = now
+                try:
+                    playing = self.media_playing_in_front(self.get_active_window())
+                except Exception:
+                    playing = None
+                if playing:
+                    seen["watched"] = now
+            watched = seen["watched"]
+        if watched is None:
+            return idle
+        return min(float(idle), now - watched)
 
     def text_in_front(self) -> Optional[Any]:
         """The text of the window in front, or nothing if it cannot be read.
@@ -428,8 +479,3 @@ class Platform:
 
 def which(binary: str) -> Optional[str]:
     return shutil.which(binary)
-
-
-class NullNotificationProvider(PlatformNotificationProvider):
-    def send_notification(self, title: str, message: str) -> bool:
-        return False

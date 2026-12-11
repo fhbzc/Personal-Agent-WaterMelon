@@ -269,16 +269,6 @@ class SandboxRuntime:
             self.report_violation("mkdir_path", exc.to_dict())
             raise
 
-    def extract_archive(self, archive, destination) -> Path:
-        try:
-            return fs.safe_extract_archive(archive, destination, self.policy)
-        except SecurityViolation as exc:
-            self.report_violation("archive_extract", exc.to_dict())
-            raise
-
-    def temp_path(self, name: str) -> Path:
-        return self.policy.temp_dir / name
-
     # -- execution ----------------------------------------------------------
     def _child_environment(self, environment: Optional[Dict[str, str]]) -> Dict[str, str]:
         """Tell the child process both of its boundaries (sections 107-110)."""

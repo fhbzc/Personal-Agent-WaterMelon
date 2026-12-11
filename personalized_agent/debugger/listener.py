@@ -55,7 +55,7 @@ def snapshot(app: Any, *, hours: int = 24, application: str = "",
     rows = rows[:MAX_ROWS]
     by_source: dict = {}
     by_app: dict = {}
-    char_limit = int(app.config.get("listener_screen_max_chars", 4000))
+    char_limit = int(app.config.get("listener_screen_max_chars", 40000))
     for row in rows:
         name = row["application"] or "(unknown)"
         src = by_source.setdefault(row["source"], {"events": 0, "last_event": row["timestamp"]})
@@ -183,7 +183,7 @@ def snapshot(app: Any, *, hours: int = 24, application: str = "",
                    "sample_since": rows[-1]["timestamp"] if rows else None},
         "settings": {"enabled": app.config.get("listener_enabled", True),
                      "screen_enabled": app.config.get("listener_screen_enabled", True),
-                     "screen_interval_seconds": app.config.get("listener_screen_interval_seconds", 5),
+                     "screen_interval_seconds": 5,
                      # FAST SAMPLING: chats, mail and social media read often.
                      "fast": screen_status.get('fast'),
                      "wechat_immediate_write": screen_status.get('wechat_immediate_write', False),

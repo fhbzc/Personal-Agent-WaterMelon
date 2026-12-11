@@ -44,6 +44,10 @@ class AvailabilityState(str, Enum):
     AUTHENTICATION_REQUIRED = "authentication_required"
     CREDENTIAL_INVALID = "credential_invalid"
     QUOTA_EXHAUSTED = "quota_exhausted"
+    #: NO SUBSCRIPTION - the account's plan does not include the model, or it has no credit left (the user, 2026-11-22:
+    #: "token不够的时候和没有subscription处理的情况应该分开"): only the user mends it. Never a usage window used up: that is
+    #: RATE_LIMITED, and comes back by itself.
+    SUBSCRIPTION_REQUIRED = "subscription_required"
     RATE_LIMITED = "rate_limited"
     MODEL_UNAVAILABLE = "model_unavailable"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
@@ -64,9 +68,17 @@ USER_ACTION_STATES = {
     AvailabilityState.AUTHENTICATION_REQUIRED,
     AvailabilityState.CREDENTIAL_INVALID,
     AvailabilityState.QUOTA_EXHAUSTED,
+    AvailabilityState.SUBSCRIPTION_REQUIRED,
     AvailabilityState.PERMISSION_DENIED,
     AvailabilityState.MODEL_UNAVAILABLE,
 }
+
+#: THE ACCOUNT CANNOT USE IT: no subscription, a plan without it, no credit left - the user's to mend, and said as
+#: such, never as "not enough tokens" (the user, 2026-11-22).
+PLAN_STATES = frozenset({
+    AvailabilityState.SUBSCRIPTION_REQUIRED,
+    AvailabilityState.QUOTA_EXHAUSTED,
+})
 
 #: A sign-in that stopped working. The application asks for it again itself
 #: (app._on_credential_lost, "Sign in to ... again"); whatever else meets the
@@ -76,6 +88,23 @@ SIGN_IN_STATES = frozenset({
     AvailabilityState.AUTHENTICATION_REQUIRED,
     AvailabilityState.CREDENTIAL_INVALID,
 })
+
+#: WHICH TROUBLE A REFUSAL IS, as it is told to the user (the user, 2026-11-22: "token不够的时候和没有subscription处理的情况
+#: 应该分开 ... 也要让他知道是token不够而不是没有subscription"): not enough tokens, no subscription, a sign-in - or another.
+TOKENS, PLAN, SIGN_IN = "tokens", "plan", "sign_in"
+
+
+def trouble_of(availability: Any) -> str:
+    """TOKENS - a usage window used up, the app's own hold, a rate limit (RATE_LIMITED): it waits and comes back by
+    itself, and nobody is asked to fix anything; PLAN - PLAN_STATES; SIGN_IN - SIGN_IN_STATES; "" - anything else."""
+    state = getattr(availability, "state", None)
+    if state is AvailabilityState.RATE_LIMITED:
+        return TOKENS
+    if state in PLAN_STATES:
+        return PLAN
+    if state in SIGN_IN_STATES:
+        return SIGN_IN
+    return ""
 
 
 @dataclass
@@ -258,6 +287,12 @@ class ModelRequest:
     #: Told the reply so far as it is written, where the provider can: all of
     #: the text of the message under way, "" as a new one begins.
     on_text: Optional[Callable[[str], None]] = field(default=None, repr=False, compare=False)
+    #: ONE LIVE SESSION FOR A CONVERSATION (the user, 2026-11-22: "这些都可以" - models/providers/claude_live.py), for a
+    #: provider that keeps one (Claude Code): {"key", "system" (without what changes from turn to turn), "opening" (the
+    #: conversation so far, for a session begun now), "opening_pictures", "since" (what was said that the session has not
+    #: heard), "message" (the new message's content), "window" (the most it holds), "on_given" (told fresh or not once
+    #: the message is written)}. Every other provider reads `messages` and `system`, as always. None: no session.
+    live: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
 
     def emit_debug(self, kind: str, data: Dict[str, Any]) -> None:
         """Hand a snapshot to whoever is watching, if anyone is.
@@ -295,6 +330,12 @@ class ModelUsage:
     #: What the provider itself said the call cost, in USD - Claude Code at
     #: list price, OpenRouter as billed - or None when it did not say.
     cost_usd: Optional[float] = None
+    #: WHAT THE PROVIDER SAID OF ITS CACHE BESIDES, where it said it (the user, 2026-11-24: "为了之后做debugger方便，所有
+    #: prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类"): the write split by lifetime
+    #: ("cache_5m", "cache_1h"), "turns", "thinking", "duration_ms", "cache_setting" (the lifetime asked: "5m", "1h",
+    #: "off", "default"). Read only by the Debugger's cache record (models/call_cache.py); never part of the usage's
+    #: identity, never summed.
+    details: Dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def total_tokens(self) -> int:
@@ -324,6 +365,9 @@ class ModelResponse:
     #: The tools the client ran during the call (`ModelRequest.tool_runner`):
     #: each {"name", "arguments", "result", "error"}, in order.
     tool_exchanges: List[Dict[str, Any]] = field(default_factory=list)
+    #: Answered in a live session (`ModelRequest.live`): {"live": True, "fresh" (begun for this turn), "turn" (its
+    #: count in the session), "held" (what the session holds, in characters)}. Empty otherwise.
+    session: Dict[str, Any] = field(default_factory=dict)
 
 
 class ModelInvocationError(Exception):

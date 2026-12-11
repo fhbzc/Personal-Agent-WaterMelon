@@ -59,14 +59,31 @@ class ReadOffTheSourceTests(unittest.TestCase):
         self.assertTrue(all(one["task"] for one in code["said"]),
                         [one["where"] for one in code["said"] if not one["task"]])
 
-    def test_the_states_english_recommendations_display(self) -> None:
+    def test_the_states_and_the_contacts_mixed(self) -> None:
         said = {one["task"]: one for one in langs.read_code()["said"]}
         self.assertEqual(said["heartbeat:step_state"]["rule"], langs.MIXED)
-        self.assertEqual(said["reading"]["rule"], langs.INTERNAL)
-        pages = [one for one in langs.read_code()["said"] if one["task"] == "newspaper"
-                 and "heading" in json.dumps(one["rules"])]
-        # What the user reads in theirs; each story's English copy in English.
-        self.assertEqual(pages[0]["rule"], langs.MIXED)
+        # The reading log and the Newspaper's pages went with it (2026-11-22).
+        self.assertNotIn("reading", said)
+        self.assertNotIn("newspaper", said)
+        # A contact's tags are given by the people step since the Connections round only tidies (7b5ed68,
+        # 2026-12-05): what the user reads in theirs; a contact's tags in English.
+        contacts = [one for one in langs.read_code()["said"] if one["task"] == "heartbeat:step_people"
+                    and "tags" in json.dumps(one["rules"])]
+        self.assertEqual(len(contacts), 1)
+        self.assertEqual(contacts[0]["rule"], langs.MIXED)
+        # The round's own calls write only labels and categories, in English.
+        self.assertTrue(all(one["rule"] == langs.INTERNAL for one in langs.read_code()["said"]
+                            if one["task"] == "connections"))
+
+    def test_the_project_picture_in_the_display_language_and_no_translation(self) -> None:
+        # The user, 2026-11-23: "强制都用display languagde就好了" - its words in theirs, its keys and ids in English;
+        # its history's summary in theirs; no call to translate it after.
+        # The project pictures' service went (685e4b5, 2026-11-28): no call writes a picture, its history's summary
+        # or a translation of it any more.
+        said = {one["task"]: one for one in langs.read_code()["said"]}
+        self.assertNotIn("project_picture", said)
+        self.assertNotIn("project_context_summary", said)
+        self.assertNotIn("project_picture_translate", said)
 
     def test_a_change_in_the_code_is_seen_at_once(self) -> None:
         root = Path(tempfile.mkdtemp())
@@ -145,29 +162,6 @@ class WhatWasSentTests(unittest.TestCase):
         self.assertIn("Chinese", said["display_language"])
         self.assertEqual(said["groups"]["unspecified"], [])
         self.assertIn("sent", said)
-
-
-class AProjectIsATopLevelTaskTests(unittest.TestCase):
-    """A project is the aggregate of top-level tasks, the same to the user
-    and the program: its name and status in the display language, as theirs."""
-
-    def test_its_questions_say_the_display_language(self) -> None:
-        from personalized_agent.models.base import ModelResponse
-        agent = TemporaryAgent()
-        try:
-            asked = []
-
-            class _Models:
-                def invoke(self, request, role=""):
-                    asked.append(request.language)
-                    return ModelResponse(text='{"status": "ok"}')
-
-            beat = agent.app.state_heartbeat
-            beat.models = _Models()
-            beat._ask_project("SAY WHERE IT STANDS.", "the project", {})
-            self.assertEqual(asked[0].rules()[0]["rule"], "display")
-        finally:
-            agent.cleanup()
 
 
 class ThePanelTests(unittest.TestCase):

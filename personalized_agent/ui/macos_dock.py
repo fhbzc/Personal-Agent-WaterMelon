@@ -1,7 +1,7 @@
 """THE DOCK'S MENU ON A MAC (the user, 2026-11-05: the watermelon in the Dock, right-clicked, showed
-nothing of the agent's): the same as the avatar's menu and the menu bar icon's. Tk makes none, so
-it is handed to the application here, and handed again when what it says changes. The system adds
-its own Quit under it."""
+nothing of the agent's): as the menu bar icon's - MAIN PANEL, and under it the system's own Quit, which
+is the app's normal quit (ui/desktop.py `_be_in_the_dock`, `::tk::mac::Quit`) (the user, 2026-11-23: "右键只有
+退出按钮和Main panel 按钮, 其它都取消"). Tk makes none, so it is handed to the application here."""
 
 from __future__ import annotations
 

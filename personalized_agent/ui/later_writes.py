@@ -52,10 +52,6 @@ class LaterWrites:
                 return self._waiting[key]
             return self._writing.get(key, default)
 
-    def is_waiting(self, key: str) -> bool:
-        with self._lock:
-            return key in self._waiting or key in self._writing
-
     def flush(self, seconds: float = 5.0) -> bool:
         """Waits until all that was handed over is written, or `seconds` pass. True when all is."""
         with self._lock:

@@ -3,8 +3,8 @@
 PRIVACY FOLDERS - folders or files the user adds (`PATHS_SETTING`):
   - the monitor records only the outermost name - the folder or file the
     user added - never a name inside it, and never reads what is in it;
-  - no search reads it (the local index walks round it; the agents' tools
-    and the code their runs run are refused it);
+  - no search reads it (Play's search of a project's files by name walks
+    round it; the agents' tools and the code their runs run are refused it);
   - while one of its files is open anywhere on the screen, NO picture of the
     screen is taken at all (the user: "隐私文件打开就整屏不截 ... 直接是不截图，
     而不是截图涂黑"), and a window showing one is not read.

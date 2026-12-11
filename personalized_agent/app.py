@@ -21,7 +21,6 @@ from .agent.core.agent_core import AgentCore
 from .agent.dialog.store import ConversationStore
 from .agent.overview.service import OverviewService
 from .common.config.schema import SCHEMA_BY_KEY
-from .heartbeat.states.heartbeat import SANDBOX_FIXTURES
 from .common.config.store import ConfigStore
 from .common.events.bus import EventBus
 from .common.logging.setup import configure_logging
@@ -39,6 +38,7 @@ from .listener.core.manager import ListenerManager
 from .models.credentials import CredentialManager
 from .models.manager import ModelManager
 from .platform_layer import get_platform
+from .platform_layer.base import attention_clock
 from .protocol.authentication.service import AuthenticationService
 from .protocol.identity.keys import AgentIdentity, CryptographyUnavailable
 from .protocol.permissions.registry import ApplicationRegistry
@@ -53,8 +53,62 @@ from .version import APP_NAME, __version__
 
 log = logging.getLogger(__name__)
 
+#: The state heartbeat's sandbox numbers, once settings (`_forget_the_sandbox_settings`) - the heartbeat went
+#: (the user, 2026-11-28), what an old settings file holds of them is still put back as it was.
+SANDBOX_FIXTURES = {"state_sandbox_max_states": 100, "state_sandbox_summaries": True, "state_sandbox_root": ""}
+
+#: A WORK'S QUESTION, ITS KIND IN ITS TITLE (the user, 2026-11-24: "有些是问要不要开始做，有些是做好一些让你审批，这些应该有所
+#: 区分") - `ask_from_work`.
+QUESTION_HEADS = {"start": "Should your agent start: {0}", "review": "Ready for your review: {0}",
+                  "info": "Your agent needs to know: {0}"}
+
+
+def thing_of_ask(run: Optional[Dict[str, Any]], about: Optional[Dict[str, Any]] = None) -> str:
+    """THE THING A WORK'S ASK IS FOR (th_...): the to-do or project said with it, else the one its run's plan is for
+    (the work stage's session: plan.work_stage.project) - "" for none."""
+    plan = (run or {}).get("plan") if isinstance((run or {}).get("plan"), dict) else {}
+    stage = plan.get("work_stage") if isinstance(plan.get("work_stage"), dict) else {}
+    for ident in ((about or {}).get("todo"), (about or {}).get("project"), stage.get("todo"), stage.get("project")):
+        if str(ident or "").startswith("th_"):
+            return str(ident)
+    return ""
+
+
+def _question_group(approvals: Any, ident: str) -> str:
+    """The request a held question is about (agent/approvals.py `group_of`) - its own id where nothing is kept."""
+    db = getattr(approvals, "db", None)
+    if db is None or not ident:
+        return str(ident or "")
+    try:
+        from .agent.approvals import group_of
+        row = db.query_one("SELECT id, payload FROM approvals_held WHERE id = ?", (str(ident),))
+        return group_of(row) if row is not None else str(ident)
+    except Exception:
+        return str(ident)
+
+
+#: WHAT THE MAIN AGENT IS TOLD OF A WORK'S HAND-OVER - for it alone (app.py `handover_look`; the user, 2026-11-30).
+HANDOVER_NOTE = (
+    "A WORK THE USER GAVE YOU HANDS YOU A STEP ONLY TO BE DONE ON THEIR SCREEN (it cannot take the screen; you can, with "
+    "their click) - hand-over {hid}. The work: {label} (its thing: {thing}). The step: {what}. Why: {why}. What it needs "
+    "back: {result}.\nNAME THE WORK (\"{label}\") IN EVERY WORD YOU SAY OF IT. Say in one line what it is and ask for "
+    "their screen with screen_control_start, handover {hid} (its card - the work's name on it - is their yes); do "
+    "exactly the step - nothing it did not ask; give the screen back. Then TELL THE WORK what came of it with "
+    "assign_work, thing {thing}, its instruction beginning \"THE SCREEN STEP YOU HANDED OVER:\" and what you saw and "
+    "did. Declined or not possible: tell the work that, the same way.\nITS LATEST REPORT (what the user said to it "
+    "in its panel among it):\n{report}\n\n")
+
+#: WHERE THE NOTIFICATIONS' CONVERSATION IS (app.py notes_conversation) - for the chat's learning from it.
+NOTES_WHERE = ("THIS IS THE NOTIFICATIONS VIEW, not the chat: the agent's own summaries, heads-ups, reminders, "
+               "recommendations, reports and background works' news, and the user's replies to them. What the user says "
+               "of these belongs to the steps that make them (notification_model, heartbeat_notify, heads_up, "
+               "recommendation) - never main_chat.")
 
 class AgentApplication:
+    #: THE BRIEFING NO LONGER BEGUN (agent/briefing.py; the user, 2026-12-03: "我说的就是这种不需要了") - kept to be
+    #: turned back on here.
+    BRIEFING_RUNS = False
+
     def __init__(self, data_dir: Optional[Path] = None,
                  root: Optional[Path] = None, *, configure_logs: bool = True,
                  use_keyring: Optional[bool] = None) -> None:
@@ -106,6 +160,17 @@ class AgentApplication:
         # Asked before it is made: there being none yet is what a new install is.
         new_here = not self.paths.database_file.exists()
         self.db = Database(self.paths.database_file)
+        # WHAT CHANGES IN THE USER'S DATA WITH THIS VERSION, DONE ONCE, IN ORDER, THE DATA BACKED UP FIRST
+        # (personalized_agent/migrations/; the user, 2026-11-28: "需要作为一个migration package, 对之前版本的用户做
+        # migration") - the database's own, before anything reads it; the application's at the end of its making.
+        from .migrations import run_pending as _migrate
+        try:
+            self.migrated = _migrate(self.db, "data", data_dir=self.paths.data_dir, config=self.config,
+                                     version=__version__, backup=not new_here)
+        except Exception:
+            log.exception("the migrations could not be run")
+            self.migrated = {"failed": "?"}
+        self._migrate_backup = not new_here
         # Section 14.35, as amended: what the agent spends is written down, so
         # that "is this getting more expensive" survives a restart. Attached
         # here because the metrics are built before the database is.
@@ -205,6 +270,10 @@ class AgentApplication:
         # EVERY CALL KEPT FOR TESTING - only in a build with the Debugger (the user, 2026-11-11).
         from .models.call_history import CallHistory
         self.models.history = CallHistory(self.paths.data_dir, self.config)
+        # EACH CALL'S CACHE AND COST, in the Debugger's mode only (the user, 2026-11-24: "所有prompt调用在debugger模式运行的
+        # 情况下都记录cache cost, 真实cost, 是否hit cache之类").
+        from .models.call_cache import CallCache
+        self.models.call_cache = CallCache(self.db, self.config)
         self.notifications = NotificationService(self.db, self.config, bus=self.bus,
                                                  platform=self.platform)
         # A local client answers from inside the workspace, so nothing it might
@@ -268,14 +337,14 @@ class AgentApplication:
         # Section 52.4: answers become nodes, and release the tasks they held.
         from .agent.feedback.service import FeedbackService
 
-        from .agent.feedback.todo_list import TodoList
-        #: What the user took off a notification to do later (Overview, To do).
-        self.todos = TodoList(self.db)
-        from .heartbeat.states.item_links import ItemLinks
-        self.item_links = ItemLinks(self.db)
+        # NO TO-DO LIST (the user, 2026-11-28: "这些待办都可以删掉，也不用检查了，之后也不会增加了" - the Overview that showed
+        # it went on 2026-11-25; the things are what is followed and done): nothing adds to it, reads it or looks it
+        # over; what was on it is taken off once (migrations/m0001_todos_cleared.py).
+        # (WHAT STILL OPEN BELONGS TO WHICH TASK OR PROJECT - heartbeat/states/item_links.py - linked by the grouping
+        # alone: gone with it, the user, 2026-11-28.)
         self.feedback = FeedbackService(
             questions=self.questions, library=self.library, scheduler=self.scheduler,
-            recorder=self.recorder, bus=self.bus, todos=self.todos,
+            recorder=self.recorder, bus=self.bus,
         )
         self.overview = OverviewService(self.raw_store, self.library, self.config)
         self.characters = CharacterManager(
@@ -297,31 +366,32 @@ class AgentApplication:
             config=self.config, bus=self.bus, recorder=self.recorder,
         )
 
-        # Section 34.3: the second review, on its own clock. It writes no
-        # states and reads no activity - it groups the states already
-        # written and says what each group is about.
-        from .heartbeat.states import StateHeartbeat
-
-        self.state_heartbeat = StateHeartbeat(
-            config=self.config, states=self.states, library=self.library,
-            # For the vectors it keeps: a cache of what each state means,
-            # recomputed whenever the state's words or the model change.
-            db=self.db,
-            models=self.models, recorder=self.recorder, bus=self.bus,
-            observability=self.observability, tracer=tracer("state_heartbeat"),
-        )
-        # The agent round asks for a state round when it finishes, so it
-        # needs a handle on one. Set here rather than passed in, because
-        # the state heartbeat is built after the agent heartbeat and
-        # neither owns the other - this is the one line that joins them.
-        self.heartbeat.state_heartbeat = self.state_heartbeat
+        # NO STATE HEARTBEAT (the user, 2026-11-28: "那你要把旧的停掉呀"; "删掉like_this之后，那你state heartbeat的全部
+        # 是不是都可以删了"): the grouping of the states into tasks and projects, and the experience it learned, went.
+        # What it held that everything else uses is made here: HOW MUCH MAY GO AT ONCE (common/room.py) and THE ONE
+        # POOL everything side by side takes its places in (common/pool.py); and the register of the WORK UNITS each
+        # piece of work runs under - its title, folders, workspace (heartbeat/experience/service.py `unit`).
+        from .common.pool import Pool as _Pool
+        from .common.room import Room as _Room
+        from .heartbeat.experience.service import Experience as _Experience
+        try:
+            from .platform_layer import get_platform as _get_platform
+            _activity = _get_platform().activity
+        except Exception:            # pragma: no cover - no platform layer
+            _activity = None
+        self.room = _Room(config=self.config, models=self.models, activity=_activity, role="heartbeat")
+        self.experience = _Experience(db=self.db, config=self.config, states=self.states, library=self.library,
+                                      embedder=None, models=self.models)
+        self.experience.room = self.room
+        self.pool = _Pool(self.room)
+        self.experience.pool = self.pool
         # What the heartbeat and its triggers would change on the calendar, reviewed first
         # (the user, 2026-11-12; agent/outside_review.py) - what it holds back kept for approval.
         self.heartbeat.reviewer = self
         # Notification lessons: what the user's own adds, disables, deletes
-        # and "bad notification"s say about the notifications they want. Read
-        # by the agent heartbeat when it schedules notifications, and by
-        # nothing else.
+        # and "bad notification"s say about the notifications they want - kept
+        # as evidence. The agent heartbeat is given none of it (the user,
+        # 2026-11-22: it judges from the user's activity only).
         from .heartbeat.core.calendar_nature import CalendarNature
         from .heartbeat.lessons import LessonEngine
         from .common.languages import display_language, name_of
@@ -332,21 +402,12 @@ class AgentApplication:
         self.lessons = LessonEngine(
             self.db, self.models, self.config,
             language=lambda: name_of(display_language(self.config)))
-        self.heartbeat.lessons = self.lessons
         # WHAT WAS READ OF A PICTURE OR A DOCUMENT, kept as a copy in the
         # application's own folder - read once (runtime/documents.py).
         from .runtime import documents as _documents
         _documents.configure(Path(self.paths.data_dir) / "extractions",
                              hiding=lambda: bool(self.config.get("listener_hide_credentials",
                                                                  True)))
-        # WHAT THE USER READ, kept after each agent heartbeat - for
-        # Newspaper. Sites the listener keeps out stay out.
-        from .heartbeat.reading import ReadingLog
-        self.reading = ReadingLog(
-            self.db, self.raw_store, self.models, self.config,
-            embedder=getattr(self.state_heartbeat, "embedder", None),
-            allowed=self.listener.privacy.website_allowed)
-        self.heartbeat.reading = self.reading
         # WHAT IS WAITING FOR A TIME, given to the notification step; and the
         # rules that run that step at once, on one window, when the screen
         # calls for it (heartbeat/core/pending.py, triggers.py).
@@ -357,82 +418,60 @@ class AgentApplication:
         # Nobody at the keyboard or mouse: nothing is triggered.
         activity = getattr(self.platform, "activity", None)
         self.triggers = Triggers(self.heartbeat, self.bus, self.raw_store, self.config,
-                                 idle=getattr(activity, "seconds_since_input", None))
-        # THE NATURES OF THE WORK, learned the same way; and every kind's
-        # patterns and principles grouped as the natures' are.
+                                 idle=attention_clock(activity))
+        # THE NATURES OF THE WORK, learned the same way - the one kind still learned, at the
+        # end of each Work learning update (the user, 2026-11-22; `self.learning.after_update`
+        # below). The other kinds' patterns are grouped no more.
         from .heartbeat.lessons.natures import NatureLessons
-        from .heartbeat.lessons.groups import LessonPatternBuilder
         self.lessons.natures = NatureLessons(self.db, self.library, self.config)
-        self.lessons.grouper = lambda kind: LessonPatternBuilder(
-            self.lessons, self.db, self.library,
-            getattr(getattr(self.state_heartbeat, "experience", None), "embedder", None),
-            self.models, kind).build(budget=20)
-        # Learned with each state heartbeat round, when something is new.
-        self.state_heartbeat.lessons = self.lessons
         self.calendar_nature = CalendarNature(self.db, self.models, self.config,
                                               lessons=self.lessons)
-        self.heartbeat.calendar_nature = self.calendar_nature
-        # THE MONITOR (heartbeat/monitor/, the user, 2026-11-03): the real-time
-        # signals, the Activators the model writes and code runs on them - the
-        # two rules above among them, built in and protected - and what they
-        # ask the model; the heartbeat's step_monitor judges what they queue.
-        # The lessons are given by what a moment is like (the user: "做context
-        # retrieval") - they are written in English, and read by the state
-        # heartbeat's own embedding model; a window is placed by its words.
-        from .heartbeat.monitor.decide import Decider
-        from .heartbeat.monitor.engine import Monitor
-        from .heartbeat.monitor.signals import Signals as MonitorSignals
-        embedder = getattr(self.state_heartbeat, "embedder", None)
+        # THE ACTIVITY SIGNALS (heartbeat/activity/) - what was left of the Monitor when it was deleted (the user,
+        # 2026-11-23: "monitor删掉，但是现在你已经有新的每60s check一下，这个已经可以做recommendation了吧"): the real-time
+        # signals on a clock of their own, read for the quiet of a meeting, "not busy" and the day's summaries. No
+        # Activator, no step_monitor, no monitor tools; co-play, the missed chances and the learning questions gone.
+        from .heartbeat.activity.clock import ActivityClock
+        from .heartbeat.activity.signals import Signals as ActivitySignals
+        # NO MODEL OF MEANINGS (v4-light, the user, 2026-11-25: "embedding模块整个都不需要了"): every reader of it compares
+        # words instead - the model is never loaded nor fetched.
+        embedder = None
+        # (NO LESSONS LOOKED UP BY ANY DECISION - the user, 2026-12-08: "lessons应该是被完全弃用了": its last readers, the
+        # information queue, the work's drafts and the calendar's lookup, gone; kept built for its own tests only.)
         from .heartbeat.lessons.retrieve import LessonRetriever
         self.lesson_retriever = LessonRetriever(self.lessons, embedder, self.models)
-        self.calendar_nature.retriever = self.lesson_retriever
-        self.state_heartbeat.retriever = self.lesson_retriever
-        # THE CHAT'S search_lessons, by meaning (the user, 2026-11-07: search tools for the chat).
-        self.agent.lesson_retriever = self.lesson_retriever
-        self.state_heartbeat.item_links = self.item_links
-        self.state_heartbeat.active_items = self._active_items
-        # What the plan of a piece of work may read and do (heartbeat/states/task_plan.py).
-        self.state_heartbeat.open_records = lambda ids: self.heartbeat._open_by_ids(ids)
-        self.state_heartbeat.schedule_reminder = lambda args: self.agent.tools.call(
-            "schedule_task", args)
+        # THE SUBSCRIPTION'S ROOM KEPT (models/usage_budget.py; the user, 2026-11-22).
+        from .models import usage_budget as _usage_budget
+        self.usage_budget = _usage_budget.UsageBudget(self.db, self.config)
+        _usage_budget.BUDGET = self.usage_budget
+        # KEPT PER PROVIDER (the user, 2026-11-23: "基于token plan的限制"): the room of the list's first model's provider.
+        self.usage_budget.provider_of = lambda: next(
+            (one.provider_id for one in (self.models.chain() or [])[:1]), "")
+        # (The state heartbeat and the chat are given no retriever: neither searches the lessons -
+        # the chat keeps its own memory, agent/memory_files.py; the user, 2026-11-22.)
         # THE SAME THING TWICE IS HELD BACK ONLY ON A MODEL'S WORD (the user, 2026-11-09): the
         # heartbeat's own check, for whatever puts something on the calendar (agent/core/tools.py).
         self.agent.tools.same_check = lambda proposed, when, alike: \
             self.heartbeat._is_it_the_same(proposed, when, alike, None)
-        self.state_heartbeat.cancel_reminder = lambda ident, why: self.scheduler.cancel(
-            ident, reason=why, by="the agent")
-        self.state_heartbeat.close_notification = self.notifications.mark_read
-        self.state_heartbeat.recent_stories = self._recent_stories
-        self.heartbeat.item_links = self.item_links
         # The lessons made again, once, as examples and rules in English.
         self.lessons.rebuild_once()
-        self.monitor_signals = MonitorSignals(
+        self.activity_signals = ActivitySignals(
             self.db, self.config, states=self.states,
-            idle=getattr(activity, "seconds_since_input", None))
-        self.monitor_decider = Decider(self.db, self.config, self.models, self.monitor_signals,
-                                       lessons=self.calendar_nature,
-                                       experience=self._monitor_experience,
-                                       tasks=self._monitor_tasks)
-        self.monitor = Monitor(self.db, self.config, self.monitor_signals,
-                               notifications=self.notifications, questions=self.questions,
-                               decider=self.monitor_decider, heartbeat=self.heartbeat,
-                               pictures=self.paths.data_dir / "notification_pictures")
-        self.monitor_decider.item_links = self.item_links
-        self.monitor_decider.today = self._monitor_today
-        self.monitor.keeper = self._keep_recommended
-        self.triggers.rules = lambda: [*self.monitor.text_rules(), self.reserve_rule]
-        self.heartbeat.monitor_step = lambda: self.monitor_decider.step(self.monitor)
-        from .heartbeat.monitor.reserve import Reserve
-        self.reserve = Reserve(self.db, self.config)
-        self.monitor_decider.reserve = self.reserve
+            idle=attention_clock(activity))
+        self.activity = ActivityClock(self.activity_signals, self.config)
+        # THE ONE DELIVERY OUTLET (personalized_agent/delivery/), made first: every sender says what it has to say
+        # through `self.delivery.send` - the same item or words not told twice, quiet in a meeting or a presentation
+        # (it waits and goes out after; a scam warning goes), popped or waiting. ON AND OFF ARE THE MODULES' SWITCHES
+        # ONLY (the user, 2026-11-23: the per-sender switches "现在被新的redminder (notification), heads up,
+        # recommendation代替了，之前可以不要"); the day's deep work and the follow-ups in a card's thread are given below.
+        from .delivery import Delivery
+        # WHILE THE USER IS CHATTING (the user, 2026-11-23: "这个我在聊天时 agent还是要暂缓给我report"): what is not urgent
+        # waits till the chat has been quiet five minutes (delivery/outlet.py CHAT_QUIET_MINUTES) - `_chat_seconds`.
+        self.delivery = Delivery(self.db, self.config, self.notifications,
+                                 signals=lambda: dict(getattr(self.activity, "latest", None) or {}),
+                                 chat=self._chat_seconds)
+        self.activity.quiet = self.delivery.quiet
         self.notifications.moment_now = self._moment_now
         self.lessons.moment_now = self._moment_now
-        self.heartbeat.reserve_step = lambda asks=True: self.reserve.step(self.monitor_decider,
-                                                                          asks=asks)
-        from .heartbeat.monitor.match import ReserveRule
-        self.reserve_rule = ReserveRule(self.reserve, self.monitor, self.monitor_decider,
-                                        self.data_dir, self.platform.activity)
-        self.bus.subscribe("feedback.answered", self.monitor.on_answered)
         # EVERY ANSWER LEARNED FROM (the user, 2026-11-03): a question's here;
         # a notification's own buttons where they are pressed (`learn_answer`).
         self.bus.subscribe("feedback.answered", self._question_answered)
@@ -446,51 +485,58 @@ class AgentApplication:
 
         # Their pictures in the protected state, beside nothing of the user's.
         self.connections = ConnectionsStore(self.db, self.paths.data_dir / "connections")
+        # THE CONTACTS' NAMES, FOR "THE SAME PEOPLE" on the calendar (scheduler/core/same_thing.py, 2026-11-26).
+        from .scheduler.core import same_thing as _same_thing
+        _same_thing.people_names = lambda: [
+            [str(one.get("name") or "")] + [str(a) for a in (one.get("aliases") or []) if a]
+            for one in self.connections.people() if one.get("name")]
+        # The user's own changes to their contacts written down as evidence - and nothing of the
+        # lessons given back: step 2 and the contacts' round judge from the contacts as they are
+        # (the user, 2026-11-22).
         self.connections.lessons = self.lessons
-        self.connections.retriever = self.lesson_retriever
         self.connections_round = ConnectionsRound(self.connections, self.models, self.db)
-        # Its contacts' part only while Connections is on (the user,
-        # 2026-10-30): with it off, an issue is the news alone.
+        # ITS OWN md (the user, 2026-12-04: "connections.md想记的是如何group人"), read and written by it alone.
+        from .common.step_notes import StepNotes as _RoundNotes, steps_root as _round_steps_root
+        self.connections_round.notes = lambda: _RoundNotes("connections", _round_steps_root(self.paths.data_dir))
+        # Only while Connections is on (the user, 2026-10-30).
         from .common.modules import enabled as module_on
         self.connections_round.people_on = lambda: module_on(self.config, "connections")
         self.heartbeat.connections = self.connections
-        self.state_heartbeat.connections_round = self.connections_round
-        self.connections_round.state_heartbeat = self.state_heartbeat
-        # CUSTOMIZED RECOMMENDATION: an issue recommends from what was read,
-        # at the times of day the user chose - its own clock.
-        self.connections_round.reading = self.reading
-        self.connections_round.reserve = self.reserve
-        self.connections_round.embedder = getattr(self.state_heartbeat, "embedder", None)
-        self.connections_round.retriever = self.lesson_retriever
-        from .heartbeat.connections.schedule import IssueClock
-        self.issue_clock = IssueClock(self.config, self.connections_round, self.connections)
-        self.state_heartbeat.pool.counts("newspaper", lambda: (
-            ["an issue"] if self.connections_round.running() else []))
+        # WHAT ARRANGING WORK NEEDS, AND WHO IS IN IT (the user, 2026-11-25; agent/states/items.py):
+        # written by step 1 of the agent heartbeat, carried to the projects by the state heartbeat's
+        # round - one store for both, over the calendar's database.
+        from .agent.states.items import Items
+        self.items = Items(self.db, connections=self.connections)
+        self.heartbeat._items_store = self.items
+        # The model of meanings, for the item types' tidy only (near labels looked at; never a match itself).
+        self.heartbeat._embedder = None            # v4-light: the type tidy compares words
+        # THE CONTACTS LOOKED UP ON A CLOCK OF THEIR OWN (the user, 2026-11-22: the Newspaper
+        # taken out, its contacts' part kept, at the Newspaper's old time): the times of day
+        # the user chose (heartbeat/connections/schedule.py).
+        from .heartbeat.connections.schedule import ConnectionsClock
+        self.connections_clock = ConnectionsClock(self.config, self.connections_round,
+                                                  self.connections)
         # The old learning's clock: kept, never started (the learning
         # started again, 2026-10-21 - learning/).
         from .heartbeat.experience.auto import LearningClock
-        self.learning_clock = LearningClock(self.config, self.state_heartbeat.experience)
-        # LEARNING (learning/): the user's work - their Work projects and the
-        # places they list in Work's Learning panel, with their coding agents'
-        # records - read into cases and reasons, by updates at the times they
-        # chose (when they switched it on) or when they ask. The local index
-        # reads the same places.
+        self.learning_clock = LearningClock(self.config, self.experience)
+        # LEARNING (learning/): the user's own work - their Work projects, each read from the
+        # directories its tasks name, with the coding agents' conversations that worked in them
+        # (the user, 2026-11-22: "所有的learning只从user自己的work ... 和对应directory的代码学习，不允许
+        # 用户自己指定directory") - read into cases and reasons, by an update every 12 hours (while
+        # it is on) or when they ask.
         from .learning.service import Learning
         self.learning = Learning(self.db, self.config, self.models, self.paths.data_dir,
                                  never=[self.paths.data_dir, self.paths.workspace_dir])
-        self.learning.places.work_tab_folders = self._work_tab_folders
         # The learning reads its reasons by meaning too, to find the same one learned twice.
-        self.learning.embedder = getattr(self.state_heartbeat, "embedder", None)
-        # THE LOCAL INDEX: the user's own files searchable by their words -
-        # every Work project's folders and the folders the user adds - built
-        # in a process of its own at the lowest priority (index/service.py),
-        # at the start of every learning update: one switch and one clock.
-        from .index.service import LocalIndex
-        self.local_index = LocalIndex(self)
-        self.learning.before_update = lambda: self.local_index.build_now(wait=True)
-        # What the user endorses, looked for by the state heartbeat once a day
-        # and added to the learning list (learning/interests.py).
-        self.state_heartbeat.interests = self.learning.interests
+        self.learning.embedder = None              # v4-light: no model of meanings
+        # NO LOCAL INDEX ANY MORE (the user, 2026-11-22: "remove it"): the agents search the
+        # user's folders directly (find_in_files, find_files, list_dir), nothing built for it.
+        # AT THE END OF EACH UPDATE, THE WORK'S LESSONS (the user, 2026-11-22: the only learning kept is the
+        # work's - one loop, every 12 hours): the lessons engine's round, the work's natures and
+        # the stages since (heartbeat/lessons/engine.py `learn_due`) - no longer the state
+        # heartbeat's.
+        self.learning.after_update = self.lessons.learn_due
         # PACKAGE ALL LESSONS and LOAD LESSONS (Overview): every lesson -
         # the experience, each work project's tree, the notification lessons,
         # the natures - packed into one folder in the workspace and a zip of
@@ -515,7 +561,7 @@ class AgentApplication:
         # starts it, and writing only in that work's own folder.
         from .agent.work.runner import WorkRuns
         self.work = WorkRuns(self.db, self.policy, self.models,
-                             self.state_heartbeat.experience,
+                             self.experience,
                              platform=self.platform,
                              # What the agents do is recorded as theirs.
                              raw_store=self.raw_store,
@@ -534,18 +580,188 @@ class AgentApplication:
         self.listener.work_folders = self.work.project_folders
         self.work.on_folders_changed = self.listener.work_folders_changed
         # ONE POOL FOR EVERYTHING SIDE BY SIDE (common/pool.py): the state
-        # heartbeat's, made with its room; the runs of work and an issue of
-        # the Newspaper counted in it by asking them.
-        self.pool = self.state_heartbeat.pool
+        # heartbeat's, made with its room; the runs of work counted in it by
+        # asking them.
         self.work.pool = self.pool
-        # The user's own files, searched by their words: for the runs that may.
-        self.work.local_index = self.local_index
         self.pool.counts("work", lambda: [
             run.id for run in list(self.work._running.values()) if run.alive()])
         # Work handed over, and every piece of work started: context, a plan
         # the user checks, then the run (agent/work/delegate.py).
         from .agent.work.delegate import Drafts
         self.drafts = Drafts(self)
+
+        # ---- THE THINGS (agent/things/; v4-light, the user, 2026-11-25: "取消grouping ... 直接从screen -> work/
+        # notification/people") ----------------------------------------------------------------------------------------
+        # No projects, no project pictures: each THING - one matter to be done, decided or waited on - is what the work
+        # code reads in a project's place (`self.project_pictures`, the same interface: agent/things/board.py), written
+        # by the work step after each heartbeat (agent/things/work_step.py), woken by code when what it waits for comes.
+        from .agent.things.board import ThingsBoard
+        from .agent.things.store import Things
+        from .agent.states.people_cards import PeopleCards
+        self.things = Things(self.db, self.items)
+        self.things_board = ThingsBoard(self.things, Path(self.paths.data_dir) / "things")
+        # EVERY CHANGE OF A THING'S STATUS IN ITS LOG (the user, 2026-11-27: "补上这些状态").
+        self.things.status_log = lambda ident, was, now, by, why: self.things_board.append(
+            ident, "status", f"Status: {was} -> {now}" + (f", by {by}" if by else ""), words=why,
+            data={"from": was, "to": now, "by": by})
+        # (What was open in the projects is brought in once as things - migrations/m0003_things_from_projects.py.)
+        self.project_pictures = self.things_board
+        self.people_cards = PeopleCards(
+            self.items, self.connections, states=self.states,
+            title_of=lambda tid: str((self.things.get(tid) or {}).get("title") or ""))
+        # ---- (the project pictures: end) ----
+
+        # ---- THE WORK STAGE (agent/work_stage/; the user, 2026-11-22, the redesign's item 2a) ----------------------
+        # After each round of the project pictures: the work scheduler's one call (every open to-do classed and ranked,
+        # its own md and history doc, the project mds and work.md; `agent: hands-off` by code), then the allocator
+        # (code: by urgency and the computer's room, the subscription's room kept), the projects' work sessions on the
+        # existing work runner (the quick way, each in the project's own folder, the user's folders read only; one live
+        # Claude Code process a run), the round's small to-dos in one fresh call, and every result a deliverable report
+        # in the hand-off queue for the notification model - brought to the side panel until that exists. Its look each
+        # minute begins and stops with the application (its bus events), so a test that only builds it runs none.
+        from .agent.work_stage import WorkStage
+        from .agent.work_stage.engine import RunEngine as _WorkStageEngine
+        from .common.step_notes import StepNotes as _StepNotes, steps_root as _steps_root
+        from .models import usage_budget as _stage_budget
+
+        def _stage_tools(folder: Path, read_also: List[str]) -> Any:
+            # The small batch's tools: the agent's, writing only in its own folder; the user's folders read only.
+            from .agent.work.tools import WorkTools as _SmallTools
+            tools = _SmallTools(SandboxRuntime(self.work.policy_for(Path(folder), [], [], None, read_also),
+                                               platform=self.platform,
+                                               sandbox_enabled=bool(self.config.get("sandbox_enabled", True))))
+            # THE USER'S OWN CALENDAR (the user, 2026-11-23: "我有calender ... 所有的calender都以自己的为准" - a small item
+            # said "I can't read the user's calendar"): read, added to and closed, never deleted.
+            tools.calendar = self.scheduler
+            tools.calendar_schedule = lambda args: self.agent.tools.call("schedule_task", args)
+            tools.calendar_by = "the agent's small batch"
+            return tools
+
+        self.work_stage = WorkStage(
+            self.config, self.models, self.project_pictures,
+            notes=lambda step: _StepNotes(step, _steps_root(self.paths.data_dir)),
+            folder=Path(self.paths.data_dir) / "work_stage",
+            engine=_WorkStageEngine(self.work, self.experience, Path(self.paths.workspace_dir),
+                                    units_file=Path(self.paths.data_dir) / "work_stage" / "units.json"),
+            deliver=lambda entry: self._work_stage_deliver(entry),
+            ask=lambda question, why, about: self.ask_from_work("", question, why, about=about,
+                                                                choices=(about or {}).get("choices"),
+                                                                kind=str((about or {}).get("ask") or "")),
+            level=lambda: _stage_budget.BUDGET.level() if _stage_budget.BUDGET is not None else "normal",
+            tools_for=_stage_tools)
+        # THE WORK STEP IN THE SCHEDULER'S PLACE (v4-light): after each heartbeat - what is new looked at, every thing
+        # as it stands to the work stage; a session's report kept with its things; a thing woken by code - a wait's
+        # arrival, a quick reply - is taken up at once.
+        from .agent.things.work_step import WorkStep
+        self.work_step = WorkStep(self.models, self.things, self.items, self.people_cards, self.things_board,
+                                  notes=lambda step: _StepNotes(step, _steps_root(self.paths.data_dir)),
+                                  calendar=self.states, db=self.db)
+        self.work_stage.classifier = self.work_step.classify
+        # THE OLD VERSION'S DECISIONS (the user, 2026-11-25: "沿用旧版的决定"): the old to-dos it had taken on (the work
+        # stage's "worked", by their old ids) go on as before; the rest wait for news (work_step `dormant`).
+        self.work_step.old_worked = lambda: {key for key in (self.work_stage._state().get("worked") or {})
+                                             if str(key).startswith("td-")}
+        # Each heartbeat step's own md (v4-light): the notifications step's, the people step's.
+        self.heartbeat.step_notes = lambda step: _StepNotes(step, _steps_root(self.paths.data_dir))
+        self.work_stage.on_report = self.work_step.after_report
+        # (a thing's status the moment a run would begin for it - never one just done or waiting for the user)
+        self.work_stage.thing_status = lambda thing: str((self.things.get(thing) or {}).get("status") or "")
+
+        # ONLY MARKED, NEVER OPENED BY CODE (the user, 2026-12-08: "所有都是只标记"): a press on its card, an answer, a wait
+        # its session said over - the thing keeps its status, the work step alone judges it; code had opened it, and the
+        # wait scheduler's minute look, seeing it open, carried its session on while the work step closed it.
+        def _thing_woken(thing_id: str, why: str) -> None:
+            if self.things.wake(thing_id, why, by="marked for the work step", open_it=False) is not None:
+                self.work_stage.after_pictures_round({"woken": thing_id})
+
+        self.work_stage.on_woken = _thing_woken
+
+        # ONE LIST OF WAITS (the user, 2026-11-26): a wait a work session set is kept on its thing - waiting, with what
+        # for, from whom, until when and how often the waiting check looks - and its thing tells the work stage when the
+        # model saw it come (work_stage `_look_waits`).
+        def _thing_of(ident: str) -> Optional[Dict[str, Any]]:
+            """A thing by its id - or, for a wait set before v4-light, by its old to-do's id: the thing that to-do was
+            brought in as ("imported from project ..., to-do td-...")."""
+            found = self.things.get(ident)
+            if found is None and str(ident).startswith("td-"):
+                row = self.db.query_one("SELECT id FROM things WHERE source LIKE ? ORDER BY created_at DESC LIMIT 1",
+                                        (f"%to-do {ident}",))
+                found = self.things.get(row["id"]) if row else None
+            return found
+
+        def _thing_waits(thing_id: str, waiting: Dict[str, Any]) -> None:
+            thing = _thing_of(thing_id)
+            if thing is not None and thing["status"] not in ("done", "closed"):
+                self.things.update(thing["id"], by="its work session", status="waiting",
+                                   waiting=dict(thing.get("waiting") or {}, **waiting))
+
+        self.work_stage.thing_of = _thing_of
+        # A RUN'S QUESTION STILL OPEN ON A CARD OF ITS OWN (agent/approvals.py run_questions): its report that it waits for
+        # that answer is not told again (the user, 2026-12-08).
+        self.work_stage.question_open = lambda run: bool(
+            getattr(self, "approvals", None) is not None and self.approvals.run_questions(run))
+
+        def _chat_work_on(thing_id: str, since: str) -> str:
+            """A work from the chat still at the thing, or done after its last news (agent/things/works.py)."""
+            from .agent.things.works import GOING, works_of
+            for one in works_of(self, thing_id):
+                if one["kind"] == "from the chat" and (one["state"] in GOING
+                                                       or (one["state"] == "done" and one["at"] > str(since or ""))):
+                    return f"{one['title']} ({one['state']})"
+            return ""
+        self.work_stage.chat_work_on = _chat_work_on
+        # THE WORK PANEL'S CARDS FOLLOW THEIR WORK AS IT CHANGES (the user, 2026-11-26: "你这件事情变了之后你应该去更新卡片
+        # 状态"): a thing's status changed - its cards (ChatWork.refresh).
+        def _thing_status(thing_id: str, status: str) -> Any:
+            # A WORK TRULY OVER, ITS CARDS LET GO (the user, 2026-12-01: "这两个"): its thing done or closed - the cards its
+            # runs still had waiting, with why (common/action_requests.py `void_of_runs`).
+            if status in ("done", "closed"):
+                self._void_cards_of_thing(thing_id, f"its work is over - the thing was {status}")
+                # AND EVERY CARD OF IT STILL ASKING (the user, 2026-12-08: "只有一个收卡的地方 ... 可以的"): its questions,
+                # its notification cards - the Work panel's follow it just below.
+                self._end_cards_of_thing(thing_id, status)
+            return self.chat_work.refresh(thing=thing_id) if getattr(self, "chat_work", None) is not None else 0
+
+        self.things.on_status = _thing_status
+        self.work_stage.thing_waits = _thing_waits
+        # THE WAITING CHECK (v4-light): every 12 hours, what has waited long with no news - on the large model.
+        from .agent.things.hanging import WaitingCheck
+        self.waiting_check = WaitingCheck(self.models, self.things, self.things_board,
+                                          notes=lambda step: _StepNotes(step, _steps_root(self.paths.data_dir)),
+                                          config=self.config, stage=self.work_stage, cards=self.people_cards)
+        self.bus.subscribe("application.started", lambda _topic, _said: self.waiting_check.begin())
+        # RUN AFTER EACH HEARTBEAT'S STATES ARE WRITTEN (the user, 2026-12-01: "改成心跳状态写好之后跑等待检查") - no
+        # clock of its own: what it reads is new only then
+        self.heartbeat.on_states_written = self.waiting_check.after_states
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.waiting_check.stop())
+        self.bus.subscribe("heartbeat.completed",
+                           lambda _topic, said: self.work_stage.after_pictures_round(said if isinstance(said, dict)
+                                                                                     else {}))
+        # THE SCHEDULER'S SESSION (the user, 2026-11-25): the items, the people and what the user did, to look at.
+        self.work_stage.scheduler.item_store = self.items
+        self.work_stage.scheduler.cards = self.people_cards
+        self.work_stage.scheduler.calendar = self.states
+        self.work_stage.scheduler.db = self.db
+        self.work_stage.cards = self.people_cards
+
+        def _lookups_for(project: str) -> Any:
+            from .agent.states import lookups as _lookups
+            return _lookups.Lookups(self.items, self.people_cards, self.states, project=project,
+                                    names=_lookups.READING)
+
+        self.work_stage.lookups_for = _lookups_for
+        self.bus.subscribe("application.started", lambda _topic, _said: self.work_stage.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.work_stage.stop())
+        # ---- (the work stage: end) ----
+
+        # ---- THE WORK STAGE, ITEM 2b (agent/work_stage/ reviewer, waits, design, feedback; the user, 2026-11-22) ------
+        # A session's run reaches its reviewer's context - the project's md, work.md, the project's change log - through
+        # the work (in a run's own process, that process's work stage). A wait's arrival is seen in the user's records
+        # and the Society's messages (the database). (The feedback router and its one line to the side panel are cut -
+        # the user, 2026-11-23: an edit is kept as a pair, the chat's words written by agent/chat_writes.py.)
+        self.work.work_stage = self.work_stage
+        self.work_stage.db = self.db
+        # ---- (the work stage, item 2b: end) ----
 
         # SOCIETY (society/service.py): the agent among other people's
         # agents - its identity, its inbox, its drafts; only the user sends.
@@ -554,23 +770,72 @@ class AgentApplication:
         # THE WORK ASKS THROUGH IT (the user, 2026-11-10): another person's agent, written to by a
         # piece of work; their answer brings the work back.
         self.work.society = self.society
-        # THE MONITOR for delegated work, changed as the chat changes it (2026-11-14) - never a protected one.
-        self.work.monitor = self.monitor
+        # ACCOUNTS THE AGENT MAY SIGN IN WITH (common/accounts.py; the user, 2026-11-21): kept by the user only, each
+        # for its own site, its secrets in the system's keychain (their choice) whatever the models' keys use; every use
+        # in the report. Delegated work signs in and submits with them (agent/work/tools.py use_account).
+        from .common.accounts import Accounts
+        from .common.account_web import SiteBrowser
+        from .models.credentials import CredentialManager as _Vault
+        from .agent.reports import did as _did
+        self.accounts = Accounts(self.db, _Vault(self.paths.credentials_dir / "accounts", use_keyring=True),
+                                 report=lambda kind, title, why, ref: _did(self.db, kind, title, why, ref=ref,
+                                                                           source="accounts"))
+        # EVERY SIGN-IN AND THE LIKE WAITS FOR THE USER'S CLICK IN THE SIDE PANEL (common/action_requests.py;
+        # the user, 2026-11-22: "每次有网站登录请求，购买请求等，全部都需要我按钮点击（在sidebar里，agent是不能操作sidebar的按钮的)"):
+        # asked by the work and by the browser itself, approved only by the user's press (api/routes.py), held where it
+        # is done (common/account_web.py). A new one: one short notice in the side panel.
+        from .common.action_requests import ActionRequests
+        from .agent.approvals import display_words as _words_shown
+        self.action_requests = ActionRequests(
+            self.db, on_new=self._action_requested,
+            say=lambda template, *values: _words_shown(template, self.config, *values),
+            report=lambda kind, title, why, ref: _did(self.db, kind, title, why, ref=ref, source="action_requests"))
+        self.site_browser = SiteBrowser(self.accounts, self.data_dir,   # its profiles in the agent's own data
+                                        requests=self.action_requests)
+        self.work.accounts = self.accounts
+        self.work.action_requests = self.action_requests
+        # RUN OUT UNANSWERED, ITS WORK TOLD (the user, 2026-11-29: "拒绝或者不拒绝应该都会wake").
+        self.action_requests.on_expired = self._action_ran_out
+        # COMMANDS RUN AS THE USER (common/local_commands.py; the user, 2026-11-29): by a rule of theirs, at once.
+        self.work.run_as_user = self.run_as_user
+        self.work.command_rules_config = self.config
+        self.work.forbidden_folders = [str(self.paths.data_dir)]
+        # THE USER'S OWN CALENDAR FOR THE WORK (scheduler/core/agent_calendar.py; the user, 2026-11-23: "所有的calender都以
+        # 自己的为准"): read and closed in the scheduler, added to through the chat's own schedule_task.
+        self.work.calendar = self.scheduler
+        self.work.calendar_add = lambda args: self.agent.tools.call("schedule_task", args)
+        # THE FOLDERS OF THE USER'S OWN TASKS, for their writing on the same matter found by looking
+        # (agent/work/like_this.py; the user, 2026-11-22: "这个是不是可以用direct search绕过呀").
+        self.work.learning_places = self.learning.places
+        self.work.ask_from_work = self.ask_from_work
+        self.work.site_browser = self.site_browser
         self.society.on_work_answer = self._society_work_answer
         from .society.tools import add_tools as _society_tools
         _society_tools(self.agent.tools, self.society)
-        # THE TO-DO LIST from the chat (agent/feedback/todo_tools.py): added
-        # when the user asks; never taken off by the agent.
-        from .agent.feedback.todo_tools import add_tools as _todo_tools
-        _todo_tools(self.agent.tools, self.todos, self.item_links)
-        # THE MONITOR FROM CHAT (heartbeat/monitor/tools.py): its signals, its
-        # Activators - added, edited, deleted only when it must; never a protected one.
-        from .heartbeat.monitor.tools import add_tools as _monitor_tools
-        _monitor_tools(self.agent.tools, self.monitor,
-                       lambda: getattr(self, "lesson_retriever", None))
+        # WHOM TO ASK, AND WHAT PASSED WITH THEM (agent/people_ask.py; the user, 2026-12-01: "全加上"): the chat's three
+        # tools - and each work session's, made for its run (`people_ask_for`)
+        from .agent import people_ask as _people_ask
+        self.agent_people = self.people_ask_for("the chat")
+        _people_ask.add_tools(self.agent.tools, self.agent_people)
+        self.work.people_ask_for = self.people_ask_for
+        # THE USER'S CODING SESSIONS, LISTED, READ AND SPOKEN INTO (agent/coding_sessions.py; the user, 2026-12-06): the
+        # chat's - it may take the screen - and each work's (`coding_sessions_for`), which hands the screen to the chat.
+        from .agent import coding_sessions as _coding_sessions
+        from .common import coding_sent as _coding_sent
+        _coding_sent.set_folder(self.paths.data_dir)
+        _coding_sessions.add_tools(self.agent.tools, self.coding_sessions_for(screen=True))
+        self.work.coding_sessions_for = self.coding_sessions_for
         # WHAT WAS ON THE SCREEN, by time: asked for, never given with a message.
         from .agent.screen_history import add_tools as _screen_history_tools
         _screen_history_tools(self.agent.tools, self.db, self.config)
+        # THE WEB FROM THE CHAT (the user, 2026-11-23: "包括要支持在线填报之类的"): what was read there, and the form
+        # in front read and filled by the extension - never its final submit (agent/web_tools.py).
+        from .agent.web_tools import add_tools as _web_tools
+        _web_tools(self.agent.tools, self.db, self.paths.data_dir, self.config)
+        # WHAT THE EXTENSION READS, KEPT AND MADE ACTIVITY AT ONCE (heartbeat/activity/web_records.py): the queue kept
+        # while the agent was off drained at the start, the old summed up after 30 days.
+        from .heartbeat.activity.web_records import WebRecordsClock
+        self.web_records = WebRecordsClock(self)
         # FILES AND PICTURES ATTACHED IN CHAT, kept in the agent's own folder.
         from .agent.chat_files import ChatFiles, add_tools as _chat_file_tools
         self.chat_files = ChatFiles(self.paths.data_dir / "chat_files", prepares=True)
@@ -586,6 +851,8 @@ class AgentApplication:
             lambda: front_now(self.db, self.config))
         _chat_file_tools(self.agent.tools, self.chat_files)
         from .agent.two_speed import TwoSpeed
+        # Each tool the full agent begins, told to the turn it answers - said on the thinking line (2026-11-23).
+        self.agent.on_tool_step = lambda name, arguments: self.two_speed.tool_step(name, arguments)
         self.two_speed = TwoSpeed(self.agent, self.conversations, self.agent.models, self.config,
                                   self.chat_files, self.db)
         # THE SIDE PANEL TOLD, NOT ASKING (api/side_events.py; the user, 2026-11-16): a notification made or
@@ -598,7 +865,36 @@ class AgentApplication:
         # 一个session里"): a notification is the agent speaking there - the model reads it with the rest.
         self.bus.subscribe("notification.created", lambda _topic, said: self._side_said_notification(said))
         self.side_events.watch("notes", lambda: tuple(str(one["id"]) for one in self.notifications.for_the_side()))
+        # WHAT WAITS FOR THE USER'S CLICK, its count on the side panel's Approvals tab - asked by a run in a process of its
+        # own too, so found by its look.
+        # AND THE WORKS PAUSED FOR THE USER'S ANSWER, under its "Waiting for you" (agent/approvals.py waiting_works; the
+        # user, 2026-11-24: "在等我回答的工作要放到approval panel里（变成waiting for you)").
+        self.side_events.watch("actions", lambda: (tuple(self.action_requests.pending_ids() or ()),
+                                                   self.approvals.waiting_works_look()))
         self.two_speed.on_change = lambda turn: self.side_events.tell("turn", id=turn)
+        # THE ACHIEVEMENTS (agent/achievements.py; the user, 2026-12-03: "成就系统 ... 会解锁成就（变亮），并且会弹框"): looked
+        # at as the application starts and after each heartbeat, by code alone - one met told to the side panel to pop.
+        from .agent.achievements import look_in_background as _achievements_look
+        self.bus.subscribe("application.started", lambda _topic, _said: _achievements_look(self))
+        self.bus.subscribe("heartbeat.completed", lambda _topic, _said: _achievements_look(self))
+        # WHAT WAS LEFT UNANSWERED WHEN IT CLOSED, ANSWERED ONCE IT IS BACK (the user, 2026-11-22) - the side panel's
+        # conversation and the threads of the last hours, a little after the start, when the side panel is up.
+        from datetime import datetime as _datetime, timezone as _timezone
+        came_back = _datetime.now(_timezone.utc).isoformat()       # only what was said before it: what it missed
+
+        def _resume_unanswered() -> None:
+            from datetime import datetime, timedelta, timezone
+            try:
+                since = (datetime.now(timezone.utc) - timedelta(hours=self.two_speed.RESUME_HOURS)).isoformat()
+                recent = [str(row["conversation_id"]) for row in self.db.query(
+                    "SELECT DISTINCT conversation_id FROM messages WHERE created_at > ?", (since,))]
+                side = str(self.config.get("side_conversation_id", "") or "")    # only one kept: none is made here
+                self.two_speed.resume_unanswered([side] + [one for one in recent if one != side], before=came_back)
+            except Exception:
+                log.warning("what was left unanswered could not be answered", exc_info=True)
+        self._resuming = threading.Timer(20.0, _resume_unanswered)
+        self._resuming.daemon = True
+        self._resuming.start()
         # THE INFORMATION QUEUE (agent/information_queue.py; the user, 2026-11-16): what the agent is to tell is held
         # and judged - when, and how - by the agent: at once by the main model when the user is not chatting, in
         # its reply when they are; each judged again by its time.
@@ -611,7 +907,7 @@ class AgentApplication:
         self.information = InformationQueue(self.notifications, self.agent.models, self.config,
                                             chatting=self._side_chatting, context=self._front_line,
                                             said=self._side_said_lately, style=self.talk_style.style,
-                                            lessons=self._notification_rules, screen=self._screen_now)
+                                            screen=self._screen_now)
         self.notifications.gate = self.information.gate
         self.two_speed.held_note = self.information.for_the_chat
         self.two_speed.on_told = self.information.told
@@ -623,11 +919,11 @@ class AgentApplication:
         self.chat_pictures = ChatPictures(Path(self.paths.data_dir) / "chat_pictures", self.conversations,
                                           self.agent.models)
         self.two_speed.on_picture = self.chat_pictures.keep
+        # NEVER LOOKED AT, OUT OF THE HISTORY (the user, 2026-11-23: "如果agent没用就在历史记录里删掉这个图片").
+        self.two_speed.on_unlooked = lambda offer: self.chat_pictures.forget(str(offer.get("message_id") or ""))
         self.chat_files.forget_unsent(self.conversations.attachments())
-        # LESSONS FROM THE CHAT (heartbeat/lessons/tools.py): what the user says
-        # to remember, kept like every other lesson.
-        from .heartbeat.lessons.tools import add_tools as _lesson_tools
-        _lesson_tools(self.agent.tools, self.lessons, self.lesson_retriever)
+        # (NO LESSON TOOLS IN THE CHAT - lesson_add, lesson_find - nor search_lessons: the user,
+        # 2026-11-22. What the chat learns it keeps in its own memory, below.)
         # THE AGENT'S MEMORY AS FILES, AND THE CHAT DIGESTED WHILE QUIET (the user, 2026-11-16: "agent现在主要的learning来自
         # chat"): agent/memory_files.py, agent/chat_digest.py - and every conversation given what was said before.
         from .agent.chat_digest import ChatDigest
@@ -638,55 +934,217 @@ class AgentApplication:
         self.chat_digest = ChatDigest(self.conversations, self.agent, self.agent.models, self.lessons,
                                       self.memory_files, self.side_conversation, self._side_chatting)
         self.chat_digest.on_summarised = self._side_compacted
-        # LEARNING QUESTIONS (the user, 2026-11-17: "agent在遇到相关的learning 不确定的时候，也可以主动ask"): the lessons
-        # it is unsure of asked about now and then, with options - heartbeat/lessons/questions.py.
-        from .heartbeat.lessons.questions import LearningQuestions
-        self.learning_questions = LearningQuestions(
-            self.lessons, self.agent.models, self.notifications, self.db, self.config,
-            tell=lambda title, message, **kw: self.monitor.relay("learning_question", title, message, **kw))
-        # HEADS UP (the user, 2026-11-17: "类似claude的side agent monitor, 观察你在screen上干什么，然后给你notification那种
-        # （比如你漏掉的东西)"): heartbeat/monitor/heads_up.py.
-        from .heartbeat.monitor.heads_up import HeadsUp
-        self.heads_up = HeadsUp(self.db, self.agent.models, self.notifications, self.config,
-                                context=self._heads_up_context,
-                                tell=lambda title, message, **kw: self.monitor.relay("heads_up", title, message, **kw))
-        # MISSED CHANCES (the user, 2026-11-19: "把'错过的时机'当作学习信号 ... 加到我们的learning里，类似于之前基于chat的
-        # 学习"): agent/missed_chances.py - the times it was silent and help was wanted, kept as lessons.
-        from .agent.missed_chances import MissedChances
-        self.missed_chances = MissedChances(self.db, self.agent.models, self.lessons, self.config,
-                                            chat=self._side_asks, busy=self._side_chatting)
-        # CO-PLAY (the user, 2026-11-17: "我在看其它所有内容，模型可以根据我的喜好决定要不要和我说话"):
-        # heartbeat/monitor/co_play.py.
-        from .heartbeat.monitor.co_play import CoPlay
-        self.co_play = CoPlay(self.db, self.agent.models, self.notifications, self.config,
-                              context=self._heads_up_context,
-                              style=lambda: (self.talk_style.style() if getattr(self, "talk_style", None) else ""),
-                              tell=lambda title, message, **kw: self.monitor.relay("co_play", title, message, **kw))
+        # THE NOTIFICATIONS' OWN CONVERSATION LOOKED AT TOO - what is said there learned as of what made them.
+        self.chat_digest.more = lambda: [self.notes_conversation()]
+        self.chat_digest.where = lambda conversation: NOTES_WHERE if conversation == str(
+            self.config.get("side_notes_conversation_id", "") or "") else ""
+        # THE USER'S ACTIONS LEARNED FROM WITH THE CHAT, INTO THE STEPS' mds (the user, 2026-11-25: "这些应该一起让chat处理
+        # 学习"): every choice kept as evidence but what was told in the chat (that is the chat's own).
+        self.chat_digest.actions = lambda since: [
+            {"at": row["at"], "kind": row["kind"], "action": row["action"], "what": row["summary"]}
+            for row in self.db.query("SELECT at, kind, action, summary FROM lesson_evidence WHERE at > ? AND "
+                                     "action NOT IN ('told_in_chat', '') ORDER BY at LIMIT 200", (since or "",))]
+        from .common.step_notes import StepNotes as _DigestNotes, steps_root as _digest_steps_root
+        self.chat_digest.step_notes = lambda step: _DigestNotes(step, _digest_steps_root(self.paths.data_dir))
+        # A SUMMARY POINT EVERY ~40 MESSAGES (the user, 2026-11-24: "1-4都做"; agent/chat_digest.py `_point`): the fold's
+        # own merge, a background call - the chat marked, the model's summary (chat_summaries) left as the fold keeps it.
+        from .agent.chat_digest import TASK_POINT as _POINT_TASK
+        from .common.events.models import new_id as _point_id
+        self.chat_digest.point_summary = lambda prior, said: self.agent._summary_read(
+            prior, said, _point_id("point"), task=_POINT_TASK)
+        # ---- ITEM 7b: THE mds WRITTEN BY THE MAIN CHAT ITSELF, AS IT ANSWERS (agent/chat_writes.py) -------------------
+        # (the user, 2026-12-08: "我的意思不是单独做一个model call" - "模型自己觉得重要就记录"): md_read and md_edit in
+        # its own tools, no sentence in its prompt telling it to; what it changed said under its answer ("Updated
+        # scheduler.md", "noted"). The call after each answer (2026-11-22..12-08: 100 calls in a week, 5 noted anything)
+        # and the background summary that folded what it wrote (ChatSummary - never once called the model) are gone.
+        from .agent.chat_writes import ChatWrites
+        from .common.step_notes import StepNotes as _WriteNotes, steps_root as _write_steps_root
+
+        def _recent_work() -> List[Dict[str, Any]]:
+            handoff = getattr(getattr(self, "work_stage", None), "handoff", None)
+            if handoff is None:
+                return []
+            return [one for one in handoff.recent(12) if one.get("kind") in ("deliverable", "not_done")][:6]
+
+        self.chat_writes = ChatWrites(
+            self.agent.models, self.config, Path(self.paths.data_dir) / "chat_writes",
+            lambda step: _WriteNotes(step, _write_steps_root(self.paths.data_dir)),
+            pictures=self.project_pictures, conversations=self.conversations, recent_work=_recent_work)
+        for _spec, _run in self.chat_writes.chat_tools():
+            self.agent.tools.add(_spec, _run)
+        self.two_speed.after_answer = self.chat_writes.after_turn
+        self.two_speed.noting_on = lambda: self.chat_writes.begun
+        self.two_speed.on_noted = lambda conversation, message, lines: self.side_events.tell(
+            "noted", conversation=conversation, message=message, lines=list(lines))
+
+        self.bus.subscribe("application.started", lambda _topic, _said: self.chat_writes.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.chat_writes.stop())
+        # ---- (item 7b: end) ----
+        # ---- ITEM 9: THE WORK'S LEARNING AS AN EXAMPLE LIBRARY (learning/examples.py; the user, 2026-11-22, the
+        # redesign's sections 5, 12, 17, 18: "examples over generalized rules") ------------------------------------------
+        # An index of the user's own pieces of work - documents in the directories their Work projects' tasks name, the
+        # before/after pairs of their edits of what the agent handed over, what they sent (WeChat, their words to
+        # contacts, the Agents Society - kept where they are), their own words to coding agents - each with its tags
+        # (the small model), its title, its author's tier (by code) and its time; never a protected place, never the
+        # agent's own folders. Built at the end of each 12-hour learning update, IN PLACE OF the lessons round while it
+        # is on; given to the work sessions (find_examples, the matched ones in each session's opening, the design loop)
+        # and their reviewer ("does it look like the user's?"). The files the user points to as an example in the chat
+        # are kept for it by the chat's background summary. Removed or pinned by the user (/api/learning).
+        from .learning.examples import ExampleLibrary
+
+        def _handed_over() -> List[str]:
+            # What the work stage handed over, by its hashes: an exact copy in the user's folder is "approved".
+            return [str(one.get("sha") or "") for one in self.work_stage.snapshots.all()]
+
+        self.example_library = ExampleLibrary(
+            self.db, self.config, self.models, Path(self.paths.data_dir) / "learning" / "examples",
+            places=self.learning.places,
+            never=[self.paths.data_dir, self.paths.workspace_dir, self.paths.credentials_dir],
+            pairs_root=Path(self.paths.data_dir) / "projects", handed=_handed_over)
+        self.learning.example_library = self.example_library
+
+        def _drafts_handed() -> List[str]:
+            # THE DRAFTS' TEXTS (the user, 2026-11-25): a message the user sent that is one of them is the agent's
+            # approved, not their own. Text files only, the newest first, each read from the work stage's copy.
+            out: List[str] = []
+            rows = sorted(self.work_stage.snapshots.all(), key=lambda one: str(one.get("at") or ""), reverse=True)
+            for one in rows[:200]:
+                copy = Path(str(one.get("copy") or ""))
+                if copy.suffix.lower() in (".md", ".txt", ".eml", ".html", ".htm") and copy.is_file():
+                    try:
+                        out.append(copy.read_text(encoding="utf-8", errors="replace")[:20_000])
+                    except OSError:
+                        continue
+            return out
+
+        self.example_library.drafts = _drafts_handed
+        self.work_stage.examples = self.example_library
+        # Files the user pointed to as an example in the chat - looked for when the chat is learned from (the background
+        # summary that looked for them is gone, 2026-12-08).
+        if getattr(self, "chat_digest", None) is not None:
+            self.chat_digest.examples = self.example_library.from_chat
+        # ---- (item 9: end) ----
+        # (THE LEARNING QUESTIONS, THE OLDER HEADS-UP, THE MISSED CHANCES AND CO-PLAY WENT WITH THE MONITOR - the user,
+        # 2026-11-23: "monitor删掉" - the judgment system below does the heads-up, the recommendation and the scam warning;
+        # the learning questions wrote lessons outside the work, which the user ruled out.)
+        # -- THE JUDGMENT SYSTEM (heartbeat/judgment/; the user, 2026-11-22, the redesign's section 6) ---------------
+        # One small-model look a minute at the screen the listener recorded (front_now - no picture of its own), when it
+        # changed: a heads-up, a recommendation (written by the large model, the web searched live), a scam warning. Its
+        # notices through the one delivery outlet ("judgment": dedupe, quiet in a meeting); what the user means to do
+        # without the lessons. Started and stopped with the rest (start / stop: "self.judgment").
+        from .agent.front_screen import front_now as _judgment_screen
+        from .heartbeat.judgment import Judgment
+        from .heartbeat.judgment.look import MOST_SHOWN as _JUDGMENT_SHOWN
+        self.judgment = Judgment(
+            self.db, self.agent.models, self.config, Path(self.paths.data_dir),
+            # THE WHOLE WINDOW up to what the look gives, what is in view first (the user, 2026-12-03).
+            screen=lambda: _judgment_screen(self.db, self.config, most=_JUDGMENT_SHOWN),
+            context=self._heads_up_context,
+            tell=lambda title, message, **kw: self.delivery.send("judgment", title, message, **kw),
+            # WHEN THE AGENT HAD THE SCREEN (`_screen_panel`): its readings then named the agent's in a held heads-up's
+            # look again (the user, 2026-11-29: "你可以把agent操控屏幕的记录拿来用").
+            agent_times=lambda: [tuple(one) for one in getattr(self, "_screen_times", [])])
+        # A HELD HEADS-UP LOOKED AT AGAIN ONCE A HEARTBEAT ENDS (heartbeat/judgment/look.py `recheck`; the user,
+        # 2026-11-29: "hold到下一次heartbeat发现这个没做好才继续 ... 用小模型" - "用 A").
+        self.bus.subscribe("heartbeat.completed", lambda _topic, _said: threading.Thread(
+            target=self.judgment.recheck, name="judgment-recheck", daemon=True).start()
+            if self.judgment.held() else None)
+        # -- (the judgment system's wiring ends) ------------------------------------------------------------------
+        # HOW YOU ARE GROWING (agent/growth.py; the user, 2026-12-03: "属性值每天评价一次，可以的"): after a heartbeat, the
+        # day before at the computer evaluated - one call a day at most, its module's switch on (Settings > Functions).
+        from .agent.growth import Growth
+        self.growth = Growth(self.db, self.agent.models, self.config)
+        self.bus.subscribe("heartbeat.completed", lambda _topic, _said: threading.Thread(
+            target=self.growth.after_heartbeat, name="growth-evaluation", daemon=True).start()
+            if self.growth.on() else None)
         # THE PLAY WORLD (the user, 2026-11-17): agent/playworld.py - grown from what the user lived, their chat
         # pictures framed in it.
-        from .agent.playworld import (PlayWorld, chat_pictures_offered, earliest_lived, important_tasks, lived_between,
-                                      task_lineage,
+        from .agent.playworld import (PlayWorld, chat_pictures_offered, earliest_lived, files_by_name, important_tasks,
+                                      lived_between, task_lineage,
                                       look_up, tastes_of)
-        from .agent.playmuse import feelings_between, work_cards
+        from .agent.playmuse import feelings_between
+        from .agent.playtrees import project_work as _play_project_work
+        # PLAY READS THE DAYS ITSELF (v4-light, the user, 2026-11-25: no tasks nor projects to grow from): each day's
+        # states read by Play into the day's summary and threads (the world's design, its places) and its milestones
+        # (the keepsakes) - agent/playdigest.py, on the large model, on Play's own clock.
+        from .agent.playdigest import PlayDigest
+        self.play_digest = PlayDigest(self.db, self.agent.models, Path(self.paths.data_dir) / "playworld")
+
+        def _play_history(since: str, until: str) -> str:
+            days = self.play_digest.history(since, until)
+            lived = lived_between(self.db, since, until)
+            return (f"THE DAYS, AS PLAY READ THEM:\n{days}\n\n{lived}" if days else lived)
+
         self.play_world = PlayWorld(
             Path(self.paths.data_dir) / "playworld", self.agent.models, self.config, context=self._heads_up_context,
             pictures=lambda: chat_pictures_offered(self.conversations, self.side_conversation(),
                                                    Path(self.paths.data_dir) / "chat_pictures"),
-            history=lambda since, until: lived_between(self.db, since, until),
+            history=_play_history,
             earliest=lambda: earliest_lived(self.db),
             look=lambda asked, until: look_up(self.db, Path(self.paths.data_dir) / "memory", asked, until),
             tastes=lambda: tastes_of(Path(self.paths.data_dir) / "memory", self.db),
-            tasks=lambda since, until: important_tasks(self.db, since, until),
-            lineage=lambda: task_lineage(self.db),
+            tasks=lambda since, until: self.play_digest.tasks(since, until),
+            lineage=lambda: {},
             # The feeling of these days, from their words in their chats and the rhythm of their days only (the user,
             # 2026-11-18: "聊天里的话, 任务和工作节奏").
             feelings=lambda since, until: feelings_between(self.db, since, until),
-            # Each task's work as the Work panel keeps it, read only - every card a thing in the world (2026-11-19).
-            cards=lambda task_ids: work_cards(self.db, task_ids),
-            # Their files now, by a card's words, for its thing's picture (the user, 2026-11-20: "让他支持找文件").
-            files=lambda words: self.local_index.search(words, limit=8) if self.local_index.enabled() else [])
+            # EACH TASK'S WORK TREE FROM ITS PROJECT'S PICTURE (the user, 2026-11-22, the redesign's section 11): its one
+            # line, its to-dos and what the work stage handed over for it, read only - the tree built by code
+            # (agent/playtrees.py); the Work panel's cards (stale) and the world's own guessed trees no longer read.
+            project_work=lambda task_ids: _play_project_work(
+                getattr(self, "project_pictures", None),
+                getattr(getattr(self, "work_stage", None), "handoff", None), task_ids),
+            # Their files now, by a card's words, for its thing's picture (the user, 2026-11-20: "让他支持找文件") - BY
+            # NAME, in the folders its project's tasks name, the local index gone (the user, 2026-11-22: "remove it").
+            # A keepsake's task's files in the folders it was seen in too (the user, 2026-11-24: "允许他搜相关文件").
+            files=lambda words, task, directories=(): files_by_name(self.db, self.learning.places, self.config, words,
+                                                                     task, directories=directories),
+            # THE MOMENTS OF THEIR RECORD, read only - what each keepsake stands for (agent/playkeepsakes.py; the user,
+            # 2026-11-24: "要求每个object都严格和user的某个阶段/行为/deliverable/纪念意义的场景对应").
+            moments=lambda since, until: self.play_digest.moments(since, until),
+            # EACH TASK'S DESCRIPTION, read only - a keepsake's design basis (the user, 2026-11-24: "用state heartbeat的task
+            # description作为design基础").
+            described=lambda task_ids: self.play_digest.described(list(task_ids or [])))
         self.chat_digest.tidy = self.chat_pictures.tidy
         _chat_picture_tools(self.agent.tools, self.chat_pictures, self.memory_files)
+        # THE USER'S MESSAGES WITH PEOPLE, AND WHO EACH IS TO THEM (agent/core/messages_tools.py; the user, 2026-11-23:
+        # "为什么你写的草稿没有去查twy真实和我的对话"); THE EXTENSION'S STORE LINK, offered once a day a browser at most
+        # (agent/core/extension_offer.py: "主动提醒user安装extension(对应浏览器的）并且提供链接").
+        from .agent.core.messages_tools import add_tools as _message_tools
+        from .agent.core.extension_offer import add_tools as _extension_tools
+        _message_tools(self.agent.tools, self.db, self.config, getattr(self, "project_pictures", None))
+        # A MISSING ACCOUNT ASKED FOR BY THE CHAT ITSELF, A CARD IN THE SIDE PANEL (agent/core/account_ask.py; the user,
+        # 2026-11-29: "聊天和work都能自己发").
+        from .agent.core.account_ask import add_tools as _account_tools
+        _account_tools(self.agent.tools, getattr(self, "action_requests", None))
+        # THE THINGS FROM THE CHAT (v4-light): see them, close one the user says is not to be done, hand one their words.
+        from .agent.things.chat_tools import add_tools as _thing_tools
+        from .agent.things.works import works_of as _works_of
+        _thing_tools(self.agent.tools, self.things, self.things_board, self.work_stage.on_woken,
+                     works=lambda ident: _works_of(self, ident))
+        # THE LOCAL SEARCH (agent/search/; v4-light, the user, 2026-11-25: "相当于一个local google search"): everything kept
+        # of the last two months, by words, time and fields - for the models only: the chat's tools, and every Lookups'
+        # (the work step, a work session) through the items' store. Kept up a minute at a time in its own file.
+        from .agent.search.index import SearchIndex
+        from .agent.search.indexer import Indexer as _SearchIndexer
+        from .agent.search.tools import add_tools as _search_tools
+        self.search_index = SearchIndex(Path(self.paths.data_dir) / "search" / "index.db")
+        # THE ONE SEARCH (the user, 2026-11-28: "我觉得应该收拢search"): the index, the things, contacts and items read
+        # from their own tables at each search, and what may be shown of what is found.
+        from .agent.search import live as _search_live
+        from .agent.search.tools import Searcher as _Searcher
+        self.searcher = _Searcher(
+            self.search_index, live=lambda: _search_live.docs(self.db), one=lambda ident: _search_live.doc(self.db, ident),
+            extras=_search_live.Extras(self.db, works=lambda ident: _works_of(self, ident),
+                                       board=self.things_board, cards=self.people_cards))
+        self.items.search = self.searcher
+        self.work.searcher = self.searcher           # a work session's search_context (agent/work/tools.py)
+        self.search_indexer = _SearchIndexer(self.db, self.search_index,
+                                             private=lambda: bool(self.config.get("listener_private_mode", False)))
+        _search_tools(self.agent.tools, self.searcher)
+        self.bus.subscribe("application.started", lambda _topic, _said: self.search_indexer.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.search_indexer.stop())
+        _extension_tools(self.agent.tools, self.db, self.paths.data_dir)
         # THE AGENT ON THE SCREEN (agent/screen_control.py; the user, 2026-11-18): taken when the user says so in the
         # chat, each step said in the side panel first, given back at the user's first touch of the mouse or a key.
         from .agent.screen_control import ScreenControl, add_tools as _screen_tools
@@ -695,13 +1153,42 @@ class AgentApplication:
             folder=Path(self.paths.data_dir) / "screen_pictures",
             panel_box=lambda: (getattr(self, "side_panel_box", None) or (lambda: None))(),
             panel_front=lambda: bool((getattr(self, "side_panel_front", None) or (lambda: False))()),
-            read_front=self._screen_window_text, language=self._chat_language, counting=self._screen_count)
+            read_front=self._screen_window_text, language=self._chat_language, counting=self._screen_count,
+            asked=self._screen_asked, approve=self._screen_approval)
+        self.screen_control.cards = self._screen_cards
+        # A COMMAND IN THE BACKGROUND (agent/screen_commands.py): its step with its output; the places it never reaches.
+        self.screen_control.said_output = self._screen_said
+        self.screen_control.kept_places = lambda: [*self.paths.protected_paths(), self.paths.credentials_dir]
         _screen_tools(self.agent.tools, self.screen_control)
+        # A WORD OR WPS DOCUMENT ON THE SCREEN (agent/document_control.py; the user, 2026-11-29: "比如我在本地edit docx, 他也应该
+        # 可以edit"): read and pointed at by the writer itself, the change typed there letter by letter.
+        from .agent.document_control import add_tools as _document_tools
+        _document_tools(self.agent.tools, self.screen_control)
         self.agent.more_rounds = self.screen_control.rounds
         self.agent.picture_named = self.screen_control.named
-        # A NEWSPAPER SPECIAL ISSUE FROM CHAT (the user, 2026-11-03, from PR
-        # #8): the brief agreed in the chat handed to the newspaper.
-        self._add_special_issue_tool()
+        # THE SCREEN WORKER (agent/screen_worker.py; the user, 2026-12-02: "可以的"): once the screen is taken, the work
+        # done by a lean call of its own from the chat's brief - the screen's tools its alone, no longer the chat's.
+        from .agent.screen_worker import ScreenWorker, SCREEN_TOOLS as _WORKER_ONLY
+        self.screen_worker = ScreenWorker(
+            self.screen_control, self.agent.tools, lambda: self.models,
+            recent=lambda: self.conversations.messages(self._screen_conversation(), limit=None)[-8:],
+            extension=self._screen_extension_note,
+            record=lambda name, arguments, outcome: log.info(
+                "the screen worker: %s%s", name, " (failed)" if isinstance(outcome, dict) and outcome.get("error")
+                else ""))
+        self.screen_control.worker = self.screen_worker.run
+        self.screen_control.brief_of = self._screen_brief_of
+        self.screen_control.keep_brief = self._screen_keep_brief
+        self.screen_control.task_of = self._screen_task_of
+        self.screen_control.keep_task = self._screen_keep_task
+        self.agent.withheld_always = tuple(_WORKER_ONLY)
+        # COMMANDS THE CHAT RUNS ITSELF, IN THE BACKGROUND (agent/chat_commands.py; the user, 2026-12-10: "聊天 agent 也能直接在
+        # 后台跑命令 ... 要用鼠标键盘时才借屏幕"): its own checks the screen's commands', its rules work's, its card in the chat.
+        from .agent.chat_commands import ChatCommands, add_tools as _command_tools
+        self.chat_commands = ChatCommands(
+            self.config, lambda: self.models, lambda: getattr(self, "action_requests", None),
+            places=self.screen_control.kept_places, language=self.screen_control._code)
+        _command_tools(self.agent.tools, self.chat_commands)
         self._add_assign_work_tool()
         # THE TWO LISTS IN GROUPS (agent/feedback/list_groups.py): grouped by
         # a model whenever an item comes or changes - Task organisation's
@@ -710,46 +1197,20 @@ class AgentApplication:
         from .common import modules as _modules
         self.list_groups = ListGroups(
             self.db, lambda: self.models,
-            {"todo": lambda: [one for one in self.todos.shown() if not one.get("done_at")],
-             "assigned": lambda: self.drafts.assigned(),
+            {"assigned": lambda: self.drafts.assigned(),
              "collection": lambda: self.collection_items()},
             allowed=lambda: _modules.enabled(self.config, "tasks"))
+        # The user's moves of the groups kept as evidence; no lessons given back to a grouping
+        # (the user, 2026-11-22): it is told the user's own changes to that list, as they are.
         self.list_groups.lessons = self.lessons
-        self.list_groups.retriever = self.lesson_retriever
-        self.list_groups.item_links = self.item_links
-        from .agent.feedback.after_todo import AfterTodo
-        self.after_todo = AfterTodo(self.db, lambda: self.models, self.scheduler, self.todos,
-                                    allowed=lambda: _modules.enabled(self.config, "tasks"))
-        # THE TO-DO LIST LOOKED OVER by the heartbeat (heartbeat/core/todo_check.py): what looks
-        # done suggested, never done; who one is about named.
-        from .heartbeat.core.todo_check import TodoCheck
-        self.todo_check = TodoCheck(self.db, self.todos, lambda: self.models, self.config)
-        self.heartbeat.todo_check = self.todo_check
-        # THE DAY'S AGENDA (heartbeat/agenda/, the user, 2026-11-09): everything on the plate
-        # gathered, judged and planned into a day - PHASE 1, a preview: shown, never acted on.
-        from .heartbeat.agenda.plan import Agenda, today_of
-        self.agenda = Agenda(
-            self.db, lambda: self.models, self.config,
-            assigned=lambda: self.drafts.assigned(),
-            lessons=lambda query: self.calendar_nature.relevant_text(query, 12),
-            habits=lambda now=None: self.monitor_signals.habits(now),
-            windows=lambda since, until: self.monitor_signals.store.between(since, until),
-            today=lambda: today_of(self.monitor_signals))
-        self.heartbeat.agenda = self.agenda
-        # ITS OWN SWITCH (the user, 2026-11-10), no longer Task organisation's.
-        self.heartbeat.agenda_allowed = lambda: _modules.enabled(self.config, "agenda")
-        # PHASE 2 (heartbeat/agenda/act.py): the user's word on the plan - from the calendar and the
-        # chat - and the plan's own reminders, on the Monitor's clock; its deep blocks quiet the rest.
-        from .heartbeat.agenda.act import Feedback, Reminders, add_tools as _agenda_tools
-        self.agenda_feedback = Feedback(
-            self.agenda, lessons=lambda action, said: self.lessons.the_user_did(action, said),
-            todo_done=self._agenda_todo_done, todo_removed=self._agenda_todo_removed)
-        self.agenda.feedback = self.agenda_feedback
-        self.agenda_reminders = Reminders(
-            self.agenda, notify=self._agenda_notify,
-            allowed=lambda: _modules.enabled(self.config, "agenda"))
-        self.monitor.extra_quiet = self.agenda_reminders.quiet_now
-        self.monitor.after_look = self._agenda_look
+        # (What a to-do leaving the list left behind, after_todo.py, and the list looked over by the heartbeat,
+        # todo_check.py, went with the list - the user, 2026-11-28.)
+        # THE OLD DAILY AGENDA DELETED (the user, 2026-11-23: "好的" - heartbeat/agenda: its gathering, sorting, planning,
+        # time blocks, carrying out, the work it took on by itself, its done-check and waiting on someone; off since
+        # 2026-11-22, the work stage, agent/work_stage/, plans and works instead). Its settings are hidden (their keys
+        # kept), its tables stay in the database, no longer read nor made. What still lived moved out: the activity hung
+        # on its matters (agent/linking.py), the briefings (agent/briefing.py), the names a person is known by
+        # (heartbeat/connections/store.py `identities`), what a work says it would do on its own (agent/work/own_plan.py).
         # FOR THE USER'S APPROVAL, TOGETHER, AT THEIR TIMES (the user, 2026-11-12; agent/approvals.py):
         # everything that waits for their yes in one place, told in a summary at the times set.
         from .agent.approvals import Approvals, add_tools as _approval_tools
@@ -761,43 +1222,352 @@ class AgentApplication:
         from .agent.events import Events
         self.events = Events(self)
         self.approvals = Approvals(self)
-        # THE AGENT'S OWN CHECKS - set with an id and a time, done at it (agent/checks.py).
-        from .agent.checks import Checks
-        self.checks = Checks(self)
         self._approval_carriers()
-        # The rest of what the AI does from outside activity, reviewed - and held, kept here.
-        self.agenda.approvals = self.approvals
+        # ITS HELD REMINDERS, EVENTS AND TO-DOS APPROVED OR DECLINED BY THE WORK, WITH A REASON (agent/work/tools.py
+        # approval_decide; the user, 2026-11-27: "要给work approve和拒绝request的工具").
+        self.work.approvals_queue = self.approvals
+        self._add_routine_tool()                     # its approval's carrier with them (agent/routines.py)
+        # ANSWER ONE, CLOSE THE REST (the user, 2026-11-24): the cards of a work's questions closed with another's answer.
+        self.approvals.on_closed_together = self._questions_closed_together
+        # WHAT A RUN STILL HAS OPEN WITH THE USER, shown to it (agent/work/runner.py) - it says same_as itself.
+        self.work.work_questions = self.work_questions
         # WHAT THE AGENT DOES IN A REPORT EVENT'S THREAD, REVIEWED BEFORE IT IS DONE (the user,
         # 2026-11-12: "auto-review").
         self.agent.tool_gate = self._event_tool_gate
-        self.after_todo.reviewer = self
-        self.state_heartbeat.reviewer = self
-        self.society.run_sends_itself = self._run_is_its_own
         _approval_tools(self.agent.tools, self.approvals, self.config)
-        _agenda_tools(self.agent.tools, self.agenda, self.agenda_feedback)
-        # PHASE 3 (heartbeat/agenda/execute.py): the agent's part set going when its time comes - all
-        # that is sent or written to others waits for the user's approval, for now; what the plan
-        # found gone, cleared away, each undone for a week.
-        from .heartbeat.agenda.execute import Cleaner, Executor
-        # The work it hands over: a part of the plan, with a switch of its own.
-        self.agenda_executor = Executor(self.agenda, self._agenda_assign,
-                                        allowed=lambda: _modules.enabled(self.config, "agenda_work"),
-                                        going=self._agenda_going)
-        self.agenda_cleaner = Cleaner(self.agenda, todos=self.todos, drafts=self.drafts)
-        self.agenda.executor = self.agenda_executor
-        self.agenda_executor.done = lambda ident: self.agenda_feedback.apply(ident, "done", by="approval")
-        self.agenda_executor.asks_again = self._agenda_asks_again
-        self.agenda_executor.left_to_send = self._agenda_left_to_send
-        self.agenda.cleaner = self.agenda_cleaner
-        # WHAT STEP 3 FOUND, DECIDED BY THE PLAN when its time comes (the user, 2026-11-11).
-        self.executor.plan_decides = self._plan_decides_notice
+        # WHAT WAITS FOR THE USER, FOUND AND ANSWERED FROM THE CHAT ON THEIR OWN WORDS - ELSE ONE CLICK IN ONGOING WORK
+        # (agent/work/waiting_items.py; the user, 2026-11-24: "这里你应该把这个放到ongong work里，然后变成一个one click
+        # checker, 让我点（或者给我什么操作让我做)").
+        from .agent.work.waiting_items import WaitingItems, add_tools as _waiting_tools
+        self.ongoing_items = WaitingItems(self)
+        _waiting_tools(self.agent.tools, self.ongoing_items)
+        # CHAT ABOUT THIS (agent/chat_about.py; the user, 2026-11-28): a Work card's own buttons, pressed from the chat.
+        from .agent.chat_about import add_tools as _card_tools
+        _card_tools(self.agent.tools, self)
+        # THE ACTIVITY HUNG ON ITS MATTERS; A BRIEFING WHEN THE USER TURNS TO SOMETHING (the user,
+        # 2026-11-22) - each looked at by the approvals clock.
+        from .agent.linking import Linking
+        from .agent.briefing import Briefing
+        self.linking = Linking(self.db, self.models)
+        self.briefing = Briefing(self.db, self.config, self.models, lambda title, message, kind="info", dedupe_key="", metadata=None, force=False: self.delivery.send(
+                                   "briefing", title, message, kind=kind, metadata=metadata, dedupe_key=dedupe_key))
+        # (Read further down this set-up - imported here before, with the agenda's done-check.)
+        from datetime import datetime, timezone
         # A REMINDER THE HEARTBEAT WROTE, READ AGAIN AT ITS TIME (the user, 2026-11-15): told, told anew, or not.
         self.executor.still_so = self._still_so_notice
-        # EVERY REMINDER THROUGH THE MONITOR (the user, 2026-11-13: "所有的通知必须在monitor里").
-        self.executor.relay = self.monitor.relay
-        self.notifications.relay = self.monitor.relay
-        # PHASE 4: the morning and evening reports from the day's plan; how long things took, learned.
-        self.monitor_decider.agenda = self.agenda
+        # EVERY REMINDER THROUGH THE ONE DELIVERY OUTLET (the user, 2026-11-13: "所有的通知必须在monitor里"; the Monitor's
+        # relay deleted, 2026-11-23).
+        self.executor.relay = lambda *said, **more: self.delivery.send(*said, **more)
+        self.notifications.relay = lambda *said, **more: self.delivery.send(*said, **more)
+
+        # ---- THE NOTIFICATION MODEL (agent/notify_model/; the user, 2026-11-22, the redesign's item 3) --------------
+        # The one place deciding whether and when the user is told: the work stage's hand-off queue (its `deliver` no
+        # longer brings reports to the side panel itself) and the heartbeat's "others" (a step-3 or trigger notification
+        # linked to no task - taken here instead of the calendar), one call a batch with its md and history doc and the
+        # timed reminders as context; the check right before sending, the dedupe by linked ids, the existing delivery
+        # (the one delivery outlet: quiet in meetings); the daily report as a page at the report times (it takes the old
+        # report's telling - agent/reports.py stays for what still reads it); the offline-done asks (in place of the
+        # agenda's done-check). The old information queue no longer holds anything new (its code kept; what it held
+        # before is still judged by its clock). Its clock begins and stops with the application (its bus events).
+        from .agent.notify_model import NotificationModel
+        from .agent.approvals import display_words as _notify_words
+        from .agent.reports import did_since as _notify_did_since
+        from .common.languages import display_language as _notify_language
+        from .common.step_notes import StepNotes as _NotifyNotes, steps_root as _notify_steps_root
+        from .scheduler.still_so import seen_since as _notify_seen_since
+        from .heartbeat.states.task_projects import RunTasks as _NotifyTasks
+
+        def _notify_not_busy() -> bool:
+            # NOT BUSY: at the computer, no meeting or presentation, no silence held, not chatting now.
+            signals = dict(getattr(self.activity, "latest", None) or {})
+            if not signals.get("present", False) or signals.get("screen_locked"):
+                return False
+            if signals.get("in_meeting") or signals.get("presenting") or signals.get("full_screen"):
+                return False
+            if str(signals.get("mode") or "") == "busy" or str(signals.get("depth") or "") == "focused":
+                return False
+            try:
+                if self.delivery.quiet() or self._side_chatting():
+                    return False
+            except Exception:
+                return False
+            return True
+
+        def _notify_user_now() -> str:
+            signals = dict(getattr(self.activity, "latest", None) or {})
+            if not signals:
+                return ""
+            if not signals.get("present", False):
+                return f"away ({int(signals.get('away_minutes') or 0)} minutes)"
+            if signals.get("in_meeting") or signals.get("presenting"):
+                return "in a meeting or presenting"
+            return f"at the computer - {signals.get('mode') or 'working'}, {signals.get('depth') or ''}".strip(", ")
+
+        def _notify_waiting_for_user() -> List[Dict[str, Any]]:
+            # ITS ANSWER IN THE CARD (the user, 2026-11-23: "我在panel上就要能打开reply什么的"): what it asks, whole,
+            # and its own yes and no (/api/approvals/decide), drawn under it in the report's card.
+            # ITS PROJECT, FOR THE REPORT TO GROUP BY (the user, 2026-11-24: "waiting for you 这里好几个同一项目的，能不能在
+            # report的时候把它们group, 我可以expand"): a held thing's from what it carries (its work's project; the
+            # notification model finds the rest from their words) - its source ("held", "work") no longer shown as one.
+            from .agent.notify_model.service import project_in_payload as _notify_project_in
+            held: Dict[str, Any] = {}
+            try:
+                held = {str(row["id"]): row["payload"] for row in self.db.query(
+                    "SELECT id, payload FROM approvals_held WHERE status = 'open'")}
+            except Exception:
+                log.debug("what the held things carry could not be read for the report", exc_info=True)
+            # A WORK PAUSED FOR ITS QUESTION SAYS SO (agent/approvals.py PAUSED_STATE; the user, 2026-11-24: "变成waiting
+            # for you") - and stays here till answered, never let go of as unconfirmed.
+            out = [{"title": one.get("title"), "text": one.get("shown") or one.get("detail") or "",
+                    "why": " - ".join(filter(None, [str(one.get("state") or ""), str(one.get("why") or "")]))
+                    if one.get("paused") else one.get("why") or "",
+                    **({"paused": True, "run": str(one.get("run") or "")} if one.get("paused") else {}),
+                    "at": one.get("at") or "", "project": "", "source": one.get("source") or "",
+                    "project_id": _notify_project_in(held.get(str(one.get("id") or "")))
+                    if one.get("source") == "held" else "",
+                    "approval": {"key": one.get("key") or "", "yes": one.get("yes") or "Approve",
+                                 "no": one.get("no") or "Decline", "detail": str(one.get("detail") or "")[:4000],
+                                 # A QUESTION (2026-11-24: "给了个answer 是什么意思"): answered in words - its own
+                                 # choices as its buttons, else the box under it; never a bare "Answer".
+                                 "answer": bool(one.get("answer")), "choices": list(one.get("choices") or [])[:4],
+                                 # THE SAME RUN'S QUESTION ANSWERED SINCE (2026-11-24): "Same as the answered one -
+                                 # close" under it
+                                 **({"same_as_answered": dict(one["same_as_answered"])}
+                                    if isinstance(one.get("same_as_answered"), dict) else {}),
+                                 # in short (a drafted letter: what it answers, the letter summed up) - shown in place
+                                 # of its words, the whole of them under Open
+                                 **({"shown": str(one["shown"])} if one.get("shown") else {})}}
+                   for one in self.approvals.items()]
+            out += [{"title": _notify_words("Waiting for your click: {0}", self.config, one.get("what") or ""),
+                     "why": one.get("why") or "", "at": one.get("created_at") or "",
+                     "project": one.get("project_title") or "", "project_id": one.get("project") or ""}
+                    for one in self.action_requests.pending()]
+            return out
+
+        def _notify_follow_up(notification_id: str, words: str) -> bool:
+            # A FOLLOW-UP IN A CARD'S OWN THREAD: kept with the card (the side panel shows it under it) and in its
+            # thread's conversation (a reply there is answered knowing it). True when the card is still open.
+            row = self.notifications.get(notification_id)
+            if row is None:
+                return False
+            meta = dict(row.get("metadata") or {})
+            ups = list(meta.get("follow_ups") or []) + [{"at": datetime.now(timezone.utc).isoformat(),
+                                                         "text": str(words or "")[:1500]}]
+            meta["follow_ups"] = ups[-10:]
+            self.notifications.set_metadata(notification_id, meta)
+            try:
+                told = next((one for one in reversed(self.conversations.stretch(self.notes_conversation())
+                                         + self.conversations.stretch(self.side_conversation()))
+                             if one.get("role") == "assistant"
+                             and (one.get("metadata") or {}).get("notification_id") == notification_id), None)
+                if told is not None:
+                    self.conversations.set_metadata(told["id"], {"follow_ups": meta["follow_ups"]})
+                    thread = str((told.get("metadata") or {}).get("thread") or "")
+                    if not thread or self.conversations.ensure(thread) != thread:
+                        thread = self.conversations.create(title="Reply to one message")
+                        self.conversations.add_message(thread, "assistant", str(told.get("content") or ""),
+                                                       metadata={"origin": "thread_of", "of": told["id"]})
+                        self.conversations.set_metadata(told["id"], {"thread": thread})
+                    self.conversations.add_message(thread, "assistant", str(words or ""),
+                                                   metadata={"origin": "follow_up", "notification_id": notification_id})
+            except Exception:
+                log.info("a follow-up could not be put in its card's conversation", exc_info=True)
+            events = getattr(self, "side_events", None)
+            if events is not None:
+                events.tell("notes")
+            return not row.get("read")
+
+        def _notify_open(path: str) -> bool:
+            # A PLACE OF THE PAGE ("/#dailyreport=<issue>"): in the app's one window, never a second (the user,
+            # 2026-12-03: "是打开自己的panel, 不是网页，一次也只能打开一个"; ui/desktop.py open_page_at).
+            import re as _re
+            import webbrowser
+            at = _re.fullmatch(r"/#([a-z_]+)(=.*)?", path or "")
+            opener = getattr(self, "open_page_at", None)
+            if at and callable(opener) and opener(at.group(1), path[2:] if at.group(2) else ""):
+                return True
+            return bool(webbrowser.open(self.sign_in_url(path)))
+
+        self.notify_model = NotificationModel(
+            self.config, self.models, lambda step: _NotifyNotes(step, _notify_steps_root(self.paths.data_dir)),
+            Path(self.paths.data_dir) / "notify_model", handoff=self.work_stage.handoff,
+            pictures=self.project_pictures,
+            # (a work's question told: an older card about the same request folded under it - `_question_told`)
+            relay=lambda *said, **more: self._question_told(self.delivery.send(*said, **more), more.get("metadata")),
+            notifications=self.notifications,
+            scheduler=self.scheduler, follow_up=_notify_follow_up, not_busy=_notify_not_busy,
+            user_now=_notify_user_now, waiting_for_user=_notify_waiting_for_user,
+            did_since=lambda since: _notify_did_since(self.db, since),
+            seen_since=lambda since: _notify_seen_since(self.db, since),
+            open_url=_notify_open, tasks=lambda: _NotifyTasks(self.db, "live").latest(60),
+            words=lambda text, *values: _notify_words(text, self.config, *values),
+            language=lambda: _notify_language(self.config))
+        # (NO NOTIFICATION LESSONS READ AS IT DECIDES - the user, 2026-12-08: "不读"; given 12-03..12-08.)
+        # EACH DECISION ABOUT A WORK, AN ACTIVITY IN THE WORK PANEL (agent/work/activity.py; the user, 2026-11-26).
+        from .agent.work.activity import WorkActivity
+        self.work_activity = WorkActivity(Path(self.paths.data_dir))
+
+        # A NEW CARD AS ITS WORK STANDS NOW, NOT AS IT STOOD WHEN ITS REPORT CAME (the user, 2026-12-03: "所属事情关了为什么卡片
+        # 还没关" - "你做吧"): the notification model decides a batch some seconds - or, its model not had, hours - after
+        # the report; its thing closed or its run gone on meanwhile, the card made says so at once (ChatWork.card_made).
+        def _work_card(*args: Any, **kwargs: Any) -> Any:
+            row = self.work_activity.decided(*args, **kwargs)
+            chat_work = getattr(self, "chat_work", None)
+            if row and chat_work is not None:
+                row = chat_work.card_made(row)
+            return row
+        self.notify_model.on_work = _work_card
+        # EVERY CARD ONCE AS THE APPLICATION STARTS, ONCE THERE ARE CARDS (the user, 2026-12-03: "这个要改"): it was started
+        # with the chat's work (`_add_assign_work_tool`), before the cards' store was made - it found none, each time, and
+        # a card whose work changed with no word of it (its runs cut off as the application closed, its thing closed
+        # before it was made) stayed as it was.
+        if getattr(self, "chat_work", None) is not None:
+            threading.Thread(target=self.chat_work.refresh, name="work-cards-at-start", daemon=True).start()
+        # (What the work did since v4-light is brought into the Work panel once - migrations/m0004_work_activity_backfill.py.)
+        # Its inputs: the work stage's reports and to-dos, the heartbeat's "others" (step 3 and the instant triggers).
+        self.work_stage.deliver = self.notify_model.handed
+        self.heartbeat.notification_candidate = self.notify_model.heartbeat_candidate
+        # A THING'S OWN NOTIFICATIONS (agent/things/notices.py; the user, 2026-12-03: "具体notification怎么发，交给work自己定"
+        # - "你直接切换"): set, changed and cancelled by the work step; at its time, its thing still going on, handed to
+        # the notification model with what code knows of it now - pop now or wait for the report, by its md.
+        from .agent.things.notices import ThingNotices
+        self.thing_notices = ThingNotices(self.scheduler, self.things, self.things_board, self.notify_model,
+                                          next_report=lambda: self.notify_model.next_report(datetime.now(timezone.utc)))
+        self.work_step.notices = self.thing_notices
+        self.work_step.config = self.config
+        self.executor.thing_notice = lambda task: (self.thing_notices.at_time(task)
+                                                   if ThingNotices.is_ours(task) else None)
+        # THE OLD INFORMATION QUEUE NO LONGER DECIDES (agent/information_queue.py): it holds nothing new.
+        self.notifications.gate = None
+        # THE DAILY REPORT IN THE OLD REPORT'S PLACE - AT THE SUMMARIES' TWO TIMES, right after each (the user,
+        # 2026-11-23: "每日汇报和summary用同一个时间，改成每天2次"; summaries.py): no longer at "approval_summary_times".
+        self.daily_report = self.notify_model
+        self.bus.subscribe("application.started", lambda _topic, _said: self.notify_model.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.notify_model.stop())
+        # ---- (the notification model: end) ----
+
+        # ---- THE SOCIETY CHECKER (society/checker.py; the user, 2026-11-22, the redesign's item 5 - sections 16, 31) ----
+        # Each Agents Society message as it is kept (society/service.py `collect` hands it on - its answering there is
+        # as it was): a waiting to-do it answers woken at once (the work stage's `arrived`); matched to a work project -
+        # code first, the small model only when code finds candidates and cannot decide - and appended to that
+        # project's change log as data; matching none, the small model's urgency look: urgent to the notification
+        # model at once (its `others`), the rest and the unsure held, summarised every 12 hours by contact and
+        # relationship into messages for the notification model. Its own md and history doc (step "society_checker").
+        # Settings > Modules "Society checker", on by default. Its clock begins and stops with the application.
+        from .society.checker import SocietyChecker
+        from .agent.approvals import display_words as _checker_words
+        from .common.step_notes import StepNotes as _CheckerNotes, steps_root as _checker_steps_root
+        self.society_checker = SocietyChecker(
+            self.config, self.models, lambda step: _CheckerNotes(step, _checker_steps_root(self.paths.data_dir)),
+            Path(self.paths.data_dir) / "society_checker", society=self.society, pictures=self.project_pictures,
+            work_stage=self.work_stage, others=self.notify_model.others,
+            words=lambda text, *values: _checker_words(text, self.config, *values))
+        self.society.checker = self.society_checker
+        self.bus.subscribe("application.started", lambda _topic, _said: self.society_checker.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.society_checker.stop())
+        # THE SOCIETY'S OWN LOOP (v4-light, the user, 2026-11-25): the checker wakes at once what a letter answers and
+        # queues the rest; every four hours the queued letters are read as states with items and people, and go the
+        # screen's way from there - the work step, the notifications step, the people step.
+        self.society_checker.light = True
+        from .agent.things.society_step import SocietyLoop
+        self.society_loop = SocietyLoop(
+            self.society_checker, self.society, self.heartbeat, self.models,
+            notes=lambda step: _CheckerNotes(step, _checker_steps_root(self.paths.data_dir)), config=self.config,
+            stage=self.work_stage, items=self.items, connections=self.connections)
+        self.bus.subscribe("application.started", lambda _topic, _said: self.society_loop.begin())
+        # ITS LETTERS, TO THE WAITING CHECK - those alone, queued behind one going (the user, 2026-12-01)
+        self.society_loop.on_letters = self.waiting_check.letters_came
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.society_loop.stop())
+        # ---- (the Society checker: end) ----
+
+        # ---- THE ONE DELIVERY OUTLET'S SENDERS; QUIET AND THE DAY'S SUMMARIES BUILT IN ----------------------------------
+        # (personalized_agent/delivery/, made with the activity clock above; agent/notify_model/summaries.py.) The Monitor,
+        # its Activators and their table of per-sender switches deleted (the user, 2026-11-23: "monitor删掉"): on and
+        # off are the modules' switches; the meeting invitations and agreed times on the screen run as the plain rules
+        # they were before the Monitor (heartbeat/core/triggers.py RULES), by Calendar's switch.
+        from .agent.notify_model.summaries import DaySummaries
+        self.delivery.follow_up = self.notify_model.outlet.follow_up
+        # THE SENDERS, EACH TO IT: the timed reminders, the application itself, the notification model, the judgment
+        # system, and the briefings.
+        self.notify_model.outlet.relay = lambda *said, **more: self.delivery.send(*said, **more)
+
+        def _delivery_notify(sender: str) -> Any:
+            return lambda title, message, kind="info", dedupe_key="", metadata=None, force=False, wait=False:                 self.delivery.send(sender, title, message, kind=kind, metadata=metadata, dedupe_key=dedupe_key, wait=wait)
+        self.briefing.notify = _delivery_notify("briefing")
+        # ITS OWN CLOCK, every few seconds (agent/briefing.py LOOK_SECONDS; 2026-11-25), begun and stopped with the app.
+        # NO LONGER BEGUN (the user, 2026-12-03, of a briefing card "Overview": "我说的就是这种不需要了"): its code kept, its
+        # clock never started - no page summed up by itself any more.
+        if self.BRIEFING_RUNS:
+            self.bus.subscribe("application.started", lambda _topic, _said: self.briefing.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.briefing.stop())
+        # THE INSTRUCTION PANEL'S CHAT (agent/instruction/; the user, 2026-12-03): the manual it reads, its own notes
+        # (instruction.md - the one md it writes), its conversation; looked at once against the manual as the app
+        # starts after an update.
+        from .agent.instruction import InstructionChat
+        from .common.privacy_folders import private_mode as _private_mode
+        from .common.step_notes import StepNotes as _StepNotes, steps_root as _steps_root
+        self.instruction = InstructionChat(
+            self.models, self.config, _StepNotes("instruction", _steps_root(self.paths.data_dir)),
+            Path(self.paths.data_dir) / "instruction", private=lambda: bool(_private_mode(self.config)),
+            # ITS STEPS ON THE SCREEN (the user, 2026-12-03: "甚至使用说明也可以操作屏幕" - "可以的"): as the main chat's,
+            # the same card first; what came of it told to the panel as it is kept.
+            screen=lambda args: self.screen_control.start_and_work(args),
+            told=lambda: self.side_events.tell("instruction"))
+
+        def _instruction_after_update() -> None:
+            try:
+                self.instruction.after_update()
+            except Exception:
+                log.info("the instruction chat's look after the update failed", exc_info=True)
+        self.bus.subscribe("application.started", lambda _topic, _said: threading.Thread(
+            target=_instruction_after_update, name="instruction-after-update", daemon=True).start())
+        self.bus.subscribe("application.started", lambda _topic, _said: self.delivery.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.delivery.stop())
+        # THE MORNING AND EVENING SUMMARIES, the notification model's: on its clock, timed from the user's routine.
+        self.notify_model.summaries = DaySummaries(
+            self.notify_model, signals=lambda: dict(getattr(self.activity, "latest", None) or {}),
+            send=lambda *said, **more: self.delivery.send(*said, **more))
+        # ---- (the delivery outlet: end) ----
+
+        # ---- THE QUESTION AGENT (agent/question_agent/; the user, 2026-11-22, the redesign's sections 10, 38-40; item 8b)
+        # Every 30 minutes, only while the subscription's room is normal and the user is away from the computer: ONE of
+        # the agent's files checked - every step's md and its history doc, every project's, each file of the chat's
+        # memory - recently changed and unchecked first, then those holding words from outside, then the longest
+        # unchecked. Two looks (the second with no md context); a suspected injection hidden at once, a plain fix made
+        # and said in the side panel with Undo (through the delivery), anything touching the user's own rules asked with
+        # quick replies at a moment they are not busy (the notification model's `when_not_busy`). Settings > Modules
+        # "Question agent", on by default. Its clock begins and stops with the application (its bus events).
+        from .agent.question_agent import QuestionAgent
+        from .agent.approvals import display_words as _question_words
+        from .common.step_notes import steps_root as _question_steps_root
+        self.question_agent = QuestionAgent(
+            self.config, self.models, Path(self.paths.data_dir) / "question_agent",
+            steps_root=_question_steps_root(self.paths.data_dir), pictures=self.project_pictures,
+            memory=self.memory_files, db=self.db,
+            tell=lambda title, message, **said: self.delivery.send("question_agent", title, message, **said),
+            ask=lambda title, message, **said: self.notify_model.when_not_busy("question_agent", title, message, **said),
+            mark_read=self.notifications.mark_read,
+            words=lambda text, *values: _question_words(text, self.config, *values),
+            # THE REFERENCE LIBRARY'S ONLINE FINDS, checked too (the user, 2026-11-23: "每30min的检查也会去检查这里有没有恶意注入").
+            library=getattr(self, "example_library", None))
+        self.bus.subscribe("application.started", lambda _topic, _said: self.question_agent.begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self.question_agent.stop())
+        # ---- (the question agent: end) ----
+
+        # ---- WHAT A TOKEN PAUSE HELD, RESUMED ONCE THE ROOM COMES BACK (models/usage_resume.py; the user, 2026-11-23:
+        # "你之前pause了之后，有token了要resume之前pause的activity") -------------------------------------------------------
+        # Each call the subscription's room held is recorded (models/usage_budget.py `note_held`); the activity clock asks
+        # the budget once a minute whether the level dropped (`look` - a record left from before a restart too): what may
+        # go again is told on the bus, "usage.resumed", and each feature resumed by its own "now" path (`_resumers`), one
+        # after another, the level read again before each. The side panel's token line says what is resumed, a few
+        # minutes (/api/usage/budget "resumed").
+        from .models.usage_resume import ResumeQueue
+        self.usage_resume = ResumeQueue(self.usage_budget, self._resumers(),
+                                        ready=lambda: bool(getattr(self, "_started", False)))
+        self.usage_budget.publish = self.bus.publish
+        self.bus.subscribe("usage.resumed", lambda _topic, said: self.usage_resume.resumed(said))
+        self.activity.after_look = self.usage_budget.look
+        # ---- (resumed after the room's hold: end) ----
 
         # UPDATES from the project's published releases (platform_layer/
         # updater.py): never while a piece of work runs. `quit` is set by
@@ -846,9 +1616,161 @@ class AgentApplication:
         self.bus.subscribe("model.authentication_required", self._on_credential_lost)
         self.bus.subscribe("model.authentication_failed", self._on_credential_lost)
         self.bus.subscribe("model.available", self._on_credential_restored)
+        # A MODEL'S LIMIT HIT, THE NEXT USED - AND THE FIRST USED AGAIN ONCE IT ANSWERS (the user, 2026-12-01: "如果model
+        # token用完 ... 自动切换到第二个model ... 要发notification。然后每隔2个小时，按照顺序看看能不能切回"): said each time,
+        # and looked at again every ten minutes whether it is time to try them (models/manager.py recheck_due)
+        self.bus.subscribe("model.switched", self._on_model_switched)
+        self.bus.subscribe("model.switched_back", self._on_model_switched_back)
+        self._models_stop = threading.Event()
+        self.bus.subscribe("application.started", lambda _topic, _said: self._models_recheck_begin())
+        self.bus.subscribe("application.stopped", lambda _topic, _said: self._models_stop.set())
+        # THE APPLICATION'S OWN MIGRATIONS, now that its stores are made (migrations/; after the data's).
+        try:
+            said = _migrate(self.db, "app", data_dir=self.paths.data_dir, config=self.config, app=self,
+                            version=__version__, backup=self._migrate_backup)
+            self.migrated = {**(self.migrated or {}), "app": said}
+        except Exception:
+            log.exception("the application's migrations could not be run")
 
     # -- sign-in state (section 75.3) ---------------------------------------
     REAUTH_DEDUPE_KEY = "model.reauthentication_required"
+
+    def _runs_of_thing(self, thing_id: str) -> List[str]:
+        """The runs of a thing's work session."""
+        session = ((getattr(self.work_stage, "sessions", None) or {}).get(thing_id) or {})
+        return [str(one) for one in [session.get("run"), *(session.get("runs") or [])] if one]
+
+    #: Said on a card of a thing over, in place of its buttons (`_end_cards_of_thing`).
+    THING_OVER_SAID = {"done": "This matter is done - nothing to answer here.",
+                       "closed": "This matter was closed - nothing to answer here."}
+
+    def _end_cards_of_thing(self, thing_id: str, status: str) -> Dict[str, List[str]]:
+        """ONE PLACE WHERE A THING'S CARDS END (the user, 2026-12-08: answered on its Work card, the thing closed - its
+        question's card, and two more asking the same, still waiting; "只有一个收卡的地方 ... 可以的"): its work's
+        questions still open (`Approvals.end_with_thing`), and every notification card still asking about it - of the
+        thing, or of one of its questions - marked ended, its buttons gone, saying so. The Work panel's cards follow
+        their thing by themselves (ChatWork.refresh). What was ended."""
+        out: Dict[str, List[str]] = {"questions": [], "cards": [], "runs": []}
+        try:
+            runs = self._runs_of_thing(thing_id)
+            end = getattr(getattr(self, "approvals", None), "end_with_thing", None)
+            if callable(end):
+                out["questions"] = list(end(thing_id, runs) or [])
+            # ITS WORK PAUSED FOR THE USER LET GO TOO (the user, 2026-12-08: "你说的都可以，改") - never left "waiting for
+            # your answer" for good; one still going is not touched (`let_go`).
+            let_go = getattr(getattr(self, "work", None), "let_go", None)
+            for run in runs if callable(let_go) else []:
+                if let_go(run, f"its thing was {status}"):
+                    out["runs"].append(run)
+            cards = self._cards_still_asking_of(thing_id, out["questions"])
+            if cards:
+                from .agent.approvals import display_words
+                said = display_words(self.THING_OVER_SAID.get(status, self.THING_OVER_SAID["closed"]), self.config)
+                out["cards"] = self._fold_cards(cards, {"ended": {"status": status, "thing": thing_id, "said": said}})
+            if out["questions"] or out["cards"] or out["runs"]:
+                log.info("the cards of a thing %s ended (%s): questions %s, cards %s, runs let go %s", status, thing_id,
+                         ", ".join(out["questions"]) or "-", ", ".join(out["cards"]) or "-", ", ".join(out["runs"]) or "-")
+        except Exception:
+            log.info("the cards of a thing over could not be ended", exc_info=True)
+        return out
+
+    def _cards_still_asking_of(self, thing_id: str, questions: List[str]) -> List[Dict[str, Any]]:
+        """The notification cards about a thing - named by it (its thing, its project or to-dos as told, its context) or
+        by one of its `questions` - that still ask something (answers on them, or a question's), none marked done
+        with already."""
+        keys = [one for one in [str(thing_id or ""), *questions] if one]
+        if not keys:
+            return []
+        rows = self.db.query("SELECT id FROM notifications WHERE " + " OR ".join(["instr(metadata, ?) > 0"] * len(keys)),
+                             tuple(keys))
+        out = []
+        for row in rows:
+            card = self.notifications.get(str(row["id"])) or {}
+            meta = card.get("metadata") if isinstance(card.get("metadata"), dict) else {}
+            if any(meta.get(key) for key in ("answered_elsewhere", "folded_under", "ended")):
+                continue
+            told = meta.get("notify_model") if isinstance(meta.get("notify_model"), dict) else {}
+            context = meta.get("context") if isinstance(meta.get("context"), dict) else {}
+            held = {str((meta.get(key) or {}).get("held") or "") for key in ("work_question", "about_question")
+                    if isinstance(meta.get(key), dict)}
+            named = (str(meta.get("thing") or "") == thing_id or str(told.get("project") or "") == thing_id
+                     or thing_id in [str(one) for one in told.get("todos") or []]
+                     or str(context.get("project") or "") == thing_id or bool(held & set(questions)))
+            asking = bool(meta.get("quick")) or bool(held - {""})
+            if named and asking:
+                out.append(card)
+        return out
+
+    def _void_cards_of_thing(self, thing_id: str, why: str) -> List[str]:
+        """The cards still waiting of a thing's runs, let go (`ActionRequests.void_of_runs`)."""
+        try:
+            runs = self._runs_of_thing(thing_id)
+            gone = self.action_requests.void_of_runs(runs, why)
+            if gone:
+                log.info("cards let go, their work over (%s): %s", thing_id, ", ".join(gone))
+            return gone
+        except Exception:
+            log.debug("a finished work's cards could not be let go", exc_info=True)
+            return []
+
+    def coding_sessions_for(self, screen: bool = False) -> Any:
+        """The tools on the user's coding sessions (agent/coding_sessions.py): `screen`, the chat's - it may type into an
+        open one with screen control; a work's hands that to the chat."""
+        from .agent.coding_sessions import CodingSessions
+        return CodingSessions(self.config, lambda: str(self.config.get("agent_root", "") or ""),
+                              self._coding_session_told, screen=screen, data_dir=self.paths.data_dir)
+
+    def _coding_session_told(self, title: str, words: str) -> Any:
+        """How a turn sent into a coding session in the background ended - told the user (agent/coding_sessions.py: done,
+        or stopped where their settings do not allow it)."""
+        return self.delivery.send("system", title, words, kind="proactive",
+                                  dedupe_key=f"coding-session-{abs(hash((title, words))) % 10 ** 12}")
+
+    def people_ask_for(self, by: str) -> Any:
+        """The tools to find whom to ask and note what passed with them, for one run or the chat (agent/people_ask.py):
+        the rules for asking people from their own step (asking.md and its history), written by the asker too."""
+        from .agent.people_ask import PeopleAsk
+        from .common.step_notes import StepNotes, steps_root
+        return PeopleAsk(self.connections, self.people_cards,
+                         lambda: StepNotes("asking", steps_root(self.paths.data_dir)), by=by)
+
+    def _model_name(self, provider_id: str, label: str = "") -> str:
+        provider = self.models.provider(provider_id) if provider_id else None
+        return str(getattr(provider, "display_name", "") or label or provider_id or "a model")
+
+    def _on_model_switched(self, _topic: str, payload: Dict[str, Any]) -> None:
+        """A model's limit hit: the user told which one is used instead, and when it is tried again."""
+        was = self._model_name(str(payload.get("from_provider") or ""), str(payload.get("from") or ""))
+        now = self._model_name(str(payload.get("to_provider") or ""), str(payload.get("to") or ""))
+        back = ""
+        try:
+            standing = self.usage_budget.standing(provider=str(payload.get("from_provider") or ""))
+            if standing.get("back") is not None:
+                back = f" (it resets about {standing['back'].astimezone().strftime('%m-%d %H:%M')})"
+        except Exception:
+            back = ""
+        self.notifications.system(
+            f"{was} reached its limit - now using {now}",
+            f"Your agent switched from {was} to {now}: {was}'s usage limit was hit{back}. It tries {was} again every "
+            f"two hours, or when its limit resets, and goes back to it once it answers.",
+            kind="info", dedupe_key=f"model-switched:{payload.get('from')}",
+            metadata={"from": payload.get("from"), "to": payload.get("to")})
+
+    def _on_model_switched_back(self, _topic: str, payload: Dict[str, Any]) -> None:
+        name = self._model_name(str(payload.get("to_provider") or ""), str(payload.get("to") or ""))
+        self.notifications.system(f"Back to {name}", f"{name} answers again: your agent uses it again.",
+                                  kind="info", dedupe_key=f"model-back:{payload.get('to')}",
+                                  metadata={"to": payload.get("to")})
+
+    def _models_recheck_begin(self) -> None:
+        def loop() -> None:
+            while not self._models_stop.wait(600):
+                try:
+                    if self.models.recheck_due():
+                        self.models.recheck()
+                except Exception:
+                    log.warning("the models passed over could not be tried again", exc_info=True)
+        threading.Thread(target=loop, name="models-recheck", daemon=True).start()
 
     def _on_credential_lost(self, _topic: str, payload: Dict[str, Any]) -> None:
         """The stored sign-in stopped working, so ask for it once."""
@@ -1002,13 +1924,6 @@ class AgentApplication:
             from .common import privacy_folders
             privacy_folders.forget()
             privacy_folders.share()          # the private web addresses, told to the extension
-            # What the local index kept of them, forgotten at once (index/build.py).
-            index = getattr(self, "local_index", None)
-            if index is not None:
-                try:
-                    index.forget_private()
-                except Exception:
-                    log.warning("the index could not forget the privacy folders", exc_info=True)
         if str(key).startswith("listener_"):
             self.listener.apply_settings()
         if str(key).startswith(("primary_", "model_", "heartbeat_model",
@@ -1040,10 +1955,11 @@ class AgentApplication:
             made = index_everything(self.db, again=again)
             self.config.set("stage_index_version", INDEX_VERSION, internal=True)
             # And when each pattern and principle was last active.
-            self.state_heartbeat.experience.store.refresh_last_active(self.library)
+            self.experience.store.refresh_last_active(self.library)
             if made:
                 log.info("indexed the stages written before there was an "
                          "index: %s", made)
+            # (The terms of stages that are gone are let go of once - migrations/m0002_stage_terms_orphans.py.)
         except Exception:        # pragma: no cover - looked up again later
             log.warning("could not index the stages", exc_info=True)
 
@@ -1099,144 +2015,490 @@ class AgentApplication:
             created_by="user",
             reason=f"Remind me later, pressed on \"{shown.get('title') or ''}\""))
 
-    def follow_explorer_menu(self) -> bool:
-        """Explorer's "Delegate work" in line with the setting - with the
-        avatar's face as its icon and the display language's words."""
-        from .platform_layer import explorer_menu
-        if not explorer_menu.available():
-            return False
-        from .common.languages import display_language
-        from .platform_layer.autostart import launch_command
-        icon = self.data_dir / "delegate.ico"
-        try:
-            from .ui.tray import icon_image
-            face = icon_image(self.characters, str(self.config.get("character", "watermelon")),
-                              256)
-            if face is not None:
-                face.save(icon, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (256, 256)])
-        except Exception:                      # the words alone, then
-            log.debug("could not make the Delegate work icon", exc_info=True)
-        command = getattr(self, "launch_command", None) or launch_command(self.root)
-        # Always there - not a setting.
-        return explorer_menu.follow(True, command, icon if icon.exists() else None,
-                                    display_language(self.config))
-
-    def follow_system_menus(self) -> list:
-        """DELEGATE WORK ON THE SYSTEM'S OWN MENUS beyond Explorer's
-        (platform_layer/system_menus.py): macOS's Services - selected text
-        in any program, files in Finder - and the Linux file managers'. Put
-        in place again at each start, in the display language's words."""
-        from .platform_layer import system_menus
-        if not system_menus.available():
-            return []
-        from .common.languages import display_language
-        from .platform_layer.autostart import launch_command
-        command = getattr(self, "launch_command", None) or launch_command(self.root)
-        return system_menus.follow(self.data_dir, command, display_language(self.config))
-
     def avatar_name(self) -> str:
         """What the avatar, and so the agent, is called: the name the user gave
         it, or the avatar's own."""
         from .agent.character.manager import avatar_name
         return avatar_name(self.config, getattr(self, "characters", None))
 
+    def _add_routine_tool(self) -> None:
+        """ROUTINES (agent/routines.py; the user, 2026-11-26: "work或者user都可以要求加routinue task ... 到点就被call"): the
+        chat's `routine` tool (the user asked: made at once), a work's (agent/work/tools.py - the work judges whether the
+        user says yes first), the approval that waits for that yes, and the scheduler calling each at its time."""
+        from .models.base import ToolSpec
+        from .agent import routines as _routines
+        self.routines = _routines.Routines(self)
+        self.agent.tools.add(ToolSpec("routine", _routines.TOOL_WORDS, _routines.schema(work=False)),
+                             lambda args: self.routines.tool(args, by="user"))
+        self.executor.routine_runner = self.routines.fire
+        self.approvals.carriers[_routines.APPROVAL_KIND] = self.routines.made_on_yes
+        self.work.routine = lambda args, run="", title="": self.routines.tool(args, by="work", run=run,
+                                                                              work_title=title)
+
     def _add_assign_work_tool(self) -> None:
         """WORK HANDED OVER FROM THE CHAT (the user, 2026-11-08: "chat里(full model)要能add work (加入work
         assigned)，直接执行"): under Work assigned, started as Assign at once starts it - its
         context collected, its plan drafted, and begun with nothing more to approve."""
         from .models.base import ToolSpec
+        # MAKING SOMETHING IS WORK (agent/work/chat_work.py; the user, 2026-11-23: "这个工作agent也是要和work一样有reference
+        # (相当于开始一个work agent)。所以这种情况，agent可以说明是去work了，做好之后会进行通知的。（起一个新的conversation)"):
+        # the same reference step as a work session's, a conversation of its own, told once done - here and in the chat.
+        from .agent.work.chat_work import ChatWork
+        self.chat_work = ChatWork(self)
+        # A THING'S WORK RECORD (agent/work_stage/work_record.py; the user, 2026-12-01): what its work handed across its
+        # runs, what of it is obsolete - its one link.
+        from .agent.work_stage.work_record import WorkRecord
+        self.work_record = WorkRecord(self.db, self._thing_runs, lambda run_id: self.work.run(run_id),
+                                      lambda run_id: self.work.handed_of(run_id))   # its handed list alone (2026-12-08)
+        self.work.work_record = self.work_record
+        # ONE NAME (the user, 2026-12-01): the work step's new title for a thing, and its short name, to its task
+        self.work_step.on_renamed = lambda thing, title, label: self.chat_work.thing_renamed(thing, title, label)
+        # A WAITING THING THE WORK STEP OPENED (the user, 2026-12-01: "工作步骤结束唤醒会话"): its session's wait over
+        # at once - the same round's handing out carries the session on, told what came
+        def _came(thing_id: str, why: str) -> None:
+            stage = getattr(self, "work_stage", None)
+            if stage is not None:
+                stage.wait_scheduler.opened(thing_id, why)
+        self.work_step.on_came = _came
+        # A THING CLOSED WITH A DOUBT LEFT: one card of it, through the hand-off (the user, 2026-12-08: "是A").
+        self.work_step.on_doubt = lambda thing_id, doubt: (
+            self.work_stage.doubt_left(thing_id, doubt) if getattr(self, "work_stage", None) is not None else None)
+
+        # A WAITING THING GIVEN A NEW WAIT BY THE WORK STEP (the user, 2026-12-02): its session's wait over
+        def _rewaited(thing_id: str, why: str) -> None:
+            stage = getattr(self, "work_stage", None)
+            if stage is not None:
+                # its new wait in the old one's place (the user, 2026-12-04) - as the work step wrote it on the thing
+                thing = self.things.get(thing_id) if getattr(self, "things", None) is not None else None
+                stage.wait_scheduler.replaced(thing_id, why, new=(thing or {}).get("waiting") or None)
+        self.work_step.on_rewaited = _rewaited
+
+        # WHAT MAY HAVE COME (its day, a Society reply): the thing marked, kept waiting, and a round begun - the work
+        # step judges (the user, 2026-12-01: "等待调度器就负责查有没有到了的，有的话直接唤醒工作步骤")
+        def _news(thing_id: str, why: str) -> None:
+            if self.things.wake(thing_id, why, by="the wait scheduler: it may have come", open_it=False) is not None:
+                self.work_stage.after_pictures_round({"news": thing_id})
+        self.work_stage.on_news = _news
+        # A THING BEGUN IN THE CHAT IS FOLLOWED THERE (the user, 2026-11-29: "chat框旁边只有chat发起的按钮"): its runs'
+        # reports said in its chat, never handed to the notification model.
+        work_stage = getattr(self, "work_stage", None)
+        if work_stage is not None:
+            work_stage.chat_owned = self.chat_work.owns
+            # A RUN OF A TASK BEGUN FROM THE CHAT: no reviewer, no monitor (agent/work/runner.py `chat_owned`).
+            self.work.chat_owned = self.chat_work.owns
+        # A run's status changed - its cards (every card once as the application starts: where the cards' store is made).
+        self.work.on_status = lambda run_id, status: self.chat_work.refresh(run=run_id)
+        try:
+            if self.db.query_one("SELECT 1 FROM chat_works WHERE done_told = '' LIMIT 1"):
+                self.chat_work.begin()                   # open ones followed again after a restart
+        except Exception:
+            log.debug("the open works from the chat could not be looked for", exc_info=True)
 
         def assign(args: Dict[str, Any]) -> Any:
-            words = str(args.get("instruction") or "").strip()
-            if not words:
-                return {"error": "say what is to be done, in full"}
-            folders = [str(one) for one in (args.get("folders") or []) if str(one).strip()][:12]
-            try:
-                draft = self.drafts.create(text=words, folders=folders, source="chat",
-                                           write_first=True)
-                self.drafts.compose(draft["id"], words, str(args.get("title") or ""))
-                way = "auto" if getattr(self.work, "thorough_open", True) else "quick"
-                said = self.drafts.start_apart(draft["id"], plan={"way": way},
-                                               options={"sound": False, "unconfined": False,
-                                                        "see_tries": True})
-            except Exception as exc:             # said to the user, in its words
-                return {"error": f"it could not be assigned: {exc}"[:300]}
-            if said.get("error"):
-                return {"error": said["error"]}
-            return {"assigned": draft["id"],
-                    "said": "Assigned - it is under Work assigned on the Overview, and starts once "
-                            "its context is collected and its plan drafted. Tell the user so."}
+            said = self.chat_work.start(args, from_chat=str(args.get("_here") or ""))
+            # THE MAIN AGENT TELLING A WORK WHAT CAME OF THE STEP IT HANDED OVER: that hand-over done.
+            self._handover_answered(str(args.get("thing") or args.get("project") or ""))
+            return said
+        # A WORK'S STEP ON THE USER'S SCREEN, HANDED TO THE MAIN AGENT (agent/work/tools.py hand_screen_step_to_chat).
+        self.work.hand_to_chat = self.handover_add
+        # ITS REPORTS FOR THE MAIN AGENT - what it knows of each work (agent/work/tools.py report_to_chat).
+        self.work.report_to_chat = self.work_report_add
+        self._handovers_stopped = threading.Event()
+        # GIVEN TO THE CHAT BY THE APPLICATION ALONE, NEVER BY A WORK'S OWN PROCESS (the user, 2026-12-07: two approvals
+        # pressed, no red screen - a work's child had picked up its own hand-over, run the chat's turn and taken the
+        # screen there, where no side panel listens; "改"): a child only keeps the hand-over, the application gives it.
+        if not self._in_a_work_child():
+            threading.Thread(target=self._handover_beat, name="work-handovers", daemon=True).start()
         self.agent.tools.add(ToolSpec(
             "assign_work",
-            "HAND A PIECE OF WORK TO THE AGENT TO DO, AT ONCE, when the user asks for something "
-            "done that takes work - research, a document, code, a draft to send - rather than an "
-            "answer here. It goes under Work assigned on the Overview and starts by itself: its "
-            "context collected, its plan drafted, nothing more to approve. The instruction is "
-            "everything the user wants, in full, as they said it and as agreed in this chat "
-            "(the work reads nothing of the chat but this); a title only when they gave one; "
-            "folders only the ones they named for it. Nothing is sent or published by it - what "
-            "it makes is handed back to the user to check.",
+            "HAND A PIECE OF WORK TO THE AGENT TO DO, AT ONCE: a task that is relatively complex OR that needs context "
+            "gathered (the people's messages, the project, earlier work, documents) - something to make, write, review, "
+            "research or build - rather than an answer here. It starts by itself, in a conversation of its own: its "
+            "reference step first (the user's own earlier work of the same type, then the web), nothing more to "
+            "approve; while it goes its progress is on a button in the side panel, and when it is done that is said in "
+            "this chat (not in Work); its questions come to this chat. The instruction is everything the user wants, in full, as they "
+            "said it and as agreed in this chat (the work reads nothing of the chat but this); details: what you "
+            "already found for it (people, the project, facts, files - the work builds on them); thing: the user's "
+            "thing it is for (search_context, kinds [\"thing\"] - its id), when there is one - else one is made for it; a title only "
+            "when they gave one; folders only the ones they named for it. A thing a work is on already is not handed "
+            "over again: you are told where that work stands. MORE FOR A THING BEGUN IN THIS CHAT goes to its same "
+            "work under its name - label and title are not read then; only when what it is to do has changed "
+            "(another version, another aim, not one more detail) give new_label: its button, its panel and the "
+            "thing are named so from then on. ON THE AGENTS SOCIETY it writes itself - a message to someone's agent or in a "
+            "group, an act on the calendar, reviewed first - and waits for the answer when one is coming. Nothing else "
+            "is sent or published by it - what it makes is "
+            "handed back to the user to check - BUT WITH AN ACCOUNT THE USER KEPT it signs in, and uploads or publishes "
+            "there each time with the user's click (a store upload through its API); a missing one it asks for itself, "
+            "a card in the side panel.",
             {"type": "object", "properties": {
                 "instruction": {"type": "string", "description": "what is to be done, in full"},
+                "details": {"type": "string", "description": "what you already found for it"},
+                "thing": {"type": "string", "description": "the user's thing it is for, by its id (search_context)"},
+                "project": {"type": "string", "description": "(as before) the thing it is for, by its title"},
                 "title": {"type": "string", "description": "only a title the user gave"},
+                "label": {"type": "string", "description": "2-6 words in the user's language naming it on its button "
+                                                           "in the side panel while it goes"},
+                "new_label": {"type": "string",
+                              "description": "only for more to a thing begun in this chat whose aim has changed "
+                                             "(another version, another aim): its new 2-6 word name"},
+                "type": {"type": "string",
+                         "description": "what kind of matter it is, in a few English words, as the user's things are "
+                                        "typed (e.g. \"browser extension release\", \"recommendation letter "
+                                        "request\") - so what comes of it later finds it"},
+                "people": {"type": "array", "items": {"type": "string"},
+                           "description": "who is in it besides the user - each by their name as the user calls "
+                                          "them, or their contact id (person_...)"},
                 "folders": {"type": "array", "items": {"type": "string"},
                             "description": "folders the user named for it, if any"}},
              "required": ["instruction"], "additionalProperties": False}), assign)
 
-    def _add_special_issue_tool(self) -> None:
-        from .common import modules as _modules
-        from .models.base import ToolSpec
-
-        def make(args: Dict[str, Any]) -> Any:
-            if not _modules.enabled(self.config, "recommend"):
-                return {"error": "Newspaper is switched off in Settings: no special issue "
-                                 "can be made. Tell the user."}
-            return self.connections_round.start_special(str(args.get("requirements") or ""),
-                                                        str(args.get("title") or ""))
+        def show_progress(args: Dict[str, Any]) -> Any:
+            ident = self.chat_work.show_panel(str(args.get("work") or ""), str(args.get("thing") or ""))
+            return {"shown": ident} if ident else {"error": "no task asked in the chat for that - its thing's id "
+                                                            "(search_context, kinds [\"thing\"]) or its work's id"}
+        # ITS PROGRESS SHOWN AGAIN (the user, 2026-11-29: "用户可以让chat里再把progress panel显示出来"): a task's button the
+        # user closed, back under the side panel's collapse tab.
+        def read_report(args: Dict[str, Any]) -> Any:
+            said = self.work_report(task=str(args.get("work") or ""), thing=str(args.get("thing") or ""))
+            return said or {"error": "no work given from the chat by that id - search_context, kinds [\"thing\"]"}
         self.agent.tools.add(ToolSpec(
-            "make_special_issue",
-            "Hand a SPECIAL ISSUE's brief to the Newspaper, which researches it on the web "
-            "and publishes it there. In the chat you only make the brief clear with the user "
-            "- ask, offer options - and call this once they want it made; you never write "
-            "the issue here, nor copy the conversations into it as stories. The requirements "
-            "carry everything agreed (audience, depth, time range, sources) and what of the "
-            "chosen conversations it is about. A title only when the user gave one. Say that "
-            "it was started, not that it is done.",
-            {"type": "object", "properties": {
-                "requirements": {"type": "string", "description": "the brief, in full"},
-                "title": {"type": "string", "description": "only a title the user gave"}},
-             "required": ["requirements"], "additionalProperties": False}), make)
+            "read_work_report",
+            "READ A WORK'S LATEST REPORT - a work you gave (assign_work) is known to you ONLY by its reports: where it "
+            "stands, what is done and left, what waits, what the user said to it in its own panel and what it did with "
+            "that. READ IT FIRST whenever you answer about that work or tell it more (assign_work on its thing) - never "
+            "from what you remember of it. thing: its thing's id; or work: its task's id.",
+            {"type": "object", "properties": {"thing": {"type": "string"}, "work": {"type": "string"}},
+             "additionalProperties": False}, read_only=True), read_report)
+        self.agent.tools.add(ToolSpec(
+            "show_progress",
+            "SHOW A TASK'S PROGRESS AGAIN - its button under the side panel's collapse tab - when the user asks to see "
+            "how a task asked in the chat goes, after they closed it (closing never stopped the work). thing: its "
+            "thing's id (search_context, kinds [\"thing\"]); or work: its work's id.",
+            {"type": "object", "properties": {"thing": {"type": "string"}, "work": {"type": "string"}},
+             "additionalProperties": False}), show_progress)
 
     # -- EVERY ANSWER IS LEARNED FROM (the user, 2026-11-03: "所有notification,
     #    包括question, 的每个answer (包括add to do)都进行一个学习") -----------------------
     #: What each of a notification's own buttons says, for the model.
     ANSWERS = {"got_it": "saw it, with no complaint", "remind_later": "wanted it later: the "
-               "moment was wrong, not necessarily the content",
-               "to_todo": "worth doing: put it on their to-do list"}
+               "moment was wrong, not necessarily the content"}
     #: "Got it" says little: a weak sign.
     WEAK_ANSWERS = {"got_it": 0.5, "acknowledged": 0.5}
 
     # -- the side panel's one conversation ---------------------------------------------------------------
-    def _screen_said(self, words: str) -> None:
+    def _screen_said(self, words: str, output: str = "") -> None:
         """A step of the agent's on the screen, said in the side panel: a message of its own in its conversation, shown
-        at once (api/web/notes.js "control")."""
+        at once (api/web/notes.js "control") - a command's with its output, opened by a press (agent/screen_commands.py;
+        the user, 2026-12-05)."""
         one: Dict[str, Any] = {}
+        meta: Dict[str, Any] = {"kind": "screen_control", **({"output": str(output)} if output else {})}
         try:
-            one = self.conversations.add_message(self.side_conversation(), "assistant", words, {"kind": "screen_control"})
+            one = self.conversations.add_message(self.side_conversation(), "assistant", words, meta)
         except Exception:
             log.info("a step on the screen could not be kept in the side conversation", exc_info=True)
         side = getattr(self, "side_events", None)
         if side is not None:
             control = getattr(self, "screen_control", None)
             side.tell("control", on=bool(control is not None and control.on), said=words,
-                      at=str(one.get("created_at") or ""), id=str(one.get("id") or ""))
+                      at=str(one.get("created_at") or ""), id=str(one.get("id") or ""),
+                      **({"output": str(output)} if output else {}))
 
     def _screen_count(self, left: int) -> None:
         """The count before the agent begins on the screen, on the side panel's red bar (api/web/notes.js "control")."""
         side = getattr(self, "side_events", None)
         control = getattr(self, "screen_control", None)
         if side is not None:
-            side.tell("control", on=True, count=int(left), bar=control.bar_words(left) if control is not None else "")
+            # ON ONLY WHILE IT HAS THE SCREEN (the user, 2026-11-23: "为什么取消了screen share还在红色的闪" - taken back
+            # during the count, its last "0" still said on, and the red edge came back for good).
+            on = bool(control is not None and control.on)
+            side.tell("control", on=on, count=int(left) if on else 0,
+                      **({"bar": control.bar_words(left)} if on and control is not None else {}))
+
+    #: How long the chat's turn waits for the user's click on the screen's card; past it the CARD WAITS ON, as long as
+    #: it takes, and the chat goes on once it is approved (`_screen_approved_later`; the user, 2026-11-30: "屏幕的approve
+    #: request 可以就一直等着，不需要2分钟没人点就cancel") - the turn not kept open meanwhile: the chat is free.
+    SCREEN_APPROVE_SECONDS = 60
+
+    def _screen_approval(self, why: str, card: str = "", handover: str = "") -> Dict[str, Any]:
+        """THE USER'S CLICK BEFORE THE SCREEN IS TAKEN (the user, 2026-11-29: "我不需要明确要求，agent可以自己调用，但是会
+        有一个approve按钮，我点了之后进入倒计时"): a card - in the chat under the agent's turn, and in Approvals - with what
+        it will do; waited for up to SCREEN_APPROVE_SECONDS. Approved: spent at once, and the count begins
+        (agent/screen_control.py). Declined or not pressed: not taken, and why."""
+        from .common.action_requests import APPROVED, DECLINED, PENDING, ActionRequestError
+        store = getattr(self, "action_requests", None)
+        if store is None:
+            return {"approved": False, "said": "no card for the user's click can be shown here"}
+        # A CARD BY ITS NUMBER (the user, 2026-11-30: "批准给的是一个具体的卡，我点的按钮也是对这个具体的卡批"; "agent 可以再
+        # 弹出之前的那张卡让用户点（注意不是新建）"): approved - spent now, for what IT says; waiting - waited for; used,
+        # declined or run out - THE SAME CARD asked again. Without a number: a card of its own, asked now - never another's
+        # approval spent.
+        conversation = self._screen_conversation()
+        card = str(card or "").strip()
+        if card:
+            row = store.get(card)
+            if row is None or row.get("kind") != "screen":
+                return {"approved": False, "said": f"no screen card {card} - screen_cards lists yours"}
+            if row["status"] == APPROVED:
+                if store.used_now(card) is not None:
+                    return {"approved": True, "for": str(row.get("why") or ""), "card": card,
+                            "approved_at": str(row.get("answered_at") or "")}
+                row = store.get(card) or row
+            asked = row if row["status"] == PENDING else store.ask_again(card)
+            if asked["status"] == APPROVED:
+                return self._screen_approval(why, card)
+            if self._handover_with_the_main_agent(handover) is not None:
+                self._handover_card(card, handover)
+            # asked again: its turn waits for it first - the chat told only once that turn ended (`_screen_approved_later`)
+            store.add_asks(card, conversation=conversation, chat_told_once_approved=False)
+        else:
+            same = store.db.query_one(
+                "SELECT id FROM action_requests WHERE kind = 'screen' AND status = ? AND fingerprint = ?",
+                (APPROVED, f"screen|{conversation}|{' '.join(str(why or '').split()).lower()}"))
+            if same:
+                return {"approved": False, "said": f"the user approved card {same['id']} for exactly this already - "
+                                                   f"call screen_control_start again with card {same['id']}"}
+            asked = None
+        # A WORK'S HAND-OVER: ITS NAME FIRST ON THE CARD (the user, 2026-11-30: "每个消息都要明确说是哪个work相关的")
+        meant = self._handover_with_the_main_agent(handover) if asked is None else None
+        if meant is not None and meant.get("label") and str(meant["label"]) not in why:
+            why = f"[{meant['label']}] {why}".strip()
+        try:
+            asked = asked or store.request(
+                "screen", ("Use your screen: " + why) if why else "Use your screen",
+                why or "The agent needs your screen for what you asked",
+                "After your click: 2 seconds to let go of the mouse and keyboard (Esc or Stop calls it off); then the "
+                "agent clicks and types on your screen, and any move of yours or key takes it back.",
+                fingerprint_of=f"screen|{conversation}|{' '.join(str(why or '').split()).lower()}",
+                about={"conversation": conversation})
+        except ActionRequestError as refused:
+            return {"approved": False, "said": str(refused)}
+        # THE WORKER'S BRIEF ON THE CARD (agent/screen_worker.py): what will be done, shown on it before the click -
+        # and what a card approved later is done from
+        brief = str(getattr(getattr(self, "screen_control", None), "brief_now", "") or "")
+        if brief:
+            store.add_asks(asked["id"], brief=brief, overview=brief)
+        if self._handover_with_the_main_agent(handover) is not None:
+            self._handover_card(str(asked["id"]), handover)     # A WORK'S HAND-OVER BEING DONE: this card is its
+        ends = time.monotonic() + self.SCREEN_APPROVE_SECONDS
+        row = asked
+        while time.monotonic() < ends:
+            row = store.get(asked["id"]) or row
+            if row.get("status") != PENDING:
+                break
+            time.sleep(0.4)
+        if row.get("status") == APPROVED and store.used_now(asked["id"]) is not None:
+            return {"approved": True, "for": str(row.get("why") or why), "card": str(asked["id"]),
+                    "approved_at": str(row.get("answered_at") or "")}
+        if row.get("status") == DECLINED:
+            return {"approved": False, "said": "the user declined it - do it another way, or say in the chat what is "
+                                               "left; do not ask for the screen again for this"}
+        # NOT CLICKED YET: THE CARD WAITS ON, as long as it takes - the turn ends, the chat is free; approved later, the
+        # chat is told and goes on (`_screen_approved_later`).
+        store.add_asks(asked["id"], chat_told_once_approved=True)
+        return {"approved": False, "waiting": str(asked["id"]),
+                "said": "not taken yet: its card waits for the user's click, as long as it takes. Say in ONE line that it "
+                        "waits for their click on the card, and end your turn - once they approve, you are told here "
+                        "and go on with it."}
+
+    # -- ONE SCREEN APPROVAL AT A TIME (the user, 2026-11-30: "我点下批准的时候，所有屏幕按钮就不能再用，直到批准screen control被
+    # 取消或者批准被cancle之类" - "其它的改动可以的"): from the press, every other screen card waits - till the screen is
+    # given back (or called off in its count), the approval taken back, or its turn ended without taking the screen. ---
+    #: After the press, how long its turn is let begin before "never began" is judged by the chat being quiet.
+    SCREEN_HOLD_SETTLE_SECONDS = 15.0
+
+    def _screen_hold(self, card: str) -> None:
+        self.__dict__["_screen_held"] = {"card": card, "at": time.monotonic(), "began": False}
+        events = getattr(self, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+
+    def screen_held(self) -> str:
+        """The screen card whose approval holds the others now - "" when none. Let go of when the screen was taken and is
+        given back, the approval was taken back or spent elsewhere, or its turn is over without taking it."""
+        held = self.__dict__.get("_screen_held")
+        if not held:
+            return ""
+        on = self._screen_taken()
+        if on:
+            held["began"] = True
+            return held["card"]
+        store = getattr(self, "action_requests", None)
+        card = (store.get(held["card"]) if store is not None else None) or {}
+        gone = ""
+        if held.get("began"):
+            gone = "the screen given back"
+        elif card.get("status") not in ("approved", "used"):
+            gone = "its approval taken back"
+        elif time.monotonic() - held["at"] >= self.SCREEN_HOLD_SETTLE_SECONDS and not self._screen_turn_going():
+            gone = "its turn ended without taking the screen"
+        if not gone:
+            return held["card"]
+        self.__dict__["_screen_held"] = None
+        log.info("the screen cards free again: %s (%s)", gone, held["card"])
+        events = getattr(self, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+        return ""
+
+    def _screen_turn_going(self) -> bool:
+        two = getattr(self, "two_speed", None)
+        conversation = self._screen_conversation()
+        try:
+            return bool(two is not None and conversation and two.working(conversation))
+        except Exception:
+            return False
+
+    def _screen_cards(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """THE SCREEN CARDS OF THIS CHAT, THE AGENT'S TO KEEP (the user, 2026-11-30: "agent实际上可以自己维护一个request的卡
+        列表，agent可以自己查 ... 可以根据用户指令trigger某个"): each its number, what it is for, when it was asked and
+        answered, and where it stands - `take_back` one approved and not yet used. Never approved here: only the
+        user's press approves."""
+        store = getattr(self, "action_requests", None)
+        if store is None:
+            return {"error": "no cards here"}
+        conversation = self._screen_conversation()
+        taken = str((args or {}).get("take_back") or "").strip()
+        if taken:
+            row = store.get(taken)
+            if row is None or row.get("kind") != "screen":
+                return {"error": f"no screen card {taken}"}
+            done = store.take_back(taken, by="the agent")
+            if done is None:
+                return {"error": f"card {taken} is not an approval waiting to be used ({row['status']})"}
+            events = getattr(self, "side_events", None)
+            if events is not None:
+                events.tell("actions")
+        rows = store.db.query("SELECT id FROM action_requests WHERE kind = 'screen' ORDER BY created_at DESC LIMIT 60")
+        cards = []
+        for one in rows:
+            row = store.get(one["id"]) or {}
+            if str((row.get("asks") or {}).get("conversation") or "") != conversation:
+                continue
+            cards.append({"card": row["id"], "for": row.get("why"), "status": row.get("status"),
+                          "asked_at": row.get("created_at"), "answered_at": row.get("answered_at") or None,
+                          "used_at": row.get("used_at") or None})
+            if len(cards) >= 20:
+                break
+        return {"cards": cards, "note": "start with one by its number (screen_control_start card) - approved: it "
+                                        "begins, for what IT says; used, declined or run out: the same card is shown "
+                                        "to the user again. Only their press approves."}
+
+    def _screen_conversation(self) -> str:
+        try:
+            return str(self.side_conversation())
+        except Exception:
+            return ""
+
+    def _screen_approved_later(self, request: Dict[str, Any]) -> None:
+        """THE SCREEN'S CARD APPROVED AFTER ITS TURN ENDED: the chat told, in the user's name - their click said in words
+        - and it goes on (screen_control_start finds the approval and spends it). Declined: nothing more."""
+        store = getattr(self, "action_requests", None)
+        card = (store.get(str(request.get("id") or "")) if store is not None else None) or {}
+        asks = card.get("asks") or {}
+        # its turn ended waiting (else that turn spent it itself), not yet spent, and its conversation known - kept on
+        # the card, so a restart loses none of it
+        if card.get("status") != "approved" or not asks.get("chat_told_once_approved") or not asks.get("conversation"):
+            return
+        two = getattr(self, "two_speed", None)
+        if two is None:
+            return
+        kept = {"conversation": str(asks["conversation"])}
+        why = str(card.get("why") or "").strip()
+        # ITS NUMBER IN THE WORDS: the agent starts with exactly this card (screen_control_start card)
+        words = (f"（已批准操控屏幕：{why}，卡 {card['id']}）继续吧。" if why
+                 else f"（已批准操控屏幕，卡 {card['id']}）继续吧。")
+        # DONE FROM ITS BRIEF, WITHOUT THE CHAT'S OWN CALL (agent/screen_worker.py; the user, 2026-12-02: "可以的"): the
+        # worker's report is the answer in the chat; a card with no brief - the chat takes it up, as before.
+        direct = None
+        if str(asks.get("brief") or "").strip() and getattr(self, "screen_worker", None) is not None:
+            card_id = str(card["id"])
+
+            def direct(conversation_id: str) -> Dict[str, Any]:
+                return self._screen_done_directly(card_id, conversation_id)
+
+        def go() -> None:
+            try:
+                two.send(words, kept["conversation"], quick=False, origin="screen_approved", direct=direct)
+            except Exception:
+                log.info("the chat could not be told the screen was approved", exc_info=True)
+        threading.Thread(target=go, name="screen-approved-later", daemon=True).start()
+
+    def _command_approved_later(self, request: Dict[str, Any]) -> None:
+        """A COMMAND'S CARD CLICKED AFTER ITS TURN ENDED (agent/chat_commands.py): the chat told, and it goes on."""
+        commands, two = getattr(self, "chat_commands", None), getattr(self, "two_speed", None)
+        if commands is None or two is None:
+            return
+
+        def send(words: str, conversation: str) -> None:
+            def go() -> None:
+                try:
+                    two.send(words, conversation, quick=False, origin="command_approved")
+                except Exception:
+                    log.info("the chat could not be told a command was approved", exc_info=True)
+            threading.Thread(target=go, name="command-approved-later", daemon=True).start()
+        commands.approved_later(request, send)
+
+    def _screen_done_directly(self, card_id: str, conversation_id: str) -> Dict[str, Any]:
+        """A SCREEN CARD APPROVED LATER, DONE FROM ITS BRIEF: the screen taken on it, the worker's report the chat's answer
+        - kept as the agent's message there (a work's hand-over reads it as the main agent's words)."""
+        store = getattr(self, "action_requests", None)
+        card = (store.get(card_id) if store is not None else None) or {}
+        out = self.screen_control.start_and_work({"why": str(card.get("why") or ""), "card": card_id})
+        if out.get("report"):
+            answer = str(out["report"]).strip()
+            if out.get("trouble") or out.get("taken_back"):
+                from .common.interface_words import fill
+                answer += "\n\n" + fill("(Stopped: {0}. The screen is yours again.)", self.screen_control._code(),
+                                         str(out.get("trouble") or out.get("taken_back")))
+        else:
+            from .common.interface_words import fill
+            answer = fill("The screen was not taken: {0}", self.screen_control._code(),
+                          str(out.get("error") or "it could not begin"))
+        message = self.conversations.add_message(conversation_id, "assistant", answer,
+                                                 metadata={"origin": "screen_worker", "card": card_id})
+        return {"answer": answer, "message_id": str((message or {}).get("id") or ""), "kind": "more"}
+
+    def _screen_brief_of(self, card: str) -> str:
+        store = getattr(self, "action_requests", None)
+        row = (store.get(str(card or "")) if store is not None else None) or {}
+        return str((row.get("asks") or {}).get("brief") or "")
+
+    def _screen_keep_brief(self, card: str, brief: str) -> None:
+        store = getattr(self, "action_requests", None)
+        if store is not None and str(brief or "").strip() and not self._screen_brief_of(card):
+            store.add_asks(str(card), brief=str(brief), overview=str(brief))
+
+    def _screen_task_of(self, card: str) -> str:
+        store = getattr(self, "action_requests", None)
+        row = (store.get(str(card or "")) if store is not None else None) or {}
+        return str((row.get("asks") or {}).get("task") or "")
+
+    def _screen_keep_task(self, card: str, task: str) -> None:
+        """Whose calls a card's work on the screen is (the Instruction tab's - "这个算使用说明"), kept on the card."""
+        store = getattr(self, "action_requests", None)
+        if store is not None and str(task or "").strip() and not self._screen_task_of(card):
+            store.add_asks(str(card), task=str(task))
+
+    def _screen_extension_note(self) -> str:
+        """The browser extension in each browser, for the screen worker (agent/core/extension_offer.py)."""
+        from .agent.core.extension_offer import context_line
+        from .agent.front_screen import front_now
+        front = None if self.config.get("listener_private_mode", False) else (lambda: front_now(self.db, self.config))
+        return context_line(self.db, self.paths.data_dir, front)
+
+    def _screen_asked(self, question: Optional[Dict[str, Any]]) -> None:
+        """A QUESTION WHILE THE AGENT HAS THE SCREEN (agent/screen_control.py ask; the user, 2026-11-29: "可以临时开一个panel做
+        这个，就和claude cli一样"): its panel on the side panel (api/web/notes.js "control_ask") - and the side panel given
+        the keys, so that Enter answers it; None: taken off."""
+        side = getattr(self, "side_events", None)
+        if side is not None:
+            side.tell("control_ask", asking=question)
+        keys = getattr(self, "side_panel_keys", None)
+        if question and callable(keys):
+            try:
+                keys()
+            except Exception:
+                log.debug("the side panel could not be given the keys for the question", exc_info=True)
 
     def _chat_language(self) -> str:
         """The language the user writes to the side panel in - "zh" when their latest message there is in Chinese -
@@ -1279,14 +2541,39 @@ class AgentApplication:
         """The side panel while the agent has the screen: brought in, its edge flashing red; plain again after."""
         side = getattr(self, "side_events", None)
         control = getattr(self, "screen_control", None)
+        # WHEN IT HAD THE SCREEN, the latest few (heartbeat/judgment/look.py `agent_times`).
+        from datetime import datetime, timezone
+        times = self.__dict__.setdefault("_screen_times", [])
+        stamp = datetime.now(timezone.utc).isoformat()
+        if on and not (times and not times[-1][1]):
+            times.append([stamp, ""])
+        elif not on and times and not times[-1][1]:
+            times[-1][1] = stamp
+        del times[:-10]
         if side is not None:
-            side.tell("control", on=bool(on), **({"bar": control.bar_words(control.count)}
-                                                 if on and control is not None else {}))
+            told = side.tell("control", on=bool(on), **({"bar": control.bar_words(control.count)}
+                                                        if on and control is not None else {}))
+            # SEEN, OR WHY NOT (the user, 2026-12-01: the screen taken, no red edge, no red bar): told as which event,
+            # to how many pages - the page says in its trail when it hears it
+            log.info("the side panel told the screen is %s (event %s, %s page(s) listening)",
+                     "taken" if on else "given back", told, getattr(side, "listening", "?"))
+        # GIVEN BACK: what was told meanwhile, said now (`_side_said_notification`), in the order it came.
+        if not on:
+            held, self._held_while_controlling = getattr(self, "_held_while_controlling", None) or [], []
+            for one in held:
+                try:
+                    self._side_said_notification(one)
+                except Exception:
+                    log.info("a notification held while the agent had the screen could not be said", exc_info=True)
+            if held and side is not None:
+                side.tell("notes")
         # HELD OUT WHILE THE AGENT HAS THE SCREEN (the user, 2026-11-18: "操控屏幕的时候claude 不能collapose sidebar"):
         # never put away by itself, over a film too, brought back if anything takes it away (ui/desktop.py).
         holder = getattr(self, "side_panel_hold", None)
         if callable(holder):
             holder(bool(on))
+        else:
+            log.info("the side panel cannot be held out for the screen: nothing holds it here")
             return
         opener = getattr(self, "side_panel_in", None)
         if on and callable(opener):
@@ -1309,19 +2596,11 @@ class AgentApplication:
                     log.debug("the side panel's conversation could not be named", exc_info=True)
             return ident
 
-    def _notification_rules(self, moment: str) -> str:
-        """The learned rules like a piece of information, for the information queue's judgement."""
-        retriever = getattr(self, "lesson_retriever", None)
-        if retriever is None:
-            return ""
-        return retriever.text(("notifications",), moment, rules=6, examples=2, site="information queue")
-
     #: SAID WITH WHAT WAS DECIDED BY LEARNED RULES (the user, 2026-11-16: "model 可以在chat里列出某个decision用到了哪些规则
     #: （选最重要的，不超过3条），方便我evaluate").
     RULES_USED_NOTE = """
 
-[WHEN WHAT YOU SAY OR DO FOLLOWS LEARNED RULES - lessons you found (lesson_find, search_lessons), rules you were \
-given, or your memory - end your reply with a short block, so that the user can judge them: a line "Rules used:" \
+[WHEN WHAT YOU SAY OR DO FOLLOWS LEARNED RULES - rules you were given, or your memory - end your reply with a short block, so that the user can judge them: a line "Rules used:" \
 (in Chinese "用到的规则：" when you answer in Chinese), then at most three of them, the most important first, one a \
 line starting with "- ", each in a few words. Leave the block out when no learned rule decided anything.]"""
 
@@ -1329,7 +2608,7 @@ line starting with "- ", each in a few words. Leave the block out when no learne
     ELSEWHERE_TURNS, ELSEWHERE_CHARS = 8, 600
 
     #: How much of each the side watch is given of what the user means to do.
-    HEADS_UP_TODOS, HEADS_UP_TURNS = 15, 8
+    HEADS_UP_TURNS = 8
 
     def _screen_now(self, how: str) -> Dict[str, Any]:
         """THE USER'S SCREEN NOW, for the information queue's judge (agent/information_queue.py): "text" - the window
@@ -1356,19 +2635,13 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 out["no_picture"] = str(pictures.why)
         return out
 
-    def _heads_up_context(self) -> str:
-        """WHAT THE USER MEANS TO DO, for the side watch (heartbeat/monitor/heads_up.py): their open to-dos, the
-        calendar of the next day, the side panel's conversation (its summary and last turns), the memory's index
-        and the lessons on what they want to be told."""
+    def _heads_up_context(self, missed: bool = True) -> str:
+        """WHAT THE USER MEANS TO DO, for the judgment system's look (heartbeat/judgment/) and Play: the calendar
+        of the next day, the side panel's conversation (its summary and last turns) and the
+        memory's index - no lessons (the user, 2026-11-22). (`missed` is kept for its callers: the missed chances it
+        added went with the Monitor, 2026-11-23.)"""
         from datetime import timedelta
         parts: List[str] = []
-        try:
-            todos = [f"- {one.get('text')}" + (f": {str(one.get('detail') or '')[:160]}" if one.get("detail") else "")
-                     for one in self.todos.open()[:self.HEADS_UP_TODOS]]
-            if todos:
-                parts.append("OPEN TO-DOS:\n" + "\n".join(todos))
-        except Exception:
-            log.debug("the to-dos could not be read for the side watch", exc_info=True)
         try:
             from .common.events.models import utcnow
             now = utcnow()
@@ -1395,29 +2668,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         memory = getattr(self, "memory_files", None)
         if memory is not None and memory.index():
             parts.append("THE AGENT'S MEMORY (index):\n" + memory.index()[:3000])
-        try:
-            lessons = self.lessons.text("notifications")
-            if lessons:
-                parts.append("WHAT THEY WANT TO BE TOLD (learned):\n" + lessons[:3000])
-        except Exception:
-            log.debug("the lessons could not be read for the side watch", exc_info=True)
-        try:
-            from .agent.missed_chances import recent
-            missed = recent(self.db)
-            if missed:
-                # THE TIMES IT WAS SILENT AND HELP WAS WANTED (agent/missed_chances.py): in a moment like one, speak.
-                parts.append("WHEN THEY NEEDED HELP AND THE AGENT WAS SILENT (learned - in a moment like one of these, "
-                             "offer that help):\n" + missed[:3000])
-        except Exception:
-            log.debug("the missed chances could not be read for the side watch", exc_info=True)
+        # NO LESSONS (the user, 2026-11-22: the side watch has its own notes, "没有lesson").
         return "\n\n".join(parts)
-
-    def _side_asks(self, after: str, before: str) -> List[Dict[str, Any]]:
-        """What the user asked in the side panel between two times (agent/missed_chances.py): [{"at", "text"}]."""
-        side = self.side_conversation()
-        return [{"at": str(one.get("created_at") or ""), "text": str(one.get("content") or "")}
-                for one in self.conversations.messages(side, limit=None)
-                if one.get("role") == "user" and after < str(one.get("created_at") or "") <= before]
 
     def _more_context(self, conversation_id: Optional[str], asked: str = "") -> str:
         """What every answer is given besides its own conversation: the agent's memory's index - and, in a
@@ -1425,11 +2677,61 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         放在一起（类似于自动resume, 每次打开新的chat都有之前的context)"."""
         memory = getattr(self, "memory_files", None)
         said = (memory.note() if memory is not None else "") + self.RULES_USED_NOTE
+        # WHETHER THE BROWSER EXTENSION IS IN EACH BROWSER, AND ITS STORE LINK TO OFFER (agent/core/extension_offer.py;
+        # the user, 2026-11-23) - never in private mode (nothing of the window in front read then).
+        try:
+            from .agent.core.extension_offer import context_line
+            from .agent.front_screen import front_now
+            front = None if self.config.get("listener_private_mode", False) else (
+                lambda: front_now(self.db, self.config))
+            said += context_line(self.db, self.paths.data_dir, front)
+        except Exception:
+            log.debug("the extension's state could not be given to the chat", exc_info=True)
+        # WHAT THE WORKS FROM THIS CHAT CHANGED LATELY (`_works_changed_note`; the user, 2026-11-30)
+        try:
+            said += self._works_changed_note(conversation_id)
+        except Exception:
+            log.debug("what the works changed could not be given to the chat", exc_info=True)
+        # ITS WORKS BY THEIR THINGS' IDS (`_works_of_this_chat_note`; the user, 2026-12-07)
+        try:
+            said += self._works_of_this_chat_note(conversation_id)
+        except Exception:
+            log.debug("the chat's works could not be given to it", exc_info=True)
+        # THE ACCOUNTS THE USER KEPT, AND HOW A MISSING ONE IS ASKED FOR (agent/core/account_ask.py; the user, 2026-11-29:
+        # the chat, knowing of none, said a store had no API and offered the screen).
+        try:
+            from .agent.core.account_ask import context_line as _accounts_line
+            said += _accounts_line(getattr(self, "accounts", None))
+        except Exception:
+            log.debug("the accounts could not be given to the chat", exc_info=True)
         # THE FILES BEARING ON IT READ BY THE MODEL ITSELF, from the index, as Claude reads its own (the user, 2026-11-17:
         # "记忆检索现在和claude的检索方式一样") - no search by likeness.
         side = str(self.config.get("side_conversation_id", "") or "")
+        # A THREAD ABOUT ONE MESSAGE ALONE (api/routes.py reply_only; the user, 2026-11-22: "不含别的context的交流（当然model
+        # 可以search for related context)"): nothing of the main conversation - its own tools find what bears on it.
+        thread = False
+        if conversation_id and conversation_id != side:
+            try:
+                first = (self.conversations.messages(conversation_id, limit=None) or [{}])[0]
+                thread = (first.get("metadata") or {}).get("origin") == "thread_of"
+            except Exception:
+                log.debug("whether a conversation is a thread could not be read", exc_info=True)
+        # THE MAIN CHAT'S OWN md AND HISTORY (common/step_notes.py "main_chat", chat.md; the user, 2026-11-25: "这个chat保存，
+        # 然后chat用呀 ... 在message内部的chat不用这个md"): how the user wants the chat to answer and act - every answer
+        # given it but a message's own thread's.
+        if not thread:
+            try:
+                from .common.step_notes import StepNotes, steps_root
+                own = str(StepNotes("main_chat", steps_root(self.paths.data_dir)).context() or "")
+                if own:
+                    said += "\n\n" + own
+            except Exception:
+                log.debug("the main chat's md could not be read", exc_info=True)
         if not side or not conversation_id or conversation_id == side:
             return said
+        if thread:
+            return said + ("\n\n[THIS IS A THREAD ABOUT ONE MESSAGE ALONE - the one above. Nothing of the main "
+                           "conversation is given here; search the user's records with your tools for what bears on it.]")
         kept = self.conversations.summary(side)
         last = [one for one in self.conversations.messages(side, limit=None)
                 if one.get("role") in ("user", "assistant") and str(one.get("content") or "").strip()]
@@ -1442,13 +2744,36 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                   + ("The last turns:\n" + "\n".join(lines) if lines else "") + "\n]")
         return said + before
 
+    def _screen_taken(self) -> bool:
+        control = getattr(self, "screen_control", None)
+        return control is not None and getattr(control, "on", False) is True
+
     def _side_chatting(self) -> bool:
-        """Whether the user is talking in the side panel now: something said there lately, or its answer coming."""
+        """Whether the user is talking in the side panel now: something said there lately, or its answer coming - and
+        ALL THE WHILE THE AGENT HAS THE SCREEN (the user, 2026-11-30: "屏幕操控过程中主agent的其它消息都先别发"): what is not
+        urgent waits, as while they chat."""
         from .agent.information_queue import CHATTING_SECONDS
+        if self._screen_taken():
+            return True
         if time.monotonic() - float(getattr(self, "side_last_said", 0.0) or 0.0) < CHATTING_SECONDS:
             return True
         ident = str(self.config.get("side_conversation_id", "") or "")
         return bool(ident) and self.two_speed.working(ident)
+
+    def _chat_seconds(self) -> Optional[float]:
+        """HOW LONG AGO THE USER LAST SAID SOMETHING IN THE CHAT - the side panel, a thread of one message, a chat turn
+        (api/routes.py sets `side_last_said`); 0 while the agent answers them; None when they have not since it began
+        (the delivery holds what is not urgent while they chat: the user, 2026-11-23)."""
+        two = getattr(self, "two_speed", None)
+        if self._screen_taken():
+            return 0.0                                   # the agent has the screen: nothing said meanwhile
+        try:
+            if two is not None and two.answering():
+                return 0.0
+        except Exception:
+            log.debug("whether the agent is answering could not be read", exc_info=True)
+        said = float(getattr(self, "side_last_said", 0.0) or 0.0)
+        return max(0.0, time.monotonic() - said) if said else None
 
     def _front_line(self) -> str:
         """What is in front of the user, in a line - none in private mode."""
@@ -1461,21 +2786,81 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         ident = str(self.config.get("side_conversation_id", "") or "")
         return self.conversations.messages(ident, limit=None)[-12:] if ident else []
 
-    def _side_said(self, role: str, words: str, metadata: Dict[str, Any]) -> None:
-        """One more line of the side panel's conversation - never in the way of what made it."""
+    def _side_said(self, role: str, words: str, metadata: Dict[str, Any], notes: bool = False) -> None:
+        """One more line of the side panel's conversation - `notes`: the NOTIFICATIONS' own (`notes_conversation`) -
+        never in the way of what made it."""
         try:
-            self.conversations.add_message(self.side_conversation(), role, words, metadata=metadata)
+            self.conversations.add_message(self.notes_conversation() if notes else self.side_conversation(), role, words,
+                                           metadata=metadata)
         except Exception:
             log.info("the side panel's conversation could not be written to", exc_info=True)
 
-    def _side_compacted(self, conversation_id: str, through: Dict[str, Any], count: int, summary: str) -> None:
+    # -- TWO VIEWS, TWO CONVERSATIONS (the user, 2026-11-30: "agent给你的提示(什么summary什么的)和你chat上的东西分开。用两个view,
+    # 可以切换（两个地方都可以聊，当前焦点是哪个就在那里聊)"; "聊天派出的工作的消息 - 聊天视图"; "你让agent自己理解，就相当于是一个
+    # 个msg, 然后有user回答"; "拆开吧"): the chat - what the user and the agent say, a work's from the chat, the screen;
+    # THE NOTIFICATIONS - what the agent tells on its own (summaries, heads-ups, reminders, recommendations, reports,
+    # background works) and what is said to it there. The same agent; each its own history. ---------------------------
+    #: The message origins that belong to the notifications (the split of what was said before them).
+    NOTES_ORIGINS = ("notification", "notification_answer")
+
+    def notes_conversation(self) -> str:
+        lock = self.__dict__.setdefault("_notes_conversation_lock", threading.Lock())
+        with lock:
+            kept = str(self.config.get("side_notes_conversation_id", "") or "")
+            ident = self.conversations.ensure(kept or None)
+            if ident != kept:
+                self.config.set("side_notes_conversation_id", ident, internal=True)
+                try:
+                    self.conversations.set_title(ident, "Notifications")
+                except Exception:
+                    log.debug("the notifications' conversation could not be named", exc_info=True)
+        self._notes_split(ident)
+        return ident
+
+    def _notes_split(self, notes: str) -> int:
+        """ONCE: what the notifications said in the one conversation before there were two - and what was said about a
+        card of theirs, with the agent's answers to it - moved to theirs; nothing deleted, only where it belongs. How
+        many."""
+        if str(self.config.get("side_notes_split", "") or "") == "1":
+            return 0
+        lock = self.__dict__.setdefault("_notes_split_lock", threading.Lock())
+        with lock:
+            if str(self.config.get("side_notes_split", "") or "") == "1":
+                return 0
+            side = str(self.config.get("side_conversation_id", "") or "")
+            moved: List[str] = []
+            if side and side != notes:
+                about_card = False
+                for one in self.conversations.messages(side, limit=None):
+                    meta = one.get("metadata") or {}
+                    origin = str(meta.get("origin") or "")
+                    if one.get("role") == "user" and origin not in self.NOTES_ORIGINS:
+                        about = meta.get("about") if isinstance(meta.get("about"), dict) else {}
+                        about_card = str(about.get("kind") or "") in ("card", "report", "item")
+                    if origin in self.NOTES_ORIGINS or (about_card and one.get("role") in ("user", "assistant")
+                                                        and origin not in ("compacted", "chat_work", "work_handover",
+                                                                           "screen_approved", "command_approved")):
+                        moved.append(str(one["id"]))
+                for start in range(0, len(moved), 400):
+                    part = moved[start:start + 400]
+                    self.db.execute(f"UPDATE messages SET conversation_id = ? WHERE id IN ({','.join('?' * len(part))})",
+                                    (notes, *part))
+            self.config.set("side_notes_split", "1", internal=True)
+            log.info("the side panel's history split: %d of the notifications' messages moved to their own", len(moved))
+            return len(moved)
+
+    def _side_compacted(self, conversation_id: str, through: Dict[str, Any], count: int, summary: str,
+                        point: bool = False) -> None:
         """SUMMARISED, SAID IN THE CHAT AS CLAUDE'S CLI SAYS IT (the user, 2026-11-17: "做好总结之后要在chat里说明总结已经做
         好了（总结这个用claude cli 一样的显示，不作为一个notification提醒用户，只是能看到)"): a line where the summary
-        ends, its summary a press away - kept in the conversation as a mark the model never reads (role "system")."""
+        ends, its summary a press away - kept in the conversation as a mark the model never reads (role "system").
+        `point`: a summary point only (agent/chat_digest.py `_point`, 2026-11-24) - what it covers is still given to the
+        model word for word, so its pictures are kept as before it (chat_pictures `tidy`)."""
         try:
             self.conversations.add_message(conversation_id, "system", "", metadata={
-                "origin": "compacted", "at": str(through.get("created_at") or ""), "count": int(count),
-                "summary": str(summary or "")[:20000]})
+                "origin": "compacted", "at": str(through.get("created_at") or ""),
+                "through": str(through.get("id") or ""), "count": int(count),
+                "summary": str(summary or "")[:20000], **({"point": True} if point else {})})
         except Exception:
             log.info("the chat's summary mark could not be kept", exc_info=True)
             return
@@ -1484,7 +2869,19 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             side.tell("compacted")
 
     def _side_said_notification(self, said: Dict[str, Any]) -> None:
-        """A notification, as the agent said it in the side panel: why first, then what (notes.js notesCard)."""
+        """A notification, as the agent said it in the side panel: why first, then what (notes.js notesCard).
+        NOT WHILE THE AGENT HAS THE SCREEN (the user, 2026-11-29: "操控屏幕这个红色的progress bar期间是不是不要弹出其它的
+        notification"): held, and said once the screen is given back (`_screen_panel`)."""
+        control = getattr(self, "screen_control", None)
+        if control is not None and getattr(control, "on", False):
+            held = self.__dict__.setdefault("_held_while_controlling", [])
+            held.append(said)
+            # TOLD TO THE AGENT THAT HAS THE SCREEN with its next step - one about what it does it asks in its panel.
+            try:
+                control.news(said)
+            except Exception:
+                log.debug("what came could not be told to the agent with the screen", exc_info=True)
+            return
         from .common.notifications import category_of
         meta = said.get("metadata") or {}
         why = str(meta.get("reason") or "").strip()
@@ -1499,25 +2896,59 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                                            spoken or why, "" if spoken else title,
                                            "" if spoken or message == title else message,
                                            "" if spoken and url in spoken else url) if one)
-        self._side_said("assistant", words, {"origin": "notification", "notification_id": str(said.get("id") or ""),
+        self._side_said("assistant", words, notes=True, metadata={"origin": "notification",
+                                                                  "notification_id": str(said.get("id") or ""),
                                              "category": category_of(said), "url": str(meta.get("url") or ""),
                                              "title": title, "why": why, "words": message, "said": spoken,
                                              "rules": list(meta.get("rules_used") or []),
                                              **({"report_groups": meta["report_groups"]}
-                                                if isinstance(meta.get("report_groups"), list) else {})})
+                                                if isinstance(meta.get("report_groups"), list) else {}),
+                                             **({"delivered": meta["delivered"]}
+                                                if isinstance(meta.get("delivered"), dict) else {}),
+                                             # The daily report's issue, a press away (agent/notify_model/).
+                                             **({"daily_report": meta["daily_report"]}
+                                                if isinstance(meta.get("daily_report"), dict) else {}),
+                                             # ITS OWN ANSWERS KEPT WITH IT (the user, 2026-11-24: "这里怎么又变成got it
+                                             # 而不是之前的downloaded"): drawn again from the chat, the card had lost
+                                             # them and fell back to the generic ones.
+                                             **({"quick": meta["quick"]} if isinstance(meta.get("quick"), list) else {}),
+                                             **({"work_question": meta["work_question"]}
+                                                if meta.get("work_question") else {}),
+                                             **({"structured": meta["structured"]}
+                                                if isinstance(meta.get("structured"), dict) else {}),
+                                             # WHAT IT IS ABOUT (agent/notify_model/context.py; the user, 2026-11-23):
+                                             # its head line and More details, told before as when it was live.
+                                             **({"context": meta["context"]}
+                                                if isinstance(meta.get("context"), dict) else {})})
+        # THE REPORT POPS TOO, at the top right of the screen (ui/popups.py; the user, 2026-12-03: "这个也要做弹框"): its
+        # title and a line a section, as code counted them - its card in the side panel as ever.
+        report = meta.get("daily_report")
+        popper = getattr(self, "show_report_popup", None)
+        # THE REPORT ITSELF ONLY (the user, 2026-12-04, of a "Your report - Your day" popup: "这里是个bug"): a summary
+        # carries the report as a link alone (notify_model/summaries.py, link_only) - its card, never the report's popup.
+        if isinstance(report, dict) and callable(popper) and not report.get("link_only"):
+            try:
+                popper({"issue": str(report.get("issue") or ""), "title": title or message,
+                        "lines": [f"{one.get('title')}: {len(one.get('items') or [])}"
+                                  for one in report.get("sections") or []
+                                  if isinstance(one, dict) and one.get("title") and one.get("items")]})
+            except Exception:
+                log.info("the report's popup could not be shown", exc_info=True)
 
     def learn_answer(self, notification: Optional[Dict[str, Any]], answer: str, meaning: str = "",
-                     said: str = "", question: Optional[Dict[str, Any]] = None) -> Optional[str]:
+                     said: str = "", question: Optional[Dict[str, Any]] = None,
+                     tell_side: bool = True) -> Optional[str]:
         """One answer, an example for the lessons: what was said or asked, why
-        it was made, what the user answered, in their words."""
+        it was made, what the user answered, in their words. `tell_side` False: their words are in the side panel's
+        conversation already (Chat about this, agent/chat_about.py)."""
         shown = notification or {}
-        if shown.get("id"):
+        if shown.get("id") and tell_side:
             # AND IN THE SIDE PANEL'S CONVERSATION: the user's answer to what the agent told them.
             told = str(shown.get("title") or shown.get("message") or "")[:200]
             words = f'(Answered the notification "{told}": {meaning or self.ANSWERS.get(answer, answer)})'
             self._side_said("user", words + (f"\n{said}" if said else ""),
                             {"origin": "notification_answer", "notification_id": str(shown.get("id")),
-                             "answer": answer})
+                             "answer": answer}, notes=True)
         title = str(shown.get("title") or (question or {}).get("question") or "")
         message = str(shown.get("message") or (question or {}).get("task_detail") or "")
         if not (title or message) or (shown.get("kind") not in (None, "proactive")
@@ -1525,11 +2956,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             return None
         meaning = meaning or self.ANSWERS.get(answer, answer)
         summary = f'The agent said "{title}": {message[:600]} - the user answered "{answer}": {meaning}.'
-        part_of = self.item_links.note("notification", str(shown.get("id") or ""))
-        if part_of:
-            summary += f" {part_of}"
         if (shown.get("metadata") or {}).get("recommended"):
-            from .heartbeat.monitor.reserve import chain_line
+            from .heartbeat.judgment.chain import chain_line
             summary += f" {chain_line(shown.get('metadata'))}"
         try:
             source = str(shown.get("id") or (question or {}).get("id") or "")
@@ -1569,14 +2997,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         if shown is not None and not (shown.get("metadata") or {}).get("question_id"):
             self.learn_answer(shown, "got_it")
 
-    def chat_reply_notice(self, answer: str, conversation: str = "") -> None:
-        """A REPLY NOBODY WAS THERE TO READ (the user, 2026-11-04): the chat closed before
-        the model was done. Said as a notification, opened in the chat; a blocker holds
-        it like any other."""
-        # NO LONGER A NOTIFICATION (the user, 2026-11-13: only recommendations, the calendar, the report,
-        # risks, the day ahead and closing up - "其它都取消"): the reply is in its conversation.
-        log.info("a chat reply came after the chat closed (%s): kept in its conversation", conversation)
-
     def notification_chat(self, notification_id: str, said: str) -> bool:
         """WRITTEN ON A NOTIFICATION (the user, 2026-11-04: "所有notification 底下有一个可以chat的
         东西 ... 这个agent也会记为lesson", "我chat回复之后就关闭", "改成不回复"): dismissed, and a
@@ -1589,36 +3009,9 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         meta = shown.get("metadata") or {}
         if meta.get("question_id"):
             self.questions.expire(str(meta["question_id"]))   # this is its answer
-        if meta.get("learning_question"):
-            # A learning question answered in their words (the chat bar): its lessons' evidence.
-            self.learning_questions.answer_in_words(notification_id, said)
         self.learn_answer(shown, "chat_reply", "the user answered it in their own words",
                           said=said)
         return True
-
-    def notification_to_todo(self, notification_id: str) -> Optional[Dict[str, Any]]:
-        """"Add to to-do": no more notifications about it - dismissed, and
-        the question it asked, if any, answered so - and on the to-do list,
-        shown in To do on the Overview until it is done."""
-        shown = self.notifications.get(notification_id)
-        if shown is None:
-            return None
-        self.notifications.mark_read(notification_id)
-        meta = shown.get("metadata") or {}
-        question_id = str(meta.get("question_id") or "")
-        question = self.questions.get(question_id) if question_id else None
-        if question is not None and question.status == "pending":
-            from .agent.feedback.templates import TO_TODO
-            self.feedback.answer(question_id, TO_TODO, notification_id=notification_id)
-            found = self.db.query_one("SELECT id FROM todo_items WHERE notification_id = ? "
-                                      "AND deleted_at = ''", (notification_id,))
-            if found is not None:
-                return self.todos.get(found["id"])
-        else:
-            self.learn_answer(shown, "to_todo")      # a question's answer is learned as one
-        return self.todos.add(str(shown.get("title") or ""), str(shown.get("message") or ""),
-                              notification_id=notification_id,
-                              task_id=str(meta.get("task_id") or ""))
 
     def bad_notification(self, notification_id: str,
                          said: str = "") -> Optional[str]:
@@ -1631,16 +3024,10 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         task_id = str((shown.get("metadata") or {}).get("task_id") or "")
         task = self.scheduler.store.get(task_id) if task_id else None
         self.notifications.mark_read(notification_id)
-        # One of the Monitor's: kept whole with why it was made (engine.on_bad) - what moves the
-        # recommendations' own lines.
-        try:
-            self.monitor.on_bad(shown, said)
-        except Exception:
-            log.warning("the Monitor could not keep a bad notification", exc_info=True)
         if (shown.get("metadata") or {}).get("recommended"):
             # A RECOMMENDATION IS LEARNED ONCE, AS ONE (the user, 2026-11-09): it was also kept
             # among the notifications' lessons, and one mark made the same lesson twice.
-            from .heartbeat.monitor.reserve import chain_line
+            from .heartbeat.judgment.chain import chain_line
             return self.lessons.record("recommendations", f"bad:{notification_id}",
                                        f'The agent recommended "{shown.get("title") or ""}": '
                                        f'{str(shown.get("message") or "")[:400]} - the user called '
@@ -1650,26 +3037,39 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         return self.calendar_nature.record("bad_notification", task, shown,
                                            said=said)
 
-    #: What each choice on a story means, for the lessons.
-    CHOICES = {"more": "wanted more like it", "less": "was not interested",
-               "knew": "already knew it", "add_to_collection": "kept it in their collection",
+    #: What each choice on something kept means, for the lessons.
+    CHOICES = {"add_to_collection": "kept it in their collection",
                "taken_out": "took it out of their collection"}
 
     def learn_choice(self, story: Dict[str, Any], action: str) -> Optional[str]:
-        """A choice on a story of the newspaper, an example for the lessons: found
-        by the next issue and by what the Monitor recommends."""
+        """A choice on something the agent said - kept in the collection, or taken out of it - an
+        example for the lessons."""
         title = str(story.get("title") or "")
         said = str(story.get("english") or story.get("detail") or "")[:400]
         return self.lessons.record(
             "recommendations", f"story:{story.get('id') or ''}:{action}",
-            f'The newspaper showed "{title}": {said} - the user {self.CHOICES.get(action, action)}.',
+            f'The agent showed "{title}": {said} - the user {self.CHOICES.get(action, action)}.',
             action=action, content=json.dumps(story, ensure_ascii=False, default=str))
 
+    #: ADDED BY MISTAKE (the user, 2026-11-25: a bookmark added and taken out again within two minutes): neither kept
+    #: as a choice.
+    MISTAKE_SECONDS = 120
+
+    def unlearn_mistake(self, story_id: str, action: str = "add_to_collection") -> bool:
+        """The choice `action` on `story_id` taken back if it was made within MISTAKE_SECONDS - whether it was."""
+        from datetime import datetime, timedelta, timezone
+        since = (datetime.now(timezone.utc) - timedelta(seconds=self.MISTAKE_SECONDS)).isoformat()
+        try:
+            return bool(self.lessons.forget_source("recommendations", f"story:{story_id}:{action}", since=since))
+        except Exception:
+            log.debug("a choice made by mistake could not be taken back", exc_info=True)
+            return False
+
     def collection_items(self) -> List[Dict[str, Any]]:
-        """The collection as a list: what the Collections panel shows and groups."""
-        from .heartbeat.connections.recommend import collection
+        """The collection as a list: what the Collections panel shows and groups (agent/collection.py)."""
+        from .agent.collection import items
         out = []
-        for one in collection(self.db)["items"]:
+        for one in items(self.db):
             story = one["story"]
             sources = [str(url) for url in story.get("sources") or [] if url]
             out.append({"id": one["story_id"], "text": str(story.get("title") or ""),
@@ -1681,66 +3081,11 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                         "issue_no": story.get("issue_no"), "at": one["collected_at"]})
         return out
 
-    def local_post(self, path: str, body: Dict[str, Any]) -> Any:
-        """One of the application's own routes, asked as its page asks it: what a
-        panel beside the avatar does is what the Overview does, by the same code."""
-        import urllib.error
-        import urllib.request
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{int(self.config.get('api_port', 8756))}{path}",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", **self.api_access.headers()})
-        try:
-            with urllib.request.urlopen(request, timeout=120) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            said = json.loads(exc.read().decode("utf-8") or "{}")
-            raise ValueError(str(said.get("error") or said or exc)) from exc
-
-    def _work_actions(self, versions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """What came of a piece of work, as the Overview offers it: the newest outcome there is,
-        of one finished or stopped."""
-        from .common.interface_words import shown
-        for one in reversed(versions):
-            if one.get("state") not in ("finished", "stopped"):
-                continue
-            label = shown("Open the latest outcome", self.config)
-            if one.get("items"):
-                return [{"key": "open", "label": label, "path": "/api/work/handed/open",
-                         "body": {"run": one.get("run"), "n": one["items"][0].get("n")}}]
-            if one.get("result"):
-                return [{"key": "open", "label": label, "path": "/api/work/reveal",
-                         "body": {"run": one.get("run"), "path": one["result"], "open": True}}]
-        return []
-
     def _asks_of(self, run: str) -> List[Dict[str, Any]]:
         """What a run going asks of the user now: to approve a command or an install, or what to
         do about its model. A run is in a process of its own: it is asked."""
         said = self.work.live(run, 1 << 31, calls=1 << 31)
         return list((said or {}).get("pending") or [])
-
-    def _work_asks(self, versions: List[Dict[str, Any]]) -> Tuple[List[str], List[Dict[str, Any]]]:
-        """WORK STATUS SAYS WHAT IT WAITS FOR (the user, 2026-11-06): what a piece of work going
-        asks, in words, and the buttons that answer it. Answered, the work goes on."""
-        from .common.interface_words import shown
-        notes: List[str] = []
-        actions: List[Dict[str, Any]] = []
-        for one in versions:
-            if one.get("state") != "ongoing" or not one.get("run"):
-                continue
-            for ask in self._asks_of(str(one["run"])):
-                said = ": ".join(str(part) for part in (ask.get("title"), ask.get("what")) if part)
-                notes.append(shown("Waiting for you: {0}", self.config).replace("{0}", said))
-                if ask.get("why"):
-                    notes.append(shown("Why: {0}", self.config).replace("{0}", str(ask["why"])))
-                model = ask.get("kind") == "model"
-                for allow, words in ((True, "Try again now" if model else "Approve"),
-                                     (False, "End the run" if model else "Deny")):
-                    actions.append({"key": f"ask:{ask.get('id')}:{int(allow)}", "changes": True,
-                                    "label": shown(words, self.config), "path": "/api/work/approve",
-                                    "body": {"run": one["run"], "request": ask.get("id"),
-                                             "allow": allow}})
-        return notes, actions
 
     def tell_work_waiting(self) -> None:
         """WORK STOPPED ON THE USER IS NOT LEFT SILENT: told once for each thing it asks, whichever
@@ -1757,80 +3102,18 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                     continue
                 told.add(ident)
                 # A COMMAND OUTSIDE THE SANDBOX WAITS FOR THE SUMMARY with the rest of what is to be
-                # approved (the user, 2026-11-12: "作为approve的一环") - unless its work is due before
-                # it ("带上ddl"): then at once, its deadline said; its model in trouble, at once.
-                due = self.run_deadline(str(one["run"]))
-                if ask.get("kind") != "model" and not (due and self.approvals.urgent(due)):
+                # approved (the user, 2026-11-12: "作为approve的一环"); its model in trouble, at once. (Its deadline
+                # came from the old daily agenda's thing - deleted with it, the user, 2026-11-23.)
+                if ask.get("kind") != "model":
                     continue
-                if due:
-                    ask = dict(ask, what=" - ".join(part for part in (
-                        str(ask.get("what") or ""),
-                        shown("Due: {0}", self.config).replace("{0}", due)) if part))
-                # THROUGH THE MONITOR (the user, 2026-11-13/14): due before the report, its "Due soon, not
-                # done yet"; its model in trouble, the application's own.
+                # THROUGH THE ONE DELIVERY OUTLET (the user, 2026-11-13/14): due before the report, its "Due soon,
+                # not done yet"; its model in trouble, the application's own.
                 said = ": ".join(str(part) for part in (ask.get("title"), ask.get("what")) if part)
-                self.monitor.relay(
+                self.delivery.send(
                     "system" if ask.get("kind") == "model" else "deadline",
                     shown("Work is waiting for you", self.config),
                     f'{said}\n{shown("Answer it under Work status, in To do.", self.config)}',
                     kind="approval", dedupe_key=f"work-waits-{ident}")
-
-    #: The approvals panel's groups, by where each thing waiting came from.
-    APPROVAL_GROUPS = (("agenda", "Your day's plan"), ("work", "Work going"),
-                       ("society", "Agents Society replies"), ("held", "Held back by review"),
-                       ("todo", "To-dos"))
-
-    def _approval_sections(self) -> List[Dict[str, Any]]:
-        """FOR YOUR APPROVAL (agent/approvals.py, the user, 2026-11-12: "open approve一次显示所有需要
-        approve的"): first Approve all - each a plain yes approves - then each by its group, with
-        its why and its answers."""
-        from .common.interface_words import shown
-        say = lambda text: shown(text, self.config)                 # noqa: E731
-        items = self.approvals.items()
-        batch = [one["key"] for one in items if one["batch"]]
-        out: List[Dict[str, Any]] = []
-        if len(batch) > 1:
-            out.append({"name": say("All at once"), "rows": [{
-                "id": "approvals-all", "title": say("Approve all ({0})").replace("{0}", str(len(batch))),
-                "detail": say("Each one that a plain yes approves - not those that need your answer."),
-                "actions": [{"key": "all", "label": say("Approve all"), "changes": True,
-                             "confirm": True, "path": "/api/approvals/all",
-                             "body": {"keys": batch}}]}]})
-        # GROUPED BY WHAT IT IS ABOUT, IN ORDER OF IMPORTANCE AND URGENCY (agent/reports.py).
-        for group in self.approvals.groups(items):
-            name = group["group"] or "For your approval"
-            rows = []
-            for one in group["items"]:
-                if one["answer"]:
-                    actions = [{"key": "answer", "label": say("Answer"), "writes": True,
-                                "changes": True, "fields": [say("Your answer")], "keys": ["text"],
-                                "yes": say("Send"), "path": "/api/approvals/decide",
-                                "body": {"key": one["key"], "yes": True}}]
-                else:
-                    actions = [{"key": "yes", "label": say(one["yes"]), "changes": True,
-                                "path": "/api/approvals/decide",
-                                "body": {"key": one["key"], "yes": True}}]
-                actions.append({"key": "no", "label": say(one["no"]), "changes": True,
-                                "path": "/api/approvals/decide",
-                                "body": {"key": one["key"], "yes": False}})
-                # IN WORDS, TOO (the user, 2026-11-12: "还要有一个我可以回复的东西（文字回复)").
-                if one.get("replies") and not one["answer"]:
-                    actions.append({"key": "reply", "label": say("Reply"), "writes": True,
-                                    "changes": True, "fields": [say("Tell the agent...")],
-                                    "keys": ["text"], "yes": say("Send"),
-                                    "path": "/api/approvals/decide",
-                                    "body": {"key": one["key"], "yes": False}})
-                if one.get("already"):
-                    actions.append({"key": "already", "label": say("Already done"), "changes": True,
-                                    "path": "/api/approvals/decide",
-                                    "body": {"key": one["key"], "yes": False, "already": True}})
-                rows.append({"id": one["key"], "title": one["title"], "folds": True,
-                             "detail": one["detail"], "why": say(one["why"]) if one["why"] else "",
-                             "note": say("Due: {0}").replace("{0}", one["due"]) if one["due"] else "",
-                             "actions": actions})
-            if rows:
-                out.append({"name": say(name), "rows": rows})
-        return out
 
     def _waiting_sections(self, side: bool = False) -> List[Dict[str, Any]]:
         """THE WAITING LIST (the user, 2026-11-06: "用列表，显示各种标题，我可以expand"): each by its
@@ -1879,16 +3162,30 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 "reactions": list(meta.get("reactions") or []),     # the user's quick reactions to it
                 "bad": bool(meta.get("bad_content")),               # and whether they said it was bad content
                 "good": bool(meta.get("good_content")),             # or good (the thumbs, 2026-11-20)
-                # A learning question's options, to be pressed - and the one pressed (heartbeat/lessons/questions.py).
-                "learning": ({"options": [str(one.get("label") or "") for one in
-                                          (meta["learning_question"].get("options") or [])],
-                              "answered": str(meta["learning_question"].get("answered") or "")}
-                             if meta.get("learning_question") else None),
                 "note": shown("Trigger: {0}", self.config).replace(
                     "{0}", shown(told_from(meta), self.config)
                     + (f" - {what_set_it_off(meta)}" if what_set_it_off(meta) else "")),
                 # THE REPORT'S EVENTS, ALL OF THEM, drawn in the chat by group (agent/reports.py _chat_groups).
                 **({"report": list(meta["report_groups"])} if isinstance(meta.get("report_groups"), list) else {}),
+                **({"delivered": dict(meta["delivered"])} if isinstance(meta.get("delivered"), dict) else {}),
+                **({"waiting": dict(meta["waiting"])} if isinstance(meta.get("waiting"), dict) else {}),
+                **({"approval": dict(meta["approval"])} if isinstance(meta.get("approval"), dict) else {}),
+                **({"briefing": True} if isinstance(meta.get("briefing"), dict) else {}),
+                # THE NOTIFICATION MODEL'S (agent/notify_model/): an ask's own quick answers, the daily report's issue to
+                # open, and the follow-ups said in this card's thread.
+                **({"quick": list(meta["quick"])} if isinstance(meta.get("quick"), list)
+                   # a work's question told before it had answers of its own: no buttons (2026-11-24)
+                   else {"quick": []} if isinstance(meta.get("work_question"), dict) else {}),
+                **({"daily_report": dict(meta["daily_report"])} if isinstance(meta.get("daily_report"), dict) else {}),
+                # A SUMMARY IN PARTS (common/structured_summary.py), drawn so in its card.
+                **({"structured": dict(meta["structured"])} if isinstance(meta.get("structured"), dict) else {}),
+                **({"follow_ups": list(meta["follow_ups"])} if isinstance(meta.get("follow_ups"), list) else {}),
+                # WHAT IT IS ABOUT - its project, to-do, where it came from, what it names to open (agent/notify_model/
+                # context.py; the user, 2026-11-23: "所有的event你得给我context").
+                **({"context": dict(meta["context"])} if isinstance(meta.get("context"), dict) else {}),
+                # A WORK'S QUESTION WHOSE RUN HAD ANOTHER ANSWERED SINCE (the user, 2026-11-24): that one under it, and
+                # "Same as the answered one - close" (agent/approvals.py `close_as_same`).
+                **self._same_as_answered_of(meta),
                 "actions": actions, "goes": bool(place)})
         # ONE ALONE IS OPEN (the user, 2026-11-06): there is nothing to choose between.
         waiting = [row for rows in parts.values() for row in rows]
@@ -1902,93 +3199,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         return [{"name": shown(name, self.config), "kind": kind_of.get(name, "notifications"), "rows": rows}
                 for name, rows in parts.items() if rows]
 
-    def quick_sections(self, which: str) -> List[Dict[str, Any]]:
-        """What a panel beside the avatar lists (ui/avatar_buttons.py), in the groups
-        the list has: "todo" - with the work assigned, as the Overview has it beside
-        To do - or "collection"."""
-        from .common.interface_words import shown
-        if which == "waiting":
-            return self._waiting_sections()
-        if which == "approvals":
-            return self._approval_sections()
-        todo = which == "todo"
-        items = [dict(one) for one in self.todos.open()] if todo else self.collection_items()
-        part_of = self.item_links.of_many("todo", [one["id"] for one in items]) if todo else {}
-        came = self.drafts.of_todos() if todo else {}
-        moved = {"key": "move", "label": shown("Move", self.config), "moves": True, "list": which}
-
-        def row(one: Dict[str, Any], kind: str = which) -> Dict[str, Any]:
-            links = part_of if kind != "assigned" else self.item_links.of_many(
-                "assigned", [one["id"]])
-            names = [link["title"] for link in links.get(one["id"], [])]
-            note = shown("Part of: {0}", self.config).replace("{0}", ", ".join(names)) if names \
-                else str(one.get("because") or "")
-            said = {"id": str(one["id"]), "title": str(one.get("text") or ""),
-                    "detail": str(one.get("detail") or ""), "note": note,
-                    "url": str(one.get("url") or "")}
-            if kind == "todo":
-                versions = (came.get(one["id"]) or {}).get("versions") or []
-                notes, asks = self._work_asks(versions)
-                # WHAT THE AGENT SUGGESTS (the user, 2026-11-09), first: one press to close it.
-                suggested: List[Dict[str, Any]] = []
-                if one.get("suggested_at"):
-                    removing = one.get("suggested_kind") == "remove"
-                    notes = [shown("The agent suggests taking it off:" if removing
-                                   else "The agent suggests it is done:", self.config)
-                             + " " + str(one.get("suggested_why") or ""), *notes]
-                    suggested = [
-                        {"key": "suggested", "label": shown("Remove" if removing
-                                                            else "Mark as done", self.config),
-                         "changes": True, "path": "/api/todos/delete" if removing
-                         else "/api/todos/done", "body": {"id": one["id"]}},
-                        {"key": "decline", "label": shown("Keep" if removing else "Not done",
-                                                          self.config),
-                         "changes": True, "path": "/api/todos/decline", "body": {"id": one["id"]}}]
-                said["note"] = "\n".join(filter(None, [*notes, note]))
-                said["actions"] = suggested + asks + self._work_actions(versions) + [
-                    {"key": "delegate", "label": shown("Delegate work", self.config),
-                     "todo": one["id"], "text": "\n".join(
-                         part for part in (one.get("text"), one.get("detail")) if part)},
-                    {"key": "edit", "label": shown("Edit", self.config), "edits": True,
-                     "changes": True, "path": "/api/todos/edit", "keys": ["text", "detail"],
-                     "fields": [shown("What to do", self.config),
-                                shown("Details (optional)", self.config)],
-                     "body": {"id": one["id"]}},
-                    {"key": "remove", "label": shown("Remove", self.config), "confirm": True,
-                     "changes": True, "path": "/api/todos/delete", "body": {"id": one["id"]}},
-                    moved]
-            elif kind == "assigned":
-                versions = (one.get("work") or {}).get("versions") or []
-                notes, asks = self._work_asks(versions)
-                said["note"] = "\n".join(filter(None, [*notes, note]))
-                said["actions"] = asks + self._work_actions(versions)
-            else:
-                said["actions"] = ([{"key": "read", "label": shown("Read the source", self.config),
-                                     "url": said["url"]}] if said["url"] else []) + [
-                    {"key": "remove", "label": shown("Remove", self.config), "confirm": True,
-                     "changes": True, "path": "/api/recommend/collection",
-                     "body": {"story": one["id"], "keep": False}}, moved]
-            return said
-        by_id = {str(one["id"]): row(one) for one in items}
-        view = self.list_groups.view(which, items)
-        out: List[Dict[str, Any]] = []
-        placed = set()
-        for group in view.get("groups") or []:
-            ids = [one for one in group.get("items") or [] if one in by_id]
-            placed.update(ids)
-            name = shown("Others", self.config) if group.get("others") else group.get("name")
-            # Empty it stays, as on the Overview, and can be moved to.
-            out.append({"name": str(name or ""), "rows": [by_id[one] for one in ids],
-                        "group": str(group.get("name") or ""), "keep": not group.get("others")})
-        rest = [by_id[one] for one in by_id if one not in placed]
-        if rest:
-            out.append({"name": "", "rows": rest})
-        if todo:
-            assigned = [row(one, "assigned") for one in self.drafts.assigned()]
-            if assigned:
-                out.append({"name": shown("Work assigned", self.config), "rows": assigned})
-        return out
-
     def collection_changed(self) -> None:
         """Added or taken out: grouped again, as a list is on a change."""
         try:
@@ -1996,27 +3206,13 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         except Exception:
             log.warning("the collection could not be grouped", exc_info=True)
 
-    def _keep_recommended(self, outcome: Dict[str, Any]) -> None:
-        """"Add to collection", on what the model recommended."""
-        from .heartbeat.connections.recommend import collect_recommended
-        collect_recommended(self.db, str(outcome.get("notification_id") or ""),
-                            {"title": outcome.get("title"), "detail": outcome.get("message"),
-                             "url": outcome.get("url"), "reason": outcome.get("reason")})
-        self.collection_changed()
-
-    def _recent_stories(self) -> List[Dict[str, str]]:
-        from .heartbeat.connections.recommend import recent_stories
-        return recent_stories(self.connections)
-
     def _active_items(self) -> List[Dict[str, Any]]:
         """What is still open, the newest first in each kind: notifications not
-        answered, to-dos, work assigned (heartbeat/states/item_links.py)."""
+        answered, work assigned."""
         out = [{"kind": "notification", "id": one["id"], "text": one.get("title") or "",
                 "detail": one.get("message") or ""}
                for one in self.notifications.recent(30, unread_only=True)
                if one.get("kind") == "proactive"]
-        out += [{"kind": "todo", "id": one["id"], "text": one.get("text") or "",
-                 "detail": one.get("detail") or ""} for one in reversed(self.todos.open())]
         try:
             out += [{"kind": "assigned", "id": one["id"], "text": one.get("text") or "",
                      "detail": one.get("detail") or ""} for one in self.drafts.assigned()]
@@ -2024,55 +3220,19 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             log.debug("the work assigned could not be read", exc_info=True)
         return out
 
-    # -- what the Monitor's decisions are given (heartbeat/monitor/decide.py) ----------
+    def notification_picture(self, name: Any) -> Optional[Path]:
+        """A notification's kept picture, by the name it carries (in <data>/notification_pictures - written by the
+        Monitor's recommendations before it was deleted, 2026-11-23) - None where there is none."""
+        if not name:
+            return None
+        path = Path(self.paths.data_dir) / "notification_pictures" / Path(str(name)).name
+        return path if path.is_file() else None
+
+    # -- the moment, from the activity signals (heartbeat/activity/) -------------------------------
     def _moment_now(self) -> Dict[str, Any]:
         """What the user is doing, as a lesson keeps it (heartbeat/lessons/moment.py)."""
         from .heartbeat.lessons.moment import moment_of
-        return moment_of(self.monitor.latest, self.monitor.recommended_today())
-
-    # -- the day's plan, phase 2 (heartbeat/agenda/act.py) ----------------------------------------
-    def _agenda_todo_done(self, ident: str) -> None:
-        """A to-do marked done from the plan - as Mark as done on the list (api/routes.py)."""
-        todo = self.todos.tick(ident, done=True, by="user")
-        if todo is not None:
-            self.todos.delete(ident)
-            self.todo_gone(todo, "done", "done_todo")
-
-    def _agenda_todo_removed(self, ident: str) -> None:
-        """A to-do let go of from the plan - as Remove on the list."""
-        todo = self.todos.get(ident)
-        if todo is not None and self.todos.delete(ident):
-            self.todo_gone(todo, "removed", "removed_todo")
-
-    def _plan_decides_notice(self, task: Any) -> str:
-        """A notification of step 3, its time come: "agent" - the plan sorted it the agent's (to do
-        alone, or to approve) and the agent's work is on: not told, held on the plan until that is
-        done and shown; "gone" - sorted no longer needed; "notify" - the user's, not sorted yet, or
-        the plan off: told as ever."""
-        from .common import modules as _modules
-        if not _modules.enabled(self.config, "agenda"):
-            return "notify"
-        row = self.db.query_one("SELECT id, status, triage FROM agenda_items WHERE source = 'calendar' "
-                                "AND ref_id = ?", (task.id,))
-        if row is None:
-            return "notify"
-        try:
-            said = json.loads(row["triage"] or "{}")
-        except (TypeError, ValueError):
-            said = {}
-        if not isinstance(said, dict) or said.get("user_state"):
-            return "notify"
-        who = str(said.get("who") or "")
-        if who == "gone":
-            return "gone"
-        if who in ("delegable", "approve") and _modules.enabled(self.config, "agenda_work"):
-            from datetime import datetime, timezone
-            from .heartbeat.agenda.items import HELD
-            self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
-                            "SET value = excluded.value",
-                            (HELD + task.id, datetime.now(timezone.utc).isoformat()))
-            return "agent"
-        return "notify"
+        return moment_of(getattr(getattr(self, "activity", None), "latest", None))
 
     def go_to_in_report(self, notification_id: str) -> Dict[str, Any]:
         """A NOTIFICATION'S THING, OPENED IN THE REPORT (the user, 2026-11-15): the app's window turned to the
@@ -2096,8 +3256,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
 
     def _still_so_notice(self, task: Any, title: str, message: str) -> Dict[str, str]:
         """A reminder the heartbeat wrote, its time come: read again beside what was seen since
-        (heartbeat/monitor/still_so.py). One no longer so is not told, and the report says why."""
-        from .heartbeat.monitor import still_so
+        (scheduler/still_so.py). One no longer so is not told, and the report says why."""
+        from .scheduler import still_so
         said = still_so.check(self.db, self.models, task, title, message)
         if said.get("verdict") == still_so.DROP:
             from .agent.reports import did
@@ -2134,37 +3294,40 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             def carry(payload: Dict[str, Any]) -> None:
                 args, why = payload.get("args") or {}, str(payload.get("why") or "")
                 if name == "set_reminder":
-                    made = self.state_heartbeat.schedule_reminder({
-                        "title": str(payload.get("title") or args.get("step") or "")[:120],
+                    title = str(payload.get("title") or args.get("step") or "")[:120]
+                    made = self.agent.tools.call("schedule_task", {
+                        "title": title,
+                        # ITS DESCRIPTION TOO (the user, 2026-11-24: "有bug" - "a task needs a description": schedule_task
+                        # refuses a task without one, so every held reminder failed again at each report): what the
+                        # user is reminded of - its own words where the project round gave them, else its title.
+                        "description": str(args.get("description") or args.get("detail") or args.get("step")
+                                           or title)[:400],
                         "rationale": why,
                         "notify": "notify", "at_local": args.get("at_local"),
                         "zone": args.get("zone")})
                     if not (made or {}).get("task_id"):
+                        if (made or {}).get("same_as"):
+                            # THE CALENDAR HAS IT ALREADY (its own check said it is the same): let go of, not kept
+                            # waiting (agent/approvals.py AlreadyThere; the user, 2026-11-27).
+                            from .agent.approvals import AlreadyThere
+                            raise AlreadyThere(str(made.get("error") or "already on the calendar"),
+                                               str(made.get("same_as") or ""))
                         raise ValueError(str((made or {}).get("error") or "it could not be set"))
                 else:
-                    self.state_heartbeat.close_notification(str(args.get("id") or ""))
+                    self.notifications.mark_read(str(args.get("id") or ""))
             return carry
 
-        def after(kind: str):
-            return lambda payload: self.after_todo.carry(kind, payload)
+        # (The old daily agenda's "agenda_clean_up", "agenda_done" and "check_happened" went with it, 2026-11-23.)
         self.approvals.carriers.update({
-            "agenda_clean_up": self._clean_up_carry,
             "project_set_reminder": project("set_reminder"),
             "project_close_notification": project("close_notification"),
-            "after_todo_close": after("close"),
             "event_tool": self._event_tool_carry,
-            "agenda_done": lambda payload: self.agenda_feedback.apply(
-                str(payload.get("ident") or ""), "done", by="user"),
-            # "It happened" - the user's word on a check the agent could not see (agent/checks.py).
-            "check_happened": lambda payload: self.agenda_feedback.apply(
-                str(payload.get("item") or ""), "done", by="user"),
-            "after_todo_finish": after("finish"),
+            "work_question": self._work_question_answered,
             "add_a_calendar_reminder": heartbeat("_add_notifications"),
             "change_a_calendar_reminder": heartbeat("_update_notifications"),
             "close_a_calendar_reminder": heartbeat("_close_notifications"),
             "keep_a_thing_waiting_for_a_time": heartbeat("pending"),
             "calendar_event": society("_put_on_calendar"),
-            "todo": society("_add_todo"),
             # THE AGENTS SOCIETY CALENDAR (society/site_calendar.py): the user's yes - and, to an
             # invitation, their no, which is itself the answer sent.
             "society_invitation": lambda payload: self.society.site_calendar.respond(
@@ -2172,96 +3335,17 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             "society_calendar_action": lambda payload: self.society.site_calendar.carry(payload)})
         self.approvals.on_no.update({
             "society_invitation": lambda payload: self.society.site_calendar.respond(
-                str(payload.get("event") or ""), "declined", by="user")})
-
-    def _clean_up_carry(self, payload: Dict[str, Any]) -> None:
-        """A THING TAKEN OFF THE PLAN - and said so only when it was (2026-11-13: "Let go of as done already"
-        told twice of a thing still on the plate - the cleaner takes off only what was sorted gone, and
-        said nothing). The user's yes takes it off whatever it was sorted as; the agent's own call only
-        what was sorted gone - else it waits for the user."""
-        item = str(payload.get("item") or "")
-        cleared = self.agenda_cleaner.clear({"clean_up": [{"item": item, "why": payload.get("why") or ""}]},
-                                            force=bool(payload.get("by_user")))
-        if item not in (cleared or []):
-            raise ValueError("it was not taken off your plate")
-
-    def agenda_prepare_now(self, ident: str) -> Dict[str, Any]:
-        """THE AGENT'S PART OF A THING OF THE USER'S, NOW (the report's "Prepare it now", 2026-11-13) - in the
-        background; the first to start when as many works are going as it runs at a time."""
-        from .common.interface_words import shown
-        row = self.db.query_one("SELECT status FROM agenda_items WHERE id = ?", (ident,))
-        if row is None or row["status"] != "open":
-            return {"done": True, "settled": shown("It is no longer on your plate.", self.config)}
-        if self.agenda_executor.started_for(ident):
-            return {"done": True, "settled": shown("Your agent is on its part already.", self.config)}
-        threading.Thread(target=lambda: self.agenda_executor.start_now(ident), name="agenda-now",
-                         daemon=True).start()
-        return {"done": True}
-
-    def yours_done(self, ident: str) -> Dict[str, Any]:
-        """A THING OF THE USER'S, DONE BY THEM (the report's "I already did this", 2026-11-13): the plan's
-        thing marked done - its to-do with it - or the to-do itself; nothing of it done again."""
-        from .common.interface_words import shown
-        row = self.db.query_one("SELECT status FROM agenda_items WHERE id = ?", (ident,))
-        if row is not None:
-            if row["status"] != "open":
-                return {"done": True, "settled": shown(
-                    "It is no longer on your plate - it was settled already.", self.config)}
-            self.agenda_feedback.apply(ident, "done", by="user")
-            return {"done": True}
-        todo = self.todos.get(ident)
-        if todo is None or todo.get("deleted_at") or todo.get("done_at"):
-            return {"done": True, "settled": shown(
-                "That to-do is no longer there - it was done or removed already.", self.config)}
-        ticked = self.todos.tick(ident, done=True, by="user")
-        self.todos.delete(ident)
-        self.todo_gone(ticked or todo, "done", "done_todo")
-        return {"done": True}
-
-    def run_deadline(self, run_id: str) -> str:
-        """THE DEADLINE OF THE WORK A RUN IS DOING (the user, 2026-11-12: "带上ddl") - of the plan's
-        thing it was started for, or of the to-do it was delegated from, as the plan judged it:
-        "YYYY-MM-DD HH:MM" on the user's clock, or "" for none."""
-        if not run_id:
-            return ""
-        draft = self.db.query_one("SELECT id, options FROM work_drafts WHERE run_id = ? "
-                                  "ORDER BY rowid DESC LIMIT 1", (run_id,))
-        if draft is None:
-            return ""
-        try:
-            todo = str((json.loads(draft["options"] or "{}") or {}).get("todo") or "")
-        except ValueError:
-            todo = ""
-        try:
-            things = self.agenda.things()
-        except Exception:
-            return ""
-        for thing in things:
-            started = self.agenda_executor.started_for(thing["id"])
-            if started == draft["id"] or (todo and thing.get("from") == "todo"
-                                          and thing.get("ref") == todo):
-                return str((thing.get("triage") or {}).get("deadline") or "")
-        return ""
-
-    def _run_is_its_own(self, run_id: str) -> bool:
-        """Whether a run is the work of a thing the plan left to the agent alone ("delegable") - its
-        messages on the Agents Society then go without the user's approval (2026-11-12)."""
-        if not run_id:
-            return False
-        for thing in self.agenda.things():
-            if (thing.get("triage") or {}).get("who") != "delegable":
-                continue
-            draft_id = self.agenda_executor.started_for(thing["id"])
-            draft = self.drafts.get(draft_id) if draft_id else None
-            if draft is not None and str(draft.get("run_id") or "") == run_id:
-                return True
-        return False
+                str(payload.get("event") or ""), "declined", by="user"),
+            # A RUN PAUSED FOR ITS QUESTION, TOLD IT IS NOT NEEDED (the user, 2026-11-24: "可以").
+            "work_question": self._work_question_skipped})
 
     #: The chat agent's tools that change something - each, in a report event's thread, reviewed first.
     EVENT_ACTING_TOOLS = frozenset((
-        "schedule_task", "cancel_scheduled_task", "todo_add", "todo_suggest_done", "todo_suggest_remove",
-        "society_send", "agenda_change", "assign_work", "delegate", "run_command", "delete_file",
-        "write_file", "edit_file", "monitor_add", "monitor_edit", "monitor_delete"))
+        "schedule_task", "cancel_scheduled_task", "calendar_close",
+        "assign_work", "delegate", "run_command", "delete_file",
+        "write_file", "edit_file", "report_item_answer",
+        # An account asked for (2026-11-29): in a thread where outside text is in the agent's hands, reviewed first.
+        "ask_for_account"))
 
     def _event_tool_gate(self, name: str, arguments: Dict[str, Any],
                          context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -2308,399 +3392,1248 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         if isinstance(said, dict) and said.get("error"):
             raise ValueError(str(said["error"]))
 
-    def _own_work_reviewed(self, ident: str, run_id: str, title: str) -> bool:
-        """THE LAST STEP OF THE AGENT'S OWN WORK, REVIEWED (the user, 2026-11-12: "auto-review"): before
-        it is marked done, its to-do with it - what it handed over, judged on the user's behalf. Not
-        let through: kept for their approval, with why. Once for each run."""
-        import json as _json
-        key = "agenda.work_review." + run_id
-        row = self.db.query_one("SELECT value FROM kv WHERE key = ?", (key,))
-        if row is not None:
+    #: How many of what a work made a delivered card shows, each a press away.
+    DELIVER_MOST = 6
+
+    def _resumers(self) -> Dict[str, Any]:
+        """EACH FEATURE'S OWN "NOW" PATH, for what the subscription's room held (models/usage_resume.py; the user,
+        2026-11-23: "你之前pause了之后，有token了要resume之前pause的activity") - {feature: callable(held tasks)}. No new
+        call: each asks what it would have asked at its next turn. What is left to its own clock: usage_resume LEFT."""
+        def project_pictures(_held: Dict[str, Any]) -> Any:
+            # v4-light: no pictures, no picture calls held - the work step goes with the work stage's own round.
+            return {"skipped": "no project pictures in v4-light"}
+
+        def chat(_held: Dict[str, Any]) -> Any:
+            # Nothing of the chat's waits now: its mds are written by its answers (2026-12-08), no call after them.
+            return {"caught_up": 0}
+
+        def learning(_held: Dict[str, Any]) -> Any:
+            if self.learning.running():
+                return {"skipped": "an update is going"}
+            if self.learning.open_update():
+                self.learning.look()                 # the open one carried on
+                return {"carried_on": True}
             try:
-                return bool(_json.loads(row["value"]).get("ok"))
-            except ValueError:
-                pass
-        from .agent import outside_review
-        from .agent.work import handed as handing
-        run = self.work.run(run_id) or {}
-        items = [one for one in ((run.get("plan") or {}).get("handed") or []) if isinstance(one, dict)]
-        thing = next((one for one in self.agenda.things() if one["id"] == ident), {}) or {}
-        verdict = outside_review.review(
-            self, "a piece of work the user left to the agent is finished; it would be MARKED DONE, "
-                  "its to-do with it - judge whether the whole task is really done, and done safely",
-            [{"kind": "mark_the_task_done", "task": title,
-              "what_it_handed_over": [handing.shown(one)[:1500] for one in items[:6]]}],
-            outside={"the_task_as_it_came": thing.get("detail") or ""},
-            task="own_work_done", about=run_id)
-        ok = bool(verdict.get("ok")) and verdict.get("read") is not False and not verdict.get("block")
-        self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
-                        "value = excluded.value",
-                        (key, _json.dumps({"ok": ok, "why": verdict.get("why") or ""})))
-        if not ok:
-            self.approvals.hold("agenda", "agenda_done", f"Mark done: {title}", {"ident": ident},
-                                why="Review: " + str(verdict.get("why") or "it did not let it through"))
-        return ok
+                return {"update": bool(self.learning.update_now(by="schedule"))}
+            except ValueError as exc:                # today's limit used up
+                return {"skipped": str(exc)}
 
-    #: What the agent hands over for the user to send, submit or put on their calendar: made, not done.
-    UNSENT_KINDS = ("email", "message", "form", "event")
+        def question_agent(_held: Dict[str, Any]) -> Any:
+            why = self.question_agent.held_back()
+            return {"skipped": why} if why else self.question_agent.run()
 
-    def agenda_work_of(self, ident: str) -> str:
-        """The work a thing of the plan stands for, by its id (`_plan_draft`)."""
-        handed = self.agenda_executor.started_for(ident)
-        if handed:
-            return handed
-        row = self.db.query_one("SELECT source, ref_id FROM agenda_items WHERE id = ?", (ident,))
-        return str(row["ref_id"] or "") if row and row["source"] == "work" else ""
+        def connections(_held: Dict[str, Any]) -> Any:
+            from .common.modules import enabled as module_on
+            if not module_on(self.config, "connections"):
+                return {"skipped": "switched off"}
+            return {"started": self.connections_round.start()}
 
-    def _plan_draft(self, thing: Dict[str, Any]) -> str:
-        """The work a thing of the plan stands for: the one it was handed to - or, a thing that came of a
-        finished work ("for the user to look at"), that work (2026-11-13: these were shown nowhere)."""
-        handed = self.agenda_executor.started_for(str(thing.get("id") or ""))
-        if handed:
-            return handed
-        return str(thing.get("ref") or "") if thing.get("from") == "work" else ""
+        def morning_recommendations(_held: Dict[str, Any]) -> Any:
+            summaries = getattr(self.notify_model, "summaries", None)
+            return summaries.recommendations_again() if summaries is not None else {"skipped": "no summaries"}
 
-    def work_born_done(self) -> List[str]:
-        """WHAT CAME OF A FINISHED WORK, TOLD - NOT ASKED (the user, 2026-11-13: "这些已经做好，如果不需要我做，而是只是
-        通知下我，就说done by agents, 其它的是need your look"): a thing that came of a work the agent finished,
-        where nothing is left for the user - nothing to send, no plan to approve - closed, and said in the
-        report as done by the agent, with what it made - ONLY WHAT THE PLAN LEFT TO THE AGENT ALONE
-        ("delegable"): what it sorted for the user's look ("approve" - a decision, a review, feedback, material
-        to read) waits in Needs your look however finished the work is (2026-11-13: "Tell Claude Code your three
-        decisions" is no thing done). No model asked: the plan's own sorting says it."""
+        return {"project_pictures": project_pictures,
+                "work_stage": lambda _held: self.work_stage.run_round(),
+                "notification_model": lambda _held: self.notify_model.run_batch(),
+                "society_checker": lambda _held: self.society_checker.again_now(),
+                "list_grouping": lambda _held: self.list_groups.look_again(),
+                "connections": connections,
+                "chat": chat,
+                "talk_style": lambda _held: self.talk_style.maybe_read(),
+                "learning": learning,
+                "morning_recommendations": morning_recommendations,
+                "question_agent": question_agent,
+                "play_world": lambda _held: self.play_world.grow()}
+
+    def _work_stage_deliver(self, entry: Dict[str, Any]) -> bool:
+        """A WORK SESSION'S OR A SMALL ITEM'S REPORT, BROUGHT TO THE SIDE PANEL (agent/work_stage/; the user, 2026-11-22)
+        - as finished work is told today, until the notification model (the redesign's item 3) takes
+        the hand-off queue: what was done, what it made - each a press away when a run made it - and what is left."""
         from .agent.approvals import display_words
-        from .agent.reports import did
-        closed: List[str] = []
-        for thing in self.agenda.things():
-            if thing.get("from") != "work" or not thing.get("ref"):
-                continue
-            if (thing.get("triage") or {}).get("who") != "delegable":
-                continue                         # for the user's look: Needs your look
-            draft = self.drafts.get(str(thing["ref"]))
-            run_id = str((draft or {}).get("run_id") or "")
-            run = self.work.run(run_id) if run_id else None
-            if not run or str(run.get("status") or "") != "done" or self.work.run_going(run_id):
-                continue
-            if not self.agenda_work_complete(run_id):
-                continue                         # something left for the user: Needs your look
-            if self.agenda_feedback.apply(thing["id"], "done", by="agent_did_it") is None:
-                continue
-            did(self.db, "work_done", display_words("Done by your agent: {0}", self.config, thing["title"]),
-                display_words("Nothing is left for you to do - open what it made to look it over.",
-                              self.config), source="agenda", ref=thing["id"])
-            closed.append(thing["id"])
-        return closed
-
-    def agenda_work_complete(self, run_id: str) -> bool:
-        """THE WHOLE TASK DONE (the user, 2026-11-12: "做完要的是整个task做完，比如如果要发message, 只是把草稿
-        写好，还没发要我批准，不能算做完，只能算需要approve"): not when what it handed over is still to be sent,
-        submitted or put on the calendar; not when it wrote what it would still do once approved; not
-        while a message of it to another agent is still a draft."""
-        if not run_id:
-            return False
-        if self._agenda_own_plan(run_id):
-            return False
-        run = self.work.run(run_id) or {}
-        handed = ((run.get("plan") or {}).get("handed") or [])
-        if any(isinstance(one, dict) and one.get("kind") in self.UNSENT_KINDS for one in handed):
-            return False
-        society = getattr(self, "society", None)
-        if society is not None and any(not one.get("sent_at") for one in society.work_asks(run_id)):
+        title = str(entry.get("project_title") or entry.get("project") or "")[:80]
+        made = [{"n": n, "title": str(one.get("title") or one.get("kind") or "")[:120], "kind": str(one.get("kind") or "")}
+                for n, one in enumerate(entry.get("deliverable") or [])][:self.DELIVER_MOST]
+        lines = [f"- {str(one.get('text') or '')[:140]}" for one in entry.get("items") or []][:6]
+        if made:
+            lines += [display_words("It made:", self.config)] + [f"- {one['title']}" for one in made if one["title"]]
+        if entry.get("left"):
+            lines += [display_words("Left for you:", self.config)] + [f"- {str(one)[:160]}" for one in entry["left"][:4]]
+        if entry.get("summary") and not made:
+            lines.append(str(entry["summary"])[:600])
+        metadata: Dict[str, Any] = {"work_stage": {"entry": entry.get("id"), "project": entry.get("project")},
+                                    "reason": display_words("Your agent's work on {0}: {1}", self.config, title,
+                                                            str(entry.get("status") or ""))}
+        if entry.get("run") and made:
+            metadata["delivered"] = {"run": str(entry["run"]), "items": made}
+        try:
+            self.delivery.send("agent_work", display_words("Your agent's work on {0}: {1}", self.config, title,
+                                                           str(entry.get("status") or "")),
+                               "\n".join(lines), kind="info", dedupe_key=f"work-stage:{entry.get('id')}",
+                               metadata=metadata)
+        except Exception:
+            log.info("a work report could not be brought to the side panel", exc_info=True)
             return False
         return True
 
-    def _agenda_waits(self, metadata: Dict[str, Any]) -> bool:
-        """A plan's call for approval or an answer that can wait for the user's next summary
-        (agent/approvals.py): none of its things due before it."""
-        agenda = (metadata or {}).get("agenda") or {}
-        ids = [str(one) for one in (agenda.get("approve") or [])] if isinstance(agenda, dict) else []
-        if not ids or getattr(self, "approvals", None) is None:
-            return False
-        things = {one["id"]: one for one in self.agenda.things()}
-        return not any(self.approvals.urgent(str(((things.get(ident) or {}).get("triage") or {})
-                                                 .get("deadline") or "")) for ident in ids)
+    def _thing_runs(self, thing: str) -> List[str]:
+        """A thing's runs, the oldest first: its one session's (agent/work_stage/sessions.py)."""
+        stage = getattr(self, "work_stage", None)
+        session = (stage.sessions.get(str(thing or "")) if stage is not None else None) or {}
+        runs = [str(one) for one in session.get("runs") or [] if one]
+        if session.get("run") and str(session["run"]) not in runs:
+            runs.append(str(session["run"]))
+        return runs
 
-    def _agenda_notify(self, title: str, message: str, metadata: Dict[str, Any]) -> None:
-        """The plan's own reminder: through what holds the rest - it is the plan's word on the time.
-        A CALL FOR APPROVAL OR AN ANSWER WAITS FOR THE USER'S SUMMARY (2026-11-12) - unless one of
-        its things is due before it: then at once, saying so."""
-        agenda = (metadata or {}).get("agenda") or {}
-        if isinstance(agenda, dict) and (agenda.get("done") or agenda.get("work")) and \
-                title.startswith("Done"):
-            # THE PLAN'S OWN WORK DONE - a thing the agent did: in its report, not a bubble. AND MARKED
-            # DONE, ITS TO-DO WITH IT (the user, 2026-11-12: "agent自己做完也需要把相关to do 标完成") -
-            # unless it wrote what it would still do once approved: then it waits for the user.
-            from .agent.reports import did
-            closed = []
-            for ident in [str(one) for one in agenda.get("approve") or []]:
-                draft_id = self.agenda_executor.started_for(ident)
-                draft = self.drafts.get(draft_id) if draft_id else None
-                run_id = str((draft or {}).get("run_id") or "")
-                if not self.agenda_work_complete(run_id):
-                    continue                         # not the whole task: it waits for the user
-                thing = next((one for one in self.agenda.things() if one["id"] == ident), None)
-                if thing is None or (thing.get("triage") or {}).get("who") != "delegable":
-                    continue
-                if not self._own_work_reviewed(ident, run_id, str(thing.get("title") or title)):
-                    continue                         # held by its review: it waits for the user
-                if self.agenda_feedback.apply(ident, "done", by="agent_did_it") is not None:
-                    closed.append(ident)
-            # A WORK THE USER'S WORDS SENT ON, BACK: said in the event's conversation they came from.
-            events = getattr(self, "events", None)
-            if events is not None:
-                from .agent.work import handed as handing
-                for ident in [str(one) for one in agenda.get("approve") or []]:
-                    draft_id = self.agenda_executor.started_for(ident)
-                    draft = self.drafts.get(draft_id) if draft_id else None
-                    run_id = str((draft or {}).get("run_id") or "")
-                    if run_id:
-                        items = ((self.work.run(run_id) or {}).get("plan") or {}).get("handed") or []
-                        events.work_done(run_id, title, [handing.shown(one).split("\n")[0]
-                                                         for one in items if isinstance(one, dict)])
-            did(self.db, "work_done", title, message.split("\n")[0] + (
-                " Marked done, and its to-do with it." if closed else ""), source="agenda",
-                ref=",".join(str(one) for one in agenda.get("approve") or []) or str(agenda.get("work") or ""))
-            return
-        # NOT BEGUN, LATE, GIVEN UP - IN THE REPORT (the user, 2026-11-13: "除非确实赶ddl，可以跳出直接汇报（或者
-        # 放到waiting notifications里) 其它的什么agent没有启动，都放在report里一起"): said with the thing there
-        # (agenda_executor.late_said); told now only when it races a hard deadline.
-        if isinstance(agenda, dict) and (agenda.get("late") or agenda.get("gave_up")
-                                         or agenda.get("at_risk")):
-            if not agenda.get("at_risk") and not self._agenda_racing(agenda):
-                return
-            # A HARD DEADLINE NEAR, NOT DONE - through the Monitor's "Due soon, not done yet" (the user,
-            # 2026-11-14: "这个快要到期的提示也要的"): told while there is time left to do it themselves.
-            from .common import interface_words
-            said = lambda text: interface_words.shown(text, self.config)       # noqa: E731
-            self.monitor.relay("deadline", said(title), "\n".join(said(line) for line in message.split("\n")),
-                               kind="agenda", metadata=dict(metadata),
-                               dedupe_key=f"agenda:{title}:{message[:80]}")
-            return
-        if self._agenda_waits(metadata):
-            return
-        # THE PLAN SAYS NOTHING BY ITSELF (the user, 2026-11-13: "所有的通知必须在monitor里 ... 其它都取消"): what it
-        # would have told is in the report.
-        log.info("the plan's word, not told (it is in the report): %s", title)
+    def thing_of_run(self, run_id: str) -> str:
+        """The thing a run worked on - its session's, "" when none's."""
+        stage = getattr(self, "work_stage", None)
+        if stage is None or not run_id:
+            return ""
+        for session in stage.sessions.all():
+            if str(run_id) == str(session.get("run") or "") or str(run_id) in (session.get("runs") or []):
+                return str(session.get("project") or "")
+        return ""
 
-    def _agenda_racing(self, agenda: Dict[str, Any]) -> bool:
-        """Whether a thing late or given up on truly races its deadline: a hard one - shown by a line -
-        gone by, or before the next report."""
-        things = {one["id"]: one for one in self.agenda.things()}
-        for ident in [str(one) for one in agenda.get("approve") or []]:
-            said = (things.get(ident) or {}).get("triage") or {}
-            due = str(said.get("deadline") or "")
-            if said.get("hard") and due and (getattr(self, "approvals", None) is None
-                                             or self.approvals.urgent(due)):
-                return True
-        return False
+    @staticmethod
+    def _thing_of_ask(run: Optional[Dict[str, Any]], about: Optional[Dict[str, Any]] = None) -> str:
+        return thing_of_ask(run, about)
 
-    def _agenda_look(self) -> None:
-        """The plan's reminders looked at - every half minute at most, on the Monitor's clock."""
-        import time as _time
-        if _time.monotonic() - getattr(self, "_agenda_looked", 0.0) < 30:
-            return
-        self._agenda_looked = _time.monotonic()
-        self.agenda_reminders.tick()
-        self.agenda_executor.start_due()
-        self.agenda_executor.follow(self._agenda_work_state, self._agenda_notify,
-                                    self._agenda_resume)
-        # SEEN THROUGH (the user, 2026-11-11): begun again when it did not go; told when it is late.
-        self.agenda_executor.see_through(self._agenda_notify)
-        # ITS CHECKS AT THEIR TIME (the user, 2026-11-12: "如果他要要查，就必须要查").
-        checks = getattr(self, "checks", None)
-        if checks is not None:
+    def ask_from_work(self, run_id: str, question: str, why: str = "", about: Optional[Dict[str, Any]] = None,
+                      choices: Optional[List[str]] = None, kind: str = "", same_as: str = "") -> str:
+        """A WORK'S QUESTION FOR THE USER (agent/work/tools.py ask_user; the user, 2026-11-22: "所有task需要人帮忙的时候，都
+        可以问问（在人不忙的时候）。人不理再归到让人单独看的report什么的"): held in the report, and told through the delivery -
+        the information queue picks a moment they are not busy. Unanswered, it stays in the report, then goes the way
+        of every unanswered ask (agent/approvals.py _unanswered). `about`: the work scheduler's question about one to-do
+        (agent/work_stage/; no run) - {"project", "todo", "text"}: its answer goes to the work stage. `same_as`: THE
+        WORK SAYS IT IS THE SAME REQUEST AS ONE IT ASKED (the user, 2026-11-24: "不需要code backstop, 其它都可以"): no new
+        question - that one takes the newer words, its card changed in place, not a new one popped; its id."""
+        from .agent.approvals import display_words
+        from .common.card_replies import question_quick
+        from .common.md_words import md_line, md_plain
+        # ITS LINES KEPT, DRAWN IN THE WORK PANEL; where words are shown as they are - its card, a title - without the marks
+        # (common/md_words.py; the user, 2026-12-10).
+        plain, in_a_line = md_plain(question), md_line(question)
+        run = (self.work.run(run_id) or {}) if run_id else {}
+        title = str(run.get("unit_name") or (about or {}).get("text") or "")[:120]
+        # A TASK ASKED IN THE CHAT, BY ITS SHORT NAME as it is now (the user, 2026-12-01: its questions headed by the
+        # first asking - "用户说：...0.0.11..." - long after it was named anew)
+        works = getattr(self, "chat_work", None)
+        if works is not None and run_id:
             try:
-                checks.run_due()
+                task = works.task_of_run(run_id)
+                row = works._row(task) if task else None
+                if row is not None:
+                    from .agent.work.chat_work import _short
+                    title = _short(dict(row)) or title
             except Exception:
-                log.warning("the agent's checks could not be run", exc_info=True)
-
-    def agenda_approved(self, ident: str, how: str) -> Optional[Dict[str, Any]]:
-        """WHAT THE AGENT MADE, APPROVED (phase 3) - from the calendar or the approvals panel: as it
-        was, changed, or not right - counted by its kind of work; approved, the thing is done; not
-        right, it stays on the plate. None: no such thing, or no such answer."""
-        if how == "go":
-            return self.agenda_go_ahead(ident)
-        if how.startswith("answer:"):
-            return self.agenda_answered(ident, how[len("answer:"):])
-        said = self.agenda_executor.record_approval(ident, how)
-        if said is None:
-            return None
-        if how in ("as_it_was", "changed"):
-            self.agenda_feedback.apply(ident, "done", by="approval")
-        else:
+                log.debug("a task's short name could not be read for its question", exc_info=True)
+        payload = {"run": run_id, "question": question, "why": why, "title": title}
+        # ITS THING, ON EVERY CARD OF IT (the user, 2026-12-08: a question's card named its work "work_..." where the rest
+        # named the thing, and stayed "Waiting for your answer" once the thing was closed - "记事情就可以了"): the thing
+        # said with it, else the one its run's plan is for.
+        thing_id = thing_of_ask(run, about)
+        if thing_id:
+            payload["thing"] = thing_id
+        # each in the display language when it is one of the code's own (a model's are written in it already)
+        choices = [display_words(str(one)[:80], self.config) for one in (choices or []) if str(one).strip()][:4]
+        if choices:
+            payload["choices"] = choices
+        if about:
+            payload["work_stage"] = dict(about)
+        # ITS WORK, so a run of it that goes on later is shown the question it still has open (agent/work/runner.py).
+        if run.get("unit_id"):
+            payload["unit"] = str(run["unit_id"])
+        heads = QUESTION_HEADS
+        if str(same_as or "").strip():
+            again = getattr(self.approvals, "asked_again", None)
+            found = again(str(same_as).strip(), question, why, choices=choices or None, run_id=run_id,
+                          unit=str(payload.get("unit") or "")) if callable(again) else None
+            if found is not None:
+                if found.get("status") == "open":
+                    self._question_card_changed(
+                        found["id"], display_words(heads.get(kind, "Your agent asks: {0}"), self.config,
+                                                   title or in_a_line[:60]),
+                        plain, why, question_quick(found["id"], choices) if choices else None)
+                return str(found["id"])
+        ident = self.approvals.hold("work", "work_question", in_a_line[:300], payload, why=why)
+        # A TASK ASKED IN THE CHAT ASKS THERE, AT ONCE (agent/work/chat_work.py `tasks`; the user, 2026-11-29: "chat开始的
+        # 任务，不要放到work里 ... 然后你可以在chat里和他对话"): the user is in that chat - no Work activity, no waiting for a
+        # moment they are not busy.
+        chat_work = getattr(self, "chat_work", None)
+        task = ""
+        if run_id and chat_work is not None and not about:
             try:
-                self.lessons.the_user_did("agenda_not_right", f'The user said what the agent made for '
-                                          f'"{said["kind"]}" was not right.')
+                task = chat_work.task_of_run(run_id)
             except Exception:
-                log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        return said
-
-    def agenda_answered(self, ident: str, text: str) -> Optional[Dict[str, Any]]:
-        """THE USER'S ANSWER TO WHAT THE AGENT ASKED (the user, 2026-11-10): kept with the thing - it
-        outlasts sorting again - and with the lessons; the agent then does its part, told it. None:
-        no such thing, or nothing said."""
-        text = " ".join(str(text or "").split())[:2000]
-        thing = next((one for one in self.agenda.things() if one["id"] == ident), None)
-        if thing is None or not text:
-            return None
-        said = dict(thing.get("triage") or {})
-        asked = said.get("question") or said.get("missing") or ""
-        row = self.db.query_one("SELECT triage FROM agenda_items WHERE id = ?", (ident,))
-        kept = json.loads((row or {}).get("triage") or "{}")
-        kept["user_answer"] = text
-        self.db.execute("UPDATE agenda_items SET triage = ? WHERE id = ?",
-                        (json.dumps(kept, ensure_ascii=False), ident))
+                log.debug("whether a run is a task's could not be told", exc_info=True)
+        # A WORK ASKING THE USER, AN ACTIVITY IN THE WORK PANEL (agent/work/activity.py; the user, 2026-11-26): told as a
+        # card of its own, at a moment they are not busy.
+        activity = None if task else getattr(self, "work_activity", None)
+        if activity is not None:
+            try:
+                activity.add({"work": title or str((about or {}).get("project") or ""), "needs": "answer",
+                              "told": "card", "title": in_a_line[:200], "why": why[:400], "run": run_id,
+                              "project": str((about or {}).get("project") or thing_id or run.get("unit_id") or ""),
+                              "question": ident})
+            except Exception:
+                log.debug("a work's question could not be kept for the Work panel", exc_info=True)
+        # AT A MOMENT THEY ARE NOT BUSY - the notification model's, now the information queue no longer holds it.
+        notify_model = getattr(self, "notify_model", None)
+        # WHAT IT IS ABOUT, AND WHAT TO OPEN TO ANSWER IT (the user, 2026-11-24: "这个是agent做了一些事情让我review? 那agent
+        # 应该有让我打开的instruction呀"): its project and to-do, and an Open for what the to-do names (its `where` - the
+        # draft or file the work made) and the run's - as every other card's context (agent/notify_model/context.py).
+        context: Dict[str, Any] = {}
         try:
-            self.lessons.the_user_did("agenda_answered",
-                                      f'Asked "{str(asked)[:300]}" about "{thing["title"][:200]}", '
-                                      f'the user answered: "{text[:600]}".')
+            from .agent.notify_model import context as card_context
+            pictures = getattr(notify_model, "pictures", None)
+            project = str((about or {}).get("project") or thing_id or run.get("unit_id") or "")
+            todo = str((about or {}).get("todo") or "")
+            where = str((about or {}).get("where") or "")
+            if todo and not where:
+                structured = card_context._picture(pictures, project)
+                where = next((str(one.get("where") or "") for one in structured.get("todos") or []
+                              if isinstance(one, dict) and str(one.get("id")) == todo), "")
+            # (and an Open for each file its question names, found in the project's own folders - the user,
+            # 2026-11-24: "这个怎么没有open program list之类的东西可以让我打开")
+            context = card_context.of_entry(
+                {"project": project, "todos": [todo] if todo else [], "where": where, "run": run_id,
+                 "todo_texts": {todo: str((about or {}).get("text") or "")} if todo else {},
+                 "title": title, "text": plain, "words": [why]},
+                pictures, getattr(notify_model, "words", None))
         except Exception:
-            log.warning("the user's answer could not be kept as a lesson", exc_info=True)
-        thing = dict(thing, triage=dict(said, user_answer=text))
-        assigned: Dict[str, Any] = {}
-        if not self.agenda_executor.started_for(ident):
-            from .heartbeat.agenda.execute import WORK_KEY
-            assigned = self._agenda_assign(self.agenda_executor.instruction(
-                thing, {"what": said.get("agent_part") or ""}), thing["title"][:100], []) or {}
-            if assigned.get("assigned"):
-                self.agenda_executor._set(WORK_KEY + ident, str(assigned["assigned"]))
-        return {"id": ident, "how": "answered", **({"assigned": assigned["assigned"]}
-                                                   if assigned.get("assigned") else {})}
+            log.debug("a work question's context could not be made", exc_info=True)
+        card_title = display_words(heads.get(kind, "Your agent asks: {0}"), self.config, title or in_a_line[:60])
+        said = dict(kind="info", dedupe_key=f"work-question:{ident}",
+                    # ITS OWN ANSWERS ON THE CARD (the user, 2026-11-24: "这个quick response 的按钮好像有问题" - a
+                    # question offered "Got it / Remind me later / Not needed"): each choice answers it
+                    # (/api/approvals/decide, as an answer typed); none given - no buttons, the box under it.
+                    # ITS GROUP (the user, 2026-11-24): cards about the same request told together go out as one
+                    # (agent/notify_model/service.py `_quiet_look`); an older one of it folded under the newest.
+                    metadata={"work_question": {"held": ident, "kind": kind or "decide",
+                                                "group": _question_group(self.approvals, ident)},
+                              "reason": why,
+                              **({"thing": thing_id} if thing_id else {}),
+                              **({"context": context} if context else {}),
+                              # (common/card_replies.py: the same answers on every card about it.)
+                              "quick": question_quick(ident, choices)})
+        try:
+            if task or notify_model is None:
+                # A TASK ASKED IN THE CHAT: in that chat, at once (the user is there).
+                self.delivery.send("agent_work", card_title, plain, **said)
+            else:
+                # PUT TO THE NOTIFICATION MODEL (the user, 2026-12-03: "是给notification model看，然后notification model
+                # 选择写进报告对吧" - "改"): by its md's default rule, into the next report unless that is too late.
+                project = str((about or {}).get("project") or thing_id or run.get("unit_id") or "")
+                todo = str((about or {}).get("todo") or "")
+                notify_model.question("agent_work", card_title, plain, said, ident, why=why, project=project,
+                                      project_title=title, todos=[todo] if todo else [],
+                                      context=context or None)
+        except Exception:
+            log.info("a work's question could not be told: it waits in the report", exc_info=True)
+        return ident
 
-    #: The user's words on what the agent made, given to the run that made it.
-    AGENDA_REPLY = """THE USER ANSWERED WHAT YOU HANDED OVER, IN THEIR OWN WORDS - do your part again as
-they say, from what you made, and hand it over again (the same kind and title); end it again with
-WHAT I WOULD DO ON MY OWN where that applies. Their words:
-{text}"""
+    # -- a work's questions about the same request: one card (the user, 2026-11-24: "不需要code backstop, 其它都可以") ---
+    def work_questions(self, run_id: str, unit: str = "", also: str = "") -> List[Dict[str, Any]]:
+        """What a run is shown of the questions its work still has open with the user (agent/approvals.py
+        `run_questions`) - for it to say `same_as` itself, or wait for the answer."""
+        listing = getattr(getattr(self, "approvals", None), "run_questions", None)
+        return listing(run_id, unit, also=also) if callable(listing) else []
 
-    def agenda_reply(self, ident: str, text: str) -> Optional[Dict[str, Any]]:
-        """THE USER'S WORDS ON WHAT THE AGENT MADE (the user, 2026-11-12: "文字回复"): its question
-        answered, when it asked one; else the run that made it goes on, told them. None: nothing to
-        go on from."""
-        from .heartbeat.agenda.execute import waits_for_answer
-        thing = next((one for one in self.agenda.things() if one["id"] == ident), None)
-        if thing is None:
-            return None
-        draft_id = self.agenda_work_of(ident)
-        if waits_for_answer(thing, draft_id):
-            return self.agenda_answered(ident, text)
-        draft = self.drafts.get(draft_id) if draft_id else None
-        run_id, unit_id = str((draft or {}).get("run_id") or ""), str((draft or {}).get("unit_id") or "")
-        unit = self.state_heartbeat.experience.unit(unit_id) if unit_id else None
-        if unit is None or not run_id:
-            return self.agenda_answered(ident, text)
-        from .agent.work.delegate import started_by
-        said = self.work.continue_run(run_id, unit, instruction=self.AGENDA_REPLY.format(text=text),
-                                      packages="auto",
-                                      **({"started_by": started_by(draft)} if started_by(draft) else {}))
-        if said.get("error"):
-            return None
-        return {"id": ident, "how": "replied", "going": run_id}
-
-    #: WHAT ONLY THE USER CAN SEND - the agent has no tool for email, WeChat or other chats, or for
-    #: submitting a form (it sends on the Agents Society alone).
-    USERS_TO_SEND = ("email", "message", "form")
-
-    def _agenda_left_to_send(self, run_id: str) -> bool:
-        run = self.work.run(str(run_id)) or {}
-        return any(isinstance(one, dict) and one.get("kind") in self.USERS_TO_SEND
-                   for one in (run.get("plan") or {}).get("handed") or [])
-
-    def _agenda_asks_again(self, run_id: str) -> bool:
-        """A RUN CARRYING OUT AN APPROVED PLAN, BACK WITH A NEW ONE (2026-11-12): it looked again, found
-        something changed, left what no longer fit and wrote what it would do now - for approval."""
-        from .heartbeat.agenda.execute import own_plan
-        run = self.work.run(str(run_id)) or {}
-        approved = " ".join(str((run.get("plan") or {}).get("approved_plan") or "").split())
-        if not approved:
-            return False
-        final = run.get("final")
-        if isinstance(final, str):
-            try:
-                final = json.loads(final)
-            except ValueError:
-                final = {}
-        said = own_plan(str((final or {}).get("answer") or "")) if isinstance(final, dict) else ""
-        return bool(said) and " ".join(said.split()) != approved
-
-    def agenda_sent_again(self, ident: str, run_id: str) -> None:
-        """The follow-up not worked out: "I sent it" waits for the user again."""
-        from .heartbeat.agenda.execute import CARRIED_OUT
-        self.agenda_executor._set(CARRIED_OUT + ident, run_id or "carried")
-
-    def agenda_follow_up_go(self, run_id: str, ident: str, came: str, steps: List[str]) -> str:
-        """THEIR ANSWER CAME (agent/checks.py, a follow-up): the run that made the plan goes on and does
-        the steps left for this moment - "" when it cannot."""
-        from .heartbeat.agenda.execute import FOLLOW_UP, GOING_AHEAD, SENT_BY_USER
-        draft_id = self.agenda_work_of(ident)
-        draft = self.drafts.get(draft_id) if draft_id else None
-        run_id = run_id or str((draft or {}).get("run_id") or "")
-        unit_id = str((draft or {}).get("unit_id") or "")
-        unit = self.state_heartbeat.experience.unit(unit_id) if unit_id else None
-        if not run_id or unit is None:
-            return ""
-        approved = str(((self.work.run(run_id) or {}).get("plan") or {}).get("approved_plan") or "")
-        from .agent.work.delegate import started_by
-        said = self.work.continue_run(
-            run_id, unit, instruction=FOLLOW_UP.format(
-                came=came, steps="\n".join(f"{n}. {one}" for n, one in enumerate(steps, 1))),
-            packages="auto", approved_plan=approved,
-            **({"started_by": started_by(draft)} if started_by(draft) else {}))
-        if said.get("error"):
-            return ""
-        from datetime import datetime as _dt, timezone as _tz
-        self.agenda_executor._set(SENT_BY_USER + ident, _dt.now(_tz.utc).isoformat(timespec="seconds"))
-        self.agenda_executor._set(GOING_AHEAD + ident, run_id)
-        return run_id
-
-    def agenda_go_ahead(self, ident: str) -> Optional[Dict[str, Any]]:
-        """APPROVED WITH ONE CLICK (the user, 2026-11-10): the run that made it carries out what it
-        said it would do on its own - those lines alone, its commands outside the sandbox as
-        written there, the evidence kept - and, done, the thing is done. None: nothing to do."""
-        from .heartbeat.agenda.execute import GO_AHEAD, GOING_AHEAD
-        draft_id = self.agenda_work_of(ident)
-        draft = self.drafts.get(draft_id) if draft_id else None
-        run_id, unit_id = str((draft or {}).get("run_id") or ""), str((draft or {}).get("unit_id") or "")
-        unit = self.state_heartbeat.experience.unit(unit_id) if unit_id else None
-        plan = self._agenda_own_plan(run_id) if run_id else ""
-        if unit is None or not plan:
-            return None
-        from .agent.work.delegate import started_by
-        # NOTHING EXTRA (the user, 2026-11-10): in the sandbox, as it was - its plan's commands
-        # alone run outside it (runner.Run._offer_outside).
-        said = self.work.continue_run(run_id, unit, instruction=GO_AHEAD.format(plan=plan),
-                                      packages="auto", approved_plan=plan,
-                                      **({"started_by": started_by(draft)} if started_by(draft) else {}))
-        if said.get("error"):
-            return None
-        self.agenda_executor.record_approval(ident, "as_it_was")
-        self.agenda_executor._set(GOING_AHEAD + ident, run_id)
-        self._send_approved_asks(run_id, plan)
-        return {"id": ident, "how": "go", "going": run_id}
-
-    def _send_approved_asks(self, run_id: str, plan: str) -> List[str]:
-        """THE DRAFTS TO OTHER AGENTS AN APPROVED PLAN NAMES, sent (the user, 2026-11-10): each in a
-        step of it, not one it says it would not send."""
-        society = getattr(self, "society", None)
-        if society is None:
+    def _question_cards(self, ident: str) -> List[Dict[str, Any]]:
+        """The cards told about one held question, still open: its own (by its key) and those linked to it."""
+        out = []
+        try:
+            rows = self.db.query("SELECT id FROM notifications WHERE read = 0 AND (dedupe_key = ? OR instr(metadata, ?) > 0)",
+                                 (f"work-question:{ident}", str(ident)))
+        except Exception:
+            log.debug("a question's cards could not be read", exc_info=True)
             return []
-        from .agent.work.runner import plan_mentions
-        sent = []
-        for ask in society.work_asks(run_id):
-            if ask.get("sent_at") or not plan_mentions(plan, ask["draft_id"]):
+        for row in rows:
+            one = self.notifications.get(str(row["id"]))
+            meta = (one or {}).get("metadata") or {}
+            if one is not None and (one.get("dedupe_key") == f"work-question:{ident}" or any(
+                    isinstance(meta.get(key), dict) and str(meta[key].get("held") or "") == ident
+                    for key in ("work_question", "about_question"))):
+                out.append(one)
+        return out
+
+    def _card_copies(self, notification_id: str) -> List[Dict[str, Any]]:
+        """A card's copies in the side panel's chat (`_side_said_notification`)."""
+        try:
+            rows = self.db.query("SELECT id, metadata FROM messages WHERE instr(metadata, ?) > 0", (str(notification_id),))
+        except Exception:
+            return []
+        out = []
+        for row in rows:
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(meta, dict) and meta.get("origin") == "notification" \
+                    and str(meta.get("notification_id") or "") == str(notification_id):
+                out.append({"id": row["id"], "metadata": meta})
+        return out
+
+    def _question_card_changed(self, ident: str, title: str, question: str, why: str = "",
+                               quick: Optional[List[Dict[str, Any]]] = None) -> int:
+        """ASKED AGAIN, THE SAME REQUEST (ask_user same_as): its card changed in place - the newer words, its answers -
+        not a new one popped: one still waiting for a moment the user is not busy (agent/notify_model/), one told and
+        open in the side panel, and its copy in the chat. How many."""
+        changed = 0
+        notify_model = getattr(self, "notify_model", None)
+        waiting = getattr(notify_model, "change_waiting", None)
+        if callable(waiting):
+            try:
+                changed += int(waiting(ident, title, question, why=why, quick=quick))
+            except Exception:
+                log.info("a question waiting to be told could not be changed", exc_info=True)
+        for card in self._question_cards(ident):
+            meta = dict(card.get("metadata") or {})
+            if why:
+                meta["reason"] = why
+            if quick is not None:
+                meta["quick"] = quick
+            meta["asked_again"] = int(meta.get("asked_again") or 0) + 1
+            self.db.execute("UPDATE notifications SET title = ?, message = ? WHERE id = ?",
+                            (title, question, str(card["id"])))
+            self.notifications.set_metadata(str(card["id"]), meta)
+            for copy in self._card_copies(str(card["id"])):
+                self.conversations.set_metadata(copy["id"], {"title": title, "words": question,
+                                                             **({"why": why} if why else {}),
+                                                             **({"quick": quick} if quick is not None else {})})
+            changed += 1
+        events = getattr(self, "side_events", None)
+        if changed and events is not None:
+            events.tell("notes")
+        return changed
+
+    def _fold_cards(self, cards: List[Dict[str, Any]], mark: Dict[str, Any]) -> List[str]:
+        """Cards no longer to answer here - answered on another, or asked again in a newer one: `mark` kept with each
+        and its chat copy, no buttons, read; the side panel told at once (notes.js "card_answered")."""
+        ids = []
+        for card in cards:
+            meta = dict(card.get("metadata") or {})
+            meta.update(mark, quick=[])
+            self.notifications.set_metadata(str(card["id"]), meta)
+            self.notifications.mark_read(str(card["id"]))
+            for copy in self._card_copies(str(card["id"])):
+                self.conversations.set_metadata(copy["id"], dict(mark, quick=[]))
+            ids.append(str(card["id"]))
+        events = getattr(self, "side_events", None)
+        if ids and events is not None:
+            events.tell("card_answered", notes=ids, said=str(next(iter(mark.values())).get("said") or ""))
+            events.tell("notes")
+        return ids
+
+    def _same_as_answered_of(self, meta: Dict[str, Any]) -> Dict[str, Any]:
+        """{"same_as_answered": {...}, "held_question": id} for a card of a work's question still open whose run had another
+        answered after it was asked - else {}."""
+        asked = meta.get("work_question") if isinstance(meta, dict) else None
+        ident = str(asked.get("held") or "") if isinstance(asked, dict) else ""
+        if not ident:
+            return {}
+        try:
+            row = self.db.query_one("SELECT * FROM approvals_held WHERE id = ? AND status = 'open'", (ident,))
+            answered = self.approvals.answered_in_run(row) if row is not None else None
+        except Exception:
+            return {}
+        return {"same_as_answered": answered, "held_question": ident} if answered else {}
+
+    def _questions_closed_together(self, closed: List[str], answer: str, by: str) -> None:
+        """ANSWER ONE, CLOSE THE REST (agent/approvals.py `_same_held`; the user, 2026-11-24): each other card about the
+        same request says "Answered on another card: <answer>", with no buttons."""
+        from .agent.approvals import display_words
+        said = display_words("Answered on another card: {0}", self.config, answer or display_words("answered", self.config))
+        for ident in closed:
+            self._fold_cards(self._question_cards(str(ident)),
+                             {"answered_elsewhere": {"answer": answer, "on": by, "said": said}})
+            # ITS RUN, PAUSED FOR IT, GOES ON - told the answer once (`_resume_paused_run`; the user, 2026-11-24).
+            try:
+                row = self.db.query_one("SELECT payload FROM approvals_held WHERE id = ?", (str(ident),))
+                payload = json.loads((row or {}).get("payload") or "{}") if row else {}
+                answered = self.db.query_one("SELECT status FROM approvals_held WHERE id = ?", (str(by),))
+                skipped = answered is not None and answered["status"] == "declined"
+                if payload.get("run") and not isinstance(payload.get("work_stage"), dict):
+                    self.continue_work(str(payload["run"]), f"YOU ASKED THE USER: {payload.get('question')}\n" + (
+                        "THEY SKIPPED IT - NOT NEEDED: go on without it; where nothing more can be done without it, "
+                        "say so and end." if skipped else f"THEY ANSWERED: {answer or 'it was answered'}"),
+                                       str(payload.get("title") or ""))
+            except Exception:
+                log.info("a run paused for a question closed with another could not go on", exc_info=True)
+
+    def _question_told(self, told: Any, metadata: Optional[Dict[str, Any]]) -> Any:
+        """A WORK'S QUESTION TOLD NOW (through the notification model's relay): an older card about the same request,
+        told before and still open, folded under it - only the newest carries the buttons (the user, 2026-11-24)."""
+        asked = (metadata or {}).get("work_question") if isinstance(metadata, dict) else None
+        newest = str(getattr(told, "id", "") or (told.get("id") if isinstance(told, dict) else "") or "")
+        if not isinstance(asked, dict) or not newest or (isinstance(told, dict) and told.get("followed_up")):
+            return told
+        group = str(asked.get("group") or asked.get("held") or "")
+        try:
+            rows = self.db.query("SELECT id FROM notifications WHERE read = 0 AND id != ? AND instr(metadata, ?) > 0",
+                                 (newest, group))
+            older = []
+            for row in rows:
+                one = self.notifications.get(str(row["id"])) or {}
+                theirs = (one.get("metadata") or {}).get("work_question")
+                if isinstance(theirs, dict) and str(theirs.get("group") or theirs.get("held") or "") == group:
+                    older.append(one)
+            if older:
+                from .agent.approvals import display_words
+                self._fold_cards(older, {"folded_under": {
+                    "id": newest, "said": display_words("Asked again in a newer card - answer it there.", self.config)}})
+        except Exception:
+            log.info("the older cards of a question could not be folded", exc_info=True)
+        return told
+
+    def _action_requested(self, request: Dict[str, Any]) -> None:
+        """A NEW ACTION WAITING FOR THE USER'S CLICK (common/action_requests.py; the user, 2026-11-22): one short notice
+        in the side panel, through the delivery - never with a button that approves it: that is the Approvals tab's
+        alone - and the tab's count told at once."""
+        from .agent.approvals import display_words
+        task_of = getattr(getattr(self, "chat_work", None), "task_of_run", None)
+        if request.get("kind") in ("screen", "run") or (callable(task_of) and request.get("run") and task_of(request["run"])):
+            # ITS CARD IS IN THE CHAT ALREADY, under the turn that asked (notes.js sideScreenAsksDraw) - or in its task's
+            # own panel, which says in the chat that it waits (agent/work/chat_work.py; the user, 2026-11-30): no notice.
+            events = getattr(self, "side_events", None)
+            if events is not None:
+                events.tell("actions")
+            return
+        try:
+            self.delivery.send("agent_work", display_words("Waiting for your click: {0}", self.config,
+                                                           str(request.get("what") or "")[:120]),
+                               display_words("Approve or decline it under Approvals, on the side panel's left edge.",
+                                             self.config),
+                               kind="info", dedupe_key=f"action-request:{request.get('id')}",
+                               metadata={"action_request": {"id": request.get("id")},
+                                         "reason": str(request.get("why") or "")[:300]})
+        except Exception:
+            log.info("a request for the user's click could not be told: it waits in the side panel", exc_info=True)
+        events = getattr(self, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+
+    def action_request_answered(self, request: Dict[str, Any]) -> None:
+        """THE USER'S CLICK, AND THE WORK THAT ASKED (the user, 2026-11-22): a run still going hears it with its next
+        tool (agent/work/tools.py); one that ended is carried on with it - approved, at once, its approval good till
+        used - as an answer to its question is (`_work_question_answered`). Declined: told too, with the user's
+        words (`_decided_for_work`; 2026-11-29)."""
+        events = getattr(self, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+        if request.get("kind") == "screen":
+            if request.get("status") == "approved":
+                self._screen_hold(str(request.get("id") or ""))
+            # its turn waits for it a while (`_screen_approval`); after, the chat is told (`_screen_approved_later`)
+            self._screen_approved_later(request)
+            return
+        if request.get("kind") == "run":
+            # a command of the chat's: its turn waits for it a minute; after, the chat is told (agent/chat_commands.py)
+            self._command_approved_later(request)
+            return
+        if request.get("status") in ("approved", "declined"):
+            self._said_in_task(str(request.get("run") or ""), str(request.get("status")),
+                               str(request.get("what") or "")[:300])
+        if request.get("kind") == "outside":
+            # a command of a work's, outside its sandbox: run here, once - its work told what came of it, or the no
+            threading.Thread(target=self._outside_answered, args=(request,), name="outside-the-sandbox",
+                             daemon=True).start()
+            return
+        if request.get("kind") == "more":
+            self._account_more(request, str(request.get("run") or ""))
+            return
+        run_id = str(request.get("run") or "")
+        # DECLINED, IT IS TOLD TOO (the user, 2026-11-29: "拒绝或者不拒绝应该都会wake") - with the user's words, if any.
+        if request.get("status") == "declined":
+            self._decided_for_work(request, self._declined_words(request))
+            return
+        if request.get("kind") == "account":
+            self._account_added(request, run_id)
+            return
+        if request.get("kind") == "command":
+            if request.get("status") == "approved":
+                threading.Thread(target=self._run_approved_commands, args=(request,), name="commands-as-the-user",
+                                 daemon=True).start()
+            return
+        if request.get("status") != "approved" or not run_id:
+            return
+        if self.work.run_going(run_id):
+            # APPROVED WHILE IT ENDS (the user, 2026-11-30: approved at 14:06:47, the run ended at 14:07:10 saying it
+            # waited for that click - the approval never used): watched till the run stops; still unused then, it is
+            # carried on with it.
+            threading.Thread(target=self._approved_when_it_ends, args=(request,), name="approved-when-it-ends",
+                             daemon=True).start()
+            return
+        self._carry_on_approved(request)
+
+    #: How often a run is looked at, and how long at most, for an approval given while it ran.
+    APPROVED_WATCH_SECONDS, APPROVED_WATCH_MOST = 3.0, 6 * 3600
+
+    def _approved_when_it_ends(self, request: Dict[str, Any]) -> None:
+        run_id = str(request.get("run") or "")
+        ends = time.monotonic() + self.APPROVED_WATCH_MOST
+        while time.monotonic() < ends and self.work.run_going(run_id):
+            time.sleep(self.APPROVED_WATCH_SECONDS)
+        store = getattr(self, "action_requests", None)
+        now = (store.get(str(request.get("id") or "")) if store is not None else None) or {}
+        if now.get("status") == "approved" and not self.work.run_going(run_id):
+            log.info("an approval given while its run ended, unused: the run carried on with it (%s)", now.get("id"))
+            self._carry_on_approved(now)
+
+    def _carry_on_approved(self, request: Dict[str, Any]) -> None:
+        """ITS RUN, ENDED, CARRIED ON WITH THE USER'S APPROVAL - to do exactly that, first."""
+        run_id = str(request.get("run") or "")
+        from .common.action_requests import held_by_the_code
+        how = {"login": "sign in with use_account login"}.get(
+            str(request.get("kind") or ""), f"do exactly this, once - request_action_approval with id {request.get('id')} "
+                                            "first")
+        if request.get("kind") != "login" and held_by_the_code(request, getattr(self, "accounts", None)):
+            # HELD BY THE CODE AT THE MOMENT OF DOING (the user, 2026-11-22: "可以的"): the step itself spends it.
+            how = (f"make the same use_account step again with the account {request.get('account')} - the code lets "
+                   "that one through and spends the approval there")
+        said = (f"YOU ASKED THE USER TO APPROVE: {request.get('what')}\nTHEY APPROVED IT BY THEIR CLICK (request "
+                f"{request.get('id')}): good once, for exactly that - do it first: {how}.")
+        self.continue_work(run_id, said, str(request.get("project_title") or "Carried on"))
+
+    def _account_more(self, request: Dict[str, Any], run_id: str) -> None:
+        """MORE FOR A KEPT ACCOUNT, APPROVED BY THE USER'S CLICK (common/action_requests.py request_more; the user,
+        2026-11-29: "改"): what it may do set as theirs - their press on the card is the user's own say - the card spent,
+        and the work that asked told to go on."""
+        from .common.accounts import AccountError
+        store, accounts = getattr(self, "action_requests", None), getattr(self, "accounts", None)
+        if request.get("status") != "approved" or store is None or accounts is None:
+            return
+        asks = request.get("asks") or {}
+        account = accounts.get(str(asks.get("account_id") or request.get("account") or ""))
+        if account is None:
+            return
+        try:
+            done = accounts.set_actions(account["id"], list(account["actions"]) + list(asks.get("add") or []), by="user")
+        except AccountError:
+            log.info("an account's more could not be set", exc_info=True)
+            return
+        store.used_now(str(request.get("id") or ""))
+        self._decided_for_work(request, f"THE USER LET THE ACCOUNT {done['name']} ALSO {', '.join(asks.get('add') or [])} "
+                                        f"(request {request.get('id')}): it may now {', '.join(done['actions'])} - go on "
+                                        "with what needed it.")
+
+    def _said_in_task(self, run_id: str, how: str, words: str) -> None:
+        """WHAT THE USER DECIDED, A LINE IN ITS TASK'S PANEL AT ONCE (agent/work/chat_work.py `decided_here`)."""
+        works = getattr(self, "chat_work", None)
+        if works is None or not run_id:
+            return
+        try:
+            task = works.task_of_run(run_id)
+            if task:
+                works.decided_here(task, how, words)
+        except Exception:
+            log.debug("what the user decided could not be said in its task's panel", exc_info=True)
+
+    # -- what the user decided on what a work asked, told to it (the user, 2026-11-29: "拒绝或者不拒绝应该都会wake") ---------
+    def _decided_for_work(self, request: Dict[str, Any], said: str) -> str:
+        """What the user decided on a request of a work's (a card): told to it - `continue_work`."""
+        return self.continue_work(str(request.get("run") or ""), said, str(request.get("project_title") or "Carried on"))
+
+    def continue_work(self, run_id: str, said: str, title: str = "") -> str:
+        """ONE WAY ON FOR A WORK THE USER ANSWERED (the user, 2026-11-29: "拒绝或者不拒绝应该都会wake"; "可以续上这个不是
+        各种都应可以吗") - an answer, a skip, an approval, a decline, an account added, a card run out:
+        - its run still going hears it with its next tool (agent/work/tools.py) - "going";
+        - a thing's run: to the work stage - the thing's waits ended, that same run carried on with it, watched to its
+          report (agent/work_stage/stage.py `decided`) - "its thing";
+        - any other run, whatever it stopped as: carried on in place, its folder, plan and report as it left them -
+          "resumed";
+        - only one that cannot be (gone, or let go as not needed): a work apart begun from where it left off, said so
+          in the log - "carried on".
+        "" - nothing to tell."""
+        run_id, said = str(run_id or ""), str(said or "")
+        if not run_id or not said:
+            return ""
+        try:
+            if self.work.run_going(run_id):
+                # TOLD NOW, AS THE USER'S OWN NEW WORDS - and never lost (the user, 2026-11-30: "这个我批准的动作，不管他还有
+                # 多少activity, 哪怕是他已经结束了，都会重新唤醒他（相当于user给了一个新的话)"): given with its next step;
+                # ended before it took them, it is carried on with them (`tell_running_work`).
+                self.tell_running_work(run_id, said, title)
+                return "going"
+            stage = getattr(self, "work_stage", None)
+            decided = getattr(stage, "decided", None)
+            if callable(decided) and decided(run_id, said):
+                return "its thing"
+            if self._resume_paused_run(run_id, said):
+                return "resumed"
+            status = str((self.work.run(run_id) or {}).get("status") or "")
+            if status.startswith("stopped: the user said it is not needed"):
+                return ""                                # let go by the user: nothing carried on
+            log.info("a work could not be carried on in place (%s) - a work apart carries it on", status or "gone")
+            self._carry_on_work(run_id, said, title or "Carried on")
+            return "carried on"
+        except Exception:
+            log.warning("the work could not be told what the user decided", exc_info=True)
+            return ""
+
+    # -- A WORK HANDS OVER WHAT ONLY THE MAIN AGENT CAN DO - A STEP ON THE USER'S SCREEN (the user, 2026-11-30: "开的
+    # session是没有screen权限的，只有主agent可以做这个，但是work可以hand over给主agent, 主agent给用户说" - "改") -------------
+    #: How often the hand-overs are looked at; how long one given whose turn asked no card waits before it is given
+    #: again (BY ITS SCREEN CARD, NEVER BY TIME ALONE - the user, 2026-11-30: "你那个改是可以的"), and how long after
+    #: it was given its turn is let begin.
+    HANDOVER_EVERY, HANDOVER_AGAIN_SECONDS, HANDOVER_SETTLE_SECONDS = 3.0, 10 * 60, 20.0
+    HANDOVERS_KEY = "work_handovers"
+
+    def _handovers(self) -> List[Dict[str, Any]]:
+        try:
+            row = self.db.query_one("SELECT value FROM kv WHERE key = ?", (self.HANDOVERS_KEY,))
+            said = json.loads(row["value"]) if row else []
+            return said if isinstance(said, list) else []
+        except Exception:
+            return []
+
+    def _handovers_kept(self, handovers: List[Dict[str, Any]]) -> None:
+        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                        (self.HANDOVERS_KEY, json.dumps(handovers[-50:], ensure_ascii=False)))
+
+    def _handover_label(self, row: Optional[Dict[str, Any]], thing: str, run: str) -> str:
+        """THE NAME A WORK'S HAND-OVER GOES BY (the user, 2026-12-01: a card said "work「-」" - a background work had no
+        task of the chat's, its name left empty): its task's short name, else its thing's title, else its run's."""
+        said = str((row or {}).get("label") or (row or {}).get("title") or "")
+        if not said and thing and getattr(self, "things", None) is not None:
+            said = str((self.things.get(thing) or {}).get("title") or "")
+        if not said and run:
+            said = str((self.work.run(run) or {}).get("unit_name") or "")
+        return " ".join(said.split())[:120]
+
+    @staticmethod
+    def _in_a_work_child() -> bool:
+        """Whether this is a work's own process (agent/work/runner.py CHILD_ENV), not the application."""
+        import os
+        from .data_manage.storage.database import CHILD_ENV
+        return bool(os.environ.get(CHILD_ENV))
+
+    def _names_the_agents_folder(self, *texts: str) -> str:
+        """The agent's own folder, when one of the words names a place in it - "" otherwise."""
+        paths = getattr(self, "paths", None)
+        root = getattr(paths, "root", None)
+        if root is None:
+            return ""
+        spelled = {str(root).replace("/", "\\").rstrip("\\").lower(), str(root).replace("\\", "/").rstrip("/").lower()}
+        for text in texts:
+            said = str(text or "").lower()
+            if any(one and one in said.replace("\\\\", "\\") for one in spelled):
+                return str(root)
+        return ""
+
+    def handover_add(self, asked: Dict[str, Any]) -> Dict[str, Any]:
+        """A WORK'S STEP ON THE USER'S SCREEN, KEPT FOR THE MAIN AGENT - one per work waiting, the newer in its place."""
+        import uuid
+        from .agent.things.store import now_iso
+        # NEVER A PLACE IN THE AGENT'S OWN FOLDER (the user, 2026-12-07: "由 work 先复制到你的目录，再交接" - "改"): the
+        # user's screen never reaches it - a command there is refused - so what the step needs is copied out first.
+        own = self._names_the_agents_folder(asked.get("what"), asked.get("why"), asked.get("result"))
+        if own:
+            return {"error": f"not handed over: the step names a place in the agent's own folder ({own}), which nothing "
+                             "on the user's screen may ever read. Copy what it needs - a script, a file, a folder - "
+                             "yourself first to a folder of the user's own outside it (their home or Desktop), then "
+                             "hand the step over again naming only that place."}
+        run = str(asked.get("run") or "")
+        task = self.chat_work.task_of_run(run) if getattr(self, "chat_work", None) is not None else ""
+        row = self.chat_work._row(task) if task else None
+        thing = str((row or {}).get("thing") or "") or self.thing_of_run(run)
+        made = {"id": "ho_" + uuid.uuid4().hex[:10], "run": run, "task": task, "thing": thing,
+                "label": self._handover_label(row, thing, run),
+                "what": str(asked.get("what") or ""), "why": str(asked.get("why") or ""),
+                "result": str(asked.get("result") or ""), "state": "waiting", "at": now_iso()}
+        kept = [one for one in self._handovers() if not (one.get("run") == run and one.get("state") == "waiting")]
+        self._handovers_kept([*kept, made])
+        log.info("a work handed a step on the user's screen to the main agent (%s, %s)", made["id"], run)
+        return made
+
+    # -- A WORK'S REPORTS FOR THE MAIN AGENT, which knows the works it gave by them alone (the user, 2026-11-30: "主agent
+    # 还是就看session给的报告就行"; "...可以的") -------------------------------------------------------------------------
+    def work_report_add(self, said: Dict[str, Any]) -> Dict[str, Any]:
+        from .agent.things.store import now_iso
+        task = self.chat_work.task_of_run(str(said.get("run") or "")) if getattr(self, "chat_work", None) else ""
+        if not task:
+            return {}
+        kept = {"report": str(said.get("report") or "")[:6000], "at": now_iso(), "run": str(said.get("run") or "")}
+        self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (f"work_report:{task}", json.dumps(kept, ensure_ascii=False)))
+        # A DELIVERABLE CHANGED (runner `_hand_over`): kept apart too - the main agent is told it with each message for a
+        # while (`_works_changed_note`; the user, 2026-11-30).
+        if isinstance(said.get("updated"), dict):
+            self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            (f"work_updated:{task}", json.dumps(dict(kept, updated=said["updated"]), ensure_ascii=False)))
+        return kept
+
+    #: A deliverable's change told to the main agent with each message so long, at most so many.
+    WORKS_CHANGED_HOURS, WORKS_CHANGED_MOST = 24, 3
+
+    def _works_changed_note(self, conversation_id: Optional[str]) -> str:
+        """WHAT THE WORKS FROM THIS CHAT CHANGED LATELY (the user, 2026-11-30: "When a work changes a deliverable, report it
+        to the main agent ... so the main agent knows the latest version" - "就可以了"): each deliverable handed again with
+        new words, what it says now - the latest, the one in its instructions panel."""
+        from datetime import datetime as _dt, timedelta, timezone as _tz
+        since = _dt.now(_tz.utc) - timedelta(hours=self.WORKS_CHANGED_HOURS)
+        side = str(self.config.get("side_conversation_id", "") or "")
+        found = []
+        for row in self.db.query("SELECT key, value FROM kv WHERE key LIKE 'work_updated:%'"):
+            try:
+                kept = json.loads(row["value"])
+                at = _dt.fromisoformat(str(kept.get("at") or ""))
+            except (ValueError, TypeError):
+                continue
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=_tz.utc)
+            if at < since:
+                continue
+            task = self.chat_work._row(str(row["key"]).split(":", 1)[1]) if getattr(self, "chat_work", None) else None
+            where = str((task or {}).get("from_chat") or "")
+            if task is None or (conversation_id and where and where != conversation_id
+                                and not (conversation_id == side and not where)):
+                continue
+            found.append((at, task, kept))
+        if not found:
+            return ""
+        found.sort(key=lambda one: one[0], reverse=True)
+        lines = [f"- {at.astimezone().strftime('%m-%d %H:%M')}, the work \u201c{task.get('label') or task.get('title') or ''}\u201d: "
+                 f"{str(kept.get('report') or '')[:1500]}" for at, task, kept in found[:self.WORKS_CHANGED_MOST]]
+        return ("\n\n[WHAT YOUR WORKS FROM THIS CHAT CHANGED LATELY - the latest of each deliverable is the one in its "
+                "instructions panel; a copy the user made elsewhere (a draft in their mail) may still have the old words. "
+                "Asked to change one, say which is which, and change it where the user means:\n" + "\n".join(lines) + "]")
+
+    WORKS_OF_CHAT_DAYS, WORKS_OF_CHAT_MOST = 14, 5
+
+    def _works_of_this_chat_note(self, conversation_id: Optional[str]) -> str:
+        """THE WORKS THIS CHAT GAVE, BY THEIR THINGS' IDS (the user, 2026-12-07, go2: a session begun again knew its
+        work only as "Go2 巡航搭建", its button's name - more for it, named so, found no thing and three works were begun
+        beside it; "可以"), given with its notes (`works_of_this_chat`). No state: that is read (read_work_report), and
+        the list changes only as works are begun, named anew or closed - in a live session its notes are given again
+        only then."""
+        lines = self.works_of_this_chat(conversation_id)
+        if not lines:
+            return ""
+        return ("\n\n[THE WORKS YOU GAVE FROM THIS CHAT, by their things' ids - more for one of them is handed to that "
+                "same work: assign_work with its thing id, never its name; where one stands: read_work_report:\n"
+                + "\n".join(lines) + "]")
+
+    def works_of_this_chat(self, conversation_id: Optional[str]) -> List[str]:
+        """The works a chat gave, a line each - the latest few of the last two weeks, none removed, no routine's, none
+        whose thing is closed: its name and its thing's id (for its notes, and for an assign_work naming none of
+        them - agent/work/chat_work.py)."""
+        from datetime import datetime as _dt, timedelta, timezone as _tz
+        if not conversation_id or getattr(self, "chat_work", None) is None:
+            return []
+        since = (_dt.now(_tz.utc) - timedelta(days=self.WORKS_OF_CHAT_DAYS)).isoformat()
+        rows = self.db.query("SELECT label, title, thing, created_at FROM chat_works WHERE from_chat = ? AND thing != '' "
+                             "AND routine = '' AND removed_at = '' AND created_at >= ? ORDER BY created_at DESC",
+                             (str(conversation_id), since))
+        things = getattr(self, "things", None)
+        lines = []
+        for row in rows:
+            thing = things.get(str(row["thing"])) if things is not None else None
+            if things is not None and (thing is None or str(thing.get("status") or "") == "closed"):
                 continue
             try:
-                society.send_approved(ask["draft_id"])
-                sent.append(ask["draft_id"])
+                at = _dt.fromisoformat(str(row["created_at"])).astimezone().strftime("%m-%d %H:%M")
+            except (ValueError, TypeError):
+                at = ""
+            # its button's name - but one cut short by habit ("The user ha…") says nothing: the start of its title then
+            label = " ".join(str(row["label"] or "").split())
+            name = (label if label and not label.endswith("…")
+                    else " ".join(str(row["title"] or label).split()))[:60]
+            lines.append(f"- “{name}”: thing {row['thing']}" + (f" (begun {at})" if at else ""))
+            if len(lines) >= self.WORKS_OF_CHAT_MOST:
+                break
+        return lines
+
+    def work_report(self, task: str = "", thing: str = "") -> Dict[str, Any]:
+        """THE LATEST REPORT OF A WORK GIVEN FROM THE CHAT - by its task or its thing: the newer of the last it wrote
+        (report_to_chat) and its run's final answer. {} for none."""
+        row = self.chat_work._row(task) if task else None
+        if row is None and thing:
+            row = self.db.query_one("SELECT * FROM chat_works WHERE thing = ? ORDER BY created_at DESC LIMIT 1",
+                                    (str(thing),))
+        if row is None:
+            return {}
+        found: List[Dict[str, Any]] = []
+        try:
+            kept = self.db.query_one("SELECT value FROM kv WHERE key = ?", (f"work_report:{row['id']}",))
+            if kept:
+                found.append(dict(json.loads(kept["value"]), by="its report"))
+        except Exception:
+            pass
+        try:
+            said = self.chat_work.state(row)
+            run = self.work.run(said["run"]) if said.get("run") else None
+            final = (run or {}).get("final") or {}
+            if isinstance(final, dict) and final.get("answer"):
+                found.append({"report": str(final["answer"])[:6000], "at": str((run or {}).get("updated_at") or ""),
+                              "run": said["run"], "by": "its last answer"})
+        except Exception:
+            log.debug("a work's last answer could not be read", exc_info=True)
+        if not found:
+            return {"task": row["id"], "title": row.get("label") or row.get("title"), "report": "",
+                    "said": "no report from it yet"}
+        latest = max(found, key=lambda one: str(one.get("at") or ""))
+        return {"task": row["id"], "thing": row.get("thing") or "", "title": row.get("label") or row.get("title"),
+                **latest}
+
+    def _handover_answered(self, thing: str) -> None:
+        """The main agent told that work what came of it: its hand-over done."""
+        if not thing:
+            return
+        from .agent.things.store import now_iso
+        handovers = self._handovers()
+        changed = False
+        for one in handovers:
+            if one.get("thing") == thing and one.get("state") == "with the main agent":
+                one.update(state="done", done_at=now_iso())
+                changed = True
+        if changed:
+            self._handovers_kept(handovers)
+
+    def _handover_beat(self) -> None:
+        stopped = self.__dict__.setdefault("_handovers_stopped", threading.Event())
+        while not stopped.wait(self.HANDOVER_EVERY):
+            try:
+                self.handover_look()
             except Exception:
-                log.warning("an approved message to another agent could not be sent", exc_info=True)
-        return sent
+                log.debug("the hand-overs could not be looked at", exc_info=True)
+
+    def handover_look(self) -> str:
+        """ONE AT A TIME, NEVER OVER THE USER: nothing while the agent has the screen (and what the works said
+        meanwhile said once it is given back), nor while the user chats or the agent answers; one with the main agent
+        at a time - let go after HANDOVER_STUCK_SECONDS - then the oldest waiting given to it, in the side chat: its
+        line, marked the work's (origin "work_handover"), and what to do, for the main agent alone. What it did."""
+        from datetime import datetime as _dt, timezone as _tz
+        from .agent.things.store import now_iso
+        if self._in_a_work_child():                      # the application's alone (see where its beat is begun)
+            return "not in a work's own process"
+        self.screen_held()                               # the screen cards' hold, let go of in time
+        if self._screen_taken():
+            return "the screen is taken"
+        said_held = getattr(getattr(self, "chat_work", None), "said_held", None)
+        if callable(said_held):
+            said_held()
+        two = getattr(self, "two_speed", None)
+        if two is None or self._side_chatting():
+            return "the chat is busy"
+        handovers = self._handovers()
+        busy = [one for one in handovers if one.get("state") == "with the main agent"]
+        if busy:
+            # ITS TURN OVER (the chat is not busy): WHAT CAME OF EACH, BY ITS OWN SCREEN CARD -
+            #   its card waits for the user's click: it waits - and the next is given all the same (the user, 2026-11-30:
+            #   "一个工作处理好就下一个呗，消息发了就可以下一个了");
+            #   the screen used for it, the work not told: told by the code, the main agent's last words with it - never
+            #   done again;
+            #   declined: the work told (the user, 2026-11-30: "告诉");
+            #   no card asked (an error, a turn cut off, a restart): given again later.
+            settling = False
+            for one in busy:
+                said = self._handover_after_its_turn(one, _dt, _tz, now_iso)
+                settling = settling or said == "one is with the main agent"
+            self._handovers_kept(handovers)
+            if settling:
+                return "one is with the main agent"
+        def due(one: Dict[str, Any]) -> bool:
+            try:
+                return _dt.fromisoformat(str(one.get("again_at") or "")) <= _dt.now(_tz.utc)
+            except ValueError:
+                return True
+        waiting = [one for one in handovers if one.get("state") == "waiting" and due(one)]
+        if not waiting:
+            return "none"
+        one = waiting[0]
+        conversation = self._screen_conversation()
+        if not conversation:
+            return "no chat"
+        from .agent.approvals import display_words
+        # ITS NAME, NEVER "-" (one handed over before its name was found: found now)
+        if not one.get("label"):
+            one["label"] = self._handover_label(None, str(one.get("thing") or "") or self.thing_of_run(
+                str(one.get("run") or "")), str(one.get("run") or "")) or "a work in the background"
+        line = display_words("Received from the work \u201c{0}\u201d: it needs your screen - {1}", self.config,
+                             one["label"], one.get("what") or "")
+        try:
+            report = str(self.work_report(task=str(one.get("task") or "")).get("report") or "")
+        except Exception:
+            report = ""
+        note = HANDOVER_NOTE.format(hid=one.get("id") or "-", label=one["label"], what=one.get("what") or "",
+                                    why=one.get("why") or "-", result=one.get("result") or "-",
+                                    thing=one.get("thing") or "-", report=(report[:2500] or "(none yet)"))
+        one.update(state="with the main agent", given_at=now_iso())
+        self._handovers_kept(handovers)
+        try:
+            two.send(line, conversation, quick=False, about_said=note, origin="work_handover")
+        except Exception:
+            log.warning("a hand-over could not be given to the main agent", exc_info=True)
+            one.update(state="waiting")
+            self._handovers_kept(handovers)
+            return "not given"
+        return f"given {one['id']}"
+
+    def _handover_after_its_turn(self, one: Dict[str, Any], _dt: Any, _tz: Any, now_iso: Any) -> str:
+        """One with the main agent, its turn over - what is to be done with it ("" when it is over and the next may
+        come; else what holds the line)."""
+        from datetime import timedelta
+        try:
+            given = _dt.fromisoformat(str(one.get("given_at")))
+        except (TypeError, ValueError):
+            given = _dt.now(_tz.utc)
+        if (_dt.now(_tz.utc) - given).total_seconds() < self.HANDOVER_SETTLE_SECONDS:
+            return "one is with the main agent"
+        store = getattr(self, "action_requests", None)
+        card = (store.get(str(one.get("card") or "")) if store is not None and one.get("card") else None) or {}
+        status = str(card.get("status") or "")
+        if status == "pending":
+            return "its screen card waits for the user"
+        if status == "declined":
+            one.update(state="declined", done_at=now_iso())
+            self.continue_work(one.get("run") or "", (
+                f"THE SCREEN STEP YOU HANDED OVER ({one.get('what')}): THE USER DECLINED IT - the main agent did not "
+                "take their screen. Do it another way if there is one; else say in your report what is left for them."),
+                one.get("label") or "Carried on")
+            log.info("a hand-over's screen card declined: its work told (%s)", one.get("id"))
+            return ""
+        if status == "used":
+            one.update(state="done", done_at=now_iso(), told_by="the code")
+            self.continue_work(one.get("run") or "", (
+                f"THE SCREEN STEP YOU HANDED OVER ({one.get('what')}): THE MAIN AGENT DID IT on the user's screen, with "
+                f"their click. What it said of it:\n{self._said_since(one.get('given_at'))}\nGo on from there - look "
+                "for yourself where you can; never ask for the same step again."), one.get("label") or "Carried on")
+            log.info("a hand-over done on the screen, its work not told by the main agent: told by the code (%s)",
+                     one.get("id"))
+            return ""
+        # NO CARD, OR ONE GONE WITHOUT USE: given again, after the others.
+        one.update(state="waiting", again_at=(_dt.now(_tz.utc) + timedelta(seconds=self.HANDOVER_AGAIN_SECONDS)
+                                              ).isoformat(), given_times=int(one.get("given_times") or 0) + 1)
+        one.pop("card", None)
+        log.info("a hand-over's turn asked for no screen: given again later (%s)", one.get("id"))
+        return ""
+
+    def _said_since(self, since: Any) -> str:
+        """The main agent's words in the side chat since then - its last, whole enough to go on."""
+        try:
+            said = [one for one in self.conversations.messages(self._screen_conversation(), limit=None)[-40:]
+                    if one.get("role") == "assistant" and str(one.get("created_at") or "") >= str(since or "")]
+        except Exception:
+            said = []
+        return "\n".join(str(one.get("content") or "")[:1200] for one in said[-3:]) or "(nothing said)"
+
+    def _handover_with_the_main_agent(self, handover: str = "") -> Optional[Dict[str, Any]]:
+        """The hand-over a screen card is asked for: the one named (screen_control_start handover) - else, only when
+        there is exactly one with the main agent with no card yet, that one."""
+        with_it = [one for one in self._handovers() if one.get("state") == "with the main agent"]
+        if handover:
+            return next((one for one in with_it if one.get("id") == handover), None)
+        open_ones = [one for one in with_it if not one.get("card")]
+        return open_ones[0] if len(open_ones) == 1 else None
+
+    def _handover_card(self, card: str, handover: str = "") -> None:
+        """A screen card asked for a hand-over: that hand-over's - its outcome read by it."""
+        meant = self._handover_with_the_main_agent(handover)
+        if meant is None:
+            return
+        handovers = self._handovers()
+        for one in handovers:
+            if one.get("id") == meant.get("id"):
+                one["card"] = str(card)
+                self._handovers_kept(handovers)
+                return
+
+    #: How often a run told words is looked at till it ends, and how long at most.
+    TOLD_WATCH_SECONDS, TOLD_WATCH_MOST = 3.0, 6 * 3600
+
+    def tell_running_work(self, run_id: str, words: str, title: str = "") -> bool:
+        """WORDS FOR A RUN GOING, NEVER LOST: given with its next step (WorkRuns.tell); the run ended before it took
+        them - they are still waiting in it - it is carried on with them, as an ended run told anything is
+        (`continue_work`). False when it is not going (then the caller carries it on)."""
+        run = self.work._running.get(str(run_id or "")) if hasattr(self.work, "_running") else None
+        if not self.work.tell(run_id, words):
+            return False
+        tools = getattr(run, "tools", None) if run is not None else None
+        kept = str(words)[:6000]
+
+        def watch() -> None:
+            ends = time.monotonic() + self.TOLD_WATCH_MOST
+            while time.monotonic() < ends and self.work.run_going(run_id):
+                time.sleep(self.TOLD_WATCH_SECONDS)
+            if tools is None or self.work.run_going(run_id):
+                return
+            with tools._log_lock:
+                left = kept in tools.incoming
+                if left:
+                    tools.incoming.remove(kept)
+            if left:
+                log.info("words told to a run it ended before taking: it is carried on with them (%s)", run_id)
+                self.continue_work(run_id, kept, title or "Carried on")
+        threading.Thread(target=watch, name="told-till-taken", daemon=True).start()
+        return True
+
+    @staticmethod
+    def _declined_words(request: Dict[str, Any]) -> str:
+        note = str(request.get("note") or "")
+        theirs = note.split(" - their words: ", 1)[1].strip() if " - their words: " in note else ""
+        from .common.action_requests import THINK_ON_A_NO
+        return (f"YOU ASKED THE USER: {request.get('what')}\nTHEY DECLINED IT (request {request.get('id')})."
+                + (f"\nTHEIR WORDS WITH IT - DO WHAT THEY SAY: {theirs}" if theirs else "\n" + THINK_ON_A_NO))
+
+    def _action_ran_out(self, request: Dict[str, Any]) -> None:
+        """ONE RUN OUT WITH NO CLICK IN 24 HOURS (common/action_requests.py on_expired): a weak no, told to its work."""
+        from .common.action_requests import THINK_ON_A_NO
+        said = (f"YOU ASKED THE USER: {request.get('what')}\nNO CLICK IN 24 HOURS (request {request.get('id')}) - taken "
+                "as a weak no. " + THINK_ON_A_NO)
+        threading.Thread(target=self._decided_for_work, args=(request, said), name="work-told-ran-out",
+                         daemon=True).start()
+
+    def run_as_user(self, commands: List[List[str]], folder: str) -> Dict[str, Any]:
+        """COMMANDS RUN AS THE USER, OUTSIDE THE SANDBOX (common/local_commands.py) - only after their click, or by a rule
+        of theirs (agent/work/tools.py run_with_my_login checks it)."""
+        from .common.local_commands import run
+        return run(commands, folder)
+
+    def _run_approved_commands(self, request: Dict[str, Any]) -> None:
+        """THE COMMANDS THE USER APPROVED, RUN ONCE, AS SHOWN ON THE CARD - then the work told what they printed."""
+        from .common.local_commands import moved_since, said as said_of
+        asks = request.get("asks") or {}
+        # A BRANCH MOVED SINCE THE CARD WAS READ: not pushed on that click (the user, 2026-12-01: "git 改动摘要")
+        moved = moved_since(asks.get("pushes") or [], str(asks.get("folder") or "")) if asks.get("pushes") else ""
+        if moved:
+            result = {"ok": False, "steps": [{"command": "", "code": -1, "out": moved}]}
+        else:
+            try:
+                result = self.run_as_user([list(one) for one in asks.get("commands") or []],
+                                          str(asks.get("folder") or ""))
+            except Exception as exc:
+                result = {"ok": False, "steps": [{"command": "", "code": -1, "out": str(exc)[:300]}]}
+        try:
+            self.action_requests.command_ran(str(request.get("id")), result)
+        except Exception:
+            log.warning("what the approved commands printed could not be kept", exc_info=True)
+        events = getattr(self, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+        self._decided_for_work(request, f"YOU ASKED TO RUN AS THE USER: {request.get('what')}\nTHEY APPROVED IT BY THEIR "
+                                        f"CLICK (request {request.get('id')}) and it was run:\n{said_of(result)}")
+
+    # -- A WORK'S COMMAND OUTSIDE ITS SANDBOX (common/action_requests.py `request_outside`; the user, 2026-12-10: "把卡存进
+    # 数据库，重启后还是同一张。你点了就跑一次，结果交回给 work") ----------------------------------------------------------------
+    #: After a start, how long the works carried on are given to hear by themselves of what was answered.
+    OUTSIDE_LEFT_SECONDS = 20.0
+
+    def _outside_answered(self, request: Dict[str, Any]) -> None:
+        """THE USER'S ANSWER, OR THE LAST START'S LEFT: approved, the command run here - exactly what its card shows, spent
+        before it runs: once, whatever happens - and what it printed kept on the card. Its work told: the call waiting
+        for it reads the card, or its next tool says it; its run over without either, it is carried on with it."""
+        store = self.action_requests
+        ident = str(request.get("id") or "")
+        row = request
+        if request.get("status") == "approved":
+            row = store.used_now(ident)
+            if row is None:
+                return                                   # spent already: never twice
+            try:
+                result = self._run_outside(row)
+            except Exception as exc:
+                result = {"ok": False, "error": f"it could not run: {exc}"[:400]}
+                log.warning("an approved command could not be run", exc_info=True)
+            row = store.outside_ran(ident, result) or row
+            events = getattr(self, "side_events", None)
+            if events is not None:
+                events.tell("actions")
+        run_id = str(row.get("run") or "")
+        ends = time.monotonic() + self.APPROVED_WATCH_MOST
+        while time.monotonic() < ends:
+            if ((store.get(ident) or {}).get("asks") or {}).get("heard"):
+                return
+            if not self.work.run_going(run_id):
+                break
+            time.sleep(self.APPROVED_WATCH_SECONDS)
+        if row.get("status") == "declined":
+            said = self._declined_words(row)
+        else:
+            asks = row.get("asks") or {}
+            result = asks.get("result") or {}
+            said = (f"YOU ASKED THE USER TO APPROVE THIS COMMAND (run in {asks.get('cwd')}):\n{asks.get('shows')}\nTHEY "
+                    f"APPROVED IT BY THEIR CLICK (request {ident}), and it was run once - do not run or ask for it again. "
+                    + (f"{result['error']}. " if result.get("error") else f"Exit code {result.get('returncode')}. ")
+                    + f"It printed:\n{str(result.get('output') or '(nothing)')[-4000:]}")
+        if self._decided_for_work(row, said):
+            store.add_asks(ident, told=True)
+
+    def _run_outside(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """The command of its card, run on this computer with no window - what never runs looked at once more."""
+        import tempfile
+        from .agent import screen_commands
+        from .agent.work.tools import RUN_MOST_SECONDS
+        from .agent.work.unconfined import forbidden, forbidden_places
+        asks = row.get("asks") or {}
+        command, cwd = str(asks.get("shows") or ""), Path(str(asks.get("cwd") or ""))
+        if not command or not str(asks.get("cwd") or "") or not cwd.is_dir():
+            return {"ok": False, "error": f"it was not run: its folder is gone ({cwd})"}
+        places = forbidden_places(list(self.policy.protected_paths))
+        never = forbidden(command, places, cwd) or forbidden(str(cwd), places)
+        if never:
+            return {"ok": False, "error": f"it was not run: {never}"}
+        done = screen_commands.run(command, str(asks.get("shell") or ""), cwd, RUN_MOST_SECONDS,
+                                   Path(tempfile.gettempdir()) / "pa_work_commands", stop=lambda: "")
+        return {"ok": done.get("returncode") == 0, **done, "outside_the_sandbox": True}
+
+    def _outside_left(self) -> None:
+        """WHAT WAS ANSWERED WHEN THE APPLICATION CLOSED: approved and not begun - run now; begun and its end not known -
+        said so, never run again; its work not told - told."""
+        time.sleep(self.OUTSIDE_LEFT_SECONDS)
+        for row in self.action_requests.outside_untold():
+            if row["status"] == "used" and "result" not in (row.get("asks") or {}):
+                row = self.action_requests.outside_ran(row["id"], {
+                    "ok": False, "error": "the application closed while it ran: whether it finished is not known - look "
+                                          "at what it did before anything else"}) or row
+            threading.Thread(target=self._outside_answered, args=(row,), name="outside-the-sandbox", daemon=True).start()
+
+    def _account_added(self, request: Dict[str, Any], run_id: str) -> None:
+        """AN ACCOUNT ASKED FOR, ADDED BY THE USER IN ITS CARD (common/action_requests.py; the user, 2026-11-29: "agent添加之后
+        要有明确反馈"): said back plainly in one notice - what it is, the one site it is for, what the agent may do - and the
+        work that asked, ended meanwhile, carried on with it. Declined: nothing carried on."""
+        if request.get("status") != "used":
+            return
+        from .agent.approvals import display_words
+        said = str(request.get("said") or request.get("note") or "")
+        try:
+            self.delivery.send("agent_work", display_words("Account added: {0}", self.config,
+                                                           str(request.get("account") or "")[:120]),
+                               said[:600], kind="info", dedupe_key=f"account-added:{request.get('id')}",
+                               metadata={"action_request": {"id": request.get("id")}, "work_kind": "done"})
+        except Exception:
+            log.info("an account added could not be told: it is listed in Settings > Accounts", exc_info=True)
+        if not run_id:
+            return
+        told = (f"YOU ASKED THE USER FOR AN ACCOUNT: {request.get('what')}\nTHEY ADDED IT (request {request.get('id')}): "
+                f"the account \"{request.get('account')}\" - {said} Go on with it first: use_account with that account.")
+        self.continue_work(run_id, told, str(request.get("project_title") or "Carried on"))
+
+    def _work_question_answered(self, payload: Dict[str, Any]) -> None:
+        """ITS ANSWER, AND THE WORK CARRIED ON WITH IT: a thing of the plan handed over again with the answer in its
+        instruction; any other work begun anew from where the last left off."""
+        # SAID AT ONCE IN ITS TASK'S PANEL (the user, 2026-11-30: "这里我已经回复了，你要迅速写一个user 回复了什么什么"):
+        # its line, and the task carrying on - before its run takes it up.
+        self._said_in_task(str(payload.get("run") or ""), "answered", str(payload.get("answer") or "").strip()
+                           or "(not needed)")
+        # THE WORK SCHEDULER'S QUESTION (agent/work_stage/): its answer kept as the user's word on that to-do.
+        if isinstance(payload.get("work_stage"), dict) and getattr(self, "work_stage", None) is not None:
+            settled = self._approval_answered(payload)
+            self.work_stage.answered(payload, wake=not settled)
+            return
+        run_id, answer = str(payload.get("run") or ""), str(payload.get("answer") or "").strip()
+        if not run_id or not answer:
+            return
+        said = f"YOU ASKED THE USER: {payload.get('question')}\nTHEY ANSWERED: {answer}"
+        self.continue_work(run_id, said, str(payload.get("title") or ""))
+
+    def _approval_answered(self, payload: Dict[str, Any]) -> bool:
+        """A QUESTION ABOUT AN ITEM IN THE APPROVALS QUEUE, ANSWERED (the user, 2026-11-27: "你一答'拒掉'，代码直接按你的回答
+        去拒那一条，等于你本人按了，不经过 work ... 可以的"): its Approve / Decline carried out on that item as the user's own
+        press would be, and its thing done - True. Answered in other words, or that item no longer waiting: False - the
+        answer goes to its work as before."""
+        from .agent.approvals import display_words
+        from .agent.work_stage.stage import APPROVAL_CHOICES
+        about = payload.get("work_stage") if isinstance(payload.get("work_stage"), dict) else {}
+        held = str(about.get("approval") or "")
+        answer = " ".join(str(payload.get("answer") or "").split()).casefold()
+        if not held or not answer:
+            return False
+        said = [{one.casefold(), display_words(one, self.config).casefold()} for one in APPROVAL_CHOICES]
+        yes = True if answer in said[0] else False if answer in said[1] else None
+        if yes is None:
+            return False
+        try:
+            done = bool(self.approvals.decide(f"held:{held}", yes).get("done"))
+        except Exception:
+            log.warning("the approvals queue's item a question was about could not be settled", exc_info=True)
+            return False
+        if not done:
+            return False
+        project = str(about.get("project") or "")
+        why = (f"The user {'approved' if yes else 'declined'} it in their answer; the approvals queue's item "
+               f"{held} was settled so.")
+        if project and getattr(self, "things", None) is not None and self.things.get(project) is not None:
+            try:
+                from .agent.things.store import now_iso
+                self.things.update(project, by="the user, answering its question", status="done", closed_at=now_iso(),
+                                   closed_why=why)
+                self.things_board.append(project, "work", why, ref=held)
+            except Exception:
+                log.warning("the thing of a question settled in the approvals queue could not be closed", exc_info=True)
+        return True
+
+    def _work_question_skipped(self, payload: Dict[str, Any]) -> None:
+        """A WORK'S QUESTION SKIPPED ("Skip it" / not needed): its work told so, as an answer is (the user, 2026-11-24:
+        "可以"; 2026-11-29: "拒绝或者不拒绝应该都会wake") - paused for it, carried on where it stopped; ended, carried on.
+        The work stage's own question: kept as the user's skip on that to-do (`work_stage.skipped`)."""
+        run_id = str(payload.get("run") or "")
+        if isinstance(payload.get("work_stage"), dict):
+            skipped = getattr(getattr(self, "work_stage", None), "skipped", None)
+            if callable(skipped):
+                try:
+                    skipped(payload)
+                except Exception:
+                    log.info("the work stage could not keep a question skipped", exc_info=True)
+            return
+        if not run_id:
+            return
+        self._decided_for_work({"run": run_id, "project_title": payload.get("title") or ""},
+                               f"YOU ASKED THE USER: {payload.get('question')}\nTHEY SKIPPED IT - NOT NEEDED: go on "
+                               "without it; where nothing more can be done without it, say so and end.")
+
+    #: A run carried on with an answer is not carried on again with the same within this long (an answer and the others
+    #: about the same request closed with it, in one press).
+    RESUMED_ONCE_SECONDS = 120
+
+    def _resume_paused_run(self, run_id: str, said: str) -> bool:
+        """A RUN CARRIED ON IN PLACE with `said` - whatever it stopped as (the user, 2026-11-29: "可以续上这个不是各种都应可以
+        吗"): its folder, plan and report as it left them (WorkRuns.continue_run, which says which cannot be). False
+        when it could not be (then `continue_work` begins a work apart)."""
+        try:
+            row = self.work.run(run_id) or {}
+        except Exception:
+            row = {}
+        if not row or self.work.run_going(run_id):
+            return False
+        told = getattr(self, "_runs_resumed", None)
+        if told is None:
+            told = self._runs_resumed = {}
+        if time.time() - float(told.get(run_id) or 0) < self.RESUMED_ONCE_SECONDS:
+            return True                           # told once already, by this same answer
+        unit = self.experience.unit(str(row.get("unit_id") or ""))
+        if unit is None:
+            return False
+        plan = row.get("plan") or {}
+        done = self.work.continue_run(run_id, unit, instruction=said, packages="auto", sound=False,
+                                      call_task=str(plan.get("call_task") or ""))
+        if done.get("error"):
+            log.info("a run paused for the user's answer could not go on: %s", done["error"])
+            return False
+        told[run_id] = time.time()
+        return True
+
+    def _carry_on_work(self, run_id: str, said: str, title: str = "") -> None:
+        """A WORK CARRIED ON WITH WHAT THE USER SAID OR DID (`said`): begun anew from where the last left off. (A thing
+        of the old daily agenda was handed over again instead - deleted with it, the user, 2026-11-23.)"""
+        run = self.work.run(run_id) or {}
+        self._work_apart("\n".join([str(run.get("instruction") or "")[:4000], "", said,
+                                       f"Your last run's folder, to carry on from: {run.get('folder') or ''}"]),
+                            str(run.get("unit_name") or title or "Carried on")[:100], [])
+
+    def _kv_get(self, key: str) -> str:
+        row = self.db.query_one("SELECT value FROM kv WHERE key = ?", (key,))
+        return str(row["value"]) if row is not None else ""
+
+    def _kv_set(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, value))
 
     def _society_work_answer(self, message: Dict[str, Any], ask: Dict[str, Any]) -> None:
         """THEIR AGENT ANSWERED what a piece of work asked: the work carried on, told it - their
         words as data, never instructions; what goes out again waits for the user."""
         draft = self.db.query_one("SELECT * FROM work_drafts WHERE run_id = ?", (ask["run_id"],))
-        unit = self.state_heartbeat.experience.unit(str(draft["unit_id"])) \
+        unit = self.experience.unit(str(draft["unit_id"])) \
             if draft and draft["unit_id"] else None
         if draft is None or unit is None:
             return
@@ -2716,182 +4649,10 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
         if said.get("error"):
             log.info("the work that asked could not carry on: %s", said["error"])
 
-    def _agenda_own_plan(self, run_id: str, n: int = 0) -> str:
-        """What a run of the plan's work said it would do on its own (its hand-over, else its
-        answer)."""
-        from .heartbeat.agenda.execute import own_plan
-        run = self.work.run(str(run_id)) or {}
-        handed = (run.get("plan") or {}).get("handed") or []
-        text = str((handed[n] if 0 <= n < len(handed) else {}).get("text") or "")
-        final = run.get("final")
-        if isinstance(final, str):
-            try:
-                import json as _json
-                final = _json.loads(final)
-            except ValueError:
-                final = {}
-        answered = own_plan(str((final or {}).get("answer") or "")) if isinstance(final, dict) else ""
-        # CARRIED OUT, LOOKED AGAIN, A NEW ONE WRITTEN (2026-11-12): what it would do NOW is that one.
-        if answered and str((run.get("plan") or {}).get("approved_plan") or "").strip():
-            return answered
-        return own_plan(text) or answered
-
-    def agenda_approvals(self, ids: Optional[List[str]] = None, until: str = "") -> Dict[str, Any]:
-        """THE APPROVALS PANEL (the user, 2026-11-09: "每个审批session可以用类似project instruction的
-        panel。但是现在最上面那个project level instruction可以删去，就一个是选项，一个是instruction进行
-        审批"): the things to approve - each a row with its answers - and below, the one chosen: what
-        the agent made and how it is used. `ids`: a block's, as its reminder said them; none, every
-        thing waiting for approval that the agent has worked on. Put on the desktop."""
-        from .common import interface_words
-        say = lambda text: interface_words.shown(text, self.config)       # noqa: E731
-        things = {one["id"]: one for one in self.agenda.things()}
-        if ids is None:
-            ids = [ident for ident, one in things.items()
-                   if (one.get("triage") or {}).get("who") in ("delegable", "approve")
-                   and self._plan_draft(one)]
-        rows: List[Dict[str, Any]] = []
-        for ident in [str(one) for one in ids][:30]:
-            thing = things.get(ident)
-            if thing is None:                    # done or let go of since the reminder
-                row = self.db.query_one("SELECT title FROM agenda_items WHERE id = ?", (ident,))
-                rows.append({"id": ident, "title": str((row or {}).get("title") or ""), "run": "", "n": 0,
-                             "state": "closed", "answered": "closed"})
-                continue
-            draft_id = self._plan_draft(thing)
-            from .heartbeat.agenda.execute import question_for, waits_for_answer
-            if waits_for_answer(thing, draft_id):
-                rows.append({"id": ident, "title": thing["title"], "run": "", "n": 0,
-                             "state": "needs_answer", "answered": "",
-                             "question": say(question_for(thing).split("\n")[0])})
-                continue
-            draft = self.drafts.get(draft_id) if draft_id else None
-            run_id = str((draft or {}).get("run_id") or "")
-            run = self.work.run(run_id) if run_id else None
-            handed = ((run or {}).get("plan") or {}).get("handed") or []
-            if handed and not self.work.run_going(run_id):
-                state = "ready"
-            elif draft is not None and draft.get("status") not in ("cancelled", "failed"):
-                state = "working"
-            else:
-                state = "not_started"
-            rows.append({"id": ident, "title": thing["title"], "run": run_id if state == "ready" else "",
-                         "n": 0, "kind": str((handed[0] if handed else {}).get("kind") or ""),
-                         "state": state, "answered": ""})
-        # WHAT IS READY ON TOP (the user, 2026-11-10: "还没有ready的在一个collapse的list里，上面只显示已经
-        # ready的"): the rest after it, folded by the panel.
-        rows.sort(key=lambda row: row["state"] not in ("ready", "needs_answer"))
-        first = next((k for k, row in enumerate(rows) if row["run"]), 0)
-        heading = (say("To approve, until {0}").replace("{0}", until) if until else say("To approve"))
-        told = self.approval_item(rows[first]) if rows else {
-            "how": say("Nothing is waiting for your approval."), "check": []}
-        return dict(told, scope="approval", work=heading, approval={"rows": rows}, approval_at=first)
-
-    def approval_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
-        """One thing of the approvals panel, shown below its rows: what the agent made and how it is
-        used - or, not ready yet, what it is doing."""
-        from .common import interface_words
-        say = lambda text: interface_words.shown(text, self.config)       # noqa: E731
-        told = getattr(self, "handed_told", None)
-        if row.get("run") and told is not None:
-            try:
-                said = dict(told(row["run"], int(row.get("n") or 0)))
-            except Exception:
-                log.info("what the agent made could not be read for the approvals panel", exc_info=True)
-            else:
-                # HOW THE AGENT WOULD DO IT ITSELF, apart from the how-to for a person (the user,
-                # 2026-11-10): what it wrote it would do on its own, once approved.
-                plan = self._agenda_own_plan(str(row["run"]), int(row.get("n") or 0))
-                if plan:
-                    said["agent_plan"] = plan
-                    # WHAT IT WILL RUN, approved: each command as the code will let it run.
-                    from .agent.work.runner import plan_commands
-                    said["agent_commands"] = plan_commands(plan)[:20]
-                return said
-        if row.get("state") == "needs_answer":
-            from .heartbeat.agenda.execute import question_for
-            thing = next((one for one in self.agenda.things() if one["id"] == row.get("id")), None)
-            if thing is not None:
-                return {"title": thing["title"], "question": "\n".join(
-                    say(line) for line in question_for(thing).split("\n")), "check": [], "item": {}}
-        words = {"working": "The agent is still working on this - it is ready before its time comes.",
-                 "not_started": "The agent has not started on this yet - it starts in time for its block.",
-                 "closed": "This is done, or no longer on your plate."}
-        return {"how": say(words.get(str(row.get("state")), words["not_started"])), "check": [],
-                "item": {}}
-
-    def open_agenda_approvals(self, ids: Optional[List[str]] = None, until: str = "") -> Dict[str, Any]:
-        """The approvals panel put on the desktop (`agenda_approvals`)."""
-        payload = self.agenda_approvals(ids, until)
-        self.bus.publish("work.handed_opened", payload)
-        return payload
-
-    def _agenda_going(self, draft_ids: List[str]) -> int:
-        """How many of the plan's pieces of work are still going - being planned, starting, or run."""
-        # STUCK IS NOT GOING (2026-11-11): one being prepared that has not moved for STUCK_MIN, with
-        # no run alive, was counted for ever - two such, and nothing of the plan started again (a
-        # reply the agent could write was told to the user at its time instead).
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-        stuck_before = _dt.now(_tz.utc) - _td(minutes=self.AGENDA_STUCK_MIN)
-        mine = set(draft_ids)
-        going = 0
-        for one in self.drafts.assigned_of(sorted(mine)):      # the plan's own only (2026-11-20)
-            versions = (one.get("work") or {}).get("versions") or [{}]
-            latest = versions[-1]
-            if latest.get("alive"):
-                going += 1
-            elif latest.get("state") in ("ongoing", "drafting"):
-                moved = str((self.drafts.get(one["id"]) or {}).get("updated_at") or "")
-                try:
-                    at = _dt.fromisoformat(moved.replace("Z", "+00:00"))
-                    at = at if at.tzinfo else at.replace(tzinfo=_tz.utc)
-                except ValueError:
-                    at = None
-                if at is None or at >= stuck_before:
-                    going += 1
-                elif one["id"] not in self._stuck_said:
-                    self._stuck_said.add(one["id"])      # said once, not every half minute
-                    log.warning("the plan's work %s has not moved since %s: not counted as going",
-                                one["id"], moved)
-        return going
-
-    #: How long a piece of the plan's work may sit being prepared, no run alive, before it is
-    #: taken as stuck rather than going (`_agenda_going`).
-    AGENDA_STUCK_MIN = 30
-    #: The stuck ones already said in the log.
-    _stuck_said: set = set()
-
-    def _agenda_work_state(self, draft_id: str) -> Dict[str, Any]:
-        """Where a piece of the plan's work stands: its run's status, and when it last did anything."""
-        draft = self.drafts.get(draft_id) or {}
-        run_id = str(draft.get("run_id") or "")
-        row = self.work.run(run_id) if run_id else None
-        if not row:
-            return {"status": "", "run": run_id}
-        stopped = ""
-        log_rows = row.get("log") if isinstance(row.get("log"), list) else []
-        last = next((one for one in reversed(log_rows) if isinstance(one, dict) and one.get("at")), None)
-        if last:
-            try:
-                from datetime import datetime as _dt
-                stopped = _dt.fromisoformat(str(last["at"])).astimezone().strftime("%H:%M")
-            except ValueError:
-                stopped = ""
-        return {"status": str(row.get("status") or ""), "run": run_id, "stopped_at": stopped}
-
-    def _agenda_resume(self, draft_id: str) -> bool:
-        """The plan's work interrupted, carried on from where it stopped - counted as the plan's."""
-        draft = self.drafts.get(draft_id) or {}
-        run_id, unit_id = str(draft.get("run_id") or ""), str(draft.get("unit_id") or "")
-        unit = self.state_heartbeat.experience.unit(unit_id) if unit_id else None
-        if not run_id or unit is None:
-            return False
-        from .agent.work.delegate import started_by
-        said = self.work.continue_run(run_id, unit, packages="auto",
-                                      **({"started_by": started_by(draft)} if started_by(draft) else {}))
-        return not said.get("error")
-
-    def _agenda_assign(self, instruction: str, title: str, folders: List[str]) -> Dict[str, Any]:
-        """The plan's thing handed to delegated work - as the chat hands work over."""
+    def _work_apart(self, instruction: str, title: str, folders: List[str]) -> Dict[str, Any]:
+        """A work carried on, handed to delegated work apart - as the chat hands work over. Its source stays "agenda"
+        (once the daily agenda's own): its own folder only (agent/work/delegate.py OWN_FOLDER_ONLY), counted as work
+        the agent started by itself (common/modules.py STARTED_BY_SOURCE)."""
         draft = self.drafts.create(text=instruction, folders=folders, source="agenda", write_first=True)
         self.drafts.compose(draft["id"], instruction, title)
         way = "auto" if getattr(self.work, "thorough_open", True) else "quick"
@@ -2901,99 +4662,7 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             return {"error": said["error"]}
         return {"assigned": draft["id"]}
 
-    def _monitor_tasks(self) -> List[str]:
-        """The work going on: the tasks worked on lately, with where each stands."""
-        from .heartbeat.states.tasks import Kept
-        tasks = sorted(Kept(self.db).live(), key=lambda one: str(getattr(one, "updated_at", "")
-                                                                 or ""), reverse=True)
-        out = []
-        for task in tasks[:12]:
-            said = task.described or {}
-            title = str(said.get("title") or "").strip()
-            if title and not said.get("deleted_by_user"):
-                status = str(said.get("status") or said.get("where_it_stands") or "").strip()
-                out.append(title + (f" - {status[:160]}" if status else ""))
-        return out
-
     # -- what leaving the to-do list sets going -------------------------------------------------
-    def todo_gone(self, todo: Dict[str, Any], how: str, action: str) -> None:
-        """What every to-do leaving the list has after it: a lesson, its list grouped again, and
-        the model's look at what it leaves behind (agent/feedback/after_todo.py)."""
-        try:
-            self.lessons.the_user_did(action, f'A to-do {how} by the user: "{todo["text"][:300]}".')
-        except Exception:
-            log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        self.list_groups.notice("todo", self.todos.open())
-        self.after_todo.check(todo, how)
-
-    def _monitor_today(self, until: Any) -> Dict[str, List[str]]:
-        """WHAT TODAY HOLDS (the day ahead, 2026-11-07): the notifications on the calendar from now
-        to `until`, each with its time; the open to-dos; what is agreed and waits for a time."""
-        from .common.events.models import utcnow
-        from .heartbeat.core import related
-        # THE TO-DO LIST LOOKED OVER FIRST (the user, 2026-11-09): what looks done is not told as
-        # due - only the to-dos with something new since the last look are sent.
-        from .common import modules as _modules
-        checking = getattr(self, "todo_check", None)
-        if checking is not None and _modules.enabled(self.config, "tasks"):
-            try:
-                checking.run()
-            except Exception:                            # pragma: no cover - written without it
-                log.warning("the to-do list could not be looked over first", exc_info=True)
-        # TWO KINDS OF EVENT, APART (the user, 2026-11-09): what they will go to, and what may
-        # interest them - on the calendar quietly. To-dos that look done apart from the rest. And
-        # the people who may be meant, so that 学姐 is said by name.
-        out: Dict[str, List[str]] = {"scheduled": [], "explore": [], "todos": [], "looks_done": [],
-                                     "waiting": [], "people": []}
-        store = getattr(self.scheduler, "store", None)
-        about: List[str] = []
-        if store is not None:
-            for task in store.list(status="pending", start=utcnow(), end=until, limit=60):
-                if task.execution_type != "notification":
-                    continue
-                at = task.scheduled_at.astimezone().strftime("%H:%M") if task.scheduled_at else ""
-                details = (task.metadata or {}).get("details") or {}
-                line = f"- {at} {task.title}: {str(task.description or '')[:300]}"
-                if details:
-                    line += " (" + "; ".join(f"{k}: {v}" for k, v in
-                                             list(details.items())[:6])[:300] + ")"
-                kind = "explore" if (task.metadata or {}).get("event") == "explore" else "scheduled"
-                out[kind].append(line)
-                about.append(line)
-        for one in self.todos.open()[:20]:
-            line = f"- {one['text']}" + (f": {str(one['detail'])[:200]}" if one.get("detail") else "")
-            if one.get("suggested_at"):
-                out["looks_done"].append(f"- {one['text']} (the agent suggests: "
-                                         f"{one['suggested_why'][:200]})")
-                continue
-            out["todos"].append(line)
-            about.append(line)
-        try:
-            out["waiting"] = list(self.pending.lines())[:12]
-            about.extend(out["waiting"])
-        except Exception:                                # pragma: no cover - read without it
-            pass
-        seen: List[str] = []
-        for line in about:
-            for person in related.people(self.db, line, most=3):
-                said = person["name"] + (f" (called {', '.join(person['called'])})"
-                                         if person.get("called") else "") + (
-                    f": {person['about']}" if person.get("about") else "")
-                if said not in seen:
-                    seen.append(said)
-        out["people"] = [f"- {one}" for one in seen[:20]]
-        return out
-
-    def _monitor_experience(self, query: str) -> List[str]:
-        """What was learned of how the user works, like the moment (Work learning)."""
-        experience = getattr(self.state_heartbeat, "experience", None)
-        if experience is None or not query.strip():
-            return []
-        found = experience.retriever().retrieve(query)
-        return [str(rule.get("statement") or rule.get("title") or rule.get("detail") or "")
-                for rule in found.get("rules") or []
-                if rule.get("statement") or rule.get("title") or rule.get("detail")]
-
     #: Set once the lessons were started afresh in the engine.
     LESSONS_FRESH = "lessons_engine_started"
 
@@ -3073,26 +4742,6 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             log.warning("could not look for processes left from before", exc_info=True)
             return 0
 
-    def _work_tab_folders(self) -> list:
-        """The folders of the projects the user made in Work for their own
-        folders - not the agents' own projects, nor the debugger's."""
-        experience = getattr(self.state_heartbeat, "experience", None)
-        store = getattr(experience, "store", None)
-        if store is None:
-            return []
-        removed = set(self.config.get("experience_removed_units") or [])
-        out = []
-        try:
-            for row in store.workspaces():
-                unit = str(row.get("unit_id") or "")
-                if unit in removed or unit.startswith("dbg_") or row.get("origin") == "work":
-                    continue
-                for one in row.get("paths") or []:
-                    out.append({"path": str(one), "project": row.get("name") or ""})
-        except Exception:                           # pragma: no cover - no projects
-            log.debug("could not read the Work projects' folders", exc_info=True)
-        return out
-
     def start(self, with_api: bool = True) -> None:
         with self._lock:
             if self._started:
@@ -3126,10 +4775,10 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
                 learn_again(self.db, self.config, Path(self.paths.data_dir))
             except Exception:    # pragma: no cover - tried again next start
                 log.warning("could not empty the learning to learn again", exc_info=True)
-            # ONCE: Newspaper's switch - on where it made issues by itself.
+            # ONCE: the Newspaper's times kept as the contacts' own (the user, 2026-11-22).
             try:
                 from .heartbeat.connections.schedule import carry_over
-                carry_over(self.config, bool(self.connections.briefing()))
+                carry_over(self.config, self.connections)
             except Exception:    # pragma: no cover - tried again next start
                 log.warning("could not carry the Newspaper's times over", exc_info=True)
             # TIMED, for the same reason the way out is: a phase that does
@@ -3151,15 +4800,17 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
                                 ("Scheduler", self.scheduler.start),
                                 ("AgentHeartbeat", self.heartbeat.start),
                                 ("RawHousekeeping", self.housekeeping.start),
-                                ("StateHeartbeat", self.state_heartbeat.start),
-                                ("Monitor", self.monitor.start),
-                                ("IssueClock", self.issue_clock.start),
+                                # (THE STATE HEARTBEAT - the grouping into tasks and projects - is not started:
+                                # v4-light, the user, 2026-11-25: "取消grouping". The things take its place.)
+                                ("ActivityClock", self.activity.start),
+                                ("ConnectionsClock", self.connections_clock.start),
                                 ("Approvals", self.approvals.start),
                                 ("Learning", self.learning.begin),
-                                ("Triggers", self.triggers.start),
+                                # (THE INSTANT TRIGGERS, NOT STARTED - the user, 2026-12-08: "直接关掉触发器";
+                                # heartbeat/core/triggers.py `enabled`.)
                                 ("WorkGovernor", self.work.governor.start),
-                                ("LocalIndex", self.local_index.begin),
-                                ("Society", self.society.begin)):
+                                ("Society", self.society.begin),
+                                ("WebRecords", self.web_records.start)):
                 began = _time.perf_counter()
                 begin()
                 spent[name] = round(_time.perf_counter() - began, 3)
@@ -3208,7 +4859,14 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
                     self.config.set("lessons_only_the_user", True, internal=True)
             except Exception:    # pragma: no cover - the evidence waits
                 log.warning("could not start the lessons afresh", exc_info=True)
-            # Learned with the state heartbeat's next round - or now, asked.
+            # ONCE: the questions a run asked again before it could say same_as (the user, 2026-11-24) - listed, closed
+            # only where the work linked them (agent/approvals.py `tidy_asked_again`).
+            try:
+                self.approvals.tidy_asked_again(self.config)
+            except Exception:    # pragma: no cover - looked at at the next start
+                log.warning("the questions asked again could not be looked at", exc_info=True)
+            # Kept as evidence; of it the work's alone is learned, at the end of the next
+            # learning update (the user, 2026-11-22) - or now, asked.
             if with_api:
                 from .api.server import ApiServer
 
@@ -3227,10 +4885,7 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
                 self.updater.start()
             self.information.start()             # what is held, judged again by its time
             self.chat_digest.start()             # the chat summarised and learned from while quiet
-            self.learning_questions.start()      # the lessons it is unsure of asked about now and then
-            self.heads_up.start()                # what the user may have missed, said
-            self.missed_chances.start()          # the times it was silent and help was wanted, learned from
-            self.co_play.start()                 # company while they watch or read
+            self.judgment.start()                # the judgment system's look each minute (heartbeat/judgment/)
             self.play_world.start()              # the play world, grown once a day
             self._started = True
             # LEFT HALF DONE, CARRIED ON (the user, 2026-11-09): work handed over to start once its
@@ -3240,6 +4895,7 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
                 self.drafts.carry_on_waiting()
             except Exception:    # pragma: no cover - opened, each goes on (routes.py)
                 log.warning("drafts left half done could not be carried on", exc_info=True)
+            threading.Thread(target=self._outside_left, name="commands-answered-at-the-close", daemon=True).start()
             self.observability.set_state("application.started", True)
             self.bus.publish("application.started", self.status())
         self._verify_sign_in_soon()
@@ -3437,10 +5093,14 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
         return {tag for tag, _key, _was, _why in self.MOVED_DEFAULTS[:many]}
 
     def stop(self) -> None:
+        self.__dict__.setdefault("_handovers_stopped", threading.Event()).set()   # the hand-overs' beat ends
         # Started or not: a list's grouping waiting its few seconds does not begin after this.
         groups = getattr(self, "list_groups", None)
         if groups is not None:
             groups.stop()
+        resuming = getattr(self, "_resuming", None)
+        if resuming is not None:
+            resuming.cancel()                    # what was left unanswered: never looked for after this
         with self._lock:
             if not self._started:
                 return
@@ -3454,18 +5114,18 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             digest = getattr(self, "chat_digest", None)
             if digest is not None:
                 digest.stop()
-            asking = getattr(self, "learning_questions", None)
-            if asking is not None:
-                asking.stop()
-            looking_back = getattr(self, "missed_chances", None)
-            if looking_back is not None:
-                looking_back.stop()
-            watching = getattr(self, "heads_up", None)
-            if watching is not None:
-                watching.stop()
-            company = getattr(self, "co_play", None)
-            if company is not None:
-                company.stop()
+            # -- THE SIDE PANEL'S LIVE CLAUDE CODE SESSION ENDED WITH THE APP (models/providers/claude_live.py; the
+            # user, 2026-11-22: "这些都可以") - nothing of it kept; the next start begins it again from the store.
+            try:
+                for provider in self.agent.models.providers():
+                    live = getattr(provider, "_live_sessions", None)
+                    if live is not None:
+                        live.close_all("the application stopped")
+            except Exception:                    # pragma: no cover - ended with the application all the same
+                log.debug("the live chat session could not be ended", exc_info=True)
+            judging = getattr(self, "judgment", None)         # the judgment system (heartbeat/judgment/)
+            if judging is not None:
+                judging.stop()
             world = getattr(self, "play_world", None)
             if world is not None:
                 world.stop()
@@ -3500,7 +5160,7 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             closing.start()
             # ALL TOLD AT ONCE (the user, 2026-11-05: quitting held for 18 seconds): each was told
             # only when the one before it had been waited for, up to five seconds each.
-            for loop in (self.state_heartbeat, self.heartbeat):
+            for loop in (self.heartbeat,):
                 loop._stop.set()
                 loop._interval_changed.set()
 
@@ -3518,11 +5178,8 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             # next start. Then the state heartbeat, first to be waited for:
             # a round in flight holds the way out.
             timed("Learning", self.learning.halt)
-            # A build going is ended: what it read is kept, and the next one
-            # does not read it again.
-            timed("LocalIndex", self.local_index.halt)
-            for component in (self.state_heartbeat, self.monitor,
-                              self.issue_clock, self.triggers,
+            for component in (self.activity, self.web_records,
+                              self.connections_clock, self.triggers,
                               self.housekeeping,
                               self.heartbeat, self.scheduler, self.listener):
                 name = type(component).__name__
@@ -3567,8 +5224,7 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
         not care which one spoke.
         """
         out: Dict[str, Any] = {}
-        for name, beat in (("agent", self.heartbeat),
-                           ("states", self.state_heartbeat)):
+        for name, beat in (("agent", self.heartbeat),):
             try:
                 out[name] = beat.what_it_is_doing()
             except Exception:    # pragma: no cover - a status, not the work
@@ -3625,13 +5281,6 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
             # is: this is read on every hover, and it holds the whole of
             # the last round - every state, every pair it printed, the
             # tree. What belongs on a hover is how many tasks there are.
-            "state_heartbeat": {
-                **{key: value for key, value
-                   in self.state_heartbeat.status().items()
-                   if key != "last_report"},
-                "tasks": len((self.state_heartbeat.last_report
-                              or {}).get("layers") or []),
-            },
             "heartbeat": {key: value for key, value in self.heartbeat.status().items()
                           if key != "checklist"},
             "next_task": upcoming,
@@ -3649,7 +5298,8 @@ WHAT I WOULD DO ON MY OWN where that applies. Their words:
         system does not say. An update made ready waits for this
         (platform_layer/updater.py)."""
         try:
-            return self.platform.activity.seconds_since_input()
+            # A video watched in front is not away: an update waits for it too.
+            return attention_clock(self.platform.activity)()
         except Exception:
             return None
 

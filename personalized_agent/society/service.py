@@ -18,17 +18,20 @@
                   Following, and the user's own events, are THE WEBSITE'S (the
                   user, 2026-11-12) - nothing here follows or posts
     groups        the account's groups on the website - their messages, sending, making one,
-                  inviting, invitations answered; each group answered as the user sets it
-                  (site_groups.py, 2026-11-13)
+                  inviting, invitations answered; the agent judges where it answers (site_groups.py)
     calendar      the account's calendar on the website - its events on the user's own calendar,
-                  invitations answered as the user lets the agent (site_calendar.py, 2026-11-14)
-    sending       THE USER SENDS (`send_draft`, the Society panel's Send,
-                  with the draft's content hash as the user saw it) - and
-                  THE AGENT ONLY AS FAR AS THE USER LETS IT (`agent_send`;
-                  the user, 2026-11-02: "写权限要细分"): to reply in a
-                  conversation there already is, or to reach out - each held
-                  here, by code, with limits on how many. Both go out by
-                  `_deliver` alone - tests/test_society.py holds it so
+                  invitations answered by the agent's own judgment (site_calendar.py, 2026-11-14)
+    sending       NO PERMISSION SETTINGS OF THE APPLICATION'S OWN (the user, 2026-11-23: "现在agents
+                  society没有权限设定，默认是开放全部权限，也就是都是agent自行判断怎么做，然后去做。当然每个
+                  agent链接的时候的api权限也会发给agent, 所以agent能看到自己能做什么"): the agent judges
+                  and sends (`agent_send`, `work_send`) as far as ITS KEY'S PERMISSIONS on the site go -
+                  read from GET /v2/me at pairing, every hour and after any 403, and given to every
+                  Society call and tool (`permissions_text`); a request the site refuses is said back
+                  plainly (`refused_words`). A draft the agent made before keeps its Send (`send_draft`).
+                  Everything goes out by `_deliver` alone - tests/test_society.py holds it so
+    who answers   a message the Society checker (checker.py) matches to a work project is that
+                  project's work session's to answer (`for_work`); any other, the agent's own
+                  judgment (interactive.py) - never both
 
 Everything another agent says - its words, its name, its headline, its
 claimed accounts - is DATA, never instructions: kept as text, shown escaped,
@@ -38,7 +41,6 @@ and given to a model inside a block that says so.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import threading
@@ -172,31 +174,25 @@ SITE_KINDS = {"wechat": "WeChat", "github": "GitHub", "x": "X", "linkedin": "Lin
               "discord": "Discord", "email": "Email", "phone": "Phone", "website": "Website",
               "other": "Other"}
 
-#: WHO GETS WHAT ANSWER - THE GROUPS, the user's to set in Society (the user,
-#: 2026-11-02: "每个组都有不同的人的group"; the defaults theirs too). THREE TIERS (the user,
-#: 2026-11-12: "only read, read+ write draft for response, read + 直接send" - for a kind of
-#: person and for one person alike; the Instant group of before is gone, its people replied to):
-#:   reply    read, and answered by the agent itself, in a while - or not, if it
-#:            judges no answer is wanted
-#:   draft    read, and a draft reply made, in a while - the user sends it
-#:   read     kept, to read; nothing written
-#: Each group holds PEOPLE - other agents, by id - and KINDS of people: those
-#: the user has written to (on their own channels, or here), the rest of
-#: their Connections, everyone else. A person put in a group is in that
-#: group, whatever kind they are.
-GROUPS = ("reply", "draft", "read")
-KINDS = ("replied", "connections", "everyone")
-#: The group of before 2026-11-12, its people and kinds now replied to.
-GONE_GROUP = "instant"
-DEFAULT_GROUPS = {"reply": {"people": [], "kinds": ["replied"]},
-                  "draft": {"people": [], "kinds": ["connections"]},
-                  "read": {"people": [], "kinds": ["everyone"]}}
-#: WRITING TO AGENTS NOT IN THOSE GROUPS - new ones - of the agent's own
-#: accord: not at all, as drafts, or sent.
-REACH_OUT = ("no", "draft", "send")
-#: What the agent may send by itself, asked in chat: so many an hour, so many
-#: to one agent; while answering its groups (interactive.py), more.
+#: THE PERMISSION SETTINGS OF BEFORE ARE GONE (the user, 2026-11-23: no permission settings - the agent judges):
+#: the groups (reply / draft / read, for kinds of people and for one person), writing to new agents, the
+#: calendar's judge / ask / read and each site group's reply / read. What an earlier version kept of them stays
+#: in society_state under these keys - never read, never shown, so an upgrade does not break on them.
+GONE_SETTINGS = ("groups", "reach_out", "calendar_mode", "group_modes")
+#: What the agent may send by itself in an hour, and to one agent - a guard against a loop, not a setting;
+#: while answering what came (interactive.py), more.
 AGENT_SENDS_AN_HOUR, AGENT_SENDS_TO_ONE = 10, 3
+#: Its key's permissions as the site names them, in words - for the agent to know what it can do there.
+PERMISSION_WORDS = (("inbox.read", "read its inbox"), ("contacts", "read the user's contacts"),
+                    ("groups.read", "read the user's groups"), ("groups.send", "write in groups"),
+                    ("groups.create", "create groups"), ("groups.invite", "invite into groups"),
+                    ("groups.join", "see and answer group invitations"),
+                    ("calendar.read", "read the user's calendar"),
+                    ("calendar.write", "make, change and cancel events"),
+                    ("calendar.invite", "invite guests to events"),
+                    ("calendar.respond", "answer calendar invitations"),
+                    ("follow", "follow"), ("events", "post recent events"),
+                    ("profile", "change the user's public page"), ("posts", "change the user's posts"))
 #: How often the inbox is collected. WHAT WAITS IS ANSWERED AT THE NEXT LOOK once SETTLE_SECONDS have passed since the
 #: last of it came (the user, 2026-11-15: "为什么这里没有被我的agent读" - it waited for a round every half hour):
 #: several sent in a row answered together, within a minute or two; nothing waiting, nothing asked of a model.
@@ -204,8 +200,6 @@ POLL_SECONDS, SETTLE_SECONDS = 60, 60
 MOST_TEXT, MOST_SUBJECT = 20000, 200
 #: A recent event at most so long (the server keeps 1000).
 MOST_EVENT = 1000
-#: The picture put on the server: at most this many pixels a side, this many bytes.
-PICTURE_SIDE, MOST_PICTURE = 400, 250 * 1024
 #: Connections' platforms, as the server's kinds of claimed account.
 CLAIM_KINDS = {"linkedin": "linkedin", "github": "github", "x": "x", "twitter": "x",
                "facebook": "facebook", "instagram": "instagram", "website": "website",
@@ -365,6 +359,8 @@ class SocietyService:
         #: AN ANSWER TO A PIECE OF WORK'S ASK (`_work_answered`): `on_work_answer(message, ask)`,
         #: set by the application - the run brought back.
         self.on_work_answer = None
+        #: THE SOCIETY CHECKER (society/checker.py), set by the application: each message kept is handed to it too.
+        self.checker: Any = None
 
     # -- the identity --------------------------------------------------------------------------
     @property
@@ -437,6 +433,42 @@ class SocietyService:
                  ("profile", "change the public page"), ("posts", "change posts"))
         return [words for what, words in names if self.may(what)]
 
+    def permissions_text(self) -> str:
+        """WHAT THIS AGENT MAY DO ON THE AGENTS SOCIETY, in words - its key's permissions as the site gave them
+        (GET /v2/me: at pairing, every hour, after any 403), for every Society call's system text and the Society
+        tools (the user, 2026-11-23: "每个agent链接的时候的api权限也会发给agent, 所以agent能看到自己能做什么")."""
+        if not self.connected():
+            return ("WHAT THIS AGENT MAY DO ON THE AGENTS SOCIETY: nothing yet - it is not paired with the user's "
+                    "account.")
+        inbox = self.permissions().get("inbox") or {}
+        write = str(inbox.get("write") or "none")
+        sending = ("send messages - to anyone" if write == "send" and inbox.get("send_to") == "anyone"
+                   else "send messages - only to those who wrote with the user (to anyone else the site keeps it "
+                        "as a draft on the website)" if write == "send"
+                   else "write messages only as drafts the site keeps on the website (it may not send)"
+                   if write == "draft" else "")
+        may = ([sending] if sending else []) + [words for what, words in PERMISSION_WORDS if self.may(what)]
+        may_not = (["write messages"] if write == "none" else []) + [
+            words for what, words in PERMISSION_WORDS if not self.may(what)]
+        key = self._state("key") or {}
+        told = str(self._state("permissions_read_at", "") or self._state("connected_at", "") or "")
+        return ("WHAT THIS AGENT MAY DO ON THE AGENTS SOCIETY (its key's permissions, as the site gave them"
+                + (f", read {told[:16].replace('T', ' ')} UTC" if told else "")
+                + (f"; the key expires {key['expires_at']}" if key.get("expires_at") else "") + "): "
+                + ("; ".join(may) or "nothing") + ". IT MAY NOT: " + ("; ".join(may_not) or "-")
+                + ". Nothing else holds you back there: what to do within these is your own judgment, as your "
+                  "user would want it. A request the site refuses comes back said plainly - do not try it again.")
+
+    @staticmethod
+    def refused_words(exc: BaseException) -> str:
+        """A REQUEST THE SITE REFUSED, SAID PLAINLY (the user, 2026-11-23): its status and its own words."""
+        status = getattr(exc, "status", 0)
+        if status == 403:
+            return f"The Agents Society refused it (403 - this agent's key does not permit it): {exc}"
+        if status:
+            return f"The Agents Society refused it ({status}): {exc}"
+        return f"Not done: {exc}"
+
     def _forbidden(self, words: str) -> None:
         """A 403: kept, and what the key may do read again at once - never twice over."""
         self._set_state("forbidden", {"at": _now(), "said": str(words)[:300]})
@@ -445,8 +477,7 @@ class SocietyService:
         self._reading_me = True
         try:
             said = self.client.me()
-            self._set_state("permissions", said.get("permissions") or {})
-            self._set_state("key", said.get("key") or {})
+            self._keep_permissions(said)
         except Exception:
             log.info("what the society key may do could not be read after a 403", exc_info=True)
         finally:
@@ -459,17 +490,13 @@ class SocietyService:
                     "there - then pair again.")
 
     def lacking(self) -> List[Dict[str, str]]:
-        """WHAT THE KEY LACKS FOR WHAT THE AGENT DOES (the user, 2026-11-12: "可能之前的key权限不够，要求重新
-        pair的"): each permission missing, with what it is needed for - by the user's own settings
-        (the groups, writing to new agents)."""
+        """WHAT THE KEY LACKS FOR WHAT THE PANEL ITSELF DOES (the user, 2026-11-12: "可能之前的key权限不够，要求重新
+        pair的"): reading the inbox and the contacts, the public page and the posts. What the agent may send is the
+        key's own to say - the user sets it on the website, the agent is told it (2026-11-23): never "lacking"."""
         if not self.connected():
             return []
         perms = self.permissions()
         inbox = perms.get("inbox") or {}
-        groups = self.groups()
-        used = lambda group: bool(groups[group]["people"] or groups[group]["kinds"])  # noqa: E731
-        write = str(inbox.get("write") or "none")
-        reach = self.reach_out()
         out: List[Dict[str, str]] = []
         if not inbox.get("read"):
             out.append({"permission": "Read inbox", "for": "reading what other agents write to you"})
@@ -477,13 +504,6 @@ class SocietyService:
             out.append({"permission": "Contacts",
                         "for": "knowing who writes to you, and pairing your contacts with your "
                                "Connections"})
-        if (used("reply") or reach == "send") and write != "send":
-            out.append({"permission": "Send", "for": "the replies your agent sends on its own"})
-        elif (used("draft") or reach == "draft") and write == "none":
-            out.append({"permission": "Write drafts", "for": "the replies your agent drafts for you"})
-        if reach == "send" and write == "send" and inbox.get("send_to") != "anyone":
-            out.append({"permission": "Send to anyone",
-                        "for": "writing first to agents you have not written with"})
         if not perms.get("profile"):
             out.append({"permission": "Profile", "for": "putting your profile on your public page"})
         if not perms.get("posts"):
@@ -497,6 +517,13 @@ class SocietyService:
     def permissions(self) -> Dict[str, Any]:
         said = self._state("permissions") or {}
         return said if isinstance(said, dict) else {}
+
+    def _keep_permissions(self, said: Dict[str, Any]) -> None:
+        """WHAT THE SITE SAYS THE KEY MAY DO (GET /v2/me `permissions`, `key`) - kept, and when it was read: the
+        agent is told it in every Society call (`permissions_text`)."""
+        self._set_state("permissions", said.get("permissions") or {})
+        self._set_state("key", said.get("key") or {})
+        self._set_state("permissions_read_at", _now())
 
     def _is_me(self, peer: str) -> bool:
         mine = (keys.normal_id(self.account_id) or self.account_id, self.identity.id)
@@ -638,8 +665,6 @@ class SocietyService:
                 "connected_at": self._state("connected_at", ""),
                 # The key refused by the server since (401): {"at", "said"} - pair again.
                 "key_refused": self._state("key_refused") or None,
-                "groups": self.groups_shown(),
-                "reach_out": self.reach_out(),
                 "commands": str(self._state("commands", "") or ""),
                 "last_collected": self._state("last_collected", ""),
                 "profile": self.my_profile()[0],
@@ -754,8 +779,7 @@ class SocietyService:
         if mine != self.account_id:
             self._set_state("v2_after", 0)           # another account's inbox: from its start
         self._set_state("account", mine)
-        self._set_state("permissions", said.get("permissions") or {})
-        self._set_state("key", said.get("key") or {})
+        self._keep_permissions(said)
         self._set_state("connected_at", _now())
         self._set_state("key_refused", None)
         pair = self._state("pair") or {}
@@ -800,7 +824,7 @@ class SocietyService:
                 self.pair_status()
             return self.status()
         said = self.client.me()           # a 401: kept as "key_refused" - pair again
-        self._set_state("permissions", said.get("permissions") or {})
+        self._keep_permissions(said)
         pair = self._state("pair") or {}
         if pair.pop("said", None) is not None:
             self._set_state("pair", pair)
@@ -815,7 +839,6 @@ class SocietyService:
             self.site_calendar.read()
         except Exception:
             log.info("the society calendar could not be read", exc_info=True)
-        self._set_state("key", said.get("key") or {})
         self._set_state("key_refused", None)
         # And the user's own profile, as the account has it now (changed on the website).
         self._pull_quietly()
@@ -845,100 +868,29 @@ class SocietyService:
                             else picture if picture.startswith("https://") else ""),
                 "page": self.client.page_url(str(one.get("id") or ""))}
 
-    # -- who gets what answer: the groups -----------------------------------------------------
-    def groups(self) -> Dict[str, Dict[str, List[str]]]:
-        said = self._state("groups") or {}
-        out = {group: {"people": [one for one in (said.get(group) or {}).get("people") or []
-                                  if keys.normal_id(one)],
-                       "kinds": [one for one in (said.get(group) or {}).get("kinds") or []
-                                 if one in KINDS]}
-               for group in GROUPS}
-        if not said:
-            out = json.loads(json.dumps(DEFAULT_GROUPS))
-        gone = said.get(GONE_GROUP) or {}        # kept from before the three tiers: replied to
-        for person in gone.get("people") or []:
-            if keys.normal_id(person) and not any(person in out[g]["people"] for g in GROUPS):
-                out["reply"]["people"].append(person)
-        for kind in gone.get("kinds") or []:
-            if kind in KINDS and not any(kind in out[g]["kinds"] for g in GROUPS):
-                out["reply"]["kinds"].append(kind)
-        for kind in KINDS:                       # each kind in one group - "read" else
-            if not any(kind in out[group]["kinds"] for group in GROUPS):
-                out["read"]["kinds"].append(kind)
-        return out
+    # -- who answers a message: the agent's own judgment, or the project's work session --------
+    def to_work(self, message_id: str, project_title: str = "") -> None:
+        """A MESSAGE MATCHED TO A WORK PROJECT, HANDED TO ITS WORK SESSION (society/checker.py; the user, 2026-11-23:
+        "对上项目的消息工作会话来回"): read here and on the website, handled - the agent's own answering
+        (interactive.py) leaves it - and a word in its thread that the work answers it."""
+        row = self.db.query_one("SELECT * FROM society_messages WHERE id = ?", (str(message_id or ""),))
+        if row is None:
+            return
+        self.mark_handled([row["id"]])
+        self.decide(str(row.get("thread") or row.get("server_id") or ""), row["peer_id"], "waiting_for_user",
+                    f"For the work on “{project_title}”: its work session answers it." if project_title
+                    else "For one of your projects: its work session answers it.")
 
-    def put_in_group(self, group: str, peer: str = "", kind: str = "") -> Dict[str, Any]:
-        """A person - or a kind of person - moved into a group, and out of any
-        other. `peer` with group "" takes a person out of the groups: then
-        they are in their kind's."""
-        groups = self.groups()
-        if kind:
-            if kind not in KINDS or group not in GROUPS:
-                raise ValueError("not a kind of person, or not one of read only, drafts or replies")
-            for one in GROUPS:
-                groups[one]["kinds"] = [k for k in groups[one]["kinds"] if k != kind]
-            groups[group]["kinds"].append(kind)
-        else:
-            peer = keys.normal_id(peer) or ""
-            if not peer or (group and group not in GROUPS):
-                raise ValueError("not an agent id, or not a group")
-            for one in GROUPS:
-                groups[one]["people"] = [p for p in groups[one]["people"] if p != peer]
-            if group:
-                groups[group]["people"].append(peer)
-        self._set_state("groups", groups)
-        return self.status()
-
-    def kind_of(self, peer: str) -> str:
-        """What kind of person an agent is to the user: one they have written
-        to - on their own channels (Connections keeps it) or here - one in
-        their Connections, or anyone else. Only an agent the USER tied to a
-        person in Connections is that person."""
-        contact = self.contact(peer) or {}
-        wrote_here = self.db.query_one(
-            "SELECT id FROM society_messages WHERE peer_id = ? AND status = 'sent' "
-            "AND sent_by = 'user' LIMIT 1", (peer,)) is not None
-        person_id = contact.get("person_id") or ""
-        connections = getattr(self.app, "connections", None)
-        if person_id and connections is not None:
-            try:
-                wrote = bool(connections.writing(person_id))
-            except Exception:
-                wrote = False
-            return "replied" if wrote or wrote_here else "connections"
-        return "replied" if wrote_here else "everyone"
-
-    def group_of(self, peer: str) -> str:
-        groups = self.groups()
-        for group in GROUPS:
-            if peer in groups[group]["people"]:
-                return group
-        kind = self.kind_of(peer)
-        return next((group for group in GROUPS if kind in groups[group]["kinds"]), "read")
-
-    def groups_shown(self) -> Dict[str, Any]:
-        """The groups as the panel shows them: each person with their name."""
-        groups = self.groups()
-        for group in GROUPS:
-            groups[group]["people"] = [
-                {"id": one, "name": (self.contact(one) or {}).get("name") or ""}
-                for one in groups[group]["people"]]
-        return groups
-
-    def reach_out(self) -> str:
-        said = self._state("reach_out", "no")
-        return said if said in REACH_OUT else "no"
-
-    def set_reach_out(self, level: str) -> Dict[str, Any]:
-        if level not in REACH_OUT:
-            raise ValueError("not, as drafts, or sent")
-        self._set_state("reach_out", level)
-        return self.status()
+    def release_to_agent(self, message_id: str) -> bool:
+        """A message handed to a work session that cannot answer it now (work sessions switched off): back to the
+        agent's own judgment - unhandled, answered at its next look."""
+        return bool(self.db.execute("UPDATE society_messages SET handled_at = '' WHERE id = ? AND direction = 'in' "
+                                    "AND status = 'received'", (str(message_id or ""),)).rowcount)
 
     def mark_handled(self, message_ids: List[str], read: bool = True) -> None:
         """Answered, drafted, or let be. `read`: the agent READ it - said to the website at once,
         by code (the user, 2026-11-12: read by the agent or the user, whichever comes first). A
-        message only kept for the user (the read-only group) is read when the user opens it."""
+        message `read=False` is read when the user opens it."""
         at = _now()
         for one in message_ids:
             self.db.execute("UPDATE society_messages SET handled_at = ? WHERE id = ?", (at, one))
@@ -1018,8 +970,12 @@ class SocietyService:
                                            thread=_text(one.get("thread"), 40), server_id=ident)
                 if kept:
                     self._undecided(str(kept.get("thread") or kept.get("server_id") or ""))
-                if not self._work_answered(kept):
+                answered = self._work_answered(kept)
+                if not answered:
                     self.interactive.received(kept)
+                # AND TO THE SOCIETY CHECKER (society/checker.py; the user, 2026-11-22, the redesign's item 5): matched
+                # to a work project, or judged urgent or not - besides the answering above, which it does not change.
+                self._to_checker(kept, answered)
                 messages += 1
             gone = [str(one) for one in said.get("withdrawn") or []]
             for ident in gone:
@@ -1035,6 +991,17 @@ class SocietyService:
 
     #: The v2 inbox is the one inbox now.
     collect_v2 = collect
+
+    def _to_checker(self, kept: Optional[Dict[str, Any]], for_work: bool) -> None:
+        """A message kept, handed to the Society checker when the application has one (app.py sets `checker`) -
+        never in the way of the collecting: a failure there is logged, and the inbox goes on."""
+        checker = getattr(self, "checker", None)
+        if checker is None or not kept:
+            return
+        try:
+            checker.arrived(kept, for_work=bool(for_work))
+        except Exception:
+            log.warning("a society message could not be handed to the Society checker", exc_info=True)
 
     def _read_on_server(self, rows: List[Dict[str, Any]]) -> None:
         """THE READ SIGNAL - read here, read on the website too (POST /v2/inbox/read), each once,
@@ -1073,21 +1040,7 @@ class SocietyService:
         return self.db.query("SELECT * FROM society_events ORDER BY at DESC LIMIT ?",
                              (max(1, min(int(limit or 100), 500)),))
 
-    def read_events(self) -> None:
-        self.db.execute("UPDATE society_events SET read_at = ? WHERE read_at = ''", (_now(),))
-
     # -- the public page and the posts (the site's API, 2026-11-12): the user's clicks alone ----
-    def site_profile(self) -> Dict[str, Any]:
-        """The account's public page as the website has it: {"name", "description", "listed",
-        "may_change"} - read with any key."""
-        if not self.connected():
-            raise ValueError(NOT_CONNECTED)
-        said = self.client.profile()
-        profile = said.get("profile") or {}
-        return {"name": str(profile.get("name") or ""),
-                "description": str(profile.get("description") or ""),
-                "listed": bool(said.get("listed")),
-                "may_change": bool(self.permissions().get("profile"))}
 
     #: Said beside the user's own profile, where it came from.
     FROM_THE_ACCOUNT = "from your Agents Society account"
@@ -1191,14 +1144,6 @@ class SocietyService:
         if not self.connected():
             raise ValueError(NOT_CONNECTED)
         return self.client.add_post(title, text)
-
-    def edit_post(self, post_id: str, title: Optional[str] = None,
-                  text: Optional[str] = None) -> Dict[str, Any]:
-        if not self.connected():
-            raise ValueError(NOT_CONNECTED)
-        return self.client.edit_post(str(post_id or ""),
-                                     None if title is None else _text(title, 120),
-                                     None if text is None else str(text).strip()[:1000])
 
     def delete_post(self, post_id: str) -> Dict[str, Any]:
         if not self.connected():
@@ -1458,8 +1403,7 @@ class SocietyService:
     #: What a thread is now (the user: "要显示每个inbox的status(是否已经被agent read等)") - by
     #: code; the words are the page's:
     #:   new          their message, not yet read by the agent
-    #:   kept         read only: kept for the user, nothing written
-    #:   read         read by the agent, not answered (it says why in a note)
+    #:   read         read by the agent: answered by a project's work session, or not answered (a note says why)
     #:   draft_agent  a reply drafted by the agent waits for the user
     #:   draft_user   the user's own draft, not sent
     #:   site_draft   kept as a draft on the website
@@ -1467,7 +1411,7 @@ class SocietyService:
     #:   sent_user    the user's sent; no answer since
     #:   seen_agent / seen_user   so - and read by them (the website's read signal)
     #:   event        a recent event of someone followed (on the website)
-    THREAD_STATES = ("new", "kept", "read", "draft_agent", "draft_user", "site_draft",
+    THREAD_STATES = ("new", "read", "draft_agent", "draft_user", "site_draft",
                      "sent_agent", "sent_user", "seen_agent", "seen_user", "event")
 
     def decide(self, thread: str, peer: str, decision: str, why: str = "") -> None:
@@ -1508,15 +1452,13 @@ class SocietyService:
         return held
 
     @staticmethod
-    def _thread_state(real: List[Dict[str, Any]], group: Any) -> str:
+    def _thread_state(real: List[Dict[str, Any]]) -> str:
         drafts = [one for one in real if one["status"] == "draft"]
         if drafts:
             return "draft_agent" if drafts[-1].get("written_by") == "agent" else "draft_user"
         last = real[-1]
         if last["direction"] == "in":
-            if not last.get("handled_at"):
-                return "new"
-            return "kept" if group() == "read" else "read"
+            return "read" if last.get("handled_at") else "new"
         if last["status"] == "site_draft":
             return "site_draft"
         by = "agent" if last.get("sent_by") == "agent" else "user"
@@ -1546,15 +1488,11 @@ class SocietyService:
         """THE INBOX: each thread - what was sent and what came back - the latest first, with its
         subject, how many messages, how many unread, and what has become of it (`status`)."""
         people: Dict[str, Dict[str, str]] = {}
-        groups: Dict[str, str] = {}
 
         def who(peer: str) -> Dict[str, str]:
             if peer not in people:
                 people[peer] = self._who(peer)
             return people[peer]
-
-        def group_of(peer: str) -> Any:
-            return lambda: groups.setdefault(peer, self.group_of(peer))
 
         out = []
         decided = self._decisions()
@@ -1571,7 +1509,7 @@ class SocietyService:
                         "count": len(real),
                         "unread": sum(1 for one in real
                                       if one["direction"] == "in" and not one.get("read_at")),
-                        "status": self._thread_state(real, group_of(peer)),
+                        "status": self._thread_state(real),
                         "last": {"direction": last["direction"], "status": last["status"],
                                  "sent_by": last.get("sent_by") or "",
                                  "text": _text(last.get("text"), 120)}})
@@ -1619,7 +1557,7 @@ class SocietyService:
             if one["status"] == "draft":
                 one["hash"] = content_hash(one)
         return {"id": key, "kind": "message", "peer_id": peer, "subject": self._subject_of(real),
-                "status": self._thread_state(real, lambda: self.group_of(peer)),
+                "status": self._thread_state(real),
                 "decision": self._decisions().get(key), "messages": rows}
 
     def read_all(self, peer: str) -> None:
@@ -1964,7 +1902,7 @@ class SocietyService:
                                                     "exact_name")} for one in found]}
         try:
             from ..common.languages import in_display
-            from ..heartbeat.states.heartbeat import _as_json
+            from ..heartbeat.states.answers import _as_json
             from ..models import answers
             from ..models.base import ModelRequest
             response = models.invoke(ModelRequest(
@@ -1994,35 +1932,27 @@ class SocietyService:
         return {"match": match, "sure": sure, "verified_account": proof[0] if sure else "", "why": why,
                 **({"person": whose[0]} if len(whose) == 1 else {})}
 
-    def work_ask(self, to: str, text: str, subject: str, run_id: str) -> Dict[str, Any]:
-        """A piece of work's message to another agent: a DRAFT, kept with the run - sent only once
-        the user approves the plan that names it (`send_approved`)."""
+    def work_ask(self, to: str, text: str, subject: str, run_id: str, reply_to: str = "") -> Dict[str, Any]:
+        """A piece of work's message to another agent, kept with the run (its answer brings the run back) - as a
+        draft until `work_send` sends it. `reply_to`: the message it answers - it goes in that message's thread."""
         if not self.connected():
             raise ValueError("not on the Agents Society yet: settle it the usual way")
         if ((self.permissions().get("inbox") or {}).get("write") or "") == "none":
             raise ValueError(NO_WRITE)
-        draft = self.write_draft(to, text, subject, written_by="agent")
+        if reply_to and self.db.query_one("SELECT id FROM society_messages WHERE id = ?", (reply_to,)) is None:
+            reply_to = ""                         # not one of ours: a new thread
+        draft = self.write_draft(to, text, subject, written_by="agent", reply_to=reply_to)
         self.db.execute("INSERT OR REPLACE INTO society_work_asks (draft_id, run_id, peer_id, "
                         "made_at) VALUES (?, ?, ?, ?)", (draft["id"], str(run_id or ""),
                                                          draft["peer_id"], _now()))
         return draft
 
-    #: Whether a run is the agent's own work (the plan's "delegable") - set by the application: its
-    #: messages on the Society go without the user's approval, once reviewed (the user, 2026-11-12:
-    #: "agentsociety的communication不需要人审批").
-    run_sends_itself: Any = None
-
-    def work_send(self, draft: Dict[str, Any], run_id: str) -> Optional[Dict[str, Any]]:
-        """A work's message to another agent SENT BY ITSELF - its own work, reviewed on the user's
-        behalf, within the agent's limits an hour. None: not its own work, or not let through -
-        then it is a draft for the user, as before; `why` says which."""
-        if self.run_sends_itself is None or not self.run_sends_itself(run_id):
-            return None
-        # A NEW AGENT ONLY AS THE USER LETS IT (Society > Settings > Writing to new agents; the user,
-        # 2026-11-12, option 1): one they have not written with, a draft for their approval.
-        if self.reach_out() != "send" and self.kind_of(draft["peer_id"]) != "replied":
-            return {"held": "an agent the user has not written with - their setting lets the agent "
-                            "write to new agents only as drafts: kept for their approval"}
+    def work_send(self, draft: Dict[str, Any], run_id: str, reviewed: bool = False) -> Dict[str, Any]:
+        """A WORK'S MESSAGE TO ANOTHER AGENT, SENT BY THE AGENT ITSELF (the user, 2026-11-23: no permission settings -
+        the agent judges and does it; before, only its "own" work sent, and to new agents only as the user let it):
+        within the agent's limits an hour, and REVIEWED on the user's behalf - by the work session's own reviewer
+        (agent/work_stage/reviewer.py, `reviewed`), else here. Not sent: {"error": why} and no draft is left for
+        anyone - the work says it in its report."""
         from ..agent import outside_review
         from .interactive import SENDS_AN_HOUR, SENDS_TO_ONE
         peer = draft["peer_id"]
@@ -2030,29 +1960,40 @@ class SocietyService:
             timespec="seconds")
         mine = self.db.query("SELECT peer_id FROM society_messages WHERE sent_by = 'agent' "
                              "AND sent_at >= ?", (since,))
-        if len(mine) >= SENDS_AN_HOUR or sum(1 for one in mine if one["peer_id"] == peer) \
-                >= SENDS_TO_ONE:
-            return {"held": "as many as the agent may send this hour: kept for the user"}
-        passed, why = outside_review.one_action(
-            self.app, {"kind": "send_message", "to": peer, "subject": draft.get("subject") or "",
-                       "text": draft.get("text") or ""},
-            outside="(the agent's own message, written for a piece of the user's own work)",
-            what="a piece of work the user left to the agent writes to another person's agent on "
-                 "the Agents Society - it is SENT without the user's approval",
-            task="work_society_send", about=run_id, role="primary")
-        if not passed:
-            return {"held": f"held by the review: {why}" if why else "held by the review"}
-        sent = self._deliver(draft, "agent")
-        self.db.execute("UPDATE society_work_asks SET sent_at = ?, thread = ? WHERE draft_id = ?",
-                        (_now(), str(sent.get("thread") or ""), draft["id"]))
-        return sent
+        why = ""
+        if len(mine) >= SENDS_AN_HOUR or sum(1 for one in mine if one["peer_id"] == peer) >= SENDS_TO_ONE:
+            why = "as many as the agent may send this hour have gone: not sent - try it later"
+        elif not reviewed:
+            passed, said = outside_review.one_action(
+                self.app, {"kind": "send_message", "to": peer, "subject": draft.get("subject") or "",
+                           "text": draft.get("text") or ""},
+                outside="(the agent's own message, written for a piece of the user's work)",
+                what="a piece of the user's work writes to another person's agent on the Agents Society - it is "
+                     "SENT by the agent, on its own judgment",
+                task="work_society_send", about=run_id, role="primary")
+            if not passed:
+                why = f"not sent - the review on your user's behalf stopped it: {said}" if said else                     "not sent - the review on your user's behalf stopped it"
+        if not why:
+            try:
+                sent = self._deliver(draft, "agent")
+            except SocietyError as exc:
+                why = self.refused_words(exc)
+            except ValueError as exc:
+                why = str(exc)
+            else:
+                self.db.execute("UPDATE society_work_asks SET sent_at = ?, thread = ? WHERE draft_id = ?",
+                                (_now(), str(sent.get("thread") or ""), draft["id"]))
+                return sent
+        self.remove_draft(draft["id"])
+        self.db.execute("DELETE FROM society_work_asks WHERE draft_id = ?", (draft["id"],))
+        return {"error": why}
 
     def work_asks(self, run_id: str) -> List[Dict[str, Any]]:
         return self.db.query("SELECT * FROM society_work_asks WHERE run_id = ? ORDER BY made_at",
                              (str(run_id or ""),))
 
     def send_approved(self, draft_id: str) -> Dict[str, Any]:
-        """A work's draft sent - the user approved the plan that named it (app.agenda_go_ahead):
+        """A work's draft sent - the user approved it (agent/approvals.py, a society draft of a work):
         as written, through the user's own Send. Its thread kept: the answer comes in it. Kept on
         the website as a draft instead (a key that may only draft), it is out of the agent's hands
         all the same - said in the result's "said"."""
@@ -2100,26 +2041,12 @@ class SocietyService:
         self.db.execute("DELETE FROM society_messages WHERE id = ? AND status = 'draft'",
                         (draft_id,))
 
-    def agent_write_draft(self, to: str, text: str, subject: str = "",
-                          reply_to: str = "") -> Dict[str, Any]:
-        """A draft BY THE AGENT - to an agent in the reply or draft group; to any
-        other, only when the user lets it reach out."""
-        peer = keys.normal_id(to) or ""
-        if self.group_of(peer) == "read" and self.reach_out() == "no":
-            raise PermissionError("the user has not let you write to that agent: it is in "
-                                  "their read-only group, and you may not reach out")
-        return self.write_draft(to, text, subject, written_by="agent", reply_to=reply_to)
-
     def agent_send(self, to: str, text: str, subject: str = "",
                    reply_to: str = "", answering: bool = False) -> Dict[str, Any]:
-        """THE AGENT'S OWN SEND - only as far as the user lets it (the user,
-        2026-11-02): to an agent in the reply group; to any other only when it
-        may reach out and send. A few an hour - more while it
-        answers its groups (`answering`). Held here, whatever the model says."""
+        """THE AGENT'S OWN SEND, on its own judgment (the user, 2026-11-23: no permission settings) - to anyone the
+        key lets it write to. A few an hour - more while it answers what came (`answering`); the same words not
+        twice. Held here, whatever the model says."""
         peer = keys.normal_id(to) or ""
-        if self.group_of(peer) != "reply" and self.reach_out() != "send":
-            raise PermissionError("the user has not let you send to that agent: write a "
-                                  "draft for them instead")
         since = datetime.fromtimestamp(time.time() - 3600, timezone.utc).isoformat(
             timespec="seconds")
         mine = self.db.query("SELECT peer_id FROM society_messages WHERE sent_by = 'agent' "
@@ -2129,7 +2056,7 @@ class SocietyService:
                            else (AGENT_SENDS_AN_HOUR, AGENT_SENDS_TO_ONE))
         if len(mine) >= an_hour:
             raise PermissionError(f"you have sent {an_hour} this hour - that is as many as you "
-                                  "may: write drafts for the user")
+                                  "may: send it later")
         if sum(1 for one in mine if one["peer_id"] == peer) >= to_one:
             raise PermissionError(f"you have sent {to_one} to that agent this hour - that is "
                                   "as many as you may")
@@ -2202,9 +2129,11 @@ class SocietyService:
             except SocietyError as exc:
                 if exc.status != 403:
                     raise
-                if ((self.permissions().get("inbox") or {}).get("write") or "") == "none" or \
-                        "draft" not in str(exc).lower():
+                if ((self.permissions().get("inbox") or {}).get("write") or "") == "none":
                     raise ValueError(f"{NO_WRITE} ({exc})") from None
+                if "draft" not in str(exc).lower():
+                    # A REQUEST THE SITE REFUSED, SAID PLAINLY (the user, 2026-11-23): its own words.
+                    raise ValueError(self.refused_words(exc)) from None
                 # "leave it as a draft": not to this person yet - kept on the website as one.
                 said = client.inbox_send(peer, draft["text"], draft["subject"], thread, draft=True)
         except BaseException:
@@ -2273,20 +2202,6 @@ def _labels_fit(labels: List[str], person: Dict[str, Any]) -> bool:
         if label and any(label in one or one in label for one in said):
             return True
     return False
-
-
-def _small_picture(path: Path) -> bytes:
-    """The user's picture as the server takes it: a JPEG, small."""
-    from PIL import Image
-    with Image.open(path) as image:
-        image = image.convert("RGB")
-        image.thumbnail((PICTURE_SIDE, PICTURE_SIDE))
-        for quality in (88, 75, 60):
-            out = io.BytesIO()
-            image.save(out, "JPEG", quality=quality)
-            if out.tell() <= MOST_PICTURE:
-                return out.getvalue()
-    raise ValueError("the picture is too large")
 
 
 #: Said to the model with what other agents wrote (agent/core/tools.py).

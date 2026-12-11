@@ -19,6 +19,7 @@ import support  # noqa: F401
 from personalized_agent.data_manage.storage.database import Database
 from personalized_agent.learning import activity as act
 from personalized_agent.learning import records
+from personalized_agent.learning.places import RECENT_WORK
 from personalized_agent.learning.service import Learning
 from personalized_agent.learning.store import LearningStore
 
@@ -30,10 +31,8 @@ def _at(days: float) -> str:
 
 
 class _Config(dict):
-    def __init__(self, *args, **kwargs) -> None:
-        # No place of this computer's (learning/places.py, `default_places`).
-        super().__init__({"learning_places": []}, *args, **kwargs)
-
+    # (No place of this computer's to keep out any more: the learning lists none - only the
+    # Work projects' tasks' directories, none of them here: 2026-11-22.)
     def set(self, key, value, internal=False):
         self[key] = value
         return value
@@ -75,7 +74,12 @@ class _Base(unittest.TestCase):
         self.config = _Config()
         self.models = _Models()
         # Nothing of this computer's own: no conversation, no rules file of its agents.
-        for patch in (mock.patch.object(records, "global_rule_files", lambda: []),):
+        # THE READING IS OFF (the user, 2026-11-24: "只需要留着example library和learning from my feedback就行了"):
+        # these tests hold the reading's code, KEPT unused, as it reads when switched on (`service.READING_ON`);
+        # that an update reads nothing now is held by test_learning_reading_off.py.
+        from personalized_agent.learning import service
+        for patch in (mock.patch.object(records, "global_rule_files", lambda: []),
+                      mock.patch.object(service, "READING_ON", True)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -175,13 +179,19 @@ class TheScreenIsASourceTests(_Base):
         self.assertEqual(self.store.unit(unit["id"])["marks"]["activity"][:10], _at(0.45)[:10])
 
     def test_a_work_project_is_read_into_its_own_unit(self) -> None:
+        # THE WORK PROJECTS GO (dd93d00; the user, 2026-11-28: the state heartbeat's projects went with the
+        # grouping): the user's work is one "Recent work" unit; a project the screen's states were grouped into is
+        # read into its own unit of the screen's activity - never a work unit of its own.
         self.project("P-survey", "Harbour survey")
         self.state("s1", "Drawing the tide chart for the survey", 2)
         self.task("T1", "P-survey", ["s1"], 1.9)
         _update, reads = self.update()
-        unit = self.store.unit(act.work_unit_id("P-survey"))
-        self.assertEqual(unit["kind"], "work")
-        self.assertIsNone(self.store.unit(act.unit_id_of("P-survey")), "never two units of one")
+        recent = self.store.unit(act.work_unit_id(RECENT_WORK))
+        self.assertEqual((recent["kind"], recent["title"]), ("work", "Recent work"))
+        self.assertIsNone(self.store.unit(act.work_unit_id("P-survey")), "never two units of one")
+        unit = self.store.unit(act.unit_id_of("P-survey"))
+        self.assertEqual(unit["kind"], "activity")
+        self.assertEqual(unit["title"], "Harbour survey")
         self.assertIn("Drawing the tide chart", "\n".join(shown for _s, shown in reads))
         self.assertEqual(self.read_states()["s1"]["unit_id"], unit["id"])
         self.assertTrue(self.store.cases(unit["id"]))
@@ -347,7 +357,12 @@ class EveryUserByItselfTests(_Base):
         self.assertTrue(said["done"])
         update, reads = self.update()
         self.assertEqual(reads, [])
-        self.assertEqual(update["plan"]["units"], [])
+        # THE USER'S RECENT WORK, AS ONE (dd93d00; the user, 2026-11-28): its unit is always listed, and with it the
+        # rules every agent is given - both with nothing in them for a new user, nothing read.
+        units = update["plan"]["units"]
+        self.assertEqual([(one["id"], one["title"]) for one in units],
+                         [(act.work_unit_id(RECENT_WORK), "Recent work"), ("rules:global", "Rules for every agent")])
+        self.assertTrue(all(one["size"] == 0 and one["activity"] == 0 for one in units))
         self.assertFalse(any(one["kind"] in ("activity", "earlier") for one in self.store.units()))
 
 
@@ -443,6 +458,7 @@ class SoMuchAnUpdateTests(_Base):
             self.project(f"P-{name}", f"The {name}")
             self.state(f"s{n}", f"Working on the {name}", 3 - n * 0.1)
             self.task(f"T{n}", f"P-{name}", [f"s{n}"], 2.9 - n * 0.1)
+        # From its setting, as before (the user, 2026-11-23: "还是用之前的上限就行" - hidden, no panel).
         self.config["learning_reads_per_update"] = 2
         _update, reads = self.update()
         self.assertEqual(len(reads), 2, "two pieces, as many as an update may read")

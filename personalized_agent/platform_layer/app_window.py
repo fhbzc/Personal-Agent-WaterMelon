@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -147,27 +147,71 @@ NOTES_PROFILE = "notes_window"
 NOTES_SIZE = (460, 900)
 
 
+#: THE AGENT'S OWN WINDOWS FOUND BY THEIR TITLES, AND KEPT (the user, 2026-12-02: the window's thread stood still one to
+#: three seconds now and then - "改"): every window on the screen was looked at to find one of them - some 650, each a
+#: call back into Python that waited for the interpreter while another thread was busy (measured: under 2 ms alone, up
+#: to 0.6 s beside one busy thread, 2.6 s beside three). Now Windows is asked for the windows of each title (a few
+#: calls), and the one found kept - asked again only when it is gone or no longer fits. Its titles are one window's
+#: names in two languages: only one of them is ever open.
+_FOUND: Dict[Tuple[Optional[frozenset], bool], int] = {}
+#: How many windows of one title are looked at, at most (another program's window may share it).
+SAME_TITLE_MOST = 16
+
+
 def _windows_page(titles: Optional[set] = None, hidden: bool = False) -> Optional[int]:
     """The handle of the page's window - or of one of the agent's own titled `titles` - if open (and
     shown, unless `hidden`: one put away by `slide_out_titled` too)."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
-    found: List[int] = []
-    call = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    find = user32.FindWindowExW
+    find.restype = wintypes.HWND
+    find.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
 
-    def look(handle: int, _extra: int) -> bool:
-        if hidden or user32.IsWindowVisible(handle):
-            kind, title = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
-            user32.GetClassNameW(handle, kind, 64)
-            user32.GetWindowTextW(handle, title, 64)
-            if (_ours(kind.value) and title.value in titles) if titles \
-                    else is_the_page(kind.value, title.value):
-                found.append(handle)
-                return False
-        return True
-    user32.EnumWindows(call(look), 0)
-    return found[0] if found else None
+    def fits(handle: Any, its_kind: bool = True) -> bool:
+        """Open, shown (unless `hidden`) and titled so - and of the agent's kinds, unless it is the one kept (a
+        window's kind never changes): the fewer calls, the fewer waits for the interpreter."""
+        if not handle or not user32.IsWindow(handle) or not (hidden or user32.IsWindowVisible(handle)):
+            return False
+        title = ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(handle, title, 64)
+        if not its_kind:
+            return title.value in titles if titles else title.value == PAGE_TITLE
+        kind = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(handle, kind, 64)
+        return (_ours(kind.value) and title.value in titles) if titles else is_the_page(kind.value, title.value)
+
+    key = (frozenset(titles) if titles else None, bool(hidden))
+    kept = _FOUND.get(key)
+    if kept and fits(kept, its_kind=False):
+        return kept
+    for wanted in sorted(titles) if titles else [PAGE_TITLE]:
+        after = None
+        for _ in range(SAME_TITLE_MOST):
+            handle = find(None, after, None, wanted)
+            if not handle:
+                break
+            if fits(handle):
+                _FOUND[key] = int(handle)
+                return int(handle)
+            after = handle
+    _FOUND.pop(key, None)
+    return None
+
+
+def box_titled(titles: set) -> Optional[Tuple[int, int, int, int]]:
+    """Where one of the agent's own titled windows is on the screen (left, top, right, bottom), if shown - Windows."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    handle = _windows_page(titles)
+    if not handle:
+        return None
+    rect = wintypes.RECT()
+    if not ctypes.windll.user32.GetWindowRect(handle, ctypes.byref(rect)):
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
 
 
 def bring_back_the_page() -> bool:
@@ -451,6 +495,62 @@ def on_top_titled(titles: set, on: bool) -> bool:
         return False
 
 
+def kept_on_top(handle: int) -> Optional[Dict[str, Any]]:
+    """A WINDOW OF OURS MEANT TO STAND ABOVE EVERY OTHER, PUT BACK THERE WHEN IT WAS PUSHED UNDER (the user, 2026-12-06:
+    the side panel's tab, its topmost mark still set, stood under Firefox in full screen, a terminal, Slack and WeChat -
+    "两个都做"): another program's ordinary window (shown, not topmost) above it in the z-order means it was pushed
+    into the ordinary windows' layer - it is made topmost again (HWND_TOPMOST, not moved, not activated). None when
+    it was where it belongs (or cannot be told); else what was found - how many ordinary windows were over it, and the
+    window in front: its program's name, its class, whether it filled its screen (never a title)."""
+    if _no_windows_here() or sys.platform != "win32" or not handle:
+        return None
+    try:
+        import ctypes
+        import os
+        from ctypes import wintypes
+        from . import windows as _windows
+        user32 = ctypes.windll.user32
+        user32.GetWindow.restype = wintypes.HWND
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        ours = {os.getpid(), *_windows.OTHER_OWN_PROCESSES}
+
+        def pid_of(window: Any) -> int:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            return pid.value
+
+        over, window, steps = 0, user32.GetWindow(wintypes.HWND(handle), 3), 0      # GW_HWNDPREV, upwards
+        while window and steps < 2000:
+            steps += 1
+            if user32.IsWindowVisible(window) and not (user32.GetWindowLongPtrW(window, -20) & 0x8) \
+                    and pid_of(window) not in ours:
+                over += 1
+            window = user32.GetWindow(window, 3)
+        if not over:
+            return None
+        user32.SetWindowPos(ctypes.c_void_p(handle), ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        front = user32.GetForegroundWindow()
+        found: Dict[str, Any] = {"over": over, "front": "", "front_class": "", "full_screen": False}
+        if front:
+            name = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(front, name, 64)
+            found["front_class"] = name.value
+            try:
+                import psutil
+                found["front"] = psutil.Process(pid_of(front)).name()
+            except Exception:
+                pass
+            try:
+                from .dock import full_screen_now
+                found["full_screen"] = bool(full_screen_now())
+            except Exception:
+                pass
+        return found
+    except Exception:
+        log.debug("whether the window was pushed under the others could not be told", exc_info=True)
+        return None
+
+
 def peeking_titled(titles: set) -> bool:
     if _no_windows_here() or sys.platform != "win32":
         return False
@@ -461,11 +561,166 @@ def peeking_titled(titles: set) -> bool:
         return False
 
 
+#: The screen each side panel shown was last seen on - (its whole box, its work area) by its window (`fit_titled`).
+_SEEN_ON: dict = {}
+
+
+def fit_titled(titles: set, dock: Any = None) -> bool:
+    """NOT PINNED, AS TALL AS THE SCREEN IT IS ON AFTER THAT SCREEN CHANGED (the user, 2026-11-23: "我现在从大屏幕切到小屏幕，
+    再到大屏幕上 ... agent高度没占满"): the agent's window titled one of `titles`, shown, as tall as the work area of the
+    screen it is on and at its right edge, as wide as it is - once the screen it is on, or that screen's work area,
+    is not the one it was last seen on (another screen, the same one at another size, the taskbar's work area for a
+    screen come back given only after the screen itself). Its height is left as it is while its screen stays the
+    same. Not when pinned (`dock` holding a strip: the strip's own watch fits it, dock.py), put away to its tab, or
+    over the whole screen. Looked at by the side panel's watch (ui/desktop.py `_watch_notes`). Whether it was moved."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    if dock is not None and getattr(dock, "docked", False):
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    handle = _windows_page(set(titles))
+    if handle is None or not user32.IsWindowVisible(handle) or user32.IsIconic(handle):
+        return False
+    user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    before = None
+    try:
+        # In the screen's own pixels for now, this thread (Tk's) put back as it was after.
+        before = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))     # PER_MONITOR_AWARE_V2
+        if _off_every_screen(handle) or _peeking(handle):
+            return False                                   # slid in, it is fitted as it comes (slide_in_titled)
+        box, work = _monitor_box(handle), _work_area(handle)
+        if box[2] <= box[0] or box[3] <= box[1] or work[2] <= work[0] or work[3] <= work[1]:
+            return False                                   # no screen told of (off, or changing): looked at again
+        last = _SEEN_ON.get(handle)
+        _SEEN_ON[handle] = (box, work)
+        if last is None or last == (box, work):
+            return False
+        rect = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+        if rect.left <= box[0] and rect.top <= box[1] and rect.right >= box[2] and rect.bottom >= box[3]:
+            return False                                   # over the whole screen (fill_screen_titled): left so
+        wide = max(1, min(rect.right - rect.left, work[2] - work[0]))
+        if (rect.left, rect.top, rect.right, rect.bottom) == (work[2] - wide, work[1], work[2], work[3]):
+            return False
+        user32.SetWindowPos(handle, 0, work[2] - wide, work[1], wide, work[3] - work[1],
+                            0x0004 | 0x0010 | 0x4000)      # SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        log.info("the side panel's screen changed (%s, work area %s): fitted to it again", box, work)
+        return True
+    except Exception:
+        log.debug("the side panel could not be fitted to its screen", exc_info=True)
+        return False
+    finally:
+        if before:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(before))
+
+
 def _off_every_screen(handle: int) -> bool:
     """Whether a window stands on no screen at all (one made off them, never brought in)."""
     import ctypes
     ctypes.windll.user32.MonitorFromWindow.restype = ctypes.c_void_p
     return not ctypes.windll.user32.MonitorFromWindow(handle, 0)        # MONITOR_DEFAULTTONULL
+
+
+#: WHERE A WINDOW OF THE PANEL'S HOST IS MADE HIDDEN, before it is wanted: the main screen's corner, NOT OFF_SCREEN
+#: (the user, 2026-12-03, the side panel all black twice: its page drew, but WebView2's own child window it draws into,
+#: "Intermediate D3D Window", stood 32000 px right of the panel - the panel made at x=-32000, the place Windows keeps
+#: minimised windows at, and brought in after; moved back once by hand, the panel showed at once). Hidden, it is seen
+#: nowhere; brought in, it is put in its place first (`slide_in_titled`, the drawer's and the project's own).
+HIDDEN_SPOT = (0, 0)
+#: The windows `slide_in_titled` has brought in once - one made hidden at HIDDEN_SPOT and never brought in is slid in
+#: as one made off every screen was: onto the screen the pointer is on, at its own width.
+_BROUGHT_IN: set = set()
+
+
+def _never_brought_in(handle: int) -> bool:
+    """Whether `handle` is a window made hidden at HIDDEN_SPOT and never brought in since."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    if handle in _BROUGHT_IN or user32.IsWindowVisible(handle):
+        return False
+    rect = wintypes.RECT()
+    user32.GetWindowRect(handle, ctypes.byref(rect))
+    return (rect.left, rect.top) == HIDDEN_SPOT
+
+
+#: The class of WebView2's own child window a page is drawn into, shown on the screen through.
+WEBVIEW_DRAWN_INTO = "Intermediate D3D Window"
+#: Further than this from the window it belongs to (pixels), it is out of its place.
+WEBVIEW_DRAWN_SLACK = 2
+#: How long a resize is given to put it back before it is put back by hand (seconds).
+WEBVIEW_MEND_WAIT = 1.0
+#: The windows whose page was resized to put it back, and when.
+_WEBVIEW_RESIZED: Dict[int, float] = {}
+
+
+def _webview_drawn_apart(handle: int) -> List[Tuple[int, int, int, int]]:
+    """The children of `handle` WebView2 draws into that stand out of their place: (child, its parent, dx, dy)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    found: List[Tuple[int, int, int, int]] = []
+    call = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def look(child: int, _extra: int) -> bool:
+        kind = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(child, kind, 64)
+        if kind.value != WEBVIEW_DRAWN_INTO or not user32.IsWindowVisible(child):
+            return True
+        parent = user32.GetParent(child)
+        mine, theirs = wintypes.RECT(), wintypes.RECT()
+        if not parent or not user32.GetWindowRect(child, ctypes.byref(mine)) or \
+                not user32.GetWindowRect(parent, ctypes.byref(theirs)):
+            return True
+        dx, dy = mine.left - theirs.left, mine.top - theirs.top
+        if abs(dx) > WEBVIEW_DRAWN_SLACK or abs(dy) > WEBVIEW_DRAWN_SLACK:
+            found.append((int(child), int(parent), dx, dy))
+        return True
+    user32.EnumChildWindows(handle, call(look), 0)
+    return found
+
+
+def mend_webview_drawn(titles: set) -> List[str]:
+    """THE PAGE DRAWN WHERE IT IS SEEN (the user, 2026-12-03: "改" - the side panel black, its page drawn into a child
+    window 32000 px off): each child WebView2 draws into, of the shown window titled one of `titles`, put back over its
+    window - first by resizing the window a pixel and back, for WebView2 to lay itself out again; still out of place
+    WEBVIEW_MEND_WAIT later, moved back by hand (as was done once, 2026-12-03, and it showed). What was done, for the
+    log."""
+    if _no_windows_here() or sys.platform != "win32":
+        return []
+    done: List[str] = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        handle = _windows_page(set(titles))
+        if handle is None or not user32.IsWindowVisible(handle) or user32.IsIconic(handle):
+            return []
+        apart = _webview_drawn_apart(handle)
+        for child in list(_WEBVIEW_RESIZED):
+            if child not in {one[0] for one in apart}:
+                _WEBVIEW_RESIZED.pop(child, None)          # back in its place: forgotten
+        for child, _parent, dx, dy in apart:
+            resized = _WEBVIEW_RESIZED.get(child)
+            if resized is None:
+                rect = wintypes.RECT()
+                user32.GetWindowRect(handle, ctypes.byref(rect))
+                width, height = rect.right - rect.left, rect.bottom - rect.top
+                flags = 0x0002 | 0x0004 | 0x0010 | 0x4000      # NOMOVE | NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
+                user32.SetWindowPos(ctypes.c_void_p(handle), 0, 0, 0, width + 1, height, flags)
+                user32.SetWindowPos(ctypes.c_void_p(handle), 0, 0, 0, width, height, flags)
+                _WEBVIEW_RESIZED[child] = time.monotonic()
+                done.append(f"{child:#x} {dx:+d},{dy:+d} px out: the window resized a pixel and back")
+            elif time.monotonic() - resized >= WEBVIEW_MEND_WAIT:
+                user32.SetWindowPos(ctypes.c_void_p(child), 0, 0, 0, 0, 0,
+                                    0x0001 | 0x0004 | 0x0010 | 0x4000)  # NOSIZE | NOZORDER | NOACTIVATE | ASYNC
+                _WEBVIEW_RESIZED.pop(child, None)
+                done.append(f"{child:#x} {dx:+d},{dy:+d} px out still: moved back over its window")
+    except Exception:
+        log.debug("the page's drawing could not be put in its place", exc_info=True)
+    return done
 
 
 def slide_in_titled(titles: set, width: Optional[int] = None, dock: Any = None, activate: bool = True) -> bool:
@@ -486,7 +741,9 @@ def slide_in_titled(titles: set, width: Optional[int] = None, dock: Any = None, 
         if handle is None:
             return False
         _close_others(set(titles), handle)       # ONE PANEL: another left from before, closed
-        off = _off_every_screen(handle)
+        # Made hidden at HIDDEN_SPOT and never brought in: as one made off every screen (2026-12-03).
+        off = _off_every_screen(handle) or _never_brought_in(handle)
+        _BROUGHT_IN.add(handle)
         peeking = _peeking(handle)               # put away to its tab: slid in from where it is
         if user32.IsWindowVisible(handle) and not user32.IsIconic(handle) and not off and not peeking:
             if activate:
@@ -630,6 +887,408 @@ def resize_titled(titles: set, width: int, dock: Any = None) -> bool:
     return False
 
 
+#: A DRAWER OUT AT THE SIDE PANEL'S LEFT: the panel's width before it went out (screen pixels), by its window.
+_DRAWER_FROM: dict = {}
+#: The least room a drawer is opened in at the panel's left (at 96 dpi): less, and the page opens it over the chat.
+DRAWER_LEAST = 360
+#: SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS: one move, the panel's own process laying itself
+#: out at its new size while this goes on (170 ms waited for, measured - slide_in_titled).
+_DRAWER_MOVE = 0x0004 | 0x0010 | 0x0100 | 0x4000
+
+
+def drawer_out_titled(titles: set, width: int) -> bool:
+    """A DRAWER OUT TO THE LEFT OF THE SIDE PANEL, OUTSIDE IT (the user, 2026-11-24: "我觉得所有这些弹出来的instruction什么
+    的，不要弹在sidebar里，弹在sidebar左边" - "弹在sidebar左边空间更大"): the agent's window titled one of `titles`, shown,
+    made `width` (at the screen's scaling) wider leftwards - its right edge, top and bottom where they are, so a pinned
+    one is still in its strip (dock.py `_fit` looks at those three only) - over the desktop and the windows left of it.
+
+    ONE MOVE OF THIS WINDOW ALONE, not waited for. Never the strip taken again nor another window moved: that was the
+    wait of the old column widened beside the chat (2026-11-23: "每次展开都很卡" - `resize_titled` with a pinned panel took
+    its strip again at the new width, so the shell fitted every maximised window to the new work area and the windows
+    under it were moved; then all of it again as it closed).
+
+    As far as its screen's left edge at most. False - the page opens the drawer over the chat - when none is shown, it is
+    put away to its tab, over the whole screen, or less than DRAWER_LEAST is left of it. Out already: as wide as asked
+    from the panel's own width, never wider each time."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        _per_monitor()
+        user32 = ctypes.windll.user32
+        handle = _windows_page(set(titles))
+        if handle is None or not user32.IsWindowVisible(handle) or user32.IsIconic(handle) or _peeking(handle):
+            return False
+        rect = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+        box = _monitor_box(handle)
+        if rect.left <= box[0] and rect.right >= box[2]:
+            return False                                   # over the whole screen (fill_screen_titled): no room left
+        try:
+            dpi = int(user32.GetDpiForWindow(handle)) or 96
+        except Exception:                                  # pragma: no cover - an older Windows
+            dpi = 96
+        chat = int(_DRAWER_FROM.get(handle) or (rect.right - rect.left))
+        left = max(box[0], rect.right - chat - round(int(width) * dpi / 96))
+        if rect.right - chat - left < round(DRAWER_LEAST * dpi / 96):
+            return False
+        user32.SetWindowPos(handle, 0, left, rect.top, rect.right - left, rect.bottom - rect.top, _DRAWER_MOVE)
+        _DRAWER_FROM[handle] = chat
+        return True
+    except Exception:
+        log.warning("the side panel's drawer could not open at its left", exc_info=True)
+    return False
+
+
+def drawer_in_titled(titles: set, wait: bool = False) -> bool:
+    """The drawer at the side panel's left shut: the agent's window titled one of `titles` as wide as it was before it
+    went out (`drawer_out_titled`), its right edge, top and bottom where they are - at once, one move, nothing else
+    touched; `wait`: the move waited for (the panel put away or made full screen right after, by where it is then).
+    False when no drawer of it is out."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        _per_monitor()
+        user32 = ctypes.windll.user32
+        handle = _windows_page(set(titles), hidden=True)
+        chat = _DRAWER_FROM.pop(handle, None) if handle is not None else None
+        if not chat:
+            return False
+        rect = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+        if rect.right - rect.left <= chat:
+            return False                                   # narrowed already (pinned again, its screen changed)
+        user32.SetWindowPos(handle, 0, rect.right - chat, rect.top, chat, rect.bottom - rect.top,
+                            _DRAWER_MOVE & ~0x4000 if wait else _DRAWER_MOVE)
+        return True
+    except Exception:
+        log.warning("the side panel's drawer could not be shut", exc_info=True)
+    return False
+
+
+#: THE DRAWER'S OWN WINDOW (the user, 2026-11-24: "你这些按钮弹出左边的sidebar, 还是要先闪一下，似乎是把chat先放在左边再放在
+#: 右边，能不能有不闪的方法"): the side panel's window made wider from its left showed, for a frame or two, its last
+#: picture at the window's new left - the chat there - before WebView2 drew it again at the new width with the chat at
+#: the right (a page cannot draw sooner than its window is the new size; resizing from the left is known to do this in
+#: WebView2). So the drawer is a window of its own, the same page in its drawer's form (notes.js SIDE_DRAWER_PAGE),
+#: made hidden with the panel by the panel's host and only shown and placed here - against the panel's left edge, as
+#: tall as it. The panel's own window is never touched: the chat cannot move. FLOATING since 2026-12-09 (the user:
+#: "sidebar是一直置顶的，但是sidebar弹出的东西不是" - "你可以把那些弹出框都变成浮动的"): owned by none, never topmost, moved and
+#: sized by the user, where it was left the next time; hidden with the panel still.
+_DRAWER_APART: dict = {}
+#: THE DRAWER WINDOW'S TRAIL (the user, 2026-11-29, the sixth empty drawer: "这个你好好记（上次你和我说你每个都记了，怎么没用）"
+#: - the log was written only when the page found itself empty, and that never came): every show, hide and follow of the
+#: drawer's own window said in the log AS IT HAPPENS, with who asked; when it was last shown and hidden here, so a change
+#: seen by `drawer_window_visible` that none of these made is told as Windows' own (an owned window shown again with its
+#: owner).
+_DRAWER_LAST = {"shown": 0.0, "hidden": 0.0, "hwnd": None, "found_at": 0.0}
+#: HOW TALL THE DRAWER'S WINDOW STANDS (the user, 2026-11-30: "点一下header就是最小化，然后是小屏，最后是现在这样。最小化和
+#: 小屏是置顶的（就是header位置保持不变）"; every panel out of the side panel): "full" - the panel's top to its bottom;
+#: "small" - a third of it; "bar" - its head alone; both from the panel's top. Against its left edge, as wide as it is.
+#: "small_h": the small one's height as the user last dragged it (96 dpi; 0 - a third); "dragging": its edge held - not
+#: placed meanwhile (the user, 2026-11-30: "在小窗口延展的时候，可以在下面用鼠标resize, resize的大小保持").
+#: "box": where it floats (the user, 2026-12-09: "你可以把那些弹出框都变成浮动的，不一定和侧边栏在一起") - (x, y, width,
+#: height whole) on the screen, its top kept in every size; None - not placed yet: at the panel's left (drawer_apart_titled).
+_DRAWER_SIZE = {"mode": "full", "small_h": 0, "dragging": False, "box": None}
+DRAWER_SIZES = ("full", "small", "bar")
+#: The small one at least so tall, the bar so tall (pixels at 96 dpi).
+#: (its head alone about as tall as its title - the user, 2026-11-30: "完全collapse的时候高度太高了，就留progress这个字的高度差不多就行")
+DRAWER_SMALL_LEAST, DRAWER_BAR = 260, 38    # 30 cut its title (2026-11-30: "这个header 稍微高一点")
+#: Dragged, the small one never lower than this (96 dpi).
+DRAWER_SMALL_FEWEST = 120
+
+
+def _drawer_rows(top: int, bottom: int, dpi: int) -> Tuple[int, int]:
+    """Where the drawer's window stands, top and bottom, beside a panel from `top` to `bottom` - by `_DRAWER_SIZE`."""
+    mode = _DRAWER_SIZE.get("mode")
+    if mode == "bar":
+        return top, min(bottom, top + round(DRAWER_BAR * dpi / 96))
+    if mode == "small":
+        dragged = int(_DRAWER_SIZE.get("small_h") or 0)
+        tall = round(dragged * dpi / 96) if dragged else max((bottom - top) // 3, round(DRAWER_SMALL_LEAST * dpi / 96))
+        return top, min(bottom, top + max(round(DRAWER_SMALL_FEWEST * dpi / 96), tall))
+    return top, bottom
+
+
+def drawer_apart_size_titled(titles: set, drawer_titles: set, mode: str) -> bool:
+    """The drawer's window made `mode` tall (DRAWER_SIZES) - placed at once if it is shown. Whether it was placed."""
+    if mode not in DRAWER_SIZES:
+        return False
+    was, _DRAWER_SIZE["mode"] = _DRAWER_SIZE.get("mode"), mode
+    if was != mode:
+        if drawer_trail_on():
+            log.info("drawer window: made %s (was %s) - by %s", mode, was, _callers())
+    if not drawer_apart_follow_titled(titles, drawer_titles):
+        return False
+    try:
+        return _drawer_sized(drawer_titles)
+    except Exception:
+        log.debug("the side panel's drawer could not be sized", exc_info=True)
+    return False
+
+
+def drawer_trail_on() -> bool:
+    """WHETHER THE DRAWER'S WINDOW IS WATCHED AND SAID IN THE LOG AT ALL: in a build with the Debugger only (the user,
+    2026-12-03: "安装版没有log, 也不会运行代码（不然会卡）")."""
+    try:
+        from ..build_flags import debugger_available
+        return bool(debugger_available())
+    except Exception:
+        return False
+
+
+def _callers(skip: int = 2, most: int = 4) -> str:
+    """Who called, a few frames up - for the drawer's trail."""
+    if not drawer_trail_on():
+        return ""
+    import traceback
+    frames = traceback.extract_stack()[:-skip][-most:]
+    return " < ".join(f"{Path(one.filename).name}:{one.lineno} {one.name}" for one in reversed(frames))
+
+
+def drawer_window_visible(drawer_titles: set) -> Optional[bool]:
+    """Whether the drawer's own window is shown now, as Windows says - its handle kept, looked for again at most every
+    ten seconds when it is gone; None where there is none (not Windows, not made yet)."""
+    if _no_windows_here() or sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = _DRAWER_LAST.get("hwnd")
+        if not hwnd or not user32.IsWindow(hwnd):
+            if time.monotonic() - float(_DRAWER_LAST.get("found_at") or 0.0) < 10.0:
+                return None
+            _DRAWER_LAST["found_at"] = time.monotonic()
+            hwnd = _windows_page(set(drawer_titles), hidden=True)
+            _DRAWER_LAST["hwnd"] = hwnd
+        if not hwnd:
+            return None
+        return bool(user32.IsWindowVisible(hwnd))
+    except Exception:
+        log.debug("the drawer window's state could not be read", exc_info=True)
+        return None
+
+
+def own_windows_shown(drawer_titles: set) -> Optional[List[str]]:
+    """EVERY WINDOW OF THE PANEL'S HOST SHOWN ON THE SCREEN NOW (the user, 2026-11-30, a blank box at the panel's left
+    again while the drawer's own window was hidden): each "title or class @ x,y wxh", by the process the drawer's
+    window belongs to - None where it cannot be told. Read only."""
+    if _no_windows_here() or sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        hwnd = _DRAWER_LAST.get("hwnd")
+        if not hwnd or not user32.IsWindow(hwnd):
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        found: List[str] = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        def each(one: Any, _param: Any) -> bool:
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(one, ctypes.byref(owner))
+            if owner.value != pid.value or not user32.IsWindowVisible(one):
+                return True
+            rect = wintypes.RECT()
+            user32.GetWindowRect(one, ctypes.byref(rect))
+            if rect.right - rect.left <= 1 or rect.bottom - rect.top <= 1:
+                return True
+            text = ctypes.create_unicode_buffer(120)
+            user32.GetWindowTextW(one, text, 120)
+            name = text.value
+            if not name:
+                user32.GetClassNameW(one, text, 120)
+                name = f"[{text.value}]"
+            found.append(f"{name[:60]} @ {rect.left},{rect.top} {rect.right - rect.left}x{rect.bottom - rect.top}")
+            return True
+        user32.EnumWindows(each, 0)
+        return sorted(found)
+    except Exception:
+        log.debug("the host's windows could not be listed", exc_info=True)
+        return None
+
+
+def drawer_window_moved_here(within: float = 1.5) -> str:
+    """Whether this program's own code showed or hid the drawer's window in the last `within` seconds: "shown",
+    "hidden" or ""."""
+    now = time.monotonic()
+    if now - float(_DRAWER_LAST["shown"]) < within:
+        return "shown"
+    if now - float(_DRAWER_LAST["hidden"]) < within:
+        return "hidden"
+    return ""
+
+
+def drawer_apart_titled(titles: set, drawer_titles: set, width: int) -> bool:
+    """The drawer's own window, titled one of `drawer_titles` (made hidden by the panel's host), shown FLOATING (the
+    user, 2026-12-09: "sidebar是一直置顶的，但是sidebar弹出的东西不是" - "你可以把那些弹出框都变成浮动的，不一定和侧边栏在一起"):
+    where the user last left it (`_DRAWER_SIZE["box"]`, on a screen still) - else against the left edge of the side
+    panel titled one of `titles`, `width` wide at the screen's scaling, from the panel's top to its bottom, no further
+    left than the screen's edge. A window among the others, owned by none and never above them all as the panel is:
+    any window brought in front covers it; shown, it is brought to their front, never taking the keys. The panel's own
+    window and its strip are left as they are. Shown already: brought to the front where it stands (another drawer in
+    it). False - the page opens the drawer otherwise - when either window is not there, the panel is not shown or put
+    away to its tab, or, never placed, the panel is over the whole screen or less than DRAWER_LEAST is left of it."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        _per_monitor()
+        user32 = ctypes.windll.user32
+        panel = _windows_page(set(titles))
+        if panel is None or not user32.IsWindowVisible(panel) or user32.IsIconic(panel) or _peeking(panel):
+            return False
+        drawer = _windows_page(set(drawer_titles), hidden=True)
+        if drawer is None or drawer == panel:
+            return False
+        try:
+            dpi = int(user32.GetDpiForWindow(panel)) or 96
+        except Exception:                                  # pragma: no cover - an older Windows
+            dpi = 96
+        kept = _DRAWER_SIZE.get("box")
+        if kept and len(kept) == 4 and on_a_screen(tuple(kept)):
+            left, top, wide, high = (int(one) for one in kept)
+        else:
+            rect = wintypes.RECT()
+            user32.GetWindowRect(panel, ctypes.byref(rect))
+            box = _monitor_box(panel)
+            if rect.left <= box[0] and rect.right >= box[2]:
+                return False                               # over the whole screen: no room left of it
+            left = max(box[0], rect.left - round(int(width) * dpi / 96))
+            if rect.left - left < round(DRAWER_LEAST * dpi / 96):
+                return False
+            top, wide, high = rect.top, rect.left - left, rect.bottom - rect.top
+            _DRAWER_SIZE["box"] = (left, top, wide, high)
+        # OWNED BY NONE, NEVER TOPMOST: an owned window stands above its owner - the pinned panel's topmost layer.
+        user32.SetWindowLongPtrW(ctypes.c_void_p(drawer), -8, ctypes.c_void_p(0))      # GWLP_HWNDPARENT
+        if user32.GetWindowLongW(drawer, -20) & 0x8:                                    # WS_EX_TOPMOST, from before
+            user32.SetWindowPos(ctypes.c_void_p(drawer), ctypes.c_void_p(-2), 0, 0, 0, 0,
+                                0x0001 | 0x0002 | 0x0010)                                # NOTOPMOST; NOSIZE, NOMOVE
+        top, bottom = _drawer_rows(top, top + high, dpi)                   # as tall as its size (2026-11-30)
+        user32.SetWindowPos(ctypes.c_void_p(drawer), ctypes.c_void_p(0), left, top,   # HWND_TOP: in front of the others
+                            wide, bottom - top, 0x0010)                                 # NOACTIVATE
+        # SHOWN BY ShowWindow, NOT BY SetWindowPos's SHOWWINDOW (the user, 2026-11-24: the drawer opened "白色空的"):
+        # SWP_SHOWWINDOW sends no WM_SHOWWINDOW, so the host's form (made hidden) never knew it was shown and its
+        # WebView2 never drew - white. ShowWindow tells it, as the panel's own window is shown (`slide_in_titled`).
+        was = bool(user32.IsWindowVisible(drawer))
+        user32.ShowWindow(drawer, 4)                                         # SW_SHOWNOACTIVATE
+        _DRAWER_APART[drawer] = panel
+        _DRAWER_LAST["shown"], _DRAWER_LAST["hwnd"] = time.monotonic(), drawer
+        if drawer_trail_on():
+            log.info("drawer window: shown (%s before), %s px at x=%s, y=%s, %s - by %s", "shown" if was else "hidden",
+                     wide, left, top, _DRAWER_SIZE.get("mode"), _callers())
+        return True
+    except Exception:
+        log.warning("the side panel's drawer could not be shown", exc_info=True)
+    return False
+
+
+def drawer_let_go(box: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+    """WHERE THE USER LEFT THE DRAWER'S WINDOW, moved or sized - (x, y, width, height) on the screen: its place kept as
+    whole (`_DRAWER_SIZE["box"]`, as tall as it stands whole) - its height taken only while it is whole; small, its
+    height is kept apart (`small_h`); its head alone, never. The place kept."""
+    x, y, w, h = (int(one) for one in box)
+    was = _DRAWER_SIZE.get("box")
+    whole = h if _DRAWER_SIZE.get("mode") == "full" or not was else int(was[3])
+    _DRAWER_SIZE["box"] = (x, y, w, whole)
+    return _DRAWER_SIZE["box"]
+
+
+def drawer_apart_hide_titled(drawer_titles: set) -> bool:
+    """The drawer's own window hidden at once (its ×, Esc, its rail button again, the panel put away). Whether it was
+    shown."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        drawer = _windows_page(set(drawer_titles), hidden=True)
+        _DRAWER_APART.pop(drawer, None)
+        if drawer is None or not user32.IsWindowVisible(drawer):
+            return False
+        user32.ShowWindow(drawer, 0)                       # SW_HIDE
+        _DRAWER_LAST["hidden"] = time.monotonic()
+        if drawer_trail_on():
+            log.info("drawer window: hidden - by %s", _callers())
+        return True
+    except Exception:
+        log.warning("the side panel's drawer could not be hidden", exc_info=True)
+    return False
+
+
+def drawer_apart_follow_titled(titles: set, drawer_titles: set) -> bool:
+    """WHILE IT IS SHOWN, HIDDEN WHEN THE PANEL IS NOT (put away, to its tab, minimised, closed) - floating, never moved
+    here (2026-12-09; it was kept against the panel's left edge before). Whether it is still shown."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        _per_monitor()
+        user32 = ctypes.windll.user32
+        drawer = _windows_page(set(drawer_titles), hidden=True)
+        if drawer is None or not user32.IsWindowVisible(drawer):
+            return False
+        if _DRAWER_SIZE.get("dragging"):
+            return True                                    # its edge held: where the pointer puts it
+        panel = _windows_page(set(titles))
+        if panel is None or not user32.IsWindowVisible(panel) or user32.IsIconic(panel) or _peeking(panel):
+            user32.ShowWindow(drawer, 0)                   # the panel gone: the drawer with it
+            _DRAWER_APART.pop(drawer, None)
+            _DRAWER_LAST["hidden"] = time.monotonic()
+            if drawer_trail_on():
+                log.info("drawer window: hidden with the panel (%s) - by %s",
+                         "no panel" if panel is None else "panel hidden" if not user32.IsWindowVisible(panel)
+                         else "panel minimised" if user32.IsIconic(panel) else "panel put away", _callers())
+            return False
+        # FLOATING (the user, 2026-12-09: "不一定和侧边栏在一起"): where it stands, the panel moved or sized or not.
+        return True
+    except Exception:
+        log.debug("the side panel's drawer could not be looked at", exc_info=True)
+    return False
+
+
+def _drawer_sized(drawer_titles: set) -> bool:
+    """The drawer's window, shown, made as tall as its size (`_DRAWER_SIZE`) where it stands - its top and its left
+    kept. Whether it was."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    drawer = _windows_page(set(drawer_titles), hidden=True)
+    if drawer is None or not user32.IsWindowVisible(drawer):
+        return False
+    rect = wintypes.RECT()
+    user32.GetWindowRect(drawer, ctypes.byref(rect))
+    try:
+        dpi = int(user32.GetDpiForWindow(drawer)) or 96
+    except Exception:                                      # pragma: no cover - an older Windows
+        dpi = 96
+    kept = _DRAWER_SIZE.get("box")
+    whole = int(kept[3]) if kept else rect.bottom - rect.top
+    _DRAWER_SIZE["box"] = (rect.left, rect.top, rect.right - rect.left, whole)
+    top, bottom = _drawer_rows(rect.top, rect.top + whole, dpi)
+    if (rect.top, rect.bottom) != (top, bottom):
+        user32.SetWindowPos(ctypes.c_void_p(drawer), 0, rect.left, top, rect.right - rect.left, bottom - top,
+                            0x0004 | 0x0010)               # NOZORDER, NOACTIVATE
+    return True
+
+
+def drawer_is_out_titled(titles: set) -> bool:
+    """Whether a drawer is out at the left of the agent's window titled one of `titles`."""
+    if not _DRAWER_FROM or _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        return _windows_page(set(titles), hidden=True) in _DRAWER_FROM
+    except Exception:
+        return False
+
+
 #: How often the pointer is looked at while the side panel's edge is dragged; how long a drag may last at most.
 EDGE_STEP_SECONDS, EDGE_LONGEST_SECONDS = 0.012, 120.0
 
@@ -689,6 +1348,143 @@ def drag_left_edge_titled(titles: set, narrowest: int, widest: int, let_go: Any)
                 log.warning("the side panel's width could not be kept", exc_info=True)
     threading.Thread(target=follow, name="side-panel-edge", daemon=True).start()
     return True
+
+
+def strip_boxes(box: Tuple[int, int, int, int], wide: int) -> dict:
+    """Where the strips just outside a window at (x, y, width, height) stand, `wide` pixels across, by side - the top
+    and bottom ones reaching over the corners."""
+    x, y, w, h = box
+    return {"w": (x - wide, y, wide, h), "e": (x + w, y, wide, h),
+            "n": (x - wide, y - wide, w + 2 * wide, wide), "s": (x - wide, y + h, w + 2 * wide, wide)}
+
+
+def place_strips(box: Tuple[int, int, int, int], strips: dict, wide: int) -> None:
+    """The strips (side -> handle) set beside a window at `box` at once, without waiting for their own thread
+    (SWP_ASYNCWINDOWPOS) - in the same step as the window, so its edge never runs ahead of them."""
+    if not strips or sys.platform != "win32":
+        return
+    import ctypes
+    user32 = ctypes.windll.user32
+    for side, (x, y, w, h) in strip_boxes(box, wide).items():
+        handle = strips.get(side)
+        if handle:
+            user32.SetWindowPos(ctypes.c_void_p(handle), 0, x, y, w, h, 0x0004 | 0x0010 | 0x4000)
+
+
+def drag_edges_titled(titles: set, sides: str, least: Tuple[int, int], let_go: Any = None,
+                      strips: Optional[dict] = None, outside: int = 0) -> bool:
+    """A WINDOW OF THE AGENT'S SIZED BY ITS EDGES, OR MOVED, FOLLOWING THE POINTER while the button that pressed is held
+    (the user, 2026-11-26: "这个work panel也要可以鼠标resize" - "resize应该是中轴线左右两边都有一些余量"): `sides` the edges
+    that move - any of "n", "s", "e", "w" ("nw", "se"...), or "move" for the whole window - read here, where the
+    pointer really is, in the screen's own pixels (the page's idea of it goes stale as its window moves, and its pixels
+    are scaled); never smaller than `least` (96 dpi). `strips` (side -> handle), `outside` (96 dpi) wide: the strips
+    just outside its edges, moved in the same step as it (the user, 2026-11-26: "窗口外侧的细条 ... 慢一拍才跟上。这个好像
+    不行吧"). Let go, `let_go((x, y, width, height))`. Not waited for. False when no such window is shown."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    handle = _windows_page(set(titles))
+    if handle is None:
+        return False
+
+    def follow() -> None:
+        _per_monitor()
+        rect = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+        try:
+            dpi = int(user32.GetDpiForWindow(handle)) or 96
+        except Exception:                                  # pragma: no cover - an older Windows
+            dpi = 96
+        least_w, least_h = round(least[0] * dpi / 96), round(least[1] * dpi / 96)
+        left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+        button = 0x02 if user32.GetSystemMetrics(23) else 0x01
+        point = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            return
+        x0, y0 = point.x, point.y
+        last = (left, top, right - left, bottom - top)
+        end = time.monotonic() + EDGE_LONGEST_SECONDS
+        try:
+            while time.monotonic() < end and user32.GetAsyncKeyState(button) & 0x8000:
+                if user32.GetCursorPos(ctypes.byref(point)):
+                    box = sized_box((left, top, right, bottom), sides, point.x - x0, point.y - y0, least_w, least_h)
+                    if box != last:
+                        # Its old picture not carried along (drag_left_edge_titled): SWP_NOCOPYBITS.
+                        user32.SetWindowPos(handle, 0, box[0], box[1], box[2], box[3], 0x0004 | 0x0010 | 0x0100)
+                        place_strips(box, strips or {}, max(2, round(outside * dpi / 96)))
+                        last = box
+                time.sleep(EDGE_STEP_SECONDS)
+        finally:
+            if let_go is not None:
+                try:
+                    let_go(last)
+                except Exception:
+                    log.warning("a window's new size could not be kept", exc_info=True)
+    threading.Thread(target=follow, name="window-edges", daemon=True).start()
+    return True
+
+
+def sized_box(rect: Tuple[int, int, int, int], sides: str, dx: int, dy: int, least_w: int,
+              least_h: int) -> Tuple[int, int, int, int]:
+    """Where a window (left, top, right, bottom) comes to when `sides` are moved by (dx, dy): (x, y, width, height) -
+    never narrower than `least_w` nor lower than `least_h`; "move" moves it whole."""
+    left, top, right, bottom = rect
+    if sides == "move":
+        return left + dx, top + dy, right - left, bottom - top
+    if "w" in sides:
+        left = min(left + dx, right - least_w)
+    if "e" in sides:
+        right = max(right + dx, left + least_w)
+    if "n" in sides:
+        top = min(top + dy, bottom - least_h)
+    if "s" in sides:
+        bottom = max(bottom + dy, top + least_h)
+    return left, top, right - left, bottom - top
+
+
+def outside_strip_titled(titles: set, strip: int, outside: int, side: str, handle: Optional[int] = None) -> bool:
+    """THE EDGE TAKEN ON BOTH SIDES OF ITS LINE, FOR ANY SIDE (as `edge_strip_titled` for the panel's left): the window
+    `strip` set just outside `side` ("n", "s", "e", "w") of the agent's window titled one of `titles`, `outside` pixels
+    (96 dpi) across - "n" and "s" reaching over the corners - straight above the window in the order of windows.
+    False when that window is not shown: the strip is then hidden by its owner. `handle`: the window, looked up once
+    already (each look goes through every window)."""
+    if _no_windows_here() or sys.platform != "win32" or not strip:
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    handle = handle if handle is not None else _windows_page(set(titles))
+    if handle is None or not user32.IsWindowVisible(handle) or user32.IsIconic(handle):
+        return False
+    user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    before = None
+    try:
+        before = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))     # PER_MONITOR_AWARE_V2, for now
+        rect = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rect))
+        try:
+            dpi = int(user32.GetDpiForWindow(handle)) or 96
+        except Exception:                                  # pragma: no cover - an older Windows
+            dpi = 96
+        wide = max(2, round(outside * dpi / 96))
+        box = strip_boxes((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), wide)[side]
+        user32.GetWindow.restype = wintypes.HWND
+        above = user32.GetWindow(handle, 3)                # GW_HWNDPREV: what is just over the window
+        if above == strip:
+            after = None
+        elif above:
+            after = above
+        else:
+            topmost = user32.GetWindowLongW(handle, -20) & 0x8                  # WS_EX_TOPMOST
+            after = wintypes.HWND(-1) if topmost else wintypes.HWND(0)
+        flags = 0x0010 | (0x0004 if after is None else 0)  # SWP_NOACTIVATE, SWP_NOZORDER when it is in place
+        user32.SetWindowPos(wintypes.HWND(strip), after, box[0], box[1], box[2], box[3], flags)
+        return True
+    finally:
+        if before:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(before))
 
 
 def edge_strip_titled(titles: set, strip: int, outside: int) -> bool:
@@ -873,10 +1669,11 @@ def open_side_window(url: str, profile: Path, size: Tuple[int, int], titles: Opt
     return True
 
 
-def place_side_window(size: Tuple[int, int], titles: Optional[set], pid: int = 0, dock: Any = None) -> None:
+def place_side_window(size: Tuple[int, int], titles: Optional[set], pid: int = 0, dock: Any = None,
+                      activate: bool = True) -> None:
     """The side window, once it is there off every screen - the process's own (`pid`), or one by its title
     - put at the right edge as tall as the work area and slid in; `dock`: into the strip taken for it, the
-    other windows moved over (dock.py). In its own thread."""
+    other windows moved over (dock.py); `activate` False: the keys left where the user types. In its own thread."""
     import ctypes
 
     def place() -> None:
@@ -913,14 +1710,15 @@ def place_side_window(size: Tuple[int, int], titles: Optional[set], pid: int = 0
                 else:
                     user32.SetWindowPos(handle, 0, right, top, width, height, 0x0004 | 0x0010)
                     _slide(handle, right, right - width, top, width, height)
-                user32.SetForegroundWindow(handle)
+                if activate:
+                    user32.SetForegroundWindow(handle)
                 return
             time.sleep(0.005)
     threading.Thread(target=place, name="side-window", daemon=True).start()
 
 
 def open_hosted_side_window(host: object, url: str, size: Tuple[int, int], title: str,
-                            titles: Optional[set] = None, dock: Any = None) -> bool:
+                            titles: Optional[set] = None, dock: Any = None, activate: bool = True) -> bool:
     """THE SIDE PANEL IN WEBVIEW2 (panel_host.py): opened by the host off every screen, then slid in as the
     browser's was (`dock`: into its strip of the screen). False when the host cannot - for the browser's
     way."""
@@ -932,7 +1730,7 @@ def open_hosted_side_window(host: object, url: str, size: Tuple[int, int], title
     except Exception:
         log.info("the side panel's host could not open it", exc_info=True)
         return False
-    place_side_window(size, titles or {title}, dock=dock)
+    place_side_window(size, titles or {title}, dock=dock, **({} if activate else {"activate": False}))
     return True
 
 
@@ -956,6 +1754,133 @@ def close_titled(titles: set) -> int:
     except Exception:
         log.debug("the window could not be closed", exc_info=True)
     return closed
+
+
+def rect_titled(titles: set) -> Optional[Tuple[int, int, int, int]]:
+    """Where one of the agent's own windows titled one of `titles` is, shown or hidden: (x, y, width, height) in the
+    screen's pixels - None when there is none."""
+    if _no_windows_here() or sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        _per_monitor()
+        handle = _windows_page(set(titles), hidden=True)
+        if handle is None:
+            return None
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(handle, ctypes.byref(rect))
+        return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+    except Exception:
+        return None
+
+
+def work_area_titled(titles: set) -> Optional[Tuple[int, int, int, int]]:
+    """(left, top, right, bottom) of the work area of the screen one of the agent's windows titled `titles` is on (the
+    taskbar left out) - None when there is no such window."""
+    if _no_windows_here() or sys.platform != "win32":
+        return None
+    try:
+        _per_monitor()
+        handle = _windows_page(set(titles), hidden=True)
+        return None if handle is None else _work_area(handle)
+    except Exception:
+        return None
+
+
+def on_a_screen(box: Tuple[int, int, int, int]) -> bool:
+    """Whether a window at (x, y, width, height) would be on one of the screens - its top part at least."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        x, y, w, _h = (int(one) for one in box)
+        rect = wintypes.RECT(x, y, x + w, y + 40)
+        return bool(ctypes.windll.user32.MonitorFromRect(ctypes.byref(rect), 0))     # MONITOR_DEFAULTTONULL
+    except Exception:
+        return False
+
+
+def show_titled_at(titles: set, owner_titles: set, box: Tuple[int, int, int, int]) -> bool:
+    """A window of the agent's own titled one of `titles` (made hidden by the panel's host) shown at `box` - (x, y,
+    width, height) in the screen's pixels - owned by the panel's window titled one of `owner_titles` (above it, as it
+    is), never taking the keys. No `owner_titles`: a window of its own among the others, never over them all (the chat's
+    window - the user, 2026-12-06: "这个chat panel弹开之后，不能正常操作其它屏幕"), brought to their front. Whether it
+    was."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        _per_monitor()
+        user32 = ctypes.windll.user32
+        handle = _windows_page(set(titles), hidden=True)
+        if handle is None:
+            return False
+        owner = _windows_page(set(owner_titles), hidden=True) if owner_titles else None
+        topmost = False
+        after = 0                                                                            # HWND_TOP
+        if owner is not None and owner != handle:
+            user32.SetWindowLongPtrW(ctypes.c_void_p(handle), -8, ctypes.c_void_p(owner))     # GWLP_HWNDPARENT
+            topmost = bool(user32.GetWindowLongW(owner, -20) & 0x8)                          # WS_EX_TOPMOST
+            after = -1 if topmost else 0
+        elif not owner_titles:
+            user32.SetWindowLongPtrW(ctypes.c_void_p(handle), -8, ctypes.c_void_p(0))        # owned by none
+            # NEVER TOPMOST, YET IN FRONT OF THE OTHERS: HWND_NOTOPMOST does nothing to a window not topmost already -
+            # one shown, covered since, was left under (2026-12-09); its topmost mark taken off, then HWND_TOP.
+            if user32.GetWindowLongW(handle, -20) & 0x8:                                    # WS_EX_TOPMOST
+                user32.SetWindowPos(ctypes.c_void_p(handle), ctypes.c_void_p(-2), 0, 0, 0, 0,
+                                    0x0001 | 0x0002 | 0x0010)                                # NOSIZE, NOMOVE, NOACTIVATE
+            after = 0                                                                        # HWND_TOP
+            # ON THE TASKBAR, AND IN ALT+TAB (the user, 2026-12-06: "任务栏有自己的图标"): an application's window, not
+            # the tool window the panel's host makes every window of its (panel_host.off_the_taskbar).
+            style = user32.GetWindowLongW(handle, -20)                                       # GWL_EXSTYLE
+            wanted = (style | 0x00040000) & ~0x00000080                                      # APPWINDOW, not TOOLWINDOW
+            if wanted != style:
+                user32.SetWindowLongW(handle, -20, wanted)
+                if user32.IsWindowVisible(handle):
+                    user32.ShowWindow(handle, 0)              # SW_HIDE: the taskbar reads it again when it shows
+        x, y, w, h = (int(one) for one in box)
+        user32.SetWindowPos(ctypes.c_void_p(handle), ctypes.c_void_p(after), x, y, w, h, 0x0010)
+        # ShowWindow, not SetWindowPos's SHOWWINDOW: the host's form is told it is shown, so its page draws
+        # (drawer_apart_titled, 2026-11-24 - "白色空的").
+        user32.ShowWindow(handle, 4)                                       # SW_SHOWNOACTIVATE
+        return True
+    except Exception:
+        log.warning("a window of the agent's could not be shown where it was asked", exc_info=True)
+    return False
+
+
+def move_titled(titles: set, x: int, y: int, width: Optional[int] = None, height: Optional[int] = None) -> bool:
+    """A window of the agent's own titled one of `titles` moved to (x, y) on the screen, in its pixels - and made
+    width x height when they are given; its place among the windows and the keys left as they are. Whether it was."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        _per_monitor()
+        handle = _windows_page(set(titles), hidden=True)
+        if handle is None:
+            return False
+        sized = width is not None and height is not None
+        ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(handle), 0, int(x), int(y),
+                                          int(width) if sized else 0, int(height) if sized else 0,
+                                          (0 if sized else 0x0001) | 0x0004 | 0x0010)     # (NOSIZE,) NOZORDER, NOACTIVATE
+        return True
+    except Exception:
+        return False
+
+
+def dpi_titled(titles: set) -> int:
+    """The scaling of the screen a window of the agent's is on, as dots an inch (96: none)."""
+    if _no_windows_here() or sys.platform != "win32":
+        return 96
+    try:
+        import ctypes
+        handle = _windows_page(set(titles), hidden=True)
+        return int(ctypes.windll.user32.GetDpiForWindow(handle)) or 96 if handle is not None else 96
+    except Exception:
+        return 96
 
 
 def shown_titled(titles: set) -> bool:

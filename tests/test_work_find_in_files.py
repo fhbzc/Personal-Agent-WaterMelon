@@ -32,7 +32,7 @@ class _Base(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         made = experience.store.create_work_project("Finding lines")
         self.unit = experience.unit(made["unit_id"])
         self.folder = self.app.work.folder_of(self.unit)
@@ -296,6 +296,27 @@ class FindingFilesLeavesTheSameOutTests(_Base):
         said = self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.py",
                                               "containing": "estimate_slope"})
         self.assertEqual(said["files"], [str(self.folder / "src" / "model.py")])
+
+    def test_its_time_up_it_gives_what_it_found_and_says_it_is_not_all(self) -> None:
+        """2026-12-10: it had no limit - up to 51 minutes in a great folder, the run's writes waiting behind it."""
+        import time
+        self.assertEqual(T.MOST_FIND_SECONDS, 300)
+        readable = self.tools._readable
+
+        def slow(path):
+            if str(path).endswith(".py"):
+                time.sleep(0.3)
+            return readable(path)
+        with mock.patch.object(T, "MOST_FIND_SECONDS", 0.2), mock.patch.object(self.tools, "_readable", slow):
+            said = self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.py"})
+        self.assertEqual(said["files"], [str(self.folder / "runs" / "try_one" / "copy.py")])
+        self.assertIn("narrow root", said["cut"])
+        # time up with nothing matching: it ends as well
+        with mock.patch.object(T, "MOST_FIND_SECONDS", -1):
+            said = self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.nothing"})
+        self.assertEqual(said["files"], [])
+        self.assertIn("cut", said)
+        self.assertNotIn("cut", self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.py"}))
 
 
 class TheHandoverMapsWhatWasReadTests(unittest.TestCase):

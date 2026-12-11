@@ -73,22 +73,27 @@ class Observability:
         language: str = "",
         by_user: bool = False,
         module: str = "",
-    ) -> None:
+        run: str = "",
+        project: str = "",
+    ) -> Optional[str]:
+        """The call counted; the id of its row on disk, where it was written (the Debugger's cache record is keyed
+        to it, models/call_cache.py) - else None."""
         total = int(input_tokens) + int(output_tokens)
+        written: Optional[str] = None
         if self.store is not None:
             # On disk first, because the in-memory copy is the one that can be
             # rebuilt. Guarded here as well as inside the store: this is
             # measurement, and a turn that fails because its own accounting
             # fell over is a far worse outcome than a missing row.
             try:
-                self.store.record(
+                written = self.store.record(
                     provider=provider, model=model, task=task,
                     input_tokens=input_tokens, output_tokens=output_tokens,
                     latency_ms=latency_ms, ok=ok, error=error or "",
                     estimated_cost=estimated_cost,
                     cached_input_tokens=cached_input_tokens,
                     cache_written_tokens=cache_written_tokens, language=language,
-                    by_user=by_user, module=module)
+                    by_user=by_user, module=module, run=run, project=project)
             except Exception:        # pragma: no cover - measurement, not work
                 log.debug("could not write a model call", exc_info=True)
         from ..modules import module_name, module_of
@@ -123,6 +128,7 @@ class Observability:
             self._totals["calls"] += 1
             if not ok:
                 self._totals["errors"] += 1
+        return written if isinstance(written, str) else None
 
     # -- counters and states ------------------------------------------------
     def increment(self, name: str, amount: int = 1) -> None:

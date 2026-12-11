@@ -5,10 +5,32 @@ work now is marked active."""
 from __future__ import annotations
 
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from support import TemporaryAgent
 
 from personalized_agent.common.events.models import utcnow
+
+
+# A TASK MADE UP HERE (the user, 2026-12-03: "修"): test_state_tasks_continue.py, which held these, went with the
+# state heartbeat (30d7d9a) - its two helpers kept here as they were.
+def _v(*values):
+    """A small unit-ish vector, padded."""
+    out = list(values) + [0.0] * (8 - len(values))
+    size = sum(one * one for one in out) ** 0.5 or 1.0
+    return [one / size for one in out]
+
+
+def _task(task_id, vectors, places=(), started=None):
+    from personalized_agent.heartbeat.states.tasks import Task
+
+    task = Task(id=task_id)
+    task.start_profile()
+    when = started or datetime.now(timezone.utc) - timedelta(hours=len(vectors))
+    for index, vector in enumerate(vectors):
+        moment = (when + timedelta(hours=index)).isoformat()
+        task.take(f"{task_id}-{index}", vector, places, moment, moment)
+    return task
 
 
 class WhatWasLearnedStaysTests(unittest.TestCase):
@@ -16,7 +38,7 @@ class WhatWasLearnedStaysTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.experience = self.app.state_heartbeat.experience
+        self.experience = self.app.experience
 
     def tearDown(self) -> None:
         self.agent.cleanup()
@@ -47,7 +69,6 @@ class WhatWasLearnedStaysTests(unittest.TestCase):
 
     def test_what_is_at_work_now_is_marked_active(self) -> None:
         from personalized_agent.heartbeat.states.tasks import Kept
-        from test_state_tasks_continue import _task, _v
 
         live = _task("task-live-now", [_v(1, 0)] * 6)
         live.described = {"title": "Build the site", "concrete": True}

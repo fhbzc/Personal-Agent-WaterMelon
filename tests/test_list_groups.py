@@ -110,6 +110,47 @@ class GroupingTests(Base):
                          ["t1", "t2", "t4"])
         self.assertEqual(len(self.model.asked), 2)
 
+    def test_the_collection_grouped_only_on_an_add_and_not_if_taken_out_meanwhile(self) -> None:
+        """The user, 2026-11-25: "remove的时候不重新group, 只在add to collection的grouping, 但是要等2min再grouping"."""
+        self.items["collection"] = list(ITEMS)
+        self.groups._items["collection"] = lambda: self.items["collection"]
+        self.groups.group("collection")
+        asked = len(self.model.asked)
+        self.assertEqual(lg.ADDED_ONLY_WAIT["collection"], 120.0)
+        self.items["collection"] = self.items["collection"][:2]           # one taken out: not grouped
+        self.groups.notice("collection", self.items["collection"])
+        self.assertNotIn("collection", self.groups._timers)
+        self.items["collection"] = [*self.items["collection"], {"id": "c9", "text": "Tide tables"}]
+        lg.ADDED_ONLY_WAIT["collection"] = 0.05
+        try:
+            self.groups.notice("collection", self.items["collection"])
+            self.assertIn("collection", self.groups._timers, "an add waits, then groups")
+            self.items["collection"] = self.items["collection"][:2]       # taken out again meanwhile
+            for _ in range(40):
+                time.sleep(0.05)
+                if "collection" not in self.groups._timers:
+                    break
+        finally:
+            lg.ADDED_ONLY_WAIT["collection"] = 120.0
+        self.assertEqual(len(self.model.asked), asked, "added and taken out: nothing grouped")
+        self.items["collection"] = [*self.items["collection"], {"id": "c9", "text": "Tide tables"}]
+        self.groups._group_now("collection")
+        self.assertEqual(len(self.model.asked), asked + 1, "added and kept: grouped")
+
+    def test_a_collection_group_emptied_by_taking_out_is_gone(self) -> None:
+        """The user, 2026-11-25: "remove到把一个group的东西全部删光之后那个group自动删除（others这个group例外)"."""
+        self.items["collection"] = list(ITEMS)
+        self.groups._items["collection"] = lambda: self.items["collection"]
+        self.groups.group("collection")
+        self.groups.add_group("collection", "Coast")              # one the user made, empty: stays
+        self.items["collection"] = self.items["collection"][:2]   # the Garden's one item taken out
+        names = [one["name"] for one in self.groups.view("collection", self.items["collection"])["groups"]]
+        self.assertNotIn("Garden", names)
+        self.assertIn("Coast", names)
+        self.assertIn("Reviews", names)
+        self.assertNotIn("Garden", [one["name"] for one in self.groups._kept("collection")["groups"]])
+        self.assertNotIn("collection", self.groups._timers, "not grouped again")
+
     def test_a_grouping_ending_as_the_list_is_looked_at_is_not_asked_for_again(self) -> None:
         """The look compared what it saw before it had the lock: a grouping that ended in
         between was taken for one still to do, and the model was asked once more for nothing."""

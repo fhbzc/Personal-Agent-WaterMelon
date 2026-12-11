@@ -73,10 +73,13 @@ class WhatCameOfATodoTests(unittest.TestCase):
         self.assertEqual(self._v()["state"], "stopped")
         # Stopped cleanly: Continue, from where it stopped.
         self.assertEqual((self._v()["continuable"], self._v()["goes_back"]), (True, False))
-        # Failed: Resume - back to its last save point (the user, 2026-10-26).
+        # Failed: carried on IN PLACE, as a session picked up again - none goes
+        # back to a save point any more (the user, 2026-11-30; runner.GOES_BACK).
         _run(self.app, "run_f", unit, self.folder, "failed", "2026-10-26T10:30:00+00:00")
-        self.assertEqual((self._v()["state"], self._v()["continuable"], self._v()["goes_back"]),
-                         ("stopped", True, True))
+        said = self._v()
+        self.assertEqual((said["state"], said["run"], said["continuable"], said["goes_back"]),
+                         ("stopped", "run_f", True, False))
+        self.assertNotIn("back_to", said)
         # Finished: what it made, where it is.
         made = self.folder / "fern-plan.md"
         made.write_text("Water weekly.", encoding="utf-8")
@@ -110,7 +113,7 @@ class WhatCameOfATodoTests(unittest.TestCase):
         # ONE PROJECT (the user, 2026-10-31): the second a try of the first's
         # work - its name unchanged - in a folder and a tree of its own.
         self.assertEqual(units[0], units[1])
-        name = self.app.state_heartbeat.experience.unit(units[0])["name"]
+        name = self.app.experience.unit(units[0])["name"]
         self.assertFalse(name.endswith(")"), name)
         self.assertEqual(started[0].get("attempt"), 1)
         self.assertNotIn("folder", started[0], "the first try: the work's own folder")
@@ -243,7 +246,7 @@ class WhatCameOfATodoTests(unittest.TestCase):
         self.assertIn("it reported: Forty-one boats at the pier.", told[1])
         self.assertIn("MAY use or carry on from", told[1])
         self.assertIn("WHATEVER THIS TRY DELIVERS IS WHOLE IN ITS OWN FOLDER", told[1])
-        folder = self.app.work.folder_of(self.app.state_heartbeat.experience.unit(said["unit"]))
+        folder = self.app.work.folder_of(self.app.experience.unit(said["unit"]))
         self.assertEqual(folder.parent, workspace / "Harbour survey")
         self.assertTrue(folder.name.endswith("(V2)"), folder.name)
         whole = drafts.create(text="Harbour survey: every step left", source="project",
@@ -260,7 +263,7 @@ class WhatCameOfATodoTests(unittest.TestCase):
         self.assertIn("too big to copy conveniently", told[2])
         self.assertIn(f"its folder: {workspace / 'Harbour survey' / 'x'}", told[2],
                       "and where each step's work is, to read and copy from")
-        folder = self.app.work.folder_of(self.app.state_heartbeat.experience.unit(
+        folder = self.app.work.folder_of(self.app.experience.unit(
             drafts.get(whole["id"])["unit_id"]))
         self.assertFalse(folder.name.endswith(")"), "its first version: no number")
 
@@ -311,7 +314,7 @@ class WhatCameOfATodoTests(unittest.TestCase):
         _run(self.app, "run_v1", unit, self.folder, "done", "2026-10-31T10:00:00+00:00")
         _run(self.app, "run_v2", unit, self.folder, "done", "2026-10-31T11:00:00+00:00")
         self.assertEqual(drafts.remove(made[0]), {"removed": made[0]})
-        self.assertIn(unit, [one["id"] for one in self.app.state_heartbeat.experience.units()],
+        self.assertIn(unit, [one["id"] for one in self.app.experience.units()],
                       "the work stays for the other try")
         self.assertEqual([one["id"] for one in self.app.work.runs(unit)], ["run_v2"],
                          "the removed try's run is not listed")
@@ -334,11 +337,11 @@ class WhatCameOfATodoTests(unittest.TestCase):
         _run(self.app, "run_2", unit, self.folder, "done", "2026-10-26T11:00:00+00:00",
              deliverables=[made])
         self.assertIn(unit, [one["id"] for one in
-                             self.app.state_heartbeat.experience.units()])
+                             self.app.experience.units()])
         self.assertEqual(drafts.remove(draft["id"]), {"removed": draft["id"]})
         self.assertEqual(drafts.of_todos(), {})
         self.assertNotIn(unit, [one["id"] for one in
-                                self.app.state_heartbeat.experience.units()])
+                                self.app.experience.units()])
         self.assertEqual(made.read_text(encoding="utf-8"), "Water weekly.", "files kept")
         # A saved draft removed: not among the drafts.
         other = drafts.create(text="Buy soil", collect=False, write_first=True)
@@ -352,18 +355,6 @@ class WhatCameOfATodoTests(unittest.TestCase):
         self.app.drafts.cancel(draft["id"])
         self.assertEqual(self.app.drafts.of_todos(), {})
 
-    def test_the_route_says_it_with_each_todo(self) -> None:
-        from personalized_agent.api.routes import build_routes
-        todo = mock.MagicMock()
-        todo.shown.return_value = [{"id": "todo_fern", "text": "Repot the fern"},
-                                   {"id": "todo_tea", "text": "Buy tea"}]
-        self.app.todos = todo
-        self.app.drafts.create(text="Repot the fern", source="todo",
-                               options={"todo": "todo_fern"}, collect=False)
-        said = build_routes(self.app)[("GET", "/api/todos")](None)["todos"]
-        self.assertEqual(said[0]["work"]["versions"][0]["state"], "drafting")
-        self.assertNotIn("work", said[1])
-
     def test_what_would_run_is_never_opened(self) -> None:
         for name in ("setup.exe", "go.BAT", "run.cmd", "tool.ps1", "page.hta", "x.lnk"):
             self.assertTrue(runs_as_program(Path(name)), name)
@@ -376,7 +367,7 @@ class WorksProjectsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.experience = self.app.state_heartbeat.experience
+        self.experience = self.app.experience
 
     def tearDown(self) -> None:
         self.agent.cleanup()

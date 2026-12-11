@@ -265,7 +265,7 @@ def english_words(models: Any, handed: Dict[str, Any]) -> Dict[str, Any]:
             messages=[{"role": "user", "content": json.dumps(handed, ensure_ascii=False)[:20000]}],
             system=KEYWORDS_PROMPT, max_tokens=600, task="work_draft",
             language=in_english("the keywords and the sentence")), role="primary")
-        from ...heartbeat.states.heartbeat import _as_json
+        from ...heartbeat.states.answers import _as_json
         said = _as_json(getattr(response, "text", "") or "") or {}
     except Exception:
         said = {}

@@ -2,14 +2,13 @@
 
 The agent has many modules that each do work in parallel: the state
 heartbeat's summaries and status calls, the learning of projects (by the
-user's button and by itself), the runs of the user's work, an issue of the
-Newspaper. Each used to ask the computer's room (room.py) how many of ITS
-OWN it could have going - and each counted only its own, so together they
+user's button and by itself), the runs of the user's work. Each used to ask
+the computer's room (room.py) how many of ITS OWN it could have going - and each counted only its own, so together they
 could take the machine from the person using it.
 
 Now each takes a PLACE here before it starts, and gives it back when it
-ends; work that keeps its own count (the runs of the user's work, an issue
-being made) is counted by asking it. How many places there are is decided
+ends; work that keeps its own count (the runs of the user's work) is counted
+by asking it. How many places there are is decided
 from everything going, together, by the same rules as before (room.py:
 whether the user is at the computer, the processor, memory, the battery,
 the provider) - asked again each time one more would start. Never fewer
@@ -21,8 +20,8 @@ one each - not all four to the runs of work while the rest wait. Between
 kinds with as many going, to the one that matters more (PRIORITY) - so
 with room for only one, priority alone decides. What the user started
 matters most - a run of their work, a project they pressed Start or Update
-on - then what keeps the Overview up to date (the grouping of states), then
-an issue of the Newspaper, and last the learning updated by itself.
+on - then what keeps the Overview up to date (the grouping of states), and
+last the learning updated by itself.
 Nothing going is ever stopped for it: this decides only who starts next. A
 waiter that stops asking is forgotten after WAITER_FORGOTTEN seconds.
 """
@@ -38,8 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 log = logging.getLogger(__name__)
 
 #: How much each kind matters: the lower, the sooner it is given a place.
-PRIORITY = {"work": 0, "learning": 1, "grouping": 2, "newspaper": 3,
-            "auto learning": 4}
+PRIORITY = {"work": 0, "learning": 1, "grouping": 2, "auto learning": 4}
 #: A kind not listed waits behind every listed one.
 PRIORITY_OTHER = 5
 #: A waiter not heard from in this long is no longer waiting.

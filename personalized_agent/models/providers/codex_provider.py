@@ -6,6 +6,14 @@ it asks the installed CLI for an answer in its non-interactive JSONL mode.
 The CLI is always started ephemerally with a read-only sandbox. The agent
 remains the authority that decides whether a proposed tool call may run through
 its own sandbox.
+
+THE SIDE PANEL'S CONVERSATION IN ONE CODEX THREAD (the user, 2026-11-29: "可以，你继续吧"): measured that day, a
+conversation sent whole to a new Codex each turn read nothing of itself from the cache (Codex keys its cache by the
+session's id - codex-rs core/src/client.rs `prompt_cache_key`), where the same thread resumed read 71-99%. So a turn of
+the agent's live chat (`ModelRequest.live`, agent/core/live_chat.py) is the only call NOT ephemeral: its thread kept in
+Codex's own store (~/.codex/sessions, one a conversation), its first turn given the conversation's opening, each after
+it `codex exec resume <thread>` and only what it has not heard - begun anew when its instructions, tools, model or
+effort change, past its window, after an hour, or when the resume is refused; a thread ended so, its file removed.
 """
 
 from __future__ import annotations
@@ -52,6 +60,35 @@ from .local_tools import TOOL_PROTOCOL as SHARED_TOOL_PROTOCOL
 from .mcp_bridge import SERVER_NAME
 
 log = logging.getLogger(__name__)
+
+
+def _thread_of(output: str) -> str:
+    """The thread a `codex exec --json` began - its "thread.started" event's id; "" when it said none."""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "thread.started":
+            return str(event.get("thread_id") or "")
+    return ""
+
+
+def _forget_thread(thread: str) -> None:
+    """A live chat thread's file in Codex's own store (~/.codex/sessions/.../rollout-...-<id>.jsonl) removed: it will
+    never be resumed. Only a thread id's own file - never another."""
+    if not thread or not re.fullmatch(r"[0-9a-fA-F-]{16,64}", thread):
+        return
+    for one in (Path.home() / ".codex" / "sessions").glob(f"**/rollout-*-{thread}.jsonl"):
+        try:
+            one.unlink()
+        except OSError:
+            log.debug("a Codex thread's file could not be removed", exc_info=True)
+
+#: NO SUBSCRIPTION, AS THE CLIENT SAYS IT (codex-rs protocol/src/error.rs, 2026-11; the user, 2026-11-22): the plan
+#: does not include it, the account or workspace has no credit, a spend cap - read after the limits (`_translate`).
+_PLAN_WORDS = ("upgrade to plus:", "with your chatgpt plan", "quota exceeded", "plan and billing", "out of credits",
+               "spend cap", "spend limit", "subscription required", "does not include", "not included in your plan")
 
 CLI_NAME = "codex"
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -244,6 +281,175 @@ MCP_TOOL_SECONDS = 24 * 3600
 #: Codex (local_tools.TOOL_PROTOCOL).
 TOOL_PROTOCOL = SHARED_TOOL_PROTOCOL
 
+#: ITS PLAN READ AHEAD (the user, 2026-11-23: "另外你gpt codex什么的也有token低的extraction吧"): read again at most this
+#: often after a call, and how long one reading may take.
+PLAN_READ_SECONDS = 600.0
+PLAN_READ_TIMEOUT_SECONDS = 20.0
+#: Its fast models' names, in order of preference - its small model picked from its own catalog (`small_model_for`):
+#: learn.chatgpt.com/docs/models (2026-11-23) calls gpt-6-luna "our most efficient model for focused, high-volume
+#: tasks" and gpt-6.1-terra "a fast, efficient model".
+FAST_WORDS = ("luna", "terra", "mini", "nano", "spark")
+#: Where the window of a snapshot is told by its length: up to this many minutes, the 5-hour; from this, the weekly.
+_FIVE_HOUR_MOST, _WEEK_LEAST = 600, 6 * 24 * 60
+
+
+def _window_name(window: Dict[str, Any], fallback: str) -> str:
+    minutes = window.get("window_minutes", window.get("windowDurationMins"))
+    try:
+        minutes = int(minutes) if minutes is not None else None
+    except (TypeError, ValueError):
+        minutes = None
+    if minutes is None:
+        return fallback
+    return "5h" if minutes <= _FIVE_HOUR_MOST else "7d" if minutes >= _WEEK_LEAST else ""
+
+
+def codex_windows(snapshot: Any, now: Optional[float] = None) -> Tuple[Dict[str, Dict[str, Any]], str]:
+    """CODEX'S RATE LIMITS AS ITS OWN SNAPSHOT SAYS THEM (codex-rs protocol/src/protocol.rs RateLimitSnapshot, 2026-11-23:
+    primary / secondary {used_percent - may pass 100 -, window_minutes, resets_at - Unix seconds}, credits
+    {has_credits, unlimited, balance}; the app-server's account/rateLimits/read says the same in camel case: usedPercent,
+    windowDurationMins, resetsAt - learn.chatgpt.com/docs/app-server; an older Codex's resets_in_seconds read too), as
+    the room kept per provider takes them (models/usage_budget.py seen_windows): ({"5h" / "7d": {"share", "resets",
+    "status"}}, its credits as words)."""
+    now = time.time() if now is None else float(now)
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    windows: Dict[str, Dict[str, Any]] = {}
+    for key, fallback in (("primary", "5h"), ("secondary", "7d")):
+        window = snapshot.get(key)
+        if not isinstance(window, dict):
+            continue
+        name = _window_name(window, fallback)
+        used = window.get("used_percent", window.get("usedPercent"))
+        try:
+            share = max(0.0, min(1.0, float(used) / 100.0))
+        except (TypeError, ValueError):
+            continue
+        resets = window.get("resets_at", window.get("resetsAt"))
+        try:
+            resets = float(resets) if resets is not None else None
+        except (TypeError, ValueError):
+            resets = None
+        if resets is None and window.get("resets_in_seconds") is not None:
+            try:
+                resets = now + float(window["resets_in_seconds"])
+            except (TypeError, ValueError):
+                resets = None
+        if name:
+            one = {"share": share, "resets": resets, "status": "rejected" if share >= 1.0 else ""}
+            known = windows.get(name)
+            if known is None or share > known["share"]:
+                windows[name] = one
+    credits = snapshot.get("credits") if isinstance(snapshot.get("credits"), dict) else {}
+    words = ""
+    if credits:
+        if credits.get("unlimited"):
+            words = "Credits: unlimited"
+        elif credits.get("balance") not in (None, ""):
+            words = f"Credits: {credits['balance']}"
+        elif credits.get("has_credits", credits.get("hasCredits")) is False:
+            words = "Credits: none"
+    return windows, words
+
+
+def chatgpt_app_places() -> List[Tuple[str, str]]:
+    """WHERE OPENAI'S DESKTOP APP IS PUT (the user, 2026-11-23: "包括gpt desktop也做"), (a path or a glob, "codex" /
+    "classic"). help.openai.com/en/articles/20001276 (2026-11-23): the Codex app and the ChatGPT app became one new
+    "ChatGPT" app, with Codex inside; the old one stays as "ChatGPT Classic". On macOS the new one is
+    /Applications/ChatGPT.app, its bundle com.openai.codex, and Classic is "ChatGPT Classic.app", com.openai.chat (a
+    report on github.com/openai/codex issue 32022) - an older ChatGPT.app is told apart by its bundle (`_mac_kind`). On
+    Windows the new one is the Store's package OpenAI.Codex, with a copy of its codex under
+    %LOCALAPPDATA%\\OpenAI\\Codex (community.openai.com, not official); its package folder under
+    %LOCALAPPDATA%\\Packages is looked for. Classic's package name is not documented (OpenAI.ChatGPT-Desktop, as it is
+    known)."""
+    if sys.platform.startswith("win"):
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return [(str(Path(local) / "Packages" / "OpenAI.Codex_*"), "codex"),
+                (str(Path(local) / "OpenAI" / "Codex" / "bin"), "codex"),
+                (str(Path(local) / "Packages" / "OpenAI.ChatGPT-Desktop_*"), "classic")]
+    if sys.platform == "darwin":
+        home = Path.home() / "Applications"
+        return [("/Applications/ChatGPT.app", "mac"), (str(home / "ChatGPT.app"), "mac"),
+                ("/Applications/Codex.app", "codex"), (str(home / "Codex.app"), "codex"),
+                ("/Applications/ChatGPT Classic.app", "classic"), (str(home / "ChatGPT Classic.app"), "classic")]
+    return []
+
+
+def chatgpt_app_codex() -> List[str]:
+    """THE CHATGPT APP'S OWN CODEX, USED WHEN NO CODEX CLI IS INSTALLED (the user, 2026-11-24: the ChatGPT app alone
+    enough, as the Claude app's own Claude Code is). On Windows the new ChatGPT app keeps its codex.exe - with its
+    helpers beside it - in a folder per build under %LOCALAPPDATA%\\OpenAI\\Codex\\bin\\<hash> (community.openai.com,
+    not official; seen so on a Windows machine 2026-11-24). The newest first: an update puts a new folder beside the
+    old. Elsewhere none is known: a Mac's app is not looked into."""
+    if not sys.platform.startswith("win"):
+        return []
+    import glob
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    # Also one straight in bin\ (seen on another Windows machine, 2026-11-24: bin\codex.exe beside bin\<hash>\codex.exe).
+    found = glob.glob(str(Path(local) / "OpenAI" / "Codex" / "bin" / "*" / "codex.exe")) \
+        + glob.glob(str(Path(local) / "OpenAI" / "Codex" / "bin" / "codex.exe"))
+
+    def stamp(path: str) -> float:
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return 0.0
+    return sorted(found, key=stamp, reverse=True)
+
+
+def _mac_kind(app: str) -> str:
+    """An app's bundle id read off its Info.plist: com.openai.codex - the new app; com.openai.chat - Classic."""
+    import plistlib
+    try:
+        with open(Path(app) / "Contents" / "Info.plist", "rb") as handle:
+            bundle = str(plistlib.load(handle).get("CFBundleIdentifier") or "")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return "codex"
+    return "classic" if bundle == "com.openai.chat" else "codex"
+
+
+def find_chatgpt_app() -> Dict[str, Any]:
+    """OPENAI'S DESKTOP APP ON THIS COMPUTER: {"found", "name", "path", "kind", "shares_sign_in", "note"} - the new
+    ChatGPT app first, which holds Codex and uses the same Codex home as the CLI (learn.chatgpt.com/docs/app/windows:
+    "uses the same Codex home directory as native Codex on Windows", %USERPROFILE%\\.codex - where `codex login` keeps
+    its sign-in, auth.json or the system's keyring, learn.chatgpt.com/docs/auth); ChatGPT Classic shares nothing with
+    the CLI."""
+    import glob
+    classic = None
+    for place, kind in chatgpt_app_places():
+        for path in sorted(glob.glob(place)) if "*" in place else ([place] if os.path.exists(place) else []):
+            kind_now = _mac_kind(path) if kind == "mac" else kind
+            if kind_now == "classic":
+                classic = classic or path
+                continue
+            return {"found": True, "name": "ChatGPT", "path": path, "kind": "codex", "shares_sign_in": True,
+                    "note": "Its Codex uses the same Codex home (~/.codex) as the codex CLI."}
+    if classic:
+        return {"found": True, "name": "ChatGPT Classic", "path": classic, "kind": "classic", "shares_sign_in": False,
+                "note": "ChatGPT Classic is not the new ChatGPT app with Codex: Codex signs in apart, with codex login."}
+    return {"found": False, "name": "ChatGPT", "path": "", "kind": "", "shares_sign_in": False, "note": ""}
+
+
+def rate_limits_in(output: str) -> Optional[Dict[str, Any]]:
+    """The last rate-limit snapshot its output carries, if any: a `token_count` event's `rate_limits` - as an older
+    `codex exec --json` printed it ({"msg": {"type": "token_count", ...}}), as its session files keep it ({"type":
+    "event_msg", "payload": {...}}), or bare - or any event's own `rate_limits`. Today's `codex exec --json` prints none
+    (codex-rs exec/src/event_processor_with_jsonl_output.rs leaves them out): read where they are, else by the
+    app-server (`read_plan`)."""
+    found: Optional[Dict[str, Any]] = None
+    for line in str(output or "").splitlines():
+        if "rate_limits" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        for one in (event, event.get("msg"), event.get("payload")):
+            if isinstance(one, dict) and isinstance(one.get("rate_limits"), dict):
+                found = one["rate_limits"]
+    return found
+
 
 class CodexProvider(ModelProvider):
     provider_id = "codex"
@@ -286,7 +492,10 @@ class CodexProvider(ModelProvider):
         # Including a Codex installed after this application started, which
         # this process's own PATH does not show (platform_layer/programs.py).
         from ...platform_layer.programs import find_program_where, usual_places
-        found, how = find_program_where(CLI_NAME, fresh=getattr(self, "_fresh", False))
+        # The codex CLI first; none installed, the ChatGPT app's own (`chatgpt_app_codex`).
+        found, how = find_program_where(CLI_NAME, extra=chatgpt_app_codex(), fresh=getattr(self, "_fresh", False))
+        if how == "a place given":
+            how = "the ChatGPT app's own copy"
         self._fresh = False
         if self._changed("found", (found, how)):
             if found:
@@ -650,14 +859,25 @@ class CodexProvider(ModelProvider):
                 pass
 
     def get_auth_methods(self) -> List[AuthMethod]:
-        return [AuthMethod.NONE]
+        # Its own sign-in too (the user, 2026-11-23: "包括gpt desktop也做"): `codex login`, driven from Settings.
+        return [AuthMethod.NONE, AuthMethod.ACCOUNT_LOGIN]
+
+    def desktop_app(self) -> Dict[str, Any]:
+        return find_chatgpt_app()
 
     def get_auth_status(self) -> AuthStatus:
         cli = self.executable()
+        app = self.desktop_app()
         if not cli:
             return AuthStatus(CredentialState.NOT_CONFIGURED, AuthMethod.NONE,
-                              detail="Codex is not installed on this machine")
+                              detail=("The ChatGPT app is installed, but the codex CLI is not - install codex to use "
+                                      "it here" if app["found"] and app["shares_sign_in"] else
+                                      "Codex is not installed on this machine"))
         status = self._auth_status()
+        if status.get("logged_in") and app["found"] and app["shares_sign_in"]:
+            # THE CHATGPT APP'S SIGN-IN, SHARED (the user, 2026-11-23): its Codex keeps it where the CLI does.
+            return AuthStatus(CredentialState.AUTHENTICATED, AuthMethod.NONE,
+                              detail="Signed in through the ChatGPT app - Codex uses it")
         if status.get("logged_in"):
             # Said where it is chosen: a Codex found not confined is not
             # used where reading must stay sealed - and why (`confined`, as
@@ -674,14 +894,223 @@ class CodexProvider(ModelProvider):
                               detail="could not ask Codex whether it is signed in: "
                                      f"{status[UNREACHABLE]}. It will still be tried.")
         return AuthStatus(CredentialState.AUTHENTICATION_REQUIRED, AuthMethod.NONE,
-                          detail="Codex is not signed in. Run `codex login`.")
+                          detail=("Codex is not signed in: press Sign in (codex login) - the ChatGPT Classic app's "
+                                  "sign-in is not shared with it" if app["found"] and not app["shares_sign_in"] else
+                                  "Codex is not signed in. Press Sign in, or run `codex login`."))
 
     def authenticate(self, config: Dict[str, Any]) -> AuthStatus:
-        return self.get_auth_status()
+        if str(config.get("method") or "") != AuthMethod.ACCOUNT_LOGIN.value:
+            return self.get_auth_status()
+        status = self.get_auth_status()
+        if status.state in (CredentialState.AUTHENTICATED, CredentialState.NOT_CONFIGURED):
+            return status
+        said = self.start_account_login(open_browser=True)
+        if said.get("state") == "completed":
+            return self.get_auth_status()
+        if said.get("finished"):
+            return AuthStatus(CredentialState.ERROR, AuthMethod.ACCOUNT_LOGIN, detail=said.get("detail"))
+        return AuthStatus(CredentialState.AUTHENTICATING, AuthMethod.ACCOUNT_LOGIN, detail=said.get("detail"))
+
+    # -- its sign-in, from Settings (the user, 2026-11-23: "Sign in drives `codex login`") ----------------------------
+    def _login_side(self) -> "_CodexLoginSide":
+        return _CodexLoginSide(self)
+
+    def start_account_login(self, open_browser: bool = True) -> Dict[str, Any]:
+        """`codex login` - the browser sign-in with the ChatGPT account (learn.chatgpt.com/docs/cli/reference): it
+        opens the browser itself and takes the answer back on its own; `codex login status` says when it is done."""
+        from .cli_client import CliLogin
+        session = getattr(self, "_login", None)
+        if session is not None and not session.describe()["finished"]:
+            return session.describe()
+        self._login = CliLogin(self._login_side())
+        return self._login.start(open_browser=open_browser)
+
+    def submit_account_login_code(self, code: str) -> Dict[str, Any]:
+        session = getattr(self, "_login", None)
+        if session is None:
+            return dict(self._login_side()._idle(), detail="no sign-in is in progress")
+        return session.submit_code(code)
+
+    def account_login_status(self) -> Dict[str, Any]:
+        session = getattr(self, "_login", None)
+        return session.describe() if session is not None else self._login_side()._idle()
+
+    def cancel_account_login(self) -> Dict[str, Any]:
+        session = getattr(self, "_login", None)
+        return session.cancel() if session is not None else self._login_side()._idle()
+
+    def account_login_tools(self) -> List[Dict[str, Any]]:
+        installed = bool(self.executable())
+        return [{"key": "codex", "tool": "codex", "executable": CLI_NAME, "installed": installed,
+                 "usable": installed, "needs_terminal": True, "returns_token": False,
+                 "yields_api_credential": True, "install_url": CODEX_DOCS_URL,
+                 "account_note": _CodexLoginSide.ACCOUNT_NOTE}]
 
     def logout(self) -> AuthStatus:
+        """`codex logout` - "Remove saved credentials for both API key and ChatGPT authentication" (its reference) -
+        which the new ChatGPT app's Codex shares."""
+        cli = self.executable()
+        if not cli:
+            return AuthStatus(CredentialState.NOT_CONFIGURED, AuthMethod.NONE,
+                              detail="Codex is not installed on this machine")
+        try:
+            children.run([cli, "logout"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=STATUS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                         if sys.platform.startswith("win") else 0)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return AuthStatus(CredentialState.ERROR, AuthMethod.NONE, detail=f"codex logout could not run: {exc}")
+        if self._auth_status(force=True).get("logged_in"):
+            return AuthStatus(CredentialState.AUTHENTICATED, AuthMethod.NONE,
+                              detail="Codex is still signed in: codex logout did not sign it out")
+        app = self.desktop_app()
         return AuthStatus(CredentialState.NOT_CONFIGURED, AuthMethod.NONE,
-                          detail="sign out with `codex logout`")
+                          detail="signed out of Codex" + (" - the ChatGPT app's Codex too: they share it"
+                                                          if app["found"] and app["shares_sign_in"] else ""))
+
+    # -- its small model, and its plan read ahead (the user, 2026-11-23) ----------------------------------------------
+    def small_model_for(self, model_id: str) -> str:
+        """ITS SMALL MODEL, PICKED FROM ITS OWN CATALOG (the user, 2026-11-23: "要注意要有对应的小模型"): a fast one - its
+        name says luna, then terra (`FAST_WORDS`) - of the model's own version where there is one, else the newest.
+        "" while Codex has listed nothing (its cache file unread, nothing refreshed): the manager's own then
+        (models/manager.py small_model_of)."""
+        from .cli_client import rank_small
+        listed = self.list_models()
+        if listed == list(MODELS) or not listed:
+            return ""
+        ids = [one.id for one in listed if one.id != "default"]
+        if any(word in str(model_id or "").lower() for word in FAST_WORDS):
+            return model_id
+        return rank_small(ids, model_id, FAST_WORDS) or ""
+
+    def read_plan(self) -> Dict[str, Any]:
+        """CODEX'S WINDOWS, READ AHEAD AND HEADLESS (the user, 2026-11-23: "另外你gpt codex什么的也有token低的extraction吧"):
+        `codex app-server`, read-only, asked `account/rateLimits/read` (learn.chatgpt.com/docs/app-server) - no model
+        is asked anything - its primary (five-hour) and secondary (weekly) windows told to the room kept for it
+        (models/usage_budget.py seen_windows). {"windows", "credits", "read", "how"}."""
+        from .. import usage_budget
+        cli = self.executable()
+        if not cli:
+            return {"windows": {}, "credits": "", "read": False, "how": "Codex is not installed"}
+        self._plan_read_at = time.time()
+        try:
+            result = self._ask_app_server(cli, "account/rateLimits/read", {}, PLAN_READ_TIMEOUT_SECONDS)
+        except (OSError, RuntimeError) as exc:
+            if self._changed("plan", str(exc)[:80]):
+                log.info("Codex's windows could not be read from its app-server: %s", exc)
+            return {"windows": {}, "credits": "", "read": False, "how": str(exc)[:200]}
+        snapshot = result.get("rateLimits") if isinstance(result.get("rateLimits"), dict) else result
+        windows, credits = codex_windows(snapshot)
+        if windows or credits:
+            usage_budget.seen_windows("codex", windows, credits=credits)
+        return {"windows": windows, "credits": credits, "read": bool(windows),
+                "how": "codex app-server account/rateLimits/read"}
+
+    def _read_plan_later(self, force: bool = False) -> None:
+        """Its windows read again in the background after a call - at most every PLAN_READ_SECONDS - while the room is
+        kept (an application with a budget)."""
+        from .. import usage_budget
+        if usage_budget.BUDGET is None or getattr(self, "_plan_reading", False):
+            return
+        if not force and time.time() - getattr(self, "_plan_read_at", 0.0) < PLAN_READ_SECONDS:
+            return
+        self._plan_reading = True
+        self._plan_read_at = time.time()
+
+        def read() -> None:
+            try:
+                self.read_plan()
+            except Exception:                      # pragma: no cover - a look, never in the way
+                log.debug("Codex's windows could not be read", exc_info=True)
+            finally:
+                self._plan_reading = False
+        threading.Thread(target=read, name="codex-plan", daemon=True).start()
+
+    def _ask_app_server(self, cli: str, method: str, params: Dict[str, Any], seconds: float) -> Dict[str, Any]:
+        """One question of `codex app-server` (read-only, never asking for approval), after its initialize - as
+        `refresh_models` asks model/list - and it stopped. Its result, or RuntimeError."""
+        process = children.popen(
+            [cli, "app-server", "--listen", "stdio://",
+             "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+            cwd=str(self.workspace) if self.workspace else None,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform.startswith("win") else 0)
+        replies: "queue.Queue[Optional[str]]" = queue.Queue()
+
+        def read_replies() -> None:
+            try:
+                for line in process.stdout:
+                    replies.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                replies.put(None)
+        reader = threading.Thread(target=read_replies, name="codex-app-server", daemon=True)
+        reader.start()
+        deadline = time.monotonic() + seconds
+
+        def send(message: Dict[str, Any]) -> None:
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+
+        def ask(request_id: int, name: str, given: Dict[str, Any]) -> Dict[str, Any]:
+            send({"id": request_id, "method": name, "params": given})
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(f"Codex's app-server did not answer {name} in time")
+                try:
+                    line = replies.get(timeout=remaining)
+                except queue.Empty:
+                    raise RuntimeError(f"Codex's app-server did not answer {name} in time") from None
+                if line is None:
+                    raise RuntimeError(f"Codex's app-server stopped before answering {name}")
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(reply, dict) or reply.get("id") != request_id:
+                    continue
+                if "error" in reply:
+                    error = reply["error"] if isinstance(reply["error"], dict) else {"message": reply["error"]}
+                    raise RuntimeError(f"Codex's app-server refused {name}: {str(error.get('message') or '')[:200]}")
+                result = reply.get("result")
+                return result if isinstance(result, dict) else {}
+        try:
+            ask(1, "initialize", {"clientInfo": {"name": "personalized_agent", "title": APP_NAME,
+                                                 "version": __version__}})
+            send({"method": "initialized", "params": {}})
+            return ask(2, method, params)
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    children.end_tree(process)
+            reader.join(timeout=2)
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
+
+    def _seen_limits(self, completed: subprocess.CompletedProcess) -> None:
+        """What a call's output says of its windows, where it says it (`rate_limits_in`) - and a limit it met, its room
+        closed till it resets and its windows read again now."""
+        from .. import usage_budget
+        snapshot = rate_limits_in(completed.stdout or "")
+        if snapshot is not None:
+            windows, credits = codex_windows(snapshot)
+            if windows or credits:
+                usage_budget.seen_windows("codex", windows, credits=credits)
+
+    def plan_note(self) -> str:
+        return ("its 5-hour and weekly windows from `codex app-server` (account/rateLimits/read), after a call at most "
+                "every ten minutes and on Refresh models; a limit it meets closes its room till it resets")
 
     def check_availability(self, model: str) -> ModelAvailability:
         now = datetime.now(timezone.utc)
@@ -1061,6 +1490,9 @@ class CodexProvider(ModelProvider):
                         input_tokens=whole - cached,
                         output_tokens=int(raw_usage.get("output_tokens") or 0),
                         cached_input_tokens=cached,
+                        # Its thinking, where it says (the Debugger's cache record; the user, 2026-11-24).
+                        details=({"thinking": int(raw_usage.get("reasoning_output_tokens") or 0)}
+                                 if raw_usage.get("reasoning_output_tokens") is not None else {}),
                     )
                 stop_reason = str(event.get("status") or stop_reason)
         return text, usage, stop_reason
@@ -1069,17 +1501,28 @@ class CodexProvider(ModelProvider):
     def _translate(completed: subprocess.CompletedProcess) -> ModelAvailability:
         detail = ((completed.stderr or "").strip() or (completed.stdout or "").strip())[:300]
         lowered = detail.lower()
-        if any(phrase in lowered for phrase in ("not logged", "not authenticated", "login")):
-            state, failure = AvailabilityState.AUTHENTICATION_REQUIRED, FailureClass.USER_ACTION_REQUIRED
-        elif "rate" in lowered and "limit" in lowered:
+        # NOT ENOUGH TOKENS IS NOT "NO MODEL" (the user, 2026-11-22: "token不够的时候和没有subscription处理的情况应该分开"), in
+        # the client's own words (codex-rs protocol/src/error.rs, 2026-11): "You’ve hit your usage limit. ... Try again at
+        # 3:45 PM." is a window used up - it waits, even where it offers an upgrade beside; "To use Codex with your
+        # ChatGPT plan, upgrade to Plus", "Quota exceeded. Check your plan and billing details.", "Your workspace is out
+        # of credits", "... spend cap ...", "Your API key has reached its spend limit." are no subscription - the user's.
+        if ("rate" in lowered and "limit" in lowered) or "usage limit" in lowered or "limit reached" in lowered:
             state, failure = AvailabilityState.RATE_LIMITED, FailureClass.TEMPORARY
-        elif "quota" in lowered or "usage limit" in lowered:
+        elif any(words in lowered for words in _PLAN_WORDS):
+            state, failure = AvailabilityState.SUBSCRIPTION_REQUIRED, FailureClass.USER_ACTION_REQUIRED
+        elif any(phrase in lowered for phrase in ("not logged", "not authenticated", "login")):
+            state, failure = AvailabilityState.AUTHENTICATION_REQUIRED, FailureClass.USER_ACTION_REQUIRED
+        elif "quota" in lowered:
             state, failure = AvailabilityState.QUOTA_EXHAUSTED, FailureClass.USER_ACTION_REQUIRED
         else:
             state, failure = AvailabilityState.UNKNOWN_ERROR, FailureClass.UNKNOWN
+        again = re.search(r"try again (?:at|in)\s+([^.]+)", detail, re.IGNORECASE)
         return ModelAvailability(available=False, state=state,
                                  reason=detail or f"Codex exited with code {completed.returncode}",
-                                 failure_class=failure)
+                                 failure_class=failure,
+                                 # When it comes back, as it said it ("Try again at 3:45 PM.").
+                                 rate_limit_status=(again.group(1).strip() if again and
+                                                    state is AvailabilityState.RATE_LIMITED else None))
 
     def invoke(self, request: ModelRequest, model: str) -> ModelResponse:
         cli = self.executable()
@@ -1102,8 +1545,110 @@ class CodexProvider(ModelProvider):
                 return self._invoke(request, model, bridge)
         return self._invoke(request, model, None)
 
+    # -- the side panel's conversation in one thread (2026-11-29) --------------------------------------------------
+    #: A thread not used for this long is begun anew (the cache's own hour); one past its window too.
+    LIVE_IDLE_SECONDS = 60 * 60.0
+
+    def _live_plan(self, request: ModelRequest, model: str, bridge: Any) -> Optional[Dict[str, Any]]:
+        """WHETHER THIS CALL IS A TURN OF THE LIVE CHAT, AND HOW: None - an ordinary call (ephemeral); else its key,
+        whether it begins a thread (`fresh`) or resumes one (`thread`), and what it was begun with (`fingerprint`)."""
+        live = request.live if isinstance(request.live, dict) else None
+        if not live or live.get("opening") is None or not live.get("key") or bridge is None or request.unconfined:
+            return None
+        import hashlib
+        key = str(live["key"])
+        fingerprint = hashlib.sha256(json.dumps({
+            "model": model, "effort": request.reasoning_effort or "", "web": bool(request.builtin_web),
+            "system": self._system(request, native=True),
+            "tools": [[one.name, str(one.description or ""), json.dumps(one.input_schema or {}, sort_keys=True,
+                                                                         default=str)] for one in request.tools or []],
+        }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        threads = self.__dict__.setdefault("_live_threads", {})
+        record = threads.get(key) or (live.get("resume") if isinstance(live.get("resume"), dict) else None)
+        plan = {"key": key, "fresh": True, "thread": "", "fingerprint": fingerprint, "held": 0, "opening": 0,
+                "turns": 0, "window": int(live.get("window") or 0)}
+        if record and record.get("provider") == "codex" and record.get("id"):
+            held, opening = int(record.get("held") or 0), int(record.get("opening") or 0)
+            window = plan["window"]
+            usable = (record.get("fingerprint") == fingerprint and not self.__dict__.get("_live_refused", {}).get(key)
+                      and time.time() - float(record.get("at") or 0) < self.LIVE_IDLE_SECONDS
+                      and not (window and held > max(window, opening + window // 4)))
+            if usable:
+                plan.update(fresh=False, thread=str(record["id"]), held=held, opening=opening,
+                            turns=int(record.get("turns") or 0), so_far=dict(record.get("so_far") or {}),
+                            last=int(record.get("last") or 0))
+            else:
+                _forget_thread(str(record["id"]))
+        return plan
+
+    def _live_text(self, request: ModelRequest, plan: Dict[str, Any], native: bool) -> str:
+        """What the thread is given: begun - the instructions (where they cannot go apart), the conversation's opening
+        and the new message; resumed - what it has not heard and the new message."""
+        from ..vision import text_of
+        live = request.live or {}
+        said = text_of(live.get("message")) if not isinstance(live.get("message"), str) else live["message"]
+        if not plan["fresh"]:
+            return str(live.get("since") or "") + said
+        system = self._system(request, native=native)
+        head = f"System instructions:\n{system}\n\n" if system and not self._instructions_apart(system) else ""
+        return head + str(live.get("opening") or "") + said
+
+    @staticmethod
+    def _live_command(command: List[str], plan: Dict[str, Any]) -> List[str]:
+        """The command as a turn of the live chat: kept (never ephemeral); resumed - `exec resume`, its sandbox set by
+        configuration (resume takes no --sandbox), the thread's id before the prompt's "-"."""
+        command = [one for one in command if one != "--ephemeral"]
+        if plan["fresh"]:
+            return command
+        at = command.index("exec")
+        rest = command[at + 1:]
+        if "--sandbox" in rest:
+            spot = rest.index("--sandbox")
+            rest[spot:spot + 2] = ["-c", 'sandbox_mode="read-only"']
+        if rest and rest[-1] == "-":
+            rest = rest[:-1]
+        return command[:at + 1] + ["resume"] + rest + [plan["thread"], "-"]
+
+    def _live_record(self, plan: Dict[str, Any], thread: str, given: str, answer: str,
+                     so_far: Optional[Dict[str, int]] = None, last: int = 0) -> Dict[str, Any]:
+        record = {"provider": "codex", "id": thread, "fingerprint": plan["fingerprint"],
+                  "held": int(plan["held"]) + len(given) + len(answer),
+                  "opening": len(given) if plan["fresh"] else int(plan["opening"]),
+                  "turns": int(plan["turns"]) + 1, "at": time.time(),
+                  # What Codex says the thread has used so far, and this turn's own input - its next turn's measure.
+                  "so_far": dict(so_far or {}), "last": int(last)}
+        self.__dict__.setdefault("_live_threads", {})[plan["key"]] = record
+        return record
+
+    @staticmethod
+    def _turn_usage(usage: ModelUsage, plan: Dict[str, Any]) -> Tuple[ModelUsage, Dict[str, int], int]:
+        """A RESUMED TURN'S OWN USAGE (measured 2026-11-29: `codex exec resume` reports the THREAD's usage so far - its
+        rollout's own count of the turn's one request: 27,037 in, 26,880 cached; the command's: 54,057 and 43,264, the
+        two turns together): what the thread has used now less what it had used before. Taken so only when the figure
+        is past what came before by at least half the last turn's - a Codex that says the turn's own is left as it is.
+        (This turn's usage, the thread's so far, this turn's whole input.)"""
+        whole = usage.input_tokens + usage.cached_input_tokens
+        now = {"whole": whole, "cached": usage.cached_input_tokens, "out": usage.output_tokens,
+               "thinking": int((usage.details or {}).get("thinking") or 0)}
+        before = plan.get("so_far") if not plan.get("fresh") else None
+        if not before or whole < int(before.get("whole") or 0) + int(plan.get("last") or 0) // 2:
+            return usage, now, whole
+        mine = max(0, whole - int(before.get("whole") or 0))
+        cached = min(mine, max(0, now["cached"] - int(before.get("cached") or 0)))
+        details = dict(usage.details or {})
+        if "thinking" in details:
+            details["thinking"] = max(0, now["thinking"] - int(before.get("thinking") or 0))
+        return replace(usage, input_tokens=mine - cached, cached_input_tokens=cached,
+                       output_tokens=max(0, now["out"] - int(before.get("out") or 0)), details=details), now, mine
+
     def _invoke(self, request: ModelRequest, model: str, bridge: Any) -> ModelResponse:
-        pictures = self._pictures(request)
+        plan = self._live_plan(request, model, bridge)
+        if plan is not None and plan["fresh"] and self.__dict__.get("_live_refused", {}).get(plan["key"]):
+            plan.update(fresh=True, thread="")
+        live = request.live if plan is not None else None
+        # A TURN OF THE LIVE CHAT: the pictures of its new message alone - the thread has the earlier ones.
+        pictures = self._pictures(request if plan is None else replace(
+            request, messages=[{"role": "user", "content": live.get("message")}]))
         try:
             command = self._command(request, model, pictures, bridge=bridge)
         except ValueError as exc:
@@ -1112,6 +1657,15 @@ class CodexProvider(ModelProvider):
                 available=False, state=AvailabilityState.MODEL_UNAVAILABLE,
                 reason=str(exc), failure_class=FailureClass.USER_ACTION_REQUIRED)) from exc
         prompt = self._prompt(request, native=bridge is not None)
+        if plan is not None:
+            command = self._live_command(command, plan)
+            prompt = self._live_text(request, plan, bridge is not None)
+            told = live.get("on_given")
+            if callable(told):
+                try:
+                    told(plan["fresh"])
+                except Exception:
+                    log.debug("the live chat could not be told what was given", exc_info=True)
         cwd = str(self.workspace) if self.workspace else None
         # Exactly what the client is handed, for a debugger watching this call.
         request.emit_debug("provider_request", {
@@ -1170,8 +1724,29 @@ class CodexProvider(ModelProvider):
                      "go in the prompt")
             self._developer_refused = True
             return self._invoke(request, model, bridge)
+        try:
+            self._seen_limits(completed)
+        except Exception:                          # pragma: no cover - a look, never in the way
+            log.debug("Codex's windows could not be read off its output", exc_info=True)
+        if completed.returncode != 0 and plan is not None and not plan["fresh"]:
+            # ITS THREAD NOT TAKEN UP (removed, or Codex refused it): begun anew from the opening, its file let go.
+            log.info("Codex's thread for %s could not be resumed (%s): begun anew", plan["key"],
+                     (completed.stderr or "").strip()[-200:])
+            self.__dict__.setdefault("_live_refused", {})[plan["key"]] = plan["thread"]
+            _forget_thread(plan["thread"])
+            self.__dict__.setdefault("_live_threads", {}).pop(plan["key"], None)
+            try:
+                return self._invoke(request, model, bridge)
+            finally:
+                self.__dict__.get("_live_refused", {}).pop(plan["key"], None)
         if completed.returncode != 0:
             verdict = self._translate(completed)
+            if verdict.state is AvailabilityState.RATE_LIMITED:
+                # A LIMIT MET (the user, 2026-11-23): its room closed till it resets, as it said it ("Try again at
+                # 3:45 PM"), and its windows read again now.
+                from .. import usage_budget
+                usage_budget.seen_limit_hit(str(verdict.reason or ""), provider="codex")
+                self._read_plan_later(force=True)
             if self._changed("call", verdict.reason or "failed"):
                 log.warning("Codex call failed (exit code %s): %s", completed.returncode,
                             str(verdict.reason or "")[:300])
@@ -1186,12 +1761,25 @@ class CodexProvider(ModelProvider):
                 reason="Codex returned no assistant message", failure_class=FailureClass.UNKNOWN)
             raise ModelInvocationError(verdict.reason, verdict)
         tool_calls = self._tool_calls(text, request)
+        if plan is not None:
+            # A RESUMED TURN COUNTED AS ITSELF, not as the thread so far (`_turn_usage`).
+            usage, so_far, last = self._turn_usage(usage, plan)
+            thread = plan["thread"] or _thread_of(completed.stdout or "")
+            if thread:
+                record = self._live_record(plan, thread, prompt, text, so_far, last)
+                keep = (live or {}).get("on_session")
+                if callable(keep):
+                    try:
+                        keep(record)
+                    except Exception:
+                        log.debug("the live chat's thread could not be kept", exc_info=True)
         self._usage = UsageSnapshot(
             request_count=self._usage.request_count + 1,
             input_tokens=self._usage.input_tokens + usage.input_tokens,
             output_tokens=self._usage.output_tokens + usage.output_tokens,
             total_tokens=self._usage.total_tokens + usage.total_tokens,
         )
+        self._read_plan_later()
         # A call is remembered as the call, never with what the model wrote
         # after it (local_tools.as_written).
         return ModelResponse(text="" if tool_calls else text, tool_calls=tool_calls,
@@ -1205,10 +1793,75 @@ class CodexProvider(ModelProvider):
 
     def capability_model(self) -> Dict[str, Any]:
         model = super().capability_model()
+        cli = self.executable()
+        known = getattr(self, "_status_cache", None) or {}
         model.update({
             "runs_locally": True,
             "stores_no_credential": True,
             "note": "Answers come from the installed Codex CLI using its own sign-in. "
                     "It runs ephemerally with a read-only sandbox.",
+            # FOR SETTINGS > MODELS (the user, 2026-11-23: "包括gpt desktop也做"): the CLI, the ChatGPT app - whether it
+            # shares the sign-in - and how its plan is read (app.js cliClientStateHtml).
+            "cli_client": {"name": self.display_name, "cli": CLI_NAME, "installed": bool(cli),
+                           "cli_path": cli or "", "signed_in": known.get("logged_in"), "signed_in_how": "",
+                           "desktop_app": self.desktop_app(), "install_command": CODEX_INSTALL,
+                           "install_url": CODEX_DOCS_URL, "plan": self.plan_note()},
         })
         return model
+
+
+#: Codex's official install, to copy - never run from here (github.com/openai/codex README).
+CODEX_INSTALL = "npm install -g @openai/codex"
+CODEX_DOCS_URL = "https://github.com/openai/codex"
+
+
+class _CodexLoginSide:
+    """What the shared sign-in (cli_client.CliLogin) asks of a client, for Codex: `codex login`, its own status."""
+
+    LOGIN_ARGS = ("login",)
+    LOGIN_TYPED = ""
+    LOGIN_MENU_WORDS: Tuple[str, ...] = ()
+    CLI_NAME = CLI_NAME
+    ACCOUNT_NOTE = ("Signs in to your ChatGPT account for Codex with `codex login` - your browser opens. The sign-in "
+                    "is kept by Codex in ~/.codex (or your system's keyring), and shared with the ChatGPT app's Codex.")
+
+    def __init__(self, codex: "CodexProvider") -> None:
+        self.codex = codex
+        self.provider_id = "codex"
+        self.display_name = codex.display_name
+
+    def executable(self) -> Optional[str]:
+        return self.codex.executable()
+
+    @staticmethod
+    def install_command() -> str:
+        return CODEX_INSTALL
+
+    def _probe(self, force: bool = False) -> Dict[str, Any]:
+        return self.codex._auth_status(force=force)
+
+    @staticmethod
+    def _base(cli: str) -> List[str]:
+        return [cli]
+
+    @staticmethod
+    def _env() -> Dict[str, str]:
+        return dict(os.environ)
+
+    def _folder(self) -> str:
+        import tempfile
+        base = Path(self.codex.data_dir) / "clients" / "codex" / "sign_in" if self.codex.data_dir else \
+            Path(tempfile.gettempdir()) / "pa-codex-sign-in"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return tempfile.gettempdir()
+        return str(base)
+
+    @staticmethod
+    def _login_done_words() -> Tuple[str, ...]:
+        return ("successfully logged in", "logged in", "signed in", "login successful")
+
+    def _idle(self) -> Dict[str, Any]:
+        return {"state": "idle", "detail": "", "authorization_url": None, "awaiting_code": False,
+                "finished": True, "tool": CLI_NAME, "account_note": None}

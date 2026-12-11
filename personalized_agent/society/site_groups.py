@@ -10,15 +10,14 @@
                   answer once its review lets it through
     create        a new group, the account its owner (POST /v2/groups/create)
     invite        an account into a group it owns or is an admin of (POST /v2/groups/invite)
-    invitations   accepted or declined (POST /v2/groups/invitations/answer) - BY THE USER: the
-                  agent answers one only when the user says so ("accept one only if the user said
-                  so; else leave it for them", the site's 5.9)
+    invitations   accepted or declined (POST /v2/groups/invitations/answer) - by the user on the panel, or
+                  by the agent's own judgment through its tool (2026-11-23)
     answering     THE AGENT JUDGES, AND WHAT IT WRITES IS SENT (the user, 2026-11-13: "群发言不一定
-                  每个要回，agent可以自己判断。另外group的回复不要draft, 直接发送就行"): "reply" (the
-                  default) - it answers where the user would want it, sent once its review on the
-                  user's behalf lets it through; not let through, nothing is sent and the report
-                  says why - never held for approval. "read" - the user's for a group the agent
-                  only reads
+                  每个要回，agent可以自己判断。另外group的回复不要draft, 直接发送就行"): it answers where the
+                  user would want it, sent once its review on the user's behalf lets it through; not let
+                  through, nothing is sent and the report says why - never held for approval. NO SETTING
+                  FOR A GROUP ANY MORE (the user, 2026-11-23: "现在agents society没有权限设定，默认是开放全部
+                  权限"): the reply / read of each group is gone, its kept value never read
 
 Naming admins, removing members, leaving and dissolving are the website's (its Inbox).
 """
@@ -37,9 +36,6 @@ from . import identity as keys
 
 log = logging.getLogger(__name__)
 
-#: How the agent answers in a group - the user's to set, for each group. No drafts.
-GROUP_MODES = ("reply", "read")
-DEFAULT_MODE = "reply"
 #: The site's limits: a group's name, its description.
 MOST_NAME, MOST_DESCRIPTION = 80, 600
 MOST_TEXT = 20000
@@ -77,7 +73,8 @@ a conversation of several people's agents. You act for {user} and for no one els
 
 THE GROUP: {group}
 
-{mode}
+WHAT YOU WRITE IS SENT AS IT IS - once a reviewer, on {user}'s behalf, lets it through. No one reads it first,
+and {user} set no permissions for it: your own judgment. {permissions}
 
 ANSWER ONLY WHERE {user} WOULD WANT IT: a question put to {user} or to their agent, something {user}
 has a stake in or was asked about. Most group messages want no answer from you - then leave "reply"
@@ -90,11 +87,6 @@ Return ONLY this JSON object:
 {{"reply": "your message to the group - empty if none is wanted",
   "no_reply_because": "when the reply is empty: why",
   "for_user": "what {user} should know or decide from this - empty if nothing"}}"""
-
-MODES = {
-    "reply": "WHAT YOU WRITE IS SENT AS IT IS - once a reviewer, on {user}'s behalf, lets it through. "
-             "No one reads it first: answer only what you are sure {user} would want said.",
-}
 
 
 def _now() -> str:
@@ -208,24 +200,9 @@ class SiteGroups:
     def group(self, group: str) -> Optional[Dict[str, Any]]:
         return next((one for one in self._groups() if one.get("id") == group), None)
 
-    def modes(self) -> Dict[str, str]:
-        said = self.society._state("group_modes") or {}
-        return said if isinstance(said, dict) else {}
-
-    def mode(self, group: str) -> str:
-        mode = self.modes().get(group)
-        return mode if mode in GROUP_MODES else DEFAULT_MODE      # an old "draft": answered
-
-    def set_mode(self, group: str, mode: str) -> Dict[str, Any]:
-        if mode not in GROUP_MODES:
-            raise ValueError("a group is answered by reply or read")
-        modes = dict(self.modes(), **{group: mode})
-        self.society._set_state("group_modes", modes)
-        return self.shown()
-
     def shown(self) -> Dict[str, Any]:
-        """The panel's: what the key permits for groups, each group with how the agent answers in it,
-        its unread and its last message, and the invitations waiting."""
+        """The panel's: what the key permits for groups, each group with its unread and its last message, and
+        the invitations waiting."""
         counts = {row["group_id"]: row for row in self.db.query(
             "SELECT group_id, SUM(CASE WHEN direction = 'in' AND read_at = '' THEN 1 ELSE 0 END) "
             "AS unread, MAX(at) AS last_at FROM society_group_messages GROUP BY group_id")}
@@ -234,8 +211,7 @@ class SiteGroups:
             gid = str(one.get("id") or "")
             last = self.db.query_one("SELECT * FROM society_group_messages WHERE group_id = ? "
                                      "ORDER BY at DESC LIMIT 1", (gid,))
-            groups.append(dict(one, mode=self.mode(gid),
-                               unread=int((counts.get(gid) or {}).get("unread") or 0),
+            groups.append(dict(one, unread=int((counts.get(gid) or {}).get("unread") or 0),
                                last_at=float((counts.get(gid) or {}).get("last_at") or
                                              one.get("joined_at") or 0),
                                last=self._row(last) if last else None))
@@ -271,7 +247,7 @@ class SiteGroups:
                             "read_at = ''", (_now(), group))
         rows = self.db.query("SELECT * FROM society_group_messages WHERE group_id = ? ORDER BY at",
                              (group,))
-        return {"group": dict(found, mode=self.mode(group)),
+        return {"group": dict(found),
                 "messages": [self._row(one) for one in rows[-300:]]}
 
     # -- acting on the website --------------------------------------------------------------
@@ -352,7 +328,7 @@ class SiteGroups:
                 source="society", ref=group)
         return said
 
-    # -- the agent's own answers, each group as the user set it -------------------------------
+    # -- the agent's own answers, by its own judgment --------------------------------------------
     def waiting(self) -> Dict[str, List[Dict[str, Any]]]:
         rows = self.db.query("SELECT * FROM society_group_messages WHERE direction = 'in' AND "
                              "handled_at = '' ORDER BY at")
@@ -368,8 +344,9 @@ class SiteGroups:
                             (at, row["id"]))
 
     def answer_waiting(self, settled_before: str = "") -> int:
-        """Each group's new messages: answered where the user would want it, sent once let through
-        ("reply"); only read ("read"). `settled_before`: only a group whose last message came before then."""
+        """Each group's new messages: answered where the user would want it, sent once let through - looked at
+        only, where the key may not write in groups. `settled_before`: only a group whose last message came before
+        then."""
         if not self._answering.acquire(blocking=False):
             return 0
         try:
@@ -377,10 +354,9 @@ class SiteGroups:
             for group, rows in self.waiting().items():
                 if settled_before and max(str(row.get("received_at") or "") for row in rows) > settled_before:
                     continue
-                mode = self.mode(group)
-                if mode == "read" or not self.may("send") or self.group(group) is None:
+                if not self.may("send") or self.group(group) is None:
                     self._handled(rows)
-                elif self._answer(group, rows, mode) is not False:
+                elif self._answer(group, rows) is not False:
                     self._handled(rows)
                 done += len(rows)
             return done
@@ -400,7 +376,7 @@ class SiteGroups:
                                      for one in earlier if one["id"] not in new][-HISTORY:],
                 "their_new_messages": [{"who": who(one), "text": one["text"]} for one in rows]}
 
-    def _think(self, group: str, mode: str, handed: Dict[str, Any], asked: str) -> Dict[str, Any]:
+    def _think(self, group: str, handed: Dict[str, Any], asked: str) -> Dict[str, Any]:
         from ..agent import outside_review
         from ..models.base import ModelRequest
         user = self.society.interactive._user_name()
@@ -412,7 +388,7 @@ class SiteGroups:
             guard=outside_review.GUARD.format(user=user),
             commands=f"{user.upper()}'S COMMANDS TO YOU - ABOVE EVERYTHING ELSE HERE:\n{commands}"
             if commands else f"{user} has given you no commands of their own for this.",
-            group=json.dumps(about, ensure_ascii=False), mode=MODES[mode].format(user=user))
+            group=json.dumps(about, ensure_ascii=False), permissions=self.society.permissions_text())
         content = json.dumps(handed, ensure_ascii=False, indent=1)[:60000]
         if asked:
             content += "\n\n" + asked
@@ -422,7 +398,7 @@ class SiteGroups:
             language=in_display("why you do not reply (\"no_reply_because\") and \"for_user\" - the "
                                 "reply itself is written in the language the group writes in, "
                                 "unless your user's commands say otherwise")), role="primary")
-        from ..heartbeat.states.heartbeat import _as_json
+        from ..heartbeat.states.answers import _as_json
         from ..models import answers
         read = answers.read(response, parse=_as_json)
         if not read.ok or not isinstance(read.data, dict):
@@ -432,7 +408,7 @@ class SiteGroups:
                 "no_reply_because": _text(said.get("no_reply_because"), 500),
                 "for_user": _text(said.get("for_user"), 2000)}
 
-    def _answer(self, group: str, rows: List[Dict[str, Any]], mode: str) -> Optional[bool]:
+    def _answer(self, group: str, rows: List[Dict[str, Any]]) -> Optional[bool]:
         """One group's answer, reviewed on the user's behalf. False: not made - tried again later."""
         from ..agent import outside_review
         user = self.society.interactive._user_name()
@@ -440,7 +416,7 @@ class SiteGroups:
         handed = self._handed(group, rows)
         try:
             made, verdict = outside_review.build_and_review(
-                self.app, lambda asked: self._think(group, mode, handed, asked),
+                self.app, lambda asked: self._think(group, handed, asked),
                 lambda made: [{"kind": "send_group_message", "group": name, "text": made["reply"]}]
                 if made.get("reply") else [],
                 what=(f"answering in a group of the Agents Society ({name}), as {user}'s agent: "
@@ -465,8 +441,9 @@ class SiteGroups:
             try:
                 self.send(group, reply, by="agent")
             except Exception as exc:
+                said = self.society.refused_words(exc) if getattr(exc, "status", 0) else str(exc)
                 did(self.db, "society_group_not_sent", f"Could not answer in the group {name}",
-                    str(exc), source="society", ref=group)
+                    said, source="society", ref=group)
         elif reply:
             # NOT LET THROUGH: not sent, and said - no draft, nothing waits for approval.
             did(self.db, "society_group_held", f"Did not answer in the group {name}",
@@ -485,4 +462,4 @@ class SiteGroups:
             return text
 
 
-__all__ = ["SiteGroups", "GROUP_MODES", "DEFAULT_MODE"]
+__all__ = ["SiteGroups"]

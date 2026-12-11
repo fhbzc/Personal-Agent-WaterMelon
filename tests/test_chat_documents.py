@@ -1,7 +1,6 @@
 """FROM THE CHAT (the user, 2026-11-03, from PR #8): a SUMMARY DOCUMENT of
-answers ticked, from them alone; a newspaper SPECIAL ISSUE handed over from
-the chat - beside the daily issues, which go on as before. Everything here
-is made up."""
+answers ticked, from them alone. (The newspaper SPECIAL ISSUE handed over from
+the chat went with the Newspaper, 2026-11-22.) Everything here is made up."""
 
 from __future__ import annotations
 
@@ -76,58 +75,15 @@ class SummaryTests(unittest.TestCase):
             chat_summary.summarise(_Model("x"), ["a" * (chat_summary.MOST_CHARACTERS + 1)], "", "plain")
 
 
-class SpecialIssueTests(unittest.TestCase):
+class NoSpecialIssueTests(unittest.TestCase):
+    """THE NEWSPAPER TAKEN OUT (the user, 2026-11-22): and with it the special issue the chat
+    handed over to it."""
 
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-        self.round = self.app.connections_round
-        # No model of meanings loaded here: the stories are given (below).
-        self.round.embedder = None
-        self.store = self.app.connections
-
-    def tearDown(self) -> None:
-        self.round.wait(10)
-        self.agent.cleanup()
-
-    def _stories(self, *_args, **_kwargs):
-        return [{"title": "A new tomato variety for cold springs", "summary": "Bred to set fruit early.",
-                 "url": "https://example.org/tomato", "kind": "web", "page": "special", "gain": 3.0,
-                 "recommended": True, "importance": 3}]
-
-    def test_made_beside_the_daily_issues_which_go_on_as_before(self) -> None:
-        daily = self.store.save_briefing([], [], {"paper": {"front": [], "brief": [], "pages": []}})
-        self.round._page_branch = self._stories
-        self.round._pictured = lambda items, going: items
-        said = self.round.special_issue("Tomatoes in cold springs", "New tomato varieties")
-        special = self.store.briefing(said["issue_id"])
-        self.assertTrue(special["stats"]["special"])
-        self.assertEqual((special["issue"], special["stats"]["title"]), (0, "Tomatoes in cold springs"))
-        self.assertEqual(self.store.latest_daily()["id"], daily, "the day's issue is still the daily one")
-        listed = {one["id"]: one for one in self.store.briefings()}
-        self.assertEqual((listed[said["issue_id"]]["special"], listed[said["issue_id"]]["title"]),
-                         (True, "Tomatoes in cold springs"))
-        again = self.store.save_briefing([], [], {})
-        self.assertEqual(self.store.briefing(again)["issue"], 2, "numbered after the daily issues")
-
-    def test_handed_over_from_the_chat_not_while_another_is_made(self) -> None:
-        self.assertTrue(self.app.agent.tools.has("make_special_issue"))
-        self.assertIn("error", self.round.start_special(""))
-        self.round._page_branch = self._stories
-        self.round._pictured = lambda items, going: items
-        self.round._thread = SimpleNamespace(is_alive=lambda: True, join=lambda timeout=None: None)
-        self.assertIn("making an issue now", self.round.start_special("Tomatoes")["error"])
-        self.round._thread = None
-        started = self.app.agent.tools.call("make_special_issue", {"requirements": "Tomatoes",
-                                                                   "title": "Tomatoes"})
-        self.assertTrue(started.get("started"), started)
-        self.round.wait(20)
-        self.assertEqual((self.round.progress["stage"], self.round.progress["special"]), ("done", True))
-
-    def test_newspaper_off_none_made(self) -> None:
-        self.app.config.set("module_recommend_enabled", False)
-        said = self.app.agent.tools.call("make_special_issue", {"requirements": "Tomatoes"})
-        self.assertIn("switched off", said["error"])
+    def test_the_chat_hands_no_special_issue_over(self) -> None:
+        agent = TemporaryAgent()
+        self.addCleanup(agent.cleanup)
+        self.assertFalse(agent.app.agent.tools.has("make_special_issue"))
+        self.assertFalse(hasattr(agent.app.connections_round, "start_special"))
 
 
 if __name__ == "__main__":

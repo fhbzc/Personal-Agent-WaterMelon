@@ -17,11 +17,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from ..common.times import shown as time_shown
 
 log = logging.getLogger(__name__)
 
@@ -56,8 +56,6 @@ MOST_OPEN = 60
 ORDER_KEY = "events.order."
 #: Once the entries joined before `thing` was kept have had theirs worked out.
 THINGS_KEPT = "events.things_kept"
-#: A thing of the plate named in what the agent did ("about agenda_...").
-ABOUT_A_THING = re.compile(r"\bagenda_[0-9a-f]{6,}\b")
 
 JOIN_SYSTEM = """You keep the user's report by EVENTS - EACH ONE PROJECT OR ONE COLLABORATION, as the
 user thinks of it: the work with one person or group on one project (their reports, the replies about
@@ -136,7 +134,7 @@ def _line(one: Dict[str, Any]) -> str:
     if one.get("why"):
         out += f" - {one['why']}"
     if one.get("due"):
-        out += f" (due {one['due']})"
+        out += f" (due {time_shown(one['due'])})"
     if one.get("detail"):
         out += "\n    " + str(one["detail"])[:800]
     return out
@@ -144,7 +142,6 @@ def _line(one: Dict[str, Any]) -> str:
 
 #: Said in an event's thread, in the display language ({0}: what is filled in).
 COULD_NOT = "That could not be done: {0}."
-DONE_AGAIN = "Done again as you said: {0}."
 
 def _weights_of(said: Any, keys: set) -> Dict[str, Dict[str, str]]:
     """The model's weights, only for events it was shown and only as one of the three."""
@@ -213,49 +210,20 @@ class Events:
                         "value = excluded.value", (THINGS_KEPT, _now()))
 
     def _thing(self, key: str) -> str:
-        """THE THING AN ENTRY IS ABOUT, by code - the plate's thing ("agenda:<id>"), a to-do, a work
-        run - or "" when it cannot be said. ONE THING IS ONE EVENT (the user, 2026-11-14: "同一件事只留一条":
-        an evening call on the plate was three events - put away, checked, asked again - each made new
-        by the model while the one before was open)."""
+        """THE THING AN ENTRY IS ABOUT, by code - a to-do, a work run - or "" when it cannot be said. ONE THING IS ONE
+        EVENT (the user, 2026-11-14: "同一件事只留一条"). (A thing of the day's plan - its own, a check of it, a held one
+        of it - is read no more: the plan was deleted, the user, 2026-11-23: "好的".)"""
         kind, _, rest = str(key or "").partition(":")
         if kind == "approve":
             source, _, ident = rest.partition(":")
-            if source == "agenda":
-                return "agenda:" + ident
             if source == "todo":
                 return "todo:" + ident
             if source == "work":
                 return "run:" + ident.split("|", 1)[0]
-            if source == "held":
-                return self._of_held(ident)
             return ""
         if kind == "mine":
-            return ("agenda:" if self._row("SELECT id FROM agenda_items WHERE id = ?", rest)
-                    else "todo:") + rest
-        if kind == "did":
-            row = self._row("SELECT ref, detail FROM agent_did WHERE id = ?", rest) or {}
-            for part in [one.strip() for one in str(row.get("ref") or "").split(",") if one.strip()]:
-                if part.startswith("agenda_"):
-                    return "agenda:" + part
-                if part.startswith("ck_"):
-                    check = self._row("SELECT item FROM agent_checks WHERE id = ?", part) or {}
-                    if check.get("item"):
-                        return "agenda:" + str(check["item"])
-                if part.startswith("ap_"):
-                    held = self._of_held(part)
-                    if held:
-                        return held
-            found = ABOUT_A_THING.search(str(row.get("detail") or ""))
-            return "agenda:" + found.group(0) if found else ""
+            return "todo:" + rest
         return ""
-
-    def _of_held(self, ident: str) -> str:
-        row = self._row("SELECT payload FROM approvals_held WHERE id = ?", ident) or {}
-        try:
-            item = str((json.loads(row.get("payload") or "{}") or {}).get("item") or "")
-        except (ValueError, AttributeError):
-            item = ""
-        return "agenda:" + item if item.startswith("agenda_") else ""
 
     def _row(self, sql: str, ident: str) -> Optional[Dict[str, Any]]:
         try:
@@ -434,23 +402,18 @@ class Events:
     def place_of(self, metadata: Dict[str, Any]) -> Dict[str, str]:
         """WHERE A NOTIFICATION'S THING IS IN THE REPORT (the user, 2026-11-15: "应该能直接到他这个task item的位置"):
         {"event", "key"} - the event its thing's entries went to last, and that entry - or {} when it is in
-        none. Its thing: the reminder it was (the plate's item made of it, what the agent did with it), or
-        any plate item it names."""
+        none. Its thing: the reminder it was - what the agent did with it. (The day's plan's item made of it went
+        with the plan, the user, 2026-11-23.)"""
         meta = metadata if isinstance(metadata, dict) else {}
         things: List[str] = []
         keys: List[str] = []
         task = str(meta.get("task_id") or "")
         if task:
-            row = self._row("SELECT id FROM agenda_items WHERE source = 'calendar' AND ref_id = ?", task)
-            if row:
-                things.append("agenda:" + str(row["id"]))
             try:
                 keys += ["did:" + str(one["id"]) for one in self.db.query(
                     "SELECT id FROM agent_did WHERE ref = ? OR ref LIKE ?", (task, f"%{task}%"))]
             except Exception:                    # its table not made here (yet)
                 pass
-        named = json.dumps(meta, ensure_ascii=False, default=str)
-        things += ["agenda:" + one for one in dict.fromkeys(ABOUT_A_THING.findall(named))]
         if not things and not keys:
             return {}
         # The thing's own entry first (the item on the plate), then what the agent did with it.
@@ -492,7 +455,7 @@ class Events:
             return []
         try:
             from ..common.languages import in_display
-            from ..heartbeat.states.heartbeat import _as_json
+            from ..heartbeat.states.answers import _as_json
             from ..models import answers
             from ..models.base import ModelRequest
             handed = {"events": [{"id": one["id"], "name": one["title"], "has": one["items"],
@@ -522,7 +485,7 @@ class Events:
             return {}
         try:
             from ..common.languages import in_display
-            from ..heartbeat.states.heartbeat import _as_json
+            from ..heartbeat.states.answers import _as_json
             from ..models import answers
             from ..models.base import ModelRequest
             handed = {"open_events": [{"id": one["id"], "name": one["title"], "has": one["items"]}
@@ -623,7 +586,7 @@ class Events:
                                             for said in thread[-THREAD_SHOWN:]]})
         try:
             from ..common.languages import in_display
-            from ..heartbeat.states.heartbeat import _as_json
+            from ..heartbeat.states.answers import _as_json
             from ..models import answers
             from ..models.base import ModelRequest
             response = models.invoke(ModelRequest(
@@ -662,7 +625,7 @@ class Events:
 
     def _titles_now(self, one: Dict[str, Any], entry: Dict[str, Any]) -> None:
         """The event's title, and its entries', as the model says they read now - only those it gave, each kept
-        where it is shown from: the event's own; a thing on the plate's (agenda_items)."""
+        where it is shown from: the event's own."""
         title = " ".join(str(entry.get("title") or "").split())[:120]
         if title and title != one.get("title"):
             self.db.execute("UPDATE report_events SET title = ? WHERE id = ?", (title, one["id"]))
@@ -675,13 +638,6 @@ class Events:
             item = by_key.get(key)
             if item is None or not new or new == item.get("title"):
                 continue
-            plate = re.search(r"\bagenda_[0-9a-f]{6,}\b", key)
-            if plate:
-                try:
-                    self.db.execute("UPDATE agenda_items SET title = ?, updated_at = ? WHERE id = ?",
-                                    (new, _now(), plate.group(0)))
-                except Exception:                # no plate here
-                    log.debug("the plate's title could not be changed", exc_info=True)
             self.db.execute("UPDATE report_event_items SET title = ? WHERE key = ?", (new, key))
             item["title"] = new
 
@@ -706,7 +662,7 @@ class Events:
         weights = kept.get("weights") if fresh else None
         if order is None:
             try:
-                from ..heartbeat.states.heartbeat import _as_json
+                from ..heartbeat.states.answers import _as_json
                 from ..models import answers
                 from ..models.base import ModelRequest
                 from ..common.languages import in_display, in_english
@@ -788,7 +744,7 @@ class Events:
                 "going": (item or event) in self._going}
 
     def reply(self, event: str, text: str, context_items: List[Dict[str, Any]],
-              about: str = "", item: str = "") -> Dict[str, Any]:
+              about: str = "", item: str = "", ref: str = "") -> Dict[str, Any]:
         """THE USER'S WORDS ON AN EVENT: the chat agent answers - and acts, with its tools - in the
         event's own conversation, its whole context handed with the words, not written down. In the
         background; the thread is read again for its answer."""
@@ -808,6 +764,12 @@ class Events:
                                items="\n".join(_line(one) for one in context_items[:30]) or "-")
         if about:                                 # said under one thing in it (the user's reply there)
             front += f"\n(The user's words are about this one in it: \"{about[:300]}\".)"
+        if ref and item.startswith("approve:"):
+            # THIS THING ONLY (the user, 2026-11-22: "this item only进行chat, 然后模型做对应的操作和回复").
+            front += (f"\n(This thread is about that one thing only - its key is \"{ref}\". When the user's words here "
+                      "say to approve it, decline it, that they did it already, or how it should be instead, do it "
+                      "with report_item_answer, then say what you did. A question about it: answer it, and do "
+                      "nothing.)")
         self._contexts[conversation] = front
 
         def answer() -> None:
@@ -840,11 +802,8 @@ class Events:
     #: Its own sentences, shown in the display language ({0}: what is filled in).
     #: What the conversation says when the user's words went to the thing's own work, by its source.
     WORK_SAID = {
-        "agenda": "I'm doing it again in its own work, as you said - with everything it had. The new "
-                  "version comes back here for your approval.",
         "society": "Written again as you said - the new draft is above, waiting for your approval.",
         "work": "Told the work not to run that, with your words - it goes on another way."}
-    WATCH_KEY = "events.watch."
 
     def _words(self, template: str, *values: Any) -> str:
         """One of its own sentences, in the display language (the user, 2026-11-12: "要求agent用
@@ -886,24 +845,12 @@ class Events:
             self.db.execute("UPDATE report_events SET updated_at = ?, progress = ?, progress_at = ? "
                             "WHERE id = ?", (_now(), text[:600], _now(), event))
 
-    def say_about(self, ref: str, text: str) -> bool:
-        """Said by the agent in the thread of the event a thing waiting for the user is in (its
-        approval key, "agenda:<id>") - False when it is in none."""
-        _, _, ident = ref.partition(":")
-        for key in ("approve:" + ref, "mine:" + ident):
-            row = self.db.query_one("SELECT event_id FROM report_event_items WHERE key = ?", (key,))
-            if row is not None:
-                self.say(str(row["event_id"]), "agent", text, item=key)   # in that thing's own thread
-                return True
-        return False
-
     def reply_to_work(self, event: str, text: str, source: str, run_id: str,
                       decide: Any, item: str = "") -> Dict[str, Any]:
         """THE USER'S WORDS UNDER A THING ITS WORK MADE (the user, 2026-11-12: "应该是一个满工具的chat基于
         work的context进行回答"): said in the event's conversation; given to the thing's own work - which
-        goes on from all it has, with all its tools (`decide`, agent/approvals.py: the plan's thing's
-        run continued; a draft written again; a run's command not run, told why); what came of it said
-        too - and, the work back, its answer (`work_done`)."""
+        goes on from all it has, with all its tools (`decide`, agent/approvals.py: a draft written again; a run's
+        command not run, told why); what came of it said too."""
         text = str(text or "").strip()
         if not text:
             raise ValueError("say something")
@@ -914,9 +861,6 @@ class Events:
                 str(said.get("said") or "it is not there any more"))), item)
             return {"id": event, "done": False, "said": said.get("said") or ""}
         self.say(event, "agent", self._words(self.WORK_SAID.get(source, "Done as you said.")), item)
-        if source == "agenda" and run_id:
-            self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
-                            "value = excluded.value", (self.WATCH_KEY + run_id, f"{event}|{item}"))
         return {"id": event, "done": True}
 
     def answer(self, event: str, words: str, decide: Any, done: str, source: str = "",
@@ -938,24 +882,7 @@ class Events:
             return {"id": event, "done": False, "said": why}
         done = str(said.get("reply") or done)       # what it did, when not as the button says
         self.say(event, "agent", done, item)
-        if source == "agenda" and run_id:
-            self.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
-                            "value = excluded.value", (self.WATCH_KEY + run_id, f"{event}|{item}"))
         return {"id": event, "done": True, "said": done}
-
-    def work_done(self, run_id: str, title: str, made: List[str]) -> None:
-        """ITS WORK BACK, with what it made - said in the event's conversation the user's words went from."""
-        row = self.db.query_one("SELECT value FROM kv WHERE key = ?", (self.WATCH_KEY + run_id,))
-        if row is None:
-            return
-        self.db.execute("DELETE FROM kv WHERE key = ?", (self.WATCH_KEY + run_id,))
-        lines = "".join(f"\n- {one}" for one in made[:6])
-        event, _, item = str(row["value"]).partition("|")
-        try:
-            self.say(event, "agent", self._words(DONE_AGAIN, title) + lines + "\n"
-                     + self._words("It is above, waiting for your look."), item)
-        except ValueError:
-            pass
 
     def of_conversation(self, conversation: str) -> Optional[Dict[str, Any]]:
         """The event a chat conversation is the thread of - None for an ordinary chat."""
@@ -974,10 +901,6 @@ class Events:
 
     def context_of(self, conversation: str) -> str:
         return self._contexts.get(conversation, "")
-
-    def items_of(self, event: str) -> List[str]:
-        return [row["key"] for row in self.db.query(
-            "SELECT key FROM report_event_items WHERE event_id = ?", (event,))]
 
 
 __all__ = ["Events", "TABS", "SCHEMA", "JOIN_SYSTEM", "ORDER_SYSTEM", "CONTEXT"]

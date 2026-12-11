@@ -132,7 +132,7 @@ class ATryRemovedTests(unittest.TestCase):
         self.assertEqual([one["id"] for one in app.work.runs(unit)], ["run_v1"])
         self.assertEqual([one["version"] for one in app.drafts.of_todos()["todo_fern"]["versions"]],
                          [1])
-        self.assertIn(unit, [one["id"] for one in app.state_heartbeat.experience.units()],
+        self.assertIn(unit, [one["id"] for one in app.experience.units()],
                       "the project stays")
 
 

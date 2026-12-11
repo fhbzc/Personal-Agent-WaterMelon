@@ -1,10 +1,13 @@
 """THE CHAT'S SEARCHES OF WHAT THE APPLICATION KEEPS (the user, 2026-11-07: retrieval comes back
 as TOOLS, each saying what it finds and when to use it - the model decides whether to search).
 
-    search_todos      the user's to-do list, open and done
-    search_work       their projects and tasks: what each is, how it stands, its open steps
-    search_lessons    what was learned of how they want things done, and why they judge so
-    search_activity   what they were doing in a stretch of time (the states)
+    search_conversations  THE LOOK-BACK (the user, 2026-11-22): the full text of this conversation and their
+                          others, by words and/or a time, and the messages around one found - the exact words a
+                          long conversation's summary no longer holds (agent_core `fold`)
+
+(No search of the lessons: the user, 2026-11-22 - the chat keeps its own memory, agent/memory_files.py. No
+search of the projects and tasks, nor of the activity: what the user did, their things and contacts are found by the
+one search of their record, search_context - agent/search/; the user, 2026-11-28: "我觉得应该收拢search".)
 
 Nothing is given with a message: the old library search was taken out of the chat on
 2026-10-06 because what it gave unasked was a quarter duplicates, mechanical lines ("1886 files
@@ -34,10 +37,15 @@ MOST_CHARS, MOST_ITEM, MOST_ITEMS = 6000, 600, 20
 LAST_HOURS = 24
 #: The rows looked through for one search.
 MOST_ROWS = 5000
-#: The lesson-retriever's place, for whoever counts where lessons are used.
-SITE = "chat"
-
-NAMES = ("search_todos", "search_work", "search_lessons", "search_activity")
+NAMES = ("search_conversations",)
+#: THE LOOK-BACK: the messages holding the words looked through, newest first, at most; found ones given,
+#: unless asked for fewer or more (at most MOST_FOUND); a found one's passage, in characters; the messages read
+#: before and after one, unless asked (at most MOST_AROUND each way); all those read, in characters.
+LOOK_ROWS, FOUND, MOST_FOUND, PASSAGE = 20000, 12, 30, 320
+AROUND, MOST_AROUND, AROUND_CHARS = 4, 20, 12000
+#: Words the database is asked to look for at most (each LIKE reads every message: over 50,000 messages,
+#: 57 MB, one took 0.4 s, twelve 2.8 s - measured 2026-11-22).
+MOST_PATTERNS = 12
 
 
 class ReadOnly:
@@ -164,223 +172,97 @@ def _day(stamp: Any) -> str:
 
 
 def _local(stamp: Any) -> str:
-    """A stored time on the user's clock."""
-    from ...common.events.models import parse_iso
-    from ...scheduler.core import zones
-    try:
-        return zones.wall_of(parse_iso(str(stamp)), zones.here()).strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        return str(stamp or "")[:16].replace("T", " ")
+    """A stored time on the user's clock, with its offset (common/times.py `shown`)."""
+    from ...common.times import shown
+    return shown(stamp)
 
 
-# -- the to-dos ---------------------------------------------------------------------------------
-def search_todos(db: Any, args: Dict[str, Any]) -> str:
-    query = str(args.get("query") or "").strip()
-    asked = _words(query)
-    done_too = args.get("include_done", True) is not False
-    rows = db.query("SELECT * FROM todo_items WHERE deleted_at = '' ORDER BY created_at DESC "
-                    "LIMIT ?", (MOST_ROWS,))
-    found: List[Tuple[float, int, str]] = []
-    seen: set = set()
-    for n, row in enumerate(rows):
-        if row.get("done_at") and not done_too:
-            continue
-        text, detail = _clean(row.get("text")), _clean(row.get("detail"))
-        if not text or agents_own(text) or _key(f"{text} {detail}") in seen:
-            continue
-        score = _score(query, asked, f"{text} {detail}")
-        if score <= 0:
-            continue
-        seen.add(_key(f"{text} {detail}"))
-        line = f"- [{row['id']}] {text}" + (f" - {detail}" if detail else "")
-        line += f" (added {_day(row.get('created_at'))}"
-        line += f"; done {_day(row['done_at'])})" if row.get("done_at") else "; open)"
-        # Open first, then the most like it, then the newest.
-        found.append((-(score + (0 if row.get("done_at") else 0.5)), n, line))
-    found.sort()
-    limit = _limit(args)
-    heading = f"The user's to-dos{f' about {query!r}' if query else ''}:"
-    return packed(heading, [one[2] for one in found[:limit]], len(found))
+#: A stored time on the user's clock (the chat's summary says when each thing was: agent_core).
+local_time = _local
 
 
-# -- projects and tasks -------------------------------------------------------------------------
-def search_work(db: Any, args: Dict[str, Any]) -> str:
-    from ...heartbeat.states.project_round import is_scheme_row, project_view
-    from ...heartbeat.states.tasks import Kept
-    query = str(args.get("query") or "").strip()
-    asked = _words(query)
-    tasks_by_project: Dict[str, List[Dict[str, Any]]] = {}
-    for row in db.query("SELECT * FROM state_run_tasks WHERE scope = 'live' AND put_away = '' "
-                        "ORDER BY COALESCE(ends_at, written_at) DESC LIMIT ?", (MOST_ROWS,)):
-        title = _clean(row.get("title_display") or row.get("title"))
-        if not title or agents_own(title) or noise(title):
-            continue
-        tasks_by_project.setdefault(str(row.get("project_id") or ""), []).append(row)
-
-    def task_text(task: Dict[str, Any]) -> str:
-        return " ".join(_clean(task.get(key)) for key in (
-            "title_display", "title", "summary_display", "summary"))
-
-    def task_line(task: Dict[str, Any]) -> str:
-        title = _clean(task.get("title_display") or task.get("title"))
-        summary = _clean(task.get("summary_display") or task.get("summary"))
-        minutes = float(task.get("minutes") or 0)
-        return (f"    task: {title}" + (f" - {summary[:240]}" if summary else "")
-                + f" ({round(minutes)} min, {task.get('kind') or 'work'}, "
-                  f"ended {_day(task.get('ends_at') or task.get('written_at'))})")
-
-    found: List[Tuple[float, str, List[str]]] = []
-    known = set()
-    for row in Kept(db, "live").all(limit=MOST_ROWS):
-        if not is_scheme_row(row) or getattr(row, "retired_at", ""):
-            continue
-        view = project_view(row)
-        known.add(view["id"])
-        title = _clean(view.get("title") or (view.get("in_english") or {}).get("title"))
-        if not title or agents_own(title):
-            continue
-        what = _clean(view.get("what_it_is") or view.get("summary"))
-        steps = [_clean(one.get("text")) for one in view.get("steps") or [] if not one.get("done")]
-        before = " ".join((getattr(row, "described", None) or {}).get("names_before") or [])
-        english = " ".join(str(v) for v in (view.get("in_english") or {}).values())
-        own = _score(query, asked, f"{title} {what} {' '.join(steps)} {before} {english}")
-        tasks = tasks_by_project.get(view["id"], [])
-        matched = [one for one in tasks if query and _score(query, asked, task_text(one)) > 0]
-        best = max([own] + [_score(query, asked, task_text(one)) * 0.8 for one in matched])
-        if best <= 0:
-            continue
-        status = ("dormant" if view.get("dormant") else "active")
-        hours = round(float(view.get("minutes") or 0) / 60, 1)
-        line = (f"- PROJECT [{view['id']}] {title} ({view.get('kind') or 'work'}, {status}, "
-                f"last worked {_day(view.get('last_seen')) or 'unknown'}, {hours} h in all, "
-                f"{len(tasks)} task{'' if len(tasks) == 1 else 's'})" + (f": {what[:300]}" if what else ""))
-        if steps:
-            line += " Open steps: " + "; ".join(one for one in steps[:8] if one)
-        under = [task_line(one) for one in (matched or tasks)[:3]]
-        found.append((-best, str(view.get("last_seen") or ""), [line] + under))
-    # Tasks in no project the search can show.
-    for project_id, tasks in tasks_by_project.items():
-        if project_id in known:
-            continue
-        for task in tasks:
-            score = _score(query, asked, task_text(task))
-            if score > 0:
-                found.append((-score * 0.9, str(task.get("ends_at") or ""),
-                              ["- TASK " + task_line(task).strip()[len("task: "):]]))
-    # The most like it first; among equals, the latest worked on.
-    found.sort(key=lambda one: one[1], reverse=True)
-    found.sort(key=lambda one: one[0])
-    limit = _limit(args)
-    heading = f"The user's projects and tasks{f' about {query!r}' if query else ''}:"
-    lines = ["\n".join(one[2]) for one in found[:limit]]
-    return packed(heading, lines, len(found))
-
-
-# -- what was learned ----------------------------------------------------------------------------
-def _retrieved(retriever: Any, query: str, limit: int) -> str:
-    """By the lessons' own retriever - by meaning where it can - at the chat's place when it
-    takes one."""
-    import inspect
-    kwargs: Dict[str, Any] = {"rules": limit, "examples": max(3, limit // 2)}
-    try:
-        taken = inspect.signature(retriever.text).parameters
-        if "site" in taken or any(one.kind == one.VAR_KEYWORD for one in taken.values()):
-            kwargs["site"] = SITE
-    except (TypeError, ValueError):
-        pass
-    return str(retriever.text(("general",), query, **kwargs) or "")
-
-
-def _by_words(db: Any, query: str, limit: int) -> Tuple[List[str], int]:
-    """The rules, the examples and the reasons, found by the words they share with the query."""
-    asked = _words(query)
-    found: List[Tuple[float, int, str]] = []
-    seen: set = set()
-    for n, rule in enumerate(db.query(
-            "SELECT * FROM lesson_rules WHERE state IN ('active', 'candidate') "
-            "ORDER BY confidence DESC LIMIT ?", (MOST_ROWS,))):
-        statement = _clean(rule.get("statement"))
-        score = _score(query, asked, statement)
-        if statement and score > 0 and _key(statement) not in seen:
-            seen.add(_key(statement))
-            how = "in force" if rule.get("state") == "active" else "a possible rule, still forming"
-            found.append((-score, n, f"- [{rule['id']}] ({rule.get('kind')}, {how}, "
-                                     f"{round(float(rule.get('confidence') or 0) * 100)}% sure"
-                                     f"{', set by the user' if rule.get('pinned') else ''}) "
-                                     f"{statement}"))
-    try:
-        from ...learning.find import Finder
-        finder = Finder(db)
-        for n, reason in enumerate(finder.store.reasons(("active",))):
-            if not finder._giveable(reason):
-                continue
-            when = str((reason.get("condition") or {}).get("text") or "")
-            statement = _clean(reason.get("statement"))
-            score = _score(query, asked, f"{statement} {when}")
-            if statement and score > 0:
-                found.append((-score, 10_000 + n, f"- [{reason['id']}] (why they judge so"
-                                                  f"{', said by the user' if reason.get('source') == 'stated' else ''})"
-                                                  f" {statement}" + (f" When: {when}" if when else "")))
-    except Exception:
-        log.debug("what was learned of the user's reasons could not be read", exc_info=True)
-    found.sort()
-    # Two thirds of the room to the rules, the rest to what the user did.
-    rules = max(1, limit * 2 // 3)
-    lines = [one[2] for one in found[:rules]]
-    examples: List[Tuple[float, int, str]] = []
-    for n, one in enumerate(db.query(
-            "SELECT * FROM lesson_evidence WHERE action != 'outcome' ORDER BY at DESC LIMIT ?",
-            (MOST_ROWS,))):
-        said = _clean(one.get("english") or one.get("summary"))
-        score = _score(query, asked, f"{said} {one.get('category') or ''} {one.get('reason') or ''}")
-        if said and score > 0:
-            line = f"- {_day(one.get('at'))} [{one.get('kind')}] {one.get('action') or ''}: {said}"
-            if one.get("reason"):
-                line += f" - the user's words: \"{_clean(one['reason'])[:300]}\""
-            examples.append((-score, n, line))
-    examples.sort()
-    if examples:
-        lines += ["WHAT THE USER ACTUALLY DID:"] + [one[2] for one in
-                                                    examples[:max(2, limit - rules)]]
-    return lines, len(found) + len(examples)
-
-
-def search_lessons(db: Any, retriever: Any, args: Dict[str, Any]) -> str:
-    query = str(args.get("query") or "").strip()
-    limit = _limit(args)
-    lines: List[str] = []
-    total = 0
-    if retriever is not None:
-        try:
-            for one in _retrieved(retriever, query, limit).splitlines():
-                if not one.strip() or noise(one):
-                    continue
-                if one.startswith(" ") and lines and not _header(lines[-1]):
-                    lines[-1] += "\n" + one          # an example's words, under it
-                else:
-                    lines.append(one)
-        except Exception:
-            log.info("the lessons could not be looked for by meaning", exc_info=True)
-            lines = []
-    if not lines:
-        lines, total = _by_words(db, query, limit)
-    heading = (f"What was learned of how the user wants things done"
-               f"{f', like {query!r}' if query else ''} (the user's own actions and words; "
-               "a rule 'still forming' is only a guess):")
-    return packed(heading, lines, total)
-
-
-# -- what they were doing --------------------------------------------------------------------------
 def _moment(written: Any) -> Tuple[Optional[datetime], str]:
     from ...scheduler.core.given import time_given
     moment, _note, error = time_given({"at_local": str(written), "zone": "user"})
     return moment, error
 
 
-def search_activity(db: Any, args: Dict[str, Any], now: Optional[datetime] = None) -> Any:
+# -- what was said in the conversations: THE LOOK-BACK (the user, 2026-11-22) -------------------------
+#: Said around a word: kept off its ends when it is looked for as written.
+_EDGES = ".,;:!?\"'()[]{}<>“”‘’。，；：！？、（）《》"
+_CJK = re.compile(r"[぀-ヿ一-鿿가-힯]+")
+
+
+def _looked_for(query: str) -> Tuple[str, List[str], List[str]]:
+    """What a message is looked through for: the words whole, each word as written (numbers, ids and
+    paths too - what a summary loses), and the pairs of Chinese, Japanese or Korean characters."""
+    from ...heartbeat.lessons.retrieve import COMMON_WORDS
+    whole = " ".join(query.lower().split())
+    pieces = [one for one in dict.fromkeys(one.strip(_EDGES) for one in whole.split()) if one]
+    # A letter alone or a word on every line ("the", "was") finds everything: looked for only when it is all.
+    pieces = [one for one in pieces if len(one) > 1 and one not in COMMON_WORDS] or pieces
+    grams: List[str] = []
+    for run in _CJK.findall(whole):
+        grams.extend(run[n:n + 2] for n in range(max(1, len(run) - 1)))
+    return whole, pieces, list(dict.fromkeys(grams))
+
+
+def _like(word: str) -> str:
+    return "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _passage(text: str, marks: List[str]) -> str:
+    """The part of a message around the first of `marks` in it, on one line."""
+    low = text.lower()
+    at = next((low.find(one) for one in marks if one and one in low), 0)
+    start = max(0, at - PASSAGE // 3)
+    piece = " ".join(text[start:start + PASSAGE].split())
+    return ("…" if start else "") + piece + ("…" if start + PASSAGE < len(text) else "")
+
+
+def _titles(db: Any, ids: Iterable[str]) -> Dict[str, str]:
+    """Each conversation's title as the chat lists it: its own, or the first thing the user said in it."""
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
+    rows = db.query(
+        "SELECT c.id, COALESCE(NULLIF(c.title, ''), (SELECT substr(content, 1, 80) FROM messages "
+        "WHERE conversation_id = c.id AND role = 'user' ORDER BY created_at, rowid LIMIT 1), "
+        "'untitled') AS title FROM conversations c WHERE c.id IN (" + ",".join("?" * len(ids)) + ")",
+        tuple(ids))
+    return {row["id"]: " ".join(str(row.get("title") or "untitled").split())[:80] for row in rows}
+
+
+def _a_test(row: Dict[str, Any]) -> bool:
+    """Said in the chat debugger's runs: tests, never the user's own words."""
+    metadata = str(row.get("metadata") or "")
+    if "chat_debugger" not in metadata:
+        return False
+    try:
+        return (json.loads(metadata) or {}).get("origin") == "chat_debugger"
+    except ValueError:
+        return False
+
+
+def _who(role: Any) -> str:
+    return "the user" if role == "user" else "you (the agent)"
+
+
+def _how_many(value: Any, default: int, most: int, least: int = 0) -> int:
+    try:
+        return max(least, min(most, int(default if value is None or value == "" else value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def search_conversations(db: Any, args: Dict[str, Any]) -> Any:
+    """The messages of the user's conversations holding the words (and/or said in the time asked), best
+    match first - or, with `around`, the messages said around one. `_here`: the conversation asked from
+    (agent_core puts it in), its own told apart."""
+    here = str(args.get("_here") or "")
+    if str(args.get("around") or "").strip():
+        return _around(db, str(args["around"]).strip(), args, here)
     query = str(args.get("query") or "").strip()
-    asked = _words(query)
-    now = now or datetime.now(timezone.utc)
     since: Optional[datetime] = None
     until: Optional[datetime] = None
     for key in ("from_local", "until_local"):
@@ -392,53 +274,106 @@ def search_activity(db: Any, args: Dict[str, Any], now: Optional[datetime] = Non
                 since = moment
             else:
                 until = moment
-    if since is None and until is None and not query:
-        since = now - timedelta(hours=LAST_HOURS)
+    if not query and since is None and until is None:
+        return {"error": "say the words to look for, a time (from_local / until_local), or both"}
     if since and until and since >= until:
         return {"error": "from_local must be before until_local"}
-    where, params = ["status != 'retired'", "about = 'user'", "source != 'task'"], []
+    this_one = str(args.get("scope") or "all").strip().lower() == "this" and bool(here)
+    where = ["role IN ('user', 'assistant')", "content != ''"]
+    params: List[Any] = []
+    if this_one:
+        where.append("conversation_id = ?")
+        params.append(here)
+    who = str(args.get("who") or "").strip().lower()
+    if who in ("user", "agent"):
+        where.append("role = ?")
+        params.append("user" if who == "user" else "assistant")
     if since is not None:
-        where.append("(ends_at IS NULL OR ends_at >= ?)")
+        where.append("created_at >= ?")
         params.append(since.astimezone(timezone.utc).isoformat())
     if until is not None:
-        where.append("(starts_at IS NULL OR starts_at <= ?)")
+        where.append("created_at <= ?")
         params.append(until.astimezone(timezone.utc).isoformat())
-    rows = db.query(f"SELECT id, title, detail, source, starts_at, ends_at, metadata, created_at "
-                    f"FROM states WHERE {' AND '.join(where)} "
-                    "ORDER BY COALESCE(starts_at, created_at) DESC LIMIT ?", (*params, MOST_ROWS))
-    found: List[Tuple[float, int, str, str]] = []
-    times: Dict[str, int] = {}
-    for n, row in enumerate(rows):
-        title, detail = _clean(row.get("title")), _clean(row.get("detail"))
-        if not title or noise(title) or agents_own(title):
-            continue
-        score = _score(query, asked, f"{title} {detail}")
-        if score <= 0:
-            continue
-        key = _key(title)
-        times[key] = times.get(key, 0) + 1
-        if times[key] > 1:
-            continue
-        try:
-            kind = str((json.loads(row.get("metadata") or "{}") or {}).get("kind") or "")
-        except ValueError:
-            kind = ""
-        start, end = _local(row.get("starts_at") or row.get("created_at")), \
-            _local(row.get("ends_at")) if row.get("ends_at") else "still going"
-        span = f"{start} - {end[11:] if end[:10] == start[:10] else end}"
-        found.append((-score if query else 0, n, key,
-                      f"- {span}{f' ({kind})' if kind else ''}"
-                      f"{' [the user said so]' if row.get('source') == 'user' else ''} {title}"
-                      + (f" - {detail[:300]}" if detail else "")))
-    found.sort(key=lambda one: (one[0], one[1]))
-    limit = _limit(args)
-    lines = [one[3] + (f" (and {times[one[2]] - 1} more time{'s' if times[one[2]] > 2 else ''} "
-                       "like it)" if times[one[2]] > 1 else "") for one in found[:limit]]
+    whole, pieces, grams = _looked_for(query)
+    # LOOKED FOR AND RANKED AS EVERY SEARCH BY WORDS (common/keyword_rank.py; the user, 2026-11-28: "这个对所有关键词命中的
+    # search都是生效的"): a message holding any piece of the words, scored by the match.
+    from ...common.keyword_rank import like_patterns, rank_texts
+    patterns = like_patterns(query, most=MOST_PATTERNS * 2) if query else []
+    if query and not patterns:
+        patterns = [whole]
+    if patterns:
+        # LIKE: letters of any case (ASCII), and no copy of each message lowered first.
+        where.append("(" + " OR ".join(["content LIKE ? ESCAPE '\\'"] * len(patterns)) + ")")
+        params.extend(_like(one) for one in patterns)
+    rows = db.query("SELECT id, conversation_id, created_at, role, content, metadata FROM messages "
+                    f"WHERE {' AND '.join(where)} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (*params, LOOK_ROWS))
+    found: List[Tuple[float, int, Dict[str, Any]]] = []
+    kept = [dict(row) for row in rows if not _a_test(row)]
+    if query:
+        order = {id(row): n for n, row in enumerate(kept)}
+        found = [(-score, order[id(row)], row) for score, row in rank_texts(
+            query, kept, lambda row: {"text": row.get("content")})]
+    else:
+        found = [(-1.0, -n, row) for n, row in enumerate(kept)]
+    # The best match first, the newest among equals; a time alone, in the order said.
+    found.sort(key=lambda one: one[:2])
+    limit = _how_many(args.get("limit"), FOUND, MOST_FOUND, 1)
+    shown = [one[2] for one in found[:limit]]
+    titles = _titles(db, [str(one["conversation_id"]) for one in shown])
+    lines = []
+    for row in shown:
+        cid = str(row["conversation_id"])
+        place = f"in \"{titles.get(cid, 'untitled')}\"" + (" - this conversation" if cid == here else "")
+        lines.append(f"- [{row['id']}] {_local(row['created_at'])}, {_who(row['role'])}, {place}: "
+                     f"{_passage(str(row['content']), [whole, *pieces, *grams])}")
     span = (f" from {_local(since.isoformat())}" if since else "") + \
         (f" until {_local(until.isoformat())}" if until else "")
-    heading = (f"What the user was doing{span}{f', about {query!r}' if query else ''}, "
-               "newest first (as the agent read it from their activity):")
-    return packed(heading, lines, len(found))
+    scope = "this conversation" if this_one else "the user's conversations with you"
+    heading = (f"Messages in {scope}{f' holding {query!r}' if query else ''}{span}, "
+               + ("best match first, the newest among equals:" if query else "in the order said:"))
+    said = packed(heading, lines, len(found))
+    if shown:
+        said += ("\n(The messages around one, word for word: search_conversations with "
+                 "around=\"<its id>\".)")
+    return said
+
+
+def _around(db: Any, ident: str, args: Dict[str, Any], here: str) -> Any:
+    """The messages said just before and after one, in its conversation, in order - each word for
+    word up to its share of AROUND_CHARS, the one asked for at least a third of it."""
+    row = db.query_one("SELECT rowid AS n, id, conversation_id, created_at, role, content FROM messages "
+                       "WHERE id = ?", (ident,))
+    if row is None:
+        return {"error": f"there is no message {ident!r}: give the id of one search_conversations found"}
+    before = _how_many(args.get("before"), AROUND, MOST_AROUND)
+    after = _how_many(args.get("after"), AROUND, MOST_AROUND)
+    cid, at, n = str(row["conversation_id"]), str(row["created_at"]), row["n"]
+    base = ("SELECT rowid AS n, id, conversation_id, created_at, role, content FROM messages WHERE "
+            "conversation_id = ? AND role IN ('user', 'assistant') AND content != '' AND ")
+    earlier = db.query(base + "(created_at < ? OR (created_at = ? AND rowid < ?)) "
+                       "ORDER BY created_at DESC, rowid DESC LIMIT ?", (cid, at, at, n, before + 1))
+    later = db.query(base + "(created_at > ? OR (created_at = ? AND rowid > ?)) "
+                     "ORDER BY created_at, rowid LIMIT ?", (cid, at, at, n, after + 1))
+    more_before, more_after = len(earlier) > before, len(later) > after
+    earlier, later = list(reversed(earlier[:before])), later[:after]
+    said = [*earlier, row, *later]
+    each = max(300, AROUND_CHARS // len(said))
+    title = _titles(db, [cid]).get(cid, "untitled")
+    out = [f"Messages around [{ident}] in \"{title}\"{' - this conversation' if cid == here else ''}, "
+           "in the order said:"]
+    if more_before:
+        out.append(f"(More before these: around=\"{earlier[0]['id']}\" reads on.)")
+    for one in said:
+        text = str(one.get("content") or "")
+        most = max(each, AROUND_CHARS // 3) if one["id"] == ident else each
+        if len(text) > most:
+            text = text[:most].rstrip() + f" [... {len(text) - most} more characters]"
+        mark = " - the one asked for" if one["id"] == ident else ""
+        out.append(f"[{one['id']}] {_local(one['created_at'])}, {_who(one['role'])}{mark}:\n{text}")
+    if more_after:
+        out.append(f"(More after these: around=\"{later[-1]['id']}\" reads on.)")
+    return "\n\n".join(out)
 
 
 # -- the tools ---------------------------------------------------------------------------------------
@@ -453,47 +388,43 @@ _LIMIT = {"type": "integer", "description": f"how many at most (default {MOST_IT
 
 #: Each says what it finds and when it is worth a call.
 SPECS = [
-    ToolSpec("search_todos",
-             "Search the user's to-do list - what they put down to do, by hand, from the chat "
-             "or from a notification - open and done, each with when it was added. Use it when "
-             "the message is about something they meant to do, or to see whether a thing is "
-             "already on their list before adding it.",
-             _schema({"query": _QUERY, "include_done": {"type": "boolean",
-                                                       "description": "done ones too (default true)"},
-                      "limit": _LIMIT}), read_only=True),
-    ToolSpec("search_work",
-             "Search the user's projects and tasks, as the agent grouped them from their "
-             "activity: what each project is, whether it is active or dormant, when it was last "
-             "worked on and for how long, its open next steps, and its tasks. Use it when the "
-             "message is about the user's work - a project, a paper, a piece of code, what is "
-             "left to do on something, what they worked on.",
-             _schema({"query": _QUERY, "limit": _LIMIT}), read_only=True),
-    ToolSpec("search_lessons",
-             "Search what was learned from the user's own actions and words: how they want "
-             "things done (rules, with how sure each is), what they actually did in moments "
-             "like it, and why they judge as they do. Use it before doing something the way "
-             "they would want it, or when they ask what you know of their preferences. Write "
-             "the query in English, as a description of the situation.",
-             _schema({"query": _QUERY, "limit": _LIMIT}), read_only=True),
-    ToolSpec("search_activity",
-             "Search what the user was doing, as the agent read it from their activity: spans "
-             "of time, each with what they were doing and a short account. Use it for what "
-             "they did at a time ('this morning', 'last Tuesday'), or when they last did "
-             "something. Give a time range on the user's clock, words, or both; with neither, "
-             f"the last {LAST_HOURS} hours. For the screen itself - windows and the words on "
-             "them - use screen_history.",
-             _schema({"query": _QUERY,
+    ToolSpec("search_conversations",
+             "Search what was said in the user's conversations with you - the full text of this one "
+             "and of all their others, word for word - by words, by a stretch of time on their clock, "
+             "or both: each message found with its conversation's title, when it was said, who said "
+             "it and a passage around the words. Use it when an exact word, number, name, path or "
+             "decision said before matters - above all one from the part of this conversation you "
+             "were given only summarised - or something said in another conversation. Then read the "
+             "messages around one found with `around` (its id).",
+             _schema({"query": {"type": "string",
+                                "description": "words to look for, as they were said, in any language; "
+                                               "leave out to list a stretch of time"},
                       "from_local": {"type": "string",
                                      "description": "on the user's clock: YYYY-MM-DD HH:MM"},
                       "until_local": {"type": "string",
                                       "description": "on the user's clock: YYYY-MM-DD HH:MM"},
-                      "limit": _LIMIT}), read_only=True),
+                      "scope": {"type": "string", "enum": ["all", "this"],
+                                "description": "all the user's conversations (default), or this one only"},
+                      "who": {"type": "string", "enum": ["user", "agent"],
+                              "description": "only what the user said, or only what you said"},
+                      "around": {"type": "string",
+                                 "description": "a message id from a search: the messages said around "
+                                                "it, in order, instead of a search"},
+                      "before": {"type": "integer",
+                                 "description": f"with around: how many before it (default {AROUND}, "
+                                                f"at most {MOST_AROUND})"},
+                      "after": {"type": "integer",
+                                "description": f"with around: how many after it (default {AROUND}, "
+                                               f"at most {MOST_AROUND})"},
+                      "limit": {"type": "integer",
+                                "description": f"how many found at most (default {FOUND}, at most "
+                                               f"{MOST_FOUND})"}}), read_only=True),
 ]
 
 
-def add_tools(registry: Any, db: Any, retriever: Callable[[], Any] = lambda: None) -> None:
-    """The four searches, each reading `db` and nothing else; `retriever` gives the lessons'
-    retriever when the application has one (found by meaning), or None (found by words)."""
+def add_tools(registry: Any, db: Any) -> None:
+    """The look-back, each reading `db` and nothing else (no lessons: 2026-11-22) - the look-back
+    among them, so the chat has it wherever it has the others."""
     reading = ReadOnly(db)
 
     def guarded(search: Callable[[Dict[str, Any]], Any]) -> Callable[[Dict[str, Any]], Any]:
@@ -506,10 +437,7 @@ def add_tools(registry: Any, db: Any, retriever: Callable[[], Any] = lambda: Non
         return run
 
     handlers = {
-        "search_todos": lambda args: search_todos(reading, args),
-        "search_work": lambda args: search_work(reading, args),
-        "search_lessons": lambda args: search_lessons(reading, retriever(), args),
-        "search_activity": lambda args: search_activity(reading, args),
+        "search_conversations": lambda args: search_conversations(reading, args),
     }
     for spec in SPECS:
         if not registry.has(spec.name):
@@ -517,4 +445,4 @@ def add_tools(registry: Any, db: Any, retriever: Callable[[], Any] = lambda: Non
 
 
 __all__ = ["add_tools", "SPECS", "NAMES", "ReadOnly", "noise", "packed", "MOST_CHARS",
-           "search_todos", "search_work", "search_lessons", "search_activity"]
+           "search_conversations", "local_time"]

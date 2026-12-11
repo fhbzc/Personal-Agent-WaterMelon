@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -207,122 +206,25 @@ class TheQueryIsTheContentTests(Base):
         for word in self.SITUATION:
             self.assertNotIn(word, query)
 
-    def test_a_recommendation(self) -> None:
-        decider = self.app.monitor_decider
-        seen = self._catch(decider)
-        with self.assertRaises(_Stop):
-            decider.recommend(self.app.monitor, dict(self.CONTEXT["activator"], then=[]), {},
-                              json.loads(json.dumps(self.CONTEXT)), "f1")
-        query, site = seen[0]
-        self.assertIn("Sea otters keep urchins", query)
-        self.assertIn("Kelp forests of the north", query)
-        self._content_only(query)
-        self.assertEqual(site, "monitor recommend")
-
-    def test_back_to_an_old_project(self) -> None:
-        self.db.execute(
-            "INSERT INTO state_projects (id, name, described, created_at, updated_at) "
-            "VALUES ('project_k', 'Glacier survey', ?, 'x', 'x')",
-            (json.dumps({"what_it_is": "A count of otters along the coast",
-                         "summary": "Two reefs counted, one left"}),))
-        decider = self.app.monitor_decider
-        seen = self._catch(decider)
-        context = dict(self.CONTEXT, signals={"project_id": "project_k", "project": "Glacier survey",
-                                              "application": "browser", "title": "x"})
-        with self.assertRaises(_Stop):
-            decider.old_project(self.app.monitor, self.CONTEXT["activator"], context, "f2")
-        query, site = seen[0]
-        self.assertEqual(query, "A count of otters along the coast Two reefs counted, one left")
-        self.assertEqual(site, "monitor old_project")
-
-    def test_the_monitors_step(self) -> None:
-        decider = self.app.monitor_decider
-        seen = self._catch(decider)
-        hit = {"id": "h1", "context": json.loads(json.dumps(self.CONTEXT)), "score": 0.5,
-               "at": "2026-03-01T10:00:00+00:00"}
-        monitor = SimpleNamespace(pending_hits=lambda: [hit], _kv=lambda key: "",
-                                  bad_ones=lambda most: [],
-                                  store=SimpleNamespace(for_the_model=lambda: []))
-        with self.assertRaises(_Stop):
-            decider.step(monitor)
-        self.assertIn("Sea otters keep urchins", seen[0][0])
-        self._content_only(seen[0][0])
-        self.assertEqual(seen[0][1], "monitor step")
-        # Nothing queued: what the bad notifications said.
-        bad = {"at": "2026-03-01T10:00:00+00:00", "activator_id": "act_x", "said": "",
-               "context": {"title": "Ferry times", "message": "The ferry leaves at noon",
-                           "activator": self.CONTEXT["activator"]}}
-        monitor.pending_hits, monitor.bad_ones = (lambda: []), (lambda most: [bad])
-        with self.assertRaises(_Stop):
-            decider.step(monitor)
-        self.assertEqual(seen[1][0], "Ferry times The ferry leaves at noon")
-
-    def test_the_reserve(self) -> None:
-        seen = []
-
-        def lessons_for(query):
-            seen.append((query, rt._SITE.get()))
-            raise _Stop
-        decider = SimpleNamespace(_tasks=lambda: ["Mapping kelp beds for the survey"],
-                                  lessons_for=lessons_for)
-        with self.assertRaises(_Stop):
-            self.app.reserve.prepare(decider, datetime.now(timezone.utc))
-        self.assertEqual(seen[0], ("Mapping kelp beds for the survey", "reserve prepare"))
-        decider._tasks = lambda: []
-        with self.assertRaises(_Stop):
-            self.app.reserve.prepare(decider, datetime.now(timezone.utc))
-        self.assertEqual(seen[1][0], "", "nothing to go by: no made-up words")
-
-    def test_the_evidence_for_a_change(self) -> None:
-        from personalized_agent.heartbeat.monitor.evidence import Evidence
-        asked = []
-        retriever = SimpleNamespace(retrieve=lambda *a, **k: asked.append((a, k)) or
-                                    {"rules": [], "examples": []})
-        monitor = SimpleNamespace(store=SimpleNamespace(get=lambda ident: {
-            "name": "Afternoon lantern nudge", "purpose": "say when the tide turns",
-            "when": {}}), db=SimpleNamespace(query=lambda *a: []))
-        Evidence(monitor, lambda: retriever).look("act_x", "too many tide reminders")
-        args, kwargs = asked[0]
-        self.assertEqual(args[1], "too many tide reminders say when the tide turns")
-        self.assertNotIn("lantern", args[1])
-        self.assertEqual(kwargs["site"], "monitor evidence")
-        self.assertTrue(kwargs["rewrite_task"])
-
-    def test_a_newspaper_page(self) -> None:
-        asked = []
-        round_ = self.app.connections_round
-        round_.retriever = SimpleNamespace(text=lambda *a, **k: asked.append((a, k)) or "")
-        round_._lessons_for({"title": "Kelp · Otters", "leisure": True, "key": "p",
-                             "subjects": [{"title": "Kelp"}, {"title": "Otters"}],
-                             "detail": ["Urchin barrens spread south"]})
-        args, kwargs = asked[0]
-        self.assertEqual(args[1], "Kelp · Otters Kelp Otters Urchin barrens spread south")
-        self.assertEqual(kwargs["site"], "connections page")
-        self.assertTrue(kwargs["rewrite_task"])
-
-    def test_the_contacts_and_a_site_for_each_caller(self) -> None:
-        asked = []
-        store = self.app.connections
-        store.retriever = SimpleNamespace(text=lambda *a, **k: asked.append((a, k)) or "")
-        store.lessons_text("Writing the otter survey report", site="connections plan")
-        store.lessons_text("Reading about ferries")
-        self.assertEqual(asked[0][0][1], "Writing the otter survey report")
-        self.assertEqual(asked[0][1]["site"], "connections plan")
-        self.assertEqual(asked[1][1]["site"], "connections test_the_contacts_and_a_site_for_each_caller")
-
-    def test_a_list_grouped(self) -> None:
+    def test_the_contacts_and_a_list_grouped_look_for_none(self) -> None:
+        """The user, 2026-11-22: the contacts (the heartbeat's step 2, the contacts' round) and the
+        lists' grouping use no lessons - nothing is retrieved for them."""
         from personalized_agent.agent.feedback.list_groups import ListGroups
+        self.assertFalse(hasattr(self.app.connections, "lessons_text"))
+        self.assertIsNone(getattr(self.app.connections, "retriever", None))
         items = [{"id": "t1", "text": "Count the otters"}, {"id": "t2", "text": "Tune the violin"}]
-        model = SimpleNamespace(invoke=lambda request, role="primary": SimpleNamespace(
+        told = []
+        model = SimpleNamespace(invoke=lambda request, role="primary": told.append(
+            request.messages[0]["content"]) or SimpleNamespace(
             text=json.dumps({"groups": [{"name": "All", "items": ["t1", "t2"]}]})))
         groups = ListGroups(self.db, lambda: model, {"todo": lambda: items, "assigned": lambda: []},
                             allowed=lambda: True)
-        asked = []
-        groups.retriever = SimpleNamespace(the_users_own=lambda *a, **k: asked.append((a, k)) or "")
-        groups.group("todo")
-        args, kwargs = asked[0]
-        self.assertEqual(args[0], "Count the otters Tune the violin")
-        self.assertEqual(kwargs["site"], "list grouping todo")
+        self.assertFalse(hasattr(groups, "retriever"))
+        self._rule("general", "Group the otter counts apart", "active")
+        with _on():
+            groups.group("todo")
+        self.assertNotIn("what_the_user_did_elsewhere", json.loads(told[0]))
+        self.assertEqual(self._records(), [], "nothing retrieved")
 
 
 class AtAMomentToSpeakTests(Base):
@@ -356,28 +258,6 @@ class AtAMomentToSpeakTests(Base):
         found = self.retriever.retrieve(("notifications",), "the otter")
         self.assertEqual([one["id"] for one in found["rules"]], [rule])
 
-    def test_coming_back_the_query_is_what_they_were_doing_not_the_title_alone(self) -> None:
-        self.db.execute(
-            "INSERT INTO states (id, title, detail, source, about, starts_at, ends_at, status, "
-            "reason, created_at, updated_at, metadata) VALUES ('state_t', 'Counting kelp "
-            "otters', 'the harbour tally', 'agent', 'user', '2026-01-01T10:00:00+00:00', "
-            "'2026-01-01T11:00:00+00:00', 'active', '', 'x', 'x', '{}')")
-        decider = self.app.monitor_decider
-        seen = self._catch(decider)
-        context = {"activator": {"id": "act_b", "name": "Back after an absence",
-                                 "purpose": "where they left off", "group": "recommend"},
-                   "window": {}, "signals": {"title": "WeChat", "application": "WeChat.exe"},
-                   "why": []}
-        with self.assertRaises(_Stop):
-            decider.recommend(self.app.monitor, dict(context["activator"], then=[]), {},
-                              context, "f1")
-        query = seen[0][0]
-        self.assertIn("WeChat", query)
-        self.assertIn("Counting kelp otters", query)
-
-    _catch = TheQueryIsTheContentTests._catch
-
-
 class RecordedTests(Base):
 
     def test_every_retrieval_kept_where_the_debugger_is(self) -> None:
@@ -408,12 +288,11 @@ class RecordedTests(Base):
         self.app.lesson_retriever.embedder = _Embedder()
         with _on():
             with rt.retrieval_site("around"):
-                self.app.calendar_nature.relevant_text("otter")
-            self.app.calendar_nature.relevant_text("otter")
-            self.app.agent.tools.call("lesson_find", {"moment": "otter"})
+                self.app.lesson_retriever.text(("notifications",), "otter")
+            self.app.lesson_retriever.text(("notifications",), "otter")
+            # (The chat's lesson_find went, 2026-11-22: the chat retrieves no lessons.)
         self.assertEqual([one["site"] for one in self._records()],
-                         ["around", "test_lesson_retrieval.test_a_site_said_around_the_call_or_found",
-                          "chat lesson_find"])
+                         ["around", "test_lesson_retrieval.test_a_site_said_around_the_call_or_found"])
 
     def test_read_in_the_debugger_newest_first_by_site(self) -> None:
         from personalized_agent.api.routes import build_routes

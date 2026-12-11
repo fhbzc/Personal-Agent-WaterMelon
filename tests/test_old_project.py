@@ -16,61 +16,12 @@ from unittest import mock
 import support  # noqa: F401
 from support import TemporaryAgent
 
-from personalized_agent.heartbeat.monitor import signals as sg
-from personalized_agent.heartbeat.monitor.operations import ProjectMatcher
+from personalized_agent.heartbeat.activity import signals as sg
+from personalized_agent.heartbeat.activity.operations import ProjectMatcher
 from personalized_agent.heartbeat.states import task_projects as tp
 
 #: A one-pixel picture.
 PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
-
-
-class NewWorkIsGoneTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.monitor = self.agent.app.monitor
-
-    def test_it_is_not_built_in_and_not_an_event(self) -> None:
-        listed = [one["builtin"] for one in self.monitor.store.list()]
-        self.assertNotIn("new_work", listed)
-        self.assertIn("old_project", listed)
-        self.assertNotIn("new_work", sg.EVENTS)
-        self.assertIn("old_project", sg.EVENTS)
-        old = next(one for one in self.monitor.store.list() if one["builtin"] == "old_project")
-        self.assertEqual(old["cooldown_minutes"], 5, "the user, 2026-11-07: five minutes between looks")
-
-    def test_an_installed_copy_is_taken_away_once(self) -> None:
-        from personalized_agent.heartbeat.monitor.builtins import GONE
-        ident, _warnings = self.monitor.store.add(
-            {"name": "New work begins", "group": "recommend", "purpose": "x",
-             "when": {"event": "back"},
-             "then": [{"do": "ask_model", "handler": "recommend", "brief": "x"}]},
-            "built in", "built in", builtin="new_work")
-        self.monitor._write_builtins()
-        self.assertNotIn(ident, [one["id"] for one in self.monitor.store.list()])
-        self.assertEqual(self.monitor.store.changes(ident)[0]["why"], GONE["new_work"])
-
-    def test_no_limit_a_day_only_five_minutes_between(self) -> None:
-        """The user, 2026-11-07: "我觉得不要设置限制，冷却5min就行"."""
-        old = next(one for one in self.monitor.store.list() if one["builtin"] == "old_project")
-        now = datetime.now(timezone.utc).astimezone().replace(hour=12, minute=0, second=0,
-                                                             microsecond=0)
-        for one in range(7):
-            self.monitor.db.execute(
-                "INSERT INTO monitor_firings (id, activator_id, at, how, score, why, action, acted, "
-                "context) VALUES (?, ?, ?, 'tick', 0, '', 'ask_model:old_project', 1, '{}')",
-                (f"f{one}", old["id"], (now - timedelta(minutes=10 + one)).isoformat()))
-        self.assertNotIn("already today", self.monitor._held(old, "tick", now))
-        self.assertNotIn("cooldown", self.monitor._held(old, "tick", now))
-        self.assertEqual(self.monitor._held(old, "tick", now - timedelta(minutes=7)), "in its cooldown")
-
-    def test_only_a_built_in_one_asks_this_way(self) -> None:
-        from personalized_agent.heartbeat.monitor import activators as act
-        with self.assertRaises(ValueError):
-            act.check({"name": "Mine", "group": "recommend", "purpose": "x",
-                       "when": {"event": "old_project"},
-                       "then": [{"do": "ask_model", "handler": "old_project"}]})
 
 
 class WhenItIsSaidTests(unittest.TestCase):
@@ -78,7 +29,7 @@ class WhenItIsSaidTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.addCleanup(self.agent.cleanup)
-        self.signals = self.agent.app.monitor_signals
+        self.signals = self.agent.app.activity_signals
 
     def _now(self, **more):
         said = {"present": True, "project_id": "p-orchard", "date": "2026-03-11",
@@ -173,7 +124,7 @@ class TheLinesFromTheirWeeksTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.addCleanup(self.agent.cleanup)
-        self.signals = self.agent.app.monitor_signals
+        self.signals = self.agent.app.activity_signals
         self.db = self.signals.db
         self.now = datetime.now(timezone.utc).astimezone().replace(hour=12, minute=0, second=0,
                                                                   microsecond=0)
@@ -205,91 +156,6 @@ class TheLinesFromTheirWeeksTests(unittest.TestCase):
         self.assertEqual(said["old_project_least_minutes"], 1.0)
 
 
-class WhatTheModelSeesAndSaysTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.decider = self.app.monitor_decider
-        self.db = self.decider.db
-        described = {"title": "Orchard survey", "what_it_is": "A survey of old orchards",
-                     "summary": "Cleaning the survey answers",
-                     "todo": [{"id": "t1", "text": "Weight the answers by region"},
-                              {"id": "t2", "text": "Draw the map", "done": True}]}
-        self.db.execute("INSERT INTO state_tasks (id, number, members, described, created_at, "
-                        "updated_at) VALUES ('p-orchard', 1, '[]', ?, '2026-03-01', '2026-03-01')",
-                        (json.dumps(described),))
-        tp.RunTasks(self.db).add([{
-            "id": "t-1", "title": "Clean the survey answers", "summary": "Answers cleaned",
-            "states": [], "project_id": "p-orchard", "ends_at": "2026-03-05T10:00:00+00:00",
-            "resources": [{"kind": "main", "where": "D:\\work\\orchard", "what": "its folder"},
-                          {"kind": "data", "where": "D:\\work\\orchard\\answers.csv",
-                           "what": "the answers"}]}])
-        self.one = next(a for a in self.app.monitor.store.list() if a["builtin"] == "old_project")
-        self.context = {"activator": self.one, "why": ["event old_project"], "signals": {
-            "project_id": "p-orchard", "project": "Orchard survey", "project_how": "paths",
-            "project_dwell_minutes": 3.0, "project_days_since": 6.0, "date": "2026-03-11",
-            "application": "Code.exe", "title": "answers.csv - orchard - Visual Studio Code"}}
-        shot = Path(self.agent.root) / "shot.png"
-        shot.write_bytes(PIXEL)
-        now = datetime.now(timezone.utc).isoformat()
-        for kind, data in (("screen.text", {"window_title": self.context["signals"]["title"],
-                                            "text": "region,answer,weight"}),
-                           ("screen.shot", {"path": str(shot)})):
-            self.db.execute("INSERT INTO raw_events (id, event_type, source, timestamp, application, "
-                            "data, metadata, processed) VALUES (?, ?, 'test', ?, 'Code.exe', ?, '{}', 0)",
-                            (f"e-{kind}", kind, now, json.dumps(data)))
-
-    def _asked(self, answer):
-        asked = []
-
-        def ask(system, content, task, **more):
-            asked.append({"content": content, **more})
-            return json.dumps(answer)
-        return asked, ask
-
-    def test_not_that_project_nothing_is_sent(self) -> None:
-        asked, ask = self._asked({"same": False, "seen": "a chat where its link passed"})
-        with mock.patch.object(self.decider, "_ask", side_effect=ask), \
-                mock.patch.object(self.app.monitor, "say") as said:
-            out = self.decider.old_project(self.app.monitor, self.one, self.context, "f1")
-        said.assert_not_called()
-        self.assertFalse(out["sent"])
-        self.assertIn("link passed", out["why"])
-        self.assertEqual(self.app.monitor._kv(sg.OLD_TOLD.format("p-orchard")), "",
-                         "not that project: it may be looked at again today")
-        looked = self.app.monitor._kv(sg.OLD_LOOKED.format(sg.old_window_key(
-            "Code.exe", "answers.csv - orchard - Visual Studio Code")))
-        self.assertTrue(looked, "but not in this window for half an hour")
-
-    def test_that_project_where_it_stood_what_is_left_where_things_are(self) -> None:
-        asked, ask = self._asked({"same": True, "seen": "its answers.csv is open", "title": "Back at the orchard survey",
-                                  "message": "Weight the answers next.", "reason": "back after 6 days"})
-        with mock.patch.object(self.decider, "_ask", side_effect=ask), \
-                mock.patch.object(self.app.monitor, "say", return_value={"said": True}) as said:
-            self.decider.old_project(self.app.monitor, self.one, self.context, "f1")
-        content = asked[0]["content"]
-        for words in ("A survey of old orchards", "Clean the survey answers",
-                      "Weight the answers by region", "main | D:\\work\\orchard | its folder",
-                      "region,answer,weight", "A picture of it"):
-            self.assertIn(words, content)
-        self.assertNotIn("Draw the map", content, "a finished to-do is not left")
-        self.assertEqual(asked[0]["pictures"][0]["media_type"], "image/png")
-        kwargs = said.call_args.kwargs
-        self.assertTrue(kwargs["content"])
-        self.assertTrue(kwargs["summary"], "a summary, not a notification or a recommendation")
-        self.assertIn("answers.csv is open", kwargs["why"])
-        self.assertEqual(self.app.monitor._kv(sg.OLD_TOLD.format("p-orchard")), "2026-03-11")
-
-    def test_unsure_is_not_the_same(self) -> None:
-        asked, ask = self._asked({"title": "Back at it", "message": "x"})
-        with mock.patch.object(self.decider, "_ask", side_effect=ask), \
-                mock.patch.object(self.app.monitor, "say") as said:
-            self.decider.old_project(self.app.monitor, self.one, self.context, "f1")
-        said.assert_not_called()
-
-
 class SummariesAreAKindOfTheirOwnTests(unittest.TestCase):
     """The user, 2026-11-07: back to an old project and the evening report are summaries; the line
     beside the avatar says what kinds wait."""
@@ -298,37 +164,12 @@ class SummariesAreAKindOfTheirOwnTests(unittest.TestCase):
         self.agent = TemporaryAgent()
         self.addCleanup(self.agent.cleanup)
         self.app = self.agent.app
-        self.monitor = self.app.monitor
-        self.one = next(a for a in self.monitor.store.list() if a["builtin"] == "old_project")
-
-    def test_said_as_a_summary_it_waits_unless_it_pops_and_is_grouped_apart(self) -> None:
-        from personalized_agent.common.notifications import category_of
-        context = {"activator": self.one, "signals": {}}
-        waits = self.monitor.say("Back at the orchard survey", "x", context, "f1", content=True,
-                                 summary=True)
-        pops = self.monitor.say("Your day", "y", dict(context, activator=dict(self.one, delivery="pop")),
-                                "f2", summary=True)
-        rows = {row["id"]: row for row in self.app.notifications.waiting()}
-        self.assertIn(waits["notification_id"], rows)
-        self.assertNotIn(pops["notification_id"], rows)
-        self.assertEqual(category_of(rows[waits["notification_id"]]), "Summaries")
-        self.monitor.say("Tide tables", "z", context, "f3", content=True, recommended=True)
-        names = [part["name"] for part in self.app.quick_sections("waiting")]
-        self.assertEqual(names, ["Recommended content", "Summaries"])
-
-    def test_the_evening_report_is_a_summary_and_still_comes_up(self) -> None:
-        decider = self.app.monitor_decider
-        evening = next(a for a in self.monitor.store.list() if a["builtin"] == "evening_closing")
-        with mock.patch.object(decider, "_ask", return_value="A long day on the survey."),                 mock.patch.object(self.monitor, "say", return_value={"said": True}) as said:
-            decider.write_evening(self.monitor, {"activator": evening, "signals": {}}, "f1")
-        self.assertTrue(said.call_args.kwargs["summary"])
-        self.assertNotIn("pops", said.call_args.kwargs, "the evening trigger's own setting says")
 
     def test_the_line_a_row_a_kind_notifications_summaries_recommendations(self) -> None:
         from personalized_agent.common.notifications import waiting_lines
         same = lambda text: text  # noqa: E731
         self.assertEqual(waiting_lines({"Recommended content": 2, "Summaries": 1, "Reminders": 1,
-                                        "Other": 2}, same),
+                                        "Needs you": 1, "Work update": 1}, same),
                          [("notifications", "3 notifications"), ("summaries", "1 summary"),
                           ("recommendations", "2 recommendations")])
         self.assertEqual(waiting_lines({"Summaries": 2}, same), [("summaries", "2 summaries")])

@@ -85,11 +85,12 @@ class PipeTransport:
 
     name = "pipe"
 
-    def __init__(self, command: List[str]) -> None:
+    def __init__(self, command: List[str], env: Optional[Dict[str, str]] = None,
+                 cwd: Optional[str] = None) -> None:
         self.process = children.popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True,
-            encoding="utf-8", errors="replace", bufsize=1,
+            encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=cwd,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if sys.platform.startswith("win") else 0,
         )
@@ -134,10 +135,16 @@ class PtyTransport:
 
     name = "pty"
 
-    def __init__(self, command: List[str]) -> None:
+    def __init__(self, command: List[str], env: Optional[Dict[str, str]] = None,
+                 cwd: Optional[str] = None) -> None:
         from winpty import PtyProcess
 
-        self.process = PtyProcess.spawn(command, dimensions=PTY_SIZE)
+        extra: Dict[str, Any] = {}
+        if env is not None:
+            extra["env"] = env
+        if cwd is not None:
+            extra["cwd"] = cwd
+        self.process = PtyProcess.spawn(command, dimensions=PTY_SIZE, **extra)
 
     @staticmethod
     def available() -> bool:
@@ -199,6 +206,95 @@ class PtyTransport:
                 self.process.terminate(force=True)
         except Exception:                          # pragma: no cover
             log.debug("could not stop the sign-in terminal", exc_info=True)
+
+
+class PosixPtyTransport:
+    """A terminal this application owns on macOS and Linux, for a tool that only
+    renders to one (Google Antigravity's agy, the user, 2026-11-23): the tool's
+    side of a pseudo-terminal, read and written from here."""
+
+    name = "pty"
+
+    def __init__(self, command: List[str], env: Optional[Dict[str, str]] = None,
+                 cwd: Optional[str] = None) -> None:
+        import os
+        import pty
+
+        master, slave = pty.openpty()
+        try:
+            import fcntl
+            import struct
+            import termios
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", PTY_SIZE[0], PTY_SIZE[1], 0, 0))
+        except Exception:                          # pragma: no cover - the size is a nicety
+            log.debug("could not size the sign-in terminal", exc_info=True)
+        try:
+            self.process = children.popen(command, stdin=slave, stdout=slave, stderr=slave,
+                                          env=env, cwd=cwd, close_fds=True)
+        finally:
+            os.close(slave)
+        self._master = master
+
+    @staticmethod
+    def available() -> bool:
+        if sys.platform.startswith("win"):
+            return False
+        try:
+            return importlib.util.find_spec("pty") is not None
+        except Exception:                          # pragma: no cover
+            return False
+
+    def read_stream(self, sink: "queue.Queue") -> None:
+        import os
+        try:
+            while True:
+                try:
+                    data = os.read(self._master, 1024)
+                except OSError:
+                    break                          # the tool's side closed: it ended
+                if not data:
+                    break
+                sink.put(data.decode("utf-8", errors="replace"))
+        finally:
+            sink.put(None)
+
+    def write(self, text: str) -> None:
+        import os
+        os.write(self._master, text.encode("utf-8"))
+
+    def alive(self) -> bool:
+        return self.process.poll() is None
+
+    def wait(self, timeout: float) -> Optional[int]:
+        try:
+            return self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def stop(self) -> None:
+        import os
+        if self.process.poll() is None:
+            children.end_tree(self.process)
+            try:
+                self.process.wait(timeout=10)
+            except Exception:                      # pragma: no cover - already gone
+                pass
+        try:
+            os.close(self._master)
+        except OSError:
+            pass
+
+
+def terminal_transport(command: List[str], env: Optional[Dict[str, str]] = None,
+                       cwd: Optional[str] = None) -> Any:
+    """The tool run in a terminal this application owns, where one can be made
+    here - Windows' (pywinpty) or a POSIX one - else over plain pipes."""
+    if sys.platform.startswith("win"):
+        if PtyTransport.available():
+            return PtyTransport(command, env=env, cwd=cwd)
+    elif PosixPtyTransport.available():
+        return PosixPtyTransport(command, env=env, cwd=cwd)
+    return PipeTransport(command, env=env, cwd=cwd)
 
 
 # ---------------------------------------------------------------------------

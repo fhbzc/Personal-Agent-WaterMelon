@@ -21,9 +21,22 @@ from personalized_agent.agent import playworld as pw
 CONFIG = SimpleNamespace(get=lambda key, default=None: default)
 
 
-def two_steps(said):
-    """The feeling's two calls answered: its paragraph (play_world_mood), then its land from it (play_world_mood_scene)."""
-    return {muse.TASK_MOOD: {"mood": said.get("mood") or "These days were long and quiet."}, muse.TASK_MOOD_SCENE: said}
+def setUpModule() -> None:
+    # THE OLD FILLER'S OWN WORKINGS, TESTED AS THEY WERE (a room's card things, the story's stations, the materials'
+    # things, the ground thickened, the news): the keepsake way (agent/playkeepsakes.py; the user, 2026-11-24) - only
+    # the bare structure laid as plain things - is tested in test_play_keepsakes.py.
+    pw.PlayWorld.KEEPSAKE_WAY = False
+
+
+def tearDownModule() -> None:
+    pw.PlayWorld.KEEPSAKE_WAY = True
+
+
+def a_look(land, switch=True, **more):
+    """The land's look answered (play_world_land_check, 2026-11-24): a switch to `land` (its scene, name, look...)."""
+    return {muse.TASK_LAND_CHECK: {"switch": switch, "why": "w", "theme": "t",
+                                   "mood": more.pop("mood", "These days were long and quiet."), **more,
+                                   **({"land": land} if land else {})}}
 
 
 class ByTask:
@@ -34,7 +47,8 @@ class ByTask:
 
     def invoke(self, request, role=""):
         self.asked.append(request)
-        return SimpleNamespace(text=json.dumps(self.said.get(request.task, {})))
+        # a call tagged with its cause ("play_world_room:new", 2026-11-22) answered as its task
+        return SimpleNamespace(text=json.dumps(self.said.get(request.task, self.said.get(request.task.split(":")[0], {}))))
 
 
 class Rows:
@@ -70,45 +84,58 @@ class TheFeelingChoosesTheSceneTests(unittest.TestCase):
         self.assertEqual(len(read["their_rhythm"]), 2, "one line a day")
         self.assertTrue(any("moments at work" in line for line in read["their_rhythm"]))
 
-    def test_a_paragraph_first_then_the_land_from_the_paragraph_alone(self) -> None:
-        """2026-11-19: "agent看了这个心情之后写的一段话，然后根据这段话再选地区，而不是直接生成心情词（一段话表达内容更多一点）"."""
+    def test_the_look_is_one_call_told_the_land_and_what_the_days_went_to(self) -> None:
+        """2026-11-24: "only significant topic change 才变land ... land expansion 每15天做一个check是否变化" - one call, the
+        land's main theme and what the fifteen days went to, their rhythm and a few of their words."""
         with tempfile.TemporaryDirectory() as folder:
-            said = two_steps({"mood": "Slow rainy days, deep in one thing, a little tired by night.", "scene": "rainy_forest",
-                              "land_name": "The Dripping Wood", "why": "w"})
+            said = a_look(None, switch=False, feeling="steady", to_them="Keep going.",
+                          mood="Slow rainy days, deep in one thing, a little tired by night.",
+                          fields=[{"field": "AI", "events": "A big release.", "feeling": "turmoil"}])
             keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG,
                                   feelings=lambda s, u: {"their_words": ["one more bug"], "their_rhythm": ["d"]})
-            mood = keeper._mood(keeper.world(), "2026-11-01", "2026-11-08")
-            first, second = keeper.models.asked
-            self.assertEqual((first.task, second.task), (muse.TASK_MOOD, muse.TASK_MOOD_SCENE))
-            self.assertIn("their_words", first.messages[0]["content"])
-            told = json.loads(second.messages[0]["content"])
-            self.assertEqual(told, {"mood": "Slow rainy days, deep in one thing, a little tired by night."},
-                             "the land chosen from the paragraph alone")
-            self.assertNotIn("feeling", mood, "no mood word")
-            self.assertEqual(mood["mood"], told["mood"])
+            world = keeper.world()
+            land = world["regions"][0]
+            land.update(starter=False, scene="rainy_forest", name="The Dripping Wood", days=["2026-10-01", "2026-10-16"])
+            land.pop("closed", None)
+            world["tasks"] = {"t1": {"title": "Hive census", "day_minutes": {"2026-10-03": 300, "2026-10-20": 240}}}
+            check = keeper._land_check(world, "2026-10-31T00:00:00")
+            [asked] = keeper.models.asked
+            self.assertEqual(asked.task, muse.TASK_LAND_CHECK)
+            self.assertTrue(asked.builtin_web, "the field's weather searched, as the feeling's was")
+            self.assertEqual(pw.role_of(asked.task), "primary")
+            told = json.loads(asked.messages[0]["content"])
+            self.assertEqual(told["these_days"], "2026-10-16 to 2026-10-31")
+            self.assertEqual(told["land_now"]["went_to"], [{"name": "Hive census", "hours": 5.0, "days": 1, "share": "100%"}])
+            self.assertEqual(told["went_to"][0]["hours"], 4.0)
+            self.assertIn("their_words", told)
+            self.assertIn("THEME ", told["scenes"], "the scenes told with the call")
+            self.assertFalse(check["switch"])
+            self.assertEqual(world["land_checks"][-1]["until"], "2026-10-31")
+            self.assertEqual(world["moods"][-1]["mood"], "Slow rainy days, deep in one thing, a little tired by night.")
+            self.assertEqual(world["moods"][-1]["fields"][0]["field"], "AI", "their field's weather kept")
         from personalized_agent.common import modules
-        self.assertEqual(modules.module_of(muse.TASK_MOOD_SCENE), "play_world")
+        self.assertEqual(modules.module_of(muse.TASK_LAND_CHECK), "play_world")
 
-    def test_a_scene_not_on_the_list_is_no_feeling(self) -> None:
+    def test_a_scene_not_on_the_list_is_no_land(self) -> None:
         self.assertIsNone(muse.read_mood({"scene": "lava_moon"}))
         mood = muse.read_mood({"feeling": "low", "scene": "snowfield", "land_name": "The Quiet Drifts",
-                               "why": "You wrote less, and late.", "changed": True})
-        self.assertEqual((mood["scene"], mood["changed"]), ("snowfield", True))
+                               "why": "You wrote less, and late."})
+        self.assertEqual(mood["scene"], "snowfield")
+        self.assertNotIn("changed", mood, "no swing of a feeling asked")
+        stays = muse.read_land_check({"switch": True, "land": {"scene": "lava_moon"}})
+        self.assertFalse(stays["switch"], "a switch to no land of the list: the land stays")
+        self.assertIsNone(muse.read_land_check({"why": "no answer said"}))
 
-    def test_a_new_feeling_opens_a_land_of_its_scene_and_weather_whatever_was_said(self) -> None:
+    def test_a_new_main_theme_opens_a_land_of_its_scene_and_weather_whatever_was_said(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            said = two_steps({"feeling": "low", "scene": "snowy_peaks", "land_name": "The Long Climb",
-                                     "why": "Long days, few words.", "changed": True})
-            keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG, feelings=lambda s, u: {"their_words": ["ok"]})
+            keeper = pw.PlayWorld(Path(folder), ByTask({}), CONFIG)
             world = keeper.world()
-            mood = keeper._mood(world, "2026-11-01T00:00:00", "2026-11-08T00:00:00")
-            self.assertEqual(world["moods"][-1]["scene"], "snowy_peaks", "kept, each stretch its own")
-            self.assertFalse(keeper._mood_opens_land(world, mood, "2026-11-08"), "the starting village left by its own rule")
             world["regions"][-1].update(starter=False, made="2026-10-20", biome="seaside", scene="sunny_islands")
-            self.assertTrue(keeper._mood_opens_land(world, mood, "2026-11-08"))
-            self.assertFalse(keeper._mood_opens_land(world, {**mood, "changed": False}, "2026-11-08"), "a small swing")
-            self.assertFalse(keeper._mood_opens_land(world, mood, "2026-10-20"), "a land stands its day first")
-            keeper._mood_now, keeper._mood_opens = mood, True
+            world["regions"][-1].pop("closed", None)
+            mood = muse.read_land_check({"switch": True, "mood": "m", "feeling": "low",
+                                         "land": {"scene": "snowy_peaks", "land_name": "The Long Climb",
+                                                  "why": "Long days, few words."}})["land"]
+            keeper._new_land, keeper._land_switch = mood, True
             region = keeper._open_region(world, {"biome": "desert", "weather": "fair", "theme": "quiet",
                                                  "architecture": "stone", "landmark": "fountain"}, "2026-11-08", None)
             self.assertEqual((region["biome"], region["weather"], region["scene"]), ("snow", "snowy", "snowy_peaks"))
@@ -138,21 +165,22 @@ class AHouseFirstTests(unittest.TestCase):
             self.assertEqual({one["zone"] for one in world["items"]}, {home}, "every thing in the house")
             self.assertIn("Counts", [one["name"] for one in world["items"]])
 
-    def test_a_feeling_read_from_enough_opens_the_world_outside_as_its_land(self) -> None:
+    def test_a_look_at_enough_of_their_days_opens_the_world_outside_as_its_land(self) -> None:
         self.assertGreaterEqual(len(muse.MOOD_SCENES), 40, "dozens of lands to imagine from")
-        self.assertIn('"mood": "<the paragraph>"', muse.MOOD_SYSTEM, "the feeling written first")
+        self.assertIn('"mood": "<how these days felt', muse.LAND_CHECK_SYSTEM, "the feeling written")
         with tempfile.TemporaryDirectory() as folder:
-            said = two_steps({"mood": "Long quiet days.", "feeling": "calm", "scene": "misty_lake",
-                                     "land_name": "Stillwater", "why": "You wrote slowly."})
+            said = a_look({"scene": "misty_lake", "land_name": "Stillwater", "why": "You wrote slowly."},
+                          mood="Long quiet days.", feeling="calm")
             few = pw.PlayWorld(Path(folder) / "a", ByTask(said), CONFIG, feelings=lambda s, u: {"their_words": ["hi"]})
             world = few.world()
-            mood = few._mood(world, "2026-11-01", "2026-11-08")
-            self.assertLess(mood["evidence"], muse.FIRST_LAND_EVIDENCE, "too little to know them by")
+            self.assertIsNone(few._land_check(world, "2026-11-08T00:00:00"))
+            self.assertEqual(few.models.asked, [], "too little to know them by: not even asked")
             many = pw.PlayWorld(Path(folder) / "b", ByTask(said), CONFIG,
                                 feelings=lambda s, u: {"their_words": ["w"] * 6, "their_rhythm": ["d"] * 4})
             world = many.world()
-            mood = many._mood(world, "2026-11-01", "2026-11-08")
-            self.assertEqual(mood["mood"], "Long quiet days.")
+            mood = many._land_check(world, "2026-11-08T00:00:00")["land"]
+            self.assertEqual((mood["mood"], mood["feeling"]), ("Long quiet days.", "calm"))
+            self.assertIsNone(json.loads(many.models.asked[0].messages[0]["content"])["land_now"], "no land yet")
             many._open_outside(world, mood, "2026-11-08")
             region = world["regions"][0]
             self.assertNotIn("closed", region)
@@ -164,15 +192,15 @@ class AHouseFirstTests(unittest.TestCase):
 
     def test_the_lands_music_chosen_by_the_feeling(self) -> None:
         """2026-11-19: "你那个音乐也根据心情选"."""
-        self.assertIn('"music": the land', muse.mood_scene_system("home (warm)", "piano", "solo"))
+        self.assertIn('"music": the land', muse.land_check_system("home (warm)", "piano", "solo"))
         with tempfile.TemporaryDirectory() as folder:
-            said = two_steps({"mood": "m", "feeling": "low", "scene": "snowfield", "land_name": "Drifts",
-                                     "why": "w", "music": {"tempo": 60, "instrument": "piano", "mode": "minor",
-                                                           "melody": "A4 C5 E5 - D5 C5 B4 A4", "bass": "A2 F2"}})
+            said = a_look({"scene": "snowfield", "land_name": "Drifts", "why": "w",
+                           "music": {"tempo": 60, "instrument": "piano", "mode": "minor",
+                                     "melody": "A4 C5 E5 - D5 C5 B4 A4", "bass": "A2 F2"}}, mood="m", feeling="low")
             keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG,
                                   feelings=lambda s, u: {"their_words": ["w"] * 9})
             world = keeper.world()
-            mood = keeper._mood(world, "2026-11-01", "2026-11-08")
+            mood = keeper._land_check(world, "2026-11-08T00:00:00")["land"]
             self.assertEqual((mood["music"]["tempo"], mood["music"]["mode"]), (60, "minor"))
             keeper._open_outside(world, mood, "2026-11-08")
             self.assertEqual(world["regions"][0]["music"], mood["music"], "the land plays it")
@@ -236,7 +264,7 @@ class TheMusesTests(unittest.TestCase):
                                                "mode": "minor", "melody": "C5 D5 E5 - G5 E5 D5 C5", "bass": "C3 G2 A2 F2"}},
                             "painting": {"title": "Comb", "by": "your agent",
                                          "pixels": {"palette": ["#ffcc00", "#000000"], "rows": ["01" * 16] * 32}},
-                            "video": {"title": "A hive", "url": "not an address"},
+                            "video": {"title": "A hive", "url": "https://example.org/hive"},
                             "design": "Gold light, wax and quiet.", "colours": ["#ffcc00", "nope"]},
                            {"project": "Someone else's", "design": "x"}]}
         read = muse.read_muses(found, ["Hive Census"], pw.tune_of, pw.drawn_pixels)
@@ -246,8 +274,19 @@ class TheMusesTests(unittest.TestCase):
         self.assertEqual(one["poem"]["url"], "https://example.org/poem")
         self.assertIn("tune", one["music"])
         self.assertIn("pixels", one["painting"])
-        self.assertNotIn("video", one, "no address, no video")
+        self.assertNotIn("video", one, "no video at all (2026-11-22: \"先把video drop了\")")
+        self.assertNotIn("VIDEO", muse.MUSE_SYSTEM)
         self.assertEqual(one["colours"], ["#ffcc00"])
+
+
+class MusesArePaintingsTests(unittest.TestCase):
+    def test_paintings_read_at_most_three(self) -> None:
+        found = {"muses": [{"project": "Hive Census", "paintings": [
+            {"title": f"Comb {n}", "by": "A painter", "year": "1890", "url": "https://example.org/c", "why": "gold"}
+            for n in range(5)], "design": "Gold light.", "colours": ["#ffcc00"]}]}
+        read = muse.read_muses(found, ["Hive Census"], lambda tune: None, lambda *a: None)["Hive Census"]
+        self.assertEqual([one["title"] for one in read["paintings"]], ["Comb 0", "Comb 1", "Comb 2"])
+        self.assertEqual(read["design"], "Gold light.")
 
 
 class EachRoomDesignedTests(unittest.TestCase):
@@ -285,12 +324,13 @@ class EachRoomDesignedTests(unittest.TestCase):
             world = keeper.world()
             zone = next(z for z in world["zones"] if z["id"] == zone_id)
             self.assertEqual(zone["designed"], "2026-11-08")
-            self.assertEqual(zone["muse"]["poem"]["lines"], ["Gold in the comb"], "its muses on its card")
+            # NEVER SHOWN (the user, 2026-11-25: "这个不需要显示素材"): no card, nothing of them laid.
+            self.assertNotIn("muse", zone)
+            self.assertNotIn("music", zone)
             mine = [one for one in world["items"] if one["zone"] == zone_id]
             kinds = {one["kind"] for one in mine}
             self.assertTrue({"bed", "table", "bookshelf", "rug", "window", "candle", "lantern"} <= kinds)
-            self.assertTrue(any(one.get("muse") and one["kind"] == "pixel_art_large" for one in mine), "its painting")
-            self.assertTrue(any(one.get("poem") for one in mine), "its poem on a post")
+            self.assertFalse(any(one.get("muse") or one.get("poem") for one in mine), "no painting, no poem laid")
             self.assertFalse(any(one.get("scale") for one in mine), "nothing made large in a room")
             table = next(one for one in mine if one["kind"] == "table")
             self.assertEqual(next(one for one in mine if one["kind"] == "candle")["on"], table["id"], "set on the table")
@@ -298,9 +338,10 @@ class EachRoomDesignedTests(unittest.TestCase):
             self.assertEqual(sum(1 for one in mine if one["kind"] == "bed"), 1, "a bed for a wall is no wall's")
             self.assertEqual(len({one["id"] for one in world["items"]}), len(world["items"]), "no id twice")
             self.assertEqual(keeper._thicken(world, "2026-11-09"), 0, "a room designed whole is not filled with rows")
-            # The model asked once to design it and once, shown it drawn, to look at it.
+            # The model asked once to design it and once, shown it drawn, to look at it - each call saying why: its
+            # first design (2026-11-22: what each cause costs, measured).
             tasks = [one.task for one in keeper.models.asked]
-            self.assertEqual(tasks, [muse.TASK_ROOM, muse.TASK_ROOM_LOOK])
+            self.assertEqual(tasks, [muse.TASK_ROOM + ":new", muse.TASK_ROOM_LOOK + ":new"])
             looked = keeper.models.asked[1].messages[0]["content"]
             self.assertEqual([part["type"] for part in looked], ["text", "image"])
 
@@ -335,11 +376,24 @@ class EachRoomDesignedTests(unittest.TestCase):
             self.assertEqual(sorted(said["blocks"]), ["0,0", "1,0"], "added to, the bad one left out")
             keeper.keep_minimap("7", [["2,2", "s4", "data:image/png;base64,CCC"]])
             self.assertEqual(sorted(keeper.minimap()["blocks"]), ["2,2"], "another drawing: the old let go")
+            # ITS CLOUDS WITH THE WHOLE PICTURE (2026-11-23: the sky city's clouds only after zooming out and in).
+            whole = {"left": 0, "top": 0, "w": 8, "h": 8, "sigs": {"2,2": "s4"}, "url": "data:image/png;base64,DDD", "cv": 2,
+                     "clouds": {"2,2": [{"x": 1.5, "y": 2.5, "seed": 7, "size": 2.25, "far": True, "evil": "<x>"},
+                                        {"x": "no"}]}}
+            keeper.keep_minimap("7", [["2,3", "s5", "data:image/png;base64,EEE"]], whole)
+            kept = keeper.minimap()["whole"]
+            self.assertEqual(kept["cv"], 2)
+            self.assertEqual(kept["clouds"], {"2,2": [{"x": 1.5, "y": 2.5, "seed": 7, "size": 2.25, "far": True}]},
+                             "numbers only; a bad clump left out")
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
         self.assertIn('api.get("/api/play/minimap")', page)
         self.assertIn('api.post("/api/play/minimap", { v: playMiniKeptVersion(), blocks, ...(whole ? { whole } : {}) })', page)
         self.assertIn("mine.sigs = new Map(todo.map(([cx, cy]) => [`${cx},${cy}`, playMiniSig(index, cx, cy)]));", page)
         self.assertIn("if (!index.miniOwn) {", page, "the world sorted into blocks once, not looked through for each")
+        self.assertIn("playCloudsSeen().set(key, clouds);", page)
+        self.assertIn("todo.splice(k, 1);\n          }", page.replace("\r\n", "\n"),
+                      "a block put in place from the whole picture has its clouds given back")
+        self.assertIn("clouds, cv: PLAY_MINI_CLOUDS_V }; play.miniWhole = whole;", page)
         self.assertNotIn("typeof playLayBlock === \"function\" ? playLayBlock", page, "no code hash in the version")
         routes = (support.ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
         self.assertIn('@route("GET", "/api/play/minimap")', routes)
@@ -351,14 +405,15 @@ class EachRoomDesignedTests(unittest.TestCase):
             keeper, zone_id = self._keeper(folder, {muse.TASK_ROOM: self.ROOM, muse.TASK_ROOM_LOOK: {}})
             before = keeper.world()
             keeper._design_rooms("2026-11-08")
-            self.assertIn(muse.TASK_ROOM, [one.task for one in keeper.models.asked])
+            self.assertIn(muse.TASK_ROOM + ":new", [one.task for one in keeper.models.asked])
             self.assertTrue((Path(folder) / pw.ROOM_DESIGNS_FILE).exists())
             kinds = sorted(one["kind"] for one in keeper.world()["items"] if one["zone"] == zone_id)
             keeper.save(before)                          # drawn again: the room as it was before it was designed
             keeper.models.asked.clear()
             keeper._design_rooms("2026-11-08")
             self.assertEqual([one.task for one in keeper.models.asked
-                              if one.task in (muse.TASK_ROOM, muse.TASK_ROOM_LOOK)], [], "no call: its design used again")
+                              if one.task.split(":")[0] in (muse.TASK_ROOM, muse.TASK_ROOM_LOOK)], [],
+                             "no call: its design used again")
             self.assertEqual(sorted(one["kind"] for one in keeper.world()["items"] if one["zone"] == zone_id), kinds)
 
     def test_the_rooms_instructions_the_same_each_time_for_the_cache(self) -> None:
@@ -368,8 +423,13 @@ class EachRoomDesignedTests(unittest.TestCase):
             keeper._design_rooms("2026-11-08")
             room, look = keeper.models.asked[0], keeper.models.asked[1]
             self.assertEqual(room.system, look.system, "the design and its look share one cache")
-            self.assertNotIn("none yet", room.system.split("THE LIBRARY")[0] if "THE LIBRARY" in room.system else "")
-            self.assertIn("library_now", json.loads(room.messages[0]["content"]))
+            # 2026-11-24: the library at the end of the one system prompt, said once - not in either message - and both
+            # calls' language in the same words, so the prompt as sent is the same byte for byte.
+            self.assertTrue(room.system.split(pw.ROOM_LIBRARY_NOTE)[0], "the instructions first")
+            self.assertIn(pw.ROOM_LIBRARY_NOTE, room.system)
+            self.assertNotIn("library_now", json.loads(room.messages[0]["content"]))
+            self.assertNotIn("library_now", json.loads(look.messages[0]["content"][0]["text"]))
+            self.assertEqual(room.language, look.language)
             self.assertIn("now_look_at_it", json.loads(look.messages[0]["content"][0]["text"]))
         source = Path(pw.__file__).read_text(encoding="utf-8")
         self.assertIn("chosen = sorted(rooms[:muse.ROOMS_MOST], key=lambda z: not indoors(z))", source)
@@ -466,25 +526,27 @@ class EveryCardOfTheWorkAThingTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in muse.subtree(muse.forest(self.CARDS), "c2")], ["c2", "c3"])
 
     def test_a_task_without_a_tree_given_one_once_and_kept(self) -> None:
+        # KEPT, NOT CALLED since 2026-11-22 (the trees come from the project pictures - tests/test_play_trees.py): the
+        # old way still works as it did.
         with tempfile.TemporaryDirectory() as folder:
             said = {muse.TASK_TREE: {"trees": {"t2": [{"id": "c1", "parent": "", "title": "Garden", "status": "working"},
                                                       {"id": "c2", "parent": "c1", "title": "Beds dug", "status": "done"},
                                                       {"id": "c3", "parent": "nowhere", "title": "Seeds", "status": "odd"}]}}}
             keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG, cards=lambda ids: {"t1": list(self.CARDS)})
             world = keeper.world()
-            trees = keeper._trees_of(world, ["t1", "t2"], "2026-11-19")
+            trees = keeper._card_trees_of(world, ["t1", "t2"], "2026-11-19")
             self.assertEqual([c["id"] for c in trees["t1"]], ["c0", "c1", "c2", "c3"], "the Work panel's own")
             self.assertEqual([c["depth"] for c in trees["t2"]], [0, 1, 0], "a parent not there: a root of its own")
             self.assertEqual(trees["t2"][2]["status"], "open")
             asked = json.loads(keeper.models.asked[0].messages[0]["content"])
             self.assertEqual([one["id"] for one in asked["tasks"]], ["t2"], "only the task with none")
             keeper.models.asked.clear()
-            keeper._trees_of(world, ["t1", "t2"], "2026-11-20")
+            keeper._card_trees_of(world, ["t1", "t2"], "2026-11-20")
             self.assertEqual(keeper.models.asked, [], "kept, and used again")
             # 2026-11-19: "我说的复用只要是play world 能复用就行": beside the world, so a world drawn again keeps it.
             self.assertNotIn("trees", world)
             keeper.path.rename(keeper.path.with_name("world.before-test.json"))
-            keeper._trees_of(keeper.world(), ["t2"], "2026-11-21")
+            keeper._card_trees_of(keeper.world(), ["t2"], "2026-11-21")
             self.assertEqual(keeper.models.asked, [], "the world drawn again: its trees not made again")
 
     def test_each_card_shown_by_the_rooms_design_and_the_rest_given_a_thing(self) -> None:
@@ -525,7 +587,7 @@ class EveryCardOfTheWorkAThingTests(unittest.TestCase):
         class Rooms(ByTask):
             def invoke(self, request, role=""):
                 self.asked.append(request)
-                if request.task != muse.TASK_ROOM:
+                if request.task.split(":")[0] != muse.TASK_ROOM:
                     return SimpleNamespace(text="{}")
                 sent = json.loads(request.messages[0]["content"])
                 row = len(answers) * 2                     # each batch a row of its own, its first card a chair
@@ -539,7 +601,8 @@ class EveryCardOfTheWorkAThingTests(unittest.TestCase):
             world = keeper.world()
             world["zones"][0]["designed"] = "before"
             zone = keeper._add_zone(world, "lab", "Hive lab", "Bees.", "2026-11-19")
-            zone.update(task="t1", w=14, h=12)
+            # far from the house, free ground beside it: grown where it stands, no annex (2026-11-22)
+            zone.update(task="t1", w=14, h=12, x=-33, y=-27, door=-33 + 1 + 14 // 2)
             world["tasks"] = {"t1": {"minutes": 9000}}
             world["work_trees"] = {"t1": muse.forest(cards)}
             keeper.save(world)
@@ -561,7 +624,7 @@ class EveryCardOfTheWorkAThingTests(unittest.TestCase):
         class Rooms(ByTask):
             def invoke(self, request, role=""):
                 self.asked.append(request)
-                if request.task != muse.TASK_ROOM:
+                if request.task.split(":")[0] != muse.TASK_ROOM:
                     return SimpleNamespace(text="{}")
                 sent = json.loads(request.messages[0]["content"])
                 asked.append(sent)
@@ -851,16 +914,19 @@ class InBothLanguagesTests(unittest.TestCase):
 
     def test_the_short_judging_calls_on_the_small_model(self) -> None:
         # 2026-11-20: "适合换：翻译、找图、看图、选主题、心情、事件、看一眼 ... 你可以试试".
-        for task in ("play_world_translate", "play_world_find", "play_world_find_look", "play_world_themes",
-                     "play_world_mood", "play_world_mood_scene", "play_world_events", "play_world_look"):
+        for task in ("play_world_find", "play_world_find_look", "play_world_themes",
+                     "play_world_events", "play_world_look"):
             self.assertEqual(pw.role_of(task), "fast_reply", task)
+        # 2026-11-24: the signs' translation on the large one ("这个可以变成大模型": long names kept short).
+        self.assertEqual(pw.role_of("play_world_translate"), "primary")
+        # 2026-11-24: the land's look, in place of the feeling's two calls, decides whether a land opens - the large one.
         for task in ("play_world_room", "play_world_room_look", "play_world_piece", "play_world_make", "play_world_muse",
-                     "play_world_grow"):
+                     "play_world_grow", muse.TASK_LAND_CHECK):
             self.assertEqual(pw.role_of(task), "primary", task)
         source = Path(pw.__file__).read_text(encoding="utf-8")
         self.assertIn('role=role_of(task))', source)
         find = (support.ROOT / "personalized_agent" / "agent" / "playfind.py").read_text(encoding="utf-8")
-        self.assertIn('role="fast_reply")', find)
+        self.assertIn('guard, "fast_reply")', find)
 
     def test_a_world_just_begun_is_in_both_languages_from_the_first_moment(self) -> None:
         # 2026-11-19: "你初始的item中英翻译可以做好，这样一开始就可以切换".
@@ -892,7 +958,9 @@ class InBothLanguagesTests(unittest.TestCase):
             self.assertEqual(list(asked), [f"zones:{home['id']}"], "that one only")
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
         self.assertIn('api.post("/api/play/translate", { key })', page)
-        self.assertIn('"feeling", "to_them", "look", "task_note", "fun_fact", "task_title"]', page, "a land's feeling and words, a card's lines, a place's task")
+        self.assertIn('"feeling", "to_them", "look", "task_note", "fun_fact", "task_title",', page, "a land's feeling and words, a card's lines, a place's task")
+        self.assertIn('"moment_what", "moment_project", "keepsake_idea", "surprise", "design_poem", "design_music", "design_painting", "design_how"]',
+                      page, "a keepsake's card (2026-11-24)")
         routes = (support.ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
         self.assertIn('@route("POST", "/api/play/translate")', routes)
 
@@ -1112,7 +1180,7 @@ class InBothLanguagesTests(unittest.TestCase):
                                "look": "Ice and pale timber."}, "Long cold days.")
         self.assertEqual((mood["feeling"], mood["to_them"], mood["look"]),
                          ("Tired, and a little alone", "Rest - you did enough.", "Ice and pale timber."))
-        self.assertIn('"to_them": "<what you say to them now', muse.MOOD_SCENE_SYSTEM)
+        self.assertIn('"to_them": "<what you say to them now', muse.LAND_CHECK_SYSTEM)
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
         self.assertIn('feeling: region.feeling || "", toThem: region.to_them || ""', page)
         self.assertIn("for f in (\"name\", \"why\"", (support.ROOT / "personalized_agent" / "agent" / "playworld.py")
@@ -1200,7 +1268,7 @@ class InBothLanguagesTests(unittest.TestCase):
         self.assertAlmostEqual(places.shape_limit(land, -1.5708), places.CHOSEN_REACH * shapes.reach("star", -1.5708), 6)
         # 2026-11-20: "你的主题地块一定是不规则的" - a land never takes a ruled outline.
         self.assertNotIn("shape", muse.read_mood({"scene": next(iter(muse.MOOD_SCENES)), "shape": "heart"}))
-        self.assertNotIn("THE LAND'S OWN OUTLINE", muse.mood_scene_system(), "no outline asked for a land")
+        self.assertNotIn("THE LAND'S OWN OUTLINE", muse.land_check_system(), "no outline asked for a land")
         room = {"kind": "study", "x": 3, "y": 5, "w": 21, "h": 13, "door": 14, "shape": {"kind": "star", "seed": 0}}
         floor = pw.PlayWorld.shaped_room(room, *pw.PlayWorld.floor_of(room))
         self.assertIn((14, 8 + 13 - 1), floor, "the way in from its door")
@@ -1224,17 +1292,24 @@ class InBothLanguagesTests(unittest.TestCase):
         self.assertIn('"ways_now"', muse.transport_system())
 
     def test_the_page_is_given_the_work_as_it_is_now(self) -> None:
-        # 2026-11-19 (a side agent): a card done today showed its widget ripe only when the world grew.
-        now = {"t1": [{"id": "a1", "status": "done", "minutes": 40}]}
+        # 2026-11-19 (a side agent): a card done today showed its widget ripe only when the world grew. Since 2026-11-22
+        # the cards are the project picture's (agent/playtrees.py): its to-do done now, its card done on the page.
+        picture = {"one_line": "Grow melons", "status": {"state": "active"},
+                   "todos": [{"id": "td-a1", "text": "Sow", "state": "done"}]}
+        now = {"t1": {"updated_at": "2026-11-23T08:00:00+00:00", "picture": picture, "deliverables": []}}
         with tempfile.TemporaryDirectory() as folder:
-            keeper = pw.PlayWorld(Path(folder), ByTask({}), CONFIG, cards=lambda ids: now)
-            world = {"work_trees": {"t1": [{"id": "a1", "parent": "", "title": "Sow", "status": "open", "depth": 0}]},
-                     "items": [{"id": "i1", "kind": "widget", "widget": "field_melon", "card": "a1", "card_status": "open"}],
-                     "great": {"p1": {"tasks": ["t1"], "stage_groups": [{"title": "Seeds", "cards": ["a1"]}], "stages": []}}}
+            keeper = pw.PlayWorld(Path(folder), ByTask({}), CONFIG, project_work=lambda ids: now)
+            world = {"work_trees": {"t1": [{"id": "t1:td-a1", "parent": "", "title": "Sow", "status": "open", "depth": 0}]},
+                     "work_trees_from": {"t1": "2026-11-22T08:00:00+00:00"},
+                     "items": [{"id": "i1", "kind": "widget", "widget": "field_melon", "card": "t1:td-a1",
+                                "card_status": "open"}],
+                     "great": {"p1": {"tasks": ["t1"], "stage_groups": [{"title": "Seeds", "cards": ["t1:td-a1"]}],
+                                      "stages": []}}}
             self.assertTrue(keeper.cards_now(world))
             self.assertEqual(world["work_trees"]["t1"][0]["status"], "done")
             self.assertEqual(world["items"][0]["card_status"], "done")
             self.assertEqual(world["great"]["p1"]["stages"][0]["done"], 1)
+            self.assertEqual(world["work_trees_from"]["t1"], "2026-11-22T08:00:00+00:00", "sent, the world's tree not rebuilt")
         routes = (support.ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
         self.assertIn("world_keeper.cards_now(world)", routes)
 
@@ -1294,7 +1369,7 @@ class InBothLanguagesTests(unittest.TestCase):
             self.assertEqual((piece["kit"], piece["interact"], pw.item_size(piece)), ("stack", "climb", (4, 4)))
             self.assertFalse([one for one in world["items"] if one["id"] == "i900"], "what stood on its ground let go")
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
-        self.assertIn("layer(\"pieces\", () => playPiecesDraw(size));", page)
+        self.assertIn('{ name: "pieces", h: 2.0, draw: (v) => playPiecesDraw(v.size) },', page)   # the layer table (2026-11-22)
         self.assertIn("function playPieceAct(item) {", page)
         act = (support.ROOT / "personalized_agent" / "api" / "web" / "play-act.js").read_text(encoding="utf-8")
         self.assertIn('if (near && near.kind === "piece" && typeof playPieceAct === "function" && playPieceAct(near)) return true;', act)
@@ -1333,9 +1408,11 @@ class InBothLanguagesTests(unittest.TestCase):
         self.assertIn("const PLAY_FINE = 2, PLAY_FINE_COLOURS = 24;", page)   # 2026-11-20: two, for memory
         self.assertIn("const step = Math.max(1, Math.floor(n / PLAY_FINE_SAMPLES));", page, "its palette from a sample")
         # "这套'把图转成精细像素'的流程 ... 也用到用户的图片、像素画和雕像上": pictures, statues and the agent's paintings.
-        self.assertIn("layer(\"fine things\", () => playFineThingsDraw(size));", page)
+        self.assertIn('{ name: "fine things", h: 2.1, near: true, draw: (v) => playFineThingsDraw(v.size) },', page)
         self.assertIn("frame: [5, 6, 22, 20], statue_of: [2, 4, 12, 18]", page)
-        self.assertIn('"svg": "<your own painting of it', muse.MUSE_SYSTEM)
+        # The muses are paintings found, never drawn nor shown (the user, 2026-11-25).
+        self.assertIn("AT LEAST ONE PAINTING", muse.MUSE_SYSTEM)
+        self.assertNotIn('"svg"', muse.MUSE_SYSTEM)
 
     def test_each_room_is_given_their_pictures_and_hangs_them(self) -> None:
         # 2026-11-19: "你现在在构建世界的时候，还是要让agent知道可以加入你自己的成果之类的信息（你现在好像没有用户的图片了），
@@ -1423,7 +1500,8 @@ class InBothLanguagesTests(unittest.TestCase):
             self.assertEqual((whole, kind), (shot.read_bytes(), "image/png"), "the original, whole")
             self.assertIsNone(keeper.original("shot-i99999"))
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
-        self.assertIn('shown.addEventListener("click", () => sideLarger(item.original_url || real));', page)
+        # a keepsake's painting opened from its own picture (2026-11-24)
+        self.assertIn('shown.addEventListener("click", () => sideLarger(item.original_url || real || shown.getAttribute("src")));', page)
         self.assertIn("const small = play.floorPixels.get(pixelKey) || playFinePixel(image,", page, "a floor's picture in pixels too (kept once made)")
         routes = (support.ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
         self.assertIn('one.pop(hidden, None)', routes, "where it is on their disk never sent")
@@ -1569,7 +1647,7 @@ class InBothLanguagesTests(unittest.TestCase):
             self.assertFalse([one for one in keeper.world()["items"] if one["id"] == "i950"])
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "play.js").read_text(encoding="utf-8")
         self.assertIn("if (!item.spec || !(item.w > 0 && item.h > 0)) {", page, "not designed yet: its scaffold")
-        self.assertIn('layer("signs", () => playSignsDraw(size));', page, "a layer that fails never stops the frame")
+        self.assertIn('{ name: "signs", h: 3.2, near: true, draw: (v) => playSignsDraw(v.size) },', page)
         self.assertIn("function playRideOverdue(now = performance.now()) {", page, "a ride never left on")
         self.assertIn("playRidingPiece(item)", page)
 
@@ -1693,29 +1771,30 @@ class InBothLanguagesTests(unittest.TestCase):
         i18n = (support.ROOT / "personalized_agent" / "api" / "web" / "i18n.js").read_text(encoding="utf-8")
         self.assertIn("textarea, pre, code, .side-play\";", i18n, "the page's translation leaves Play to its own")
 
-    def test_the_theme_first_then_a_scene_each_resting_till_its_theme_has_come_round(self) -> None:
-        # 2026-11-19: "model先选主题，再选场景，然后一个主题里的场景用过就停用，直到主题里所有场景都被用过再启用"
+    def test_the_theme_first_then_a_scene_every_one_open(self) -> None:
+        # 2026-11-19: "model先选主题，再选场景"; 2026-11-24 ("only significant topic change 才变land"): a land is a main
+        # theme of their life, its look what fits it - no scene resting, none counted, the least used not asked for.
         every = [s for _what, scenes in muse.SCENE_THEMES.values() for s in scenes]
         self.assertEqual(sorted(every), sorted(muse.MOOD_SCENES), "every scene in exactly one theme")
         self.assertEqual(len(every), len(set(every)))
         # 2026-11-20: space, the sea and the sky are themes of their own ("要加水下/海底类的主题场景，和天空/云端的主题场景，
         # 还有太空/宇宙的主题场景").
-        far = list(muse.SCENE_THEMES["cosmos"][1])
-        self.assertNotIn("starry_space", muse.scenes_open(["starry_space"])["cosmos"])
-        self.assertIn("starry_space", muse.scenes_open(["starry_space"], keep="starry_space")["cosmos"], "the land it is in")
-        self.assertEqual(muse.scenes_open(far)["cosmos"], far, "all used: the theme comes round again")
-        self.assertEqual(muse.scenes_open(far + ["moon_base"])["cosmos"], [s for s in far if s != "moon_base"])
         for theme in ("undersea", "sky", "cosmos"):
             self.assertGreaterEqual(len(muse.SCENE_THEMES[theme][1]), 5, theme)
             for scene in muse.SCENE_THEMES[theme][1]:
                 self.assertIn(scene, muse.SCENE_OWN, f"{scene}: its own houses and things")
-        open_now = muse.scenes_open(["quiet_grove"])
-        system = muse.mood_scene_system(open_now=open_now)
-        self.assertIn("THEME woods", system)
-        self.assertNotIn("- quiet_grove:", system, "resting: not offered")
-        self.assertIn('{"theme": "<the theme\'s name>", "scene":', system)
-        moved = muse.read_mood({"scene": "quiet_grove"}, "calm", open_now)
-        self.assertEqual((moved["scene"], moved["theme"]), (open_now["woods"][0], "woods"), "a resting one: its theme's next")
+        system, told = muse.land_check_system(), muse.scenes_told()
+        self.assertIn("THEME woods", told)
+        for scene in muse.MOOD_SCENES:
+            self.assertIn(f"  - {scene}: ", told, "every scene open")
+        self.assertNotRegex(told, r"\[(never )?used", "none counted")
+        self.assertFalse(hasattr(muse, "scenes_open"), "none resting")
+        self.assertNotIn("THEME woods", system, "told with the call (2026-11-24), the instructions the same each time")
+        self.assertEqual(system, muse.land_check_system())
+        self.assertIn('{{"theme": "<the theme\'s name>", "scene":'.replace("{{", "{"), system)
+        for push in ("never used best", "used least", "keeps finding new lands", "A SMALL SWING"):
+            self.assertNotIn(push, system)
+        self.assertIn("a scene the world has had before is as good as any other", system)
 
     def test_vehicles_heard_coming_and_going_and_each_animal_its_own_cry(self) -> None:
         # 2026-11-19: "交通工具驶过（飞机，火车，轮船等）要有由远及近的音效，动物也是要有被追赶的音效（不同动物不一样）"
@@ -1723,7 +1802,7 @@ class InBothLanguagesTests(unittest.TestCase):
         sound = (web / "play-sound.js").read_text(encoding="utf-8")
         self.assertIn("playSoundPassing();                                     // what goes by", sound)
         for look in ("train", "tram", "sleigh", "caravan", "coaster", "mine_cart", "ferry", "sailboat", "airship", "plane"):
-            self.assertIn(f"  {look}: {{ rumble:", sound, look)
+            self.assertRegex(sound, rf"\n  {look}: \{{ (clack: true, )?rumble:", look)
         self.assertIn("const k = Math.max(0.75, Math.min(1.3, PLAY_SOUND_SPEED / (PLAY_SOUND_SPEED -", sound, "pitch bent")
         animals = set()
         for _scenes, kinds in muse.SCENE_LIFE.values():
@@ -1743,7 +1822,8 @@ class InBothLanguagesTests(unittest.TestCase):
         self.assertNotIn("side-play-language-now", page, "no line saying it again")
         # 2026-11-19: "小地图上白框显示这里是黑的" - a strait laid between two lands out past them both, to no end.
         regions = (support.ROOT / "personalized_agent" / "api" / "web" / "play-regions.js").read_text(encoding="utf-8")
-        self.assertIn("const strait = d - landReach <= PLAY_SEA_MOST && gap / 2 < straitHalf", regions)
+        # 2026-11-24 ("你现在这个地块是不是阴影区域太大了"): as far out as the land's open side, no farther.
+        self.assertIn("const strait = d - landReach <= PLAY_OPEN_MOST && gap / 2 < straitHalf", regions)
         self.assertIn("const pad = PLAY_LAND_MOST + 2, R = PLAY_MINI_PX;", page)
         # 2026-11-20: kept beside the world, its version raised by hand only - never the code's hash.
         self.assertIn('if (said && String(said.v) === playMiniKeptVersion()) {', page, "kept pictures of the drawing that made them")
@@ -1764,7 +1844,7 @@ class InBothLanguagesTests(unittest.TestCase):
         self.assertIn('sessionStorage.setItem("playOpenAgain", "1");', notes)
         from personalized_agent.common import modules
         self.assertEqual(modules.module_of(pw.TASK_TRANSLATE), "play_world")
-        for task in (muse.TASK_MOOD, muse.TASK_MUSE, muse.TASK_ROOM, muse.TASK_ROOM_LOOK):
+        for task in (muse.TASK_LAND_CHECK, muse.TASK_MUSE, muse.TASK_ROOM, muse.TASK_ROOM_LOOK):
             self.assertEqual(modules.module_of(task), "play_world", task)
 
 

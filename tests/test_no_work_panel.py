@@ -34,8 +34,7 @@ class WhatThereIsToOpenTests(unittest.TestCase):
 
     def _made(self, run, readable=lambda _run, path: Path(path)):
         store = SimpleNamespace(workspace=lambda _unit: {})
-        app = SimpleNamespace(work=SimpleNamespace(readable_by=readable), state_heartbeat=SimpleNamespace(
-            experience=SimpleNamespace(store=store)))
+        app = SimpleNamespace(work=SimpleNamespace(readable_by=readable), experience=SimpleNamespace(store=store))
         return type(self.drafts)._made_by(SimpleNamespace(app=app), run, "u1")
 
     def test_what_it_handed_over_first(self) -> None:
@@ -94,72 +93,26 @@ class WorkStatusAsksTests(unittest.TestCase):
         self.app.work.run_states = lambda: list(self.states)
         self.going = [{"state": "ongoing", "run": "r1", "unit": "u1"}]
 
-    def test_it_says_what_it_waits_for_with_what_answers_it(self) -> None:
-        notes, actions = self.app._work_asks(self.going)
-        self.assertIn("Run a command outside the sandbox: tide --update", notes[0])
-        self.assertIn("It needs the new tables", notes[1])
-        self.assertEqual([one["label"] for one in actions], ["Approve", "Deny"])
-        self.assertEqual(actions[0]["path"], "/api/work/approve")
-        self.assertEqual(actions[0]["body"], {"run": "r1", "request": "act_1", "allow": True})
-        self.assertIs(actions[1]["body"]["allow"], False)
-        self.assertTrue(all(one["changes"] for one in actions), "read again, answered")
-
-    def test_a_model_that_needs_them_has_its_own_answers(self) -> None:
-        self.pending = [MODEL]
-        labels = [one["label"] for one in self.app._work_asks(self.going)[1]]
-        self.assertEqual(labels, ["Try again now", "End the run"])
-
-    def test_on_the_row_of_the_list_beside_the_avatar(self) -> None:
-        drafted = {"id": "d1", "text": "Fictional errand: tides", "detail": "", "at": "", "source": "add",
-                   "work": {"versions": self.going, "next": 2}}
-        self.app.drafts.assigned = lambda: [drafted]
-        self.app.drafts.of_todos = lambda: {}
-        rows = [row for part in self.app.quick_sections("todo") for row in part["rows"]]
-        self.assertIn("tide --update", rows[0]["note"])
-        self.assertEqual([one["label"] for one in rows[0]["actions"]][:2], ["Approve", "Deny"])
-
-    def test_answered_it_goes_on_and_asks_nothing_more(self) -> None:
-        from personalized_agent.api.routes import build_routes
-        answered = []
-        self.app.work.approve = lambda run, request, allow: answered.append(
-            (run, request, allow)) or {"id": request}
-        action = self.app._work_asks(self.going)[1][0]
-        body = action["body"]
-        request = SimpleNamespace(require=body.__getitem__, get=body.get)
-        build_routes(self.app)[("POST", action["path"])](request)
-        self.assertEqual(answered, [("r1", "act_1", True)])
-        self.pending = []
-        self.assertEqual(self.app._work_asks(self.going), ([], []))
-
-    def test_a_version_not_going_is_not_asked(self) -> None:
-        self.assertEqual(self.app._work_asks([{"state": "finished", "run": "r1"}]), ([], []))
-
-    def _due_soon(self) -> None:
-        """Its work due before the next summary: told at once (the user, 2026-11-12: "带上ddl")."""
-        self.app.run_deadline = lambda run: "2026-11-13 09:00"
-        self.app.approvals.urgent = lambda due, now=None: True
-
-    def test_a_command_with_no_deadline_waits_for_the_report(self) -> None:
-        """2026-11-12: "作为approve的一环" - with the rest of what is to be approved, not at once."""
-        self.app.run_deadline = lambda run: ""
+    def test_a_command_waits_for_the_report(self) -> None:
+        """2026-11-12: "作为approve的一环" - with the rest of what is to be approved, not at once; its deadline was the
+        old daily agenda's and went with it (2026-11-23)."""
         self.app.tell_work_waiting()
         self.assertEqual(self.app.notifications.recent(), [])
 
-    def test_told_once_and_it_pops(self) -> None:
-        self._due_soon()
+    def test_the_model_in_trouble_told_once_and_it_pops(self) -> None:
+        self.pending = [MODEL]
         self.app.tell_work_waiting()
         self.app.tell_work_waiting()
         said = self.app.notifications.recent()
         self.assertEqual(len(said), 1)
         self.assertEqual(said[0]["kind"], "approval")
-        self.assertIn("tide --update", said[0]["message"])
-        self.assertIn("2026-11-13 09:00", said[0]["message"], "its deadline said")
+        self.assertIn("usage limit reached", said[0]["message"])
         self.assertEqual(self.app.notifications.waiting_count(), 0, "not kept in the list")
 
-    def test_a_new_thing_asked_is_told_too(self) -> None:
-        self._due_soon()
+    def test_a_new_trouble_is_told_too(self) -> None:
+        self.pending = [MODEL]
         self.app.tell_work_waiting()
-        self.pending = [dict(COMMAND, id="act_2", what="tide --again")]
+        self.pending = [dict(MODEL, id="model_2", title="The model: signed out")]
         self.app.tell_work_waiting()
         self.assertEqual(len(self.app.notifications.recent()), 2)
 
@@ -183,10 +136,6 @@ class DraftsKeptTests(unittest.TestCase):
         listed = drafts.assigned()
         self.assertEqual([one["id"] for one in listed], [kept["id"]])
         self.assertEqual(listed[0]["work"]["versions"][0]["state"], "drafting")
-        # THE PLAN'S OWN ONLY (2026-11-20): the same as the list says, for the ones asked - none built besides.
-        self.assertEqual(drafts.assigned_of([kept["id"], other["id"]]), listed)
-        self.assertEqual(drafts.assigned_of([other["id"]]), [], "being written: not one of them")
-        self.assertEqual(drafts.assigned_of([]), [])
 
 
 if __name__ == "__main__":

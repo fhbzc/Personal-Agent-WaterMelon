@@ -37,20 +37,11 @@ class _Desktop:
         self.ran = []
         self.agent_window = type("W", (), {"state": lambda s: "normal"})()
 
-    def open_url(self, fragment="/"):
-        self.ran.append(("open", fragment))
+    def open_main_panel(self):
+        self.ran.append(("main panel",))
 
-    def _quick_panel(self, which):
-        self.ran.append(("panel", which))
-
-    def open_chat(self):
-        self.ran.append(("chat",))
-
-    def toggle_character(self):
-        self.ran.append(("character",))
-
-    def _open_workspace(self):
-        self.ran.append(("workspace",))
+    def open_from_the_tray(self):
+        self.ran.append(("side panel",))
 
     def quit(self):
         self.ran.append(("quit",))
@@ -81,17 +72,12 @@ class TheTrayIconTests(unittest.TestCase):
         self.assertEqual(image.getpixel((32, 32)), (61, 107, 229, 255))
         self.assertEqual(image.getpixel((1, 1))[3], 0)
 
-    def test_every_item_is_handed_to_the_window_thread(self) -> None:
+    def test_main_panel_and_quit_only_each_handed_to_the_window_thread(self) -> None:
+        """The user, 2026-11-23: "右键只有退出按钮和Main panel 按钮(进入那个overview), 其它都取消"."""
         desktop = _Desktop()
         menu = Tray(desktop)._menu()
-        import pystray
-        items = [item for item in menu.items
-                 if item is not pystray.Menu.SEPARATOR]
-        # The same as the avatar's menu.
-        self.assertEqual([item.text for item in items],
-                         ["Chat", "To do", "Collections", "Overview", "Hide avatar", "Quit"])
-        self.assertTrue(items[3].default)       # what a click on the icon does
-        for item in items:
+        self.assertEqual([item.text for item in menu], ["Main panel", "Quit"], "what the menu shows")
+        for item in menu:
             item(None)
         # Nothing ran on the tray's thread: all of it is queued.
         self.assertEqual(desktop.ran, [])
@@ -99,18 +85,19 @@ class TheTrayIconTests(unittest.TestCase):
             kind, work = desktop.queue.get()
             self.assertEqual(kind, "call")
             work()
-        self.assertEqual(desktop.ran, [("chat",), ("panel", "todo"), ("panel", "collection"),
-                                       ("open", "/#overview"), ("character",), ("quit",)])
-        # Hidden, it offers to show it again - as the desktop keeps it, not
-        # as the window is asked from the tray's thread.
-        desktop.character_hidden = True
-        self.assertEqual(items[4].text, "Show avatar")
-        desktop.character_hidden = False
-        self.assertEqual(items[4].text, "Hide avatar")
+        self.assertEqual(desktop.ran, [("main panel",), ("quit",)])
 
-    def test_the_checks_read_the_settings(self) -> None:
-        tray = Tray(_Desktop())
-        self.assertTrue(tray._character_shown())
+    def test_a_click_on_the_icon_brings_the_side_panel_in(self) -> None:
+        desktop = _Desktop()
+        menu = Tray(desktop)._menu()
+        default = [item for item in menu.items if item.default]
+        self.assertEqual(len(default), 1)
+        self.assertFalse(default[0].visible, "not one of the menu's items")
+        menu(None)                              # what pystray does on a click
+        self.assertEqual(desktop.ran, [], "on the window's thread, not the tray's")
+        kind, work = desktop.queue.get_nowait()
+        work()
+        self.assertEqual(desktop.ran, [("side panel",)])
 
     def test_turned_off_it_is_not_shown(self) -> None:
         self.assertFalse(Tray(_Desktop(tray_icon_enabled=False)).start())

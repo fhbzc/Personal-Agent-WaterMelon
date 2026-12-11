@@ -1,8 +1,8 @@
 """THE QUICK WAY of the user's own work (the user, 2026-10-26): one agent on
 its own judgement, as a session told everything at the start would do it -
-no contract, no cards, no reviewer - but with the user's context: what was
-learned of how they work, for the job, given at the start, and their files,
-records and past cases to search. At its end only the privacy check, and a
+no contract, no cards, no reviewer - but with the user's context: their files
+and records to search (what the learning read of how they work is given no
+more - the user, 2026-11-24). At its end only the privacy check, and a
 README only when it made more than one file. Too big for it, it says so,
 and the work is carried on the thorough way from what it made. Every box
 that starts work offers the way, as the plan suggests it, with why."""
@@ -106,16 +106,20 @@ class TheQuickWayTests(unittest.TestCase):
         self.assertFalse(run["plan"].get("contract"))
         self.assertFalse(any("You review a work agent" in (r.system or "")
                              for r in models.inner.asked))
-        # What was learned of the user's work, for its questions: given at the start.
+        # WHAT THE LEARNING READ, GIVEN NO MORE (the user, 2026-11-24: "reviewer和builder都不需要其它learning的
+        # lesson"): no questions asked of it before the start, no package of it, nothing said of it.
         brief = models.inner.quick[0].messages[0]["content"]
-        self.assertIn("HOW THE USER WORKS ON THINGS LIKE THIS", brief)
-        self.assertIn("How long should the email be?", brief)
-        self.assertIn("GIRAFFEPLUM", brief)
-        self.assertIn("THIS IS THE USER'S OWN WORK, done the quick way",
-                      models.inner.quick[0].system)
-        # Their files, records and past cases to search; no cards.
+        self.assertNotIn("HOW THE USER WORKS ON THINGS LIKE THIS", brief)
+        self.assertNotIn("GIRAFFEPLUM", brief)
+        self.assertFalse(any("BEFORE YOU START THIS WORK" in json.dumps(r.messages, default=str)
+                             for r in models.inner.asked))
+        system = models.inner.quick[0].system
+        self.assertIn("THIS IS THE USER'S OWN WORK, done the quick way", system)
+        self.assertNotIn("open_case", system)
+        # Their files and records to search - no past cases; no cards.
         tools = {spec.name for spec in models.inner.quick[0].tools or []}
-        self.assertTrue({"open_case", "open_reason", "write_file"} <= tools, tools)
+        self.assertIn("write_file", tools)
+        self.assertFalse({"open_case", "open_reason"} & tools, tools)
         self.assertNotIn("open_card", tools)
         # The privacy check alone; one file made, so no README.
         self.assertEqual(len(models.checks["privacy"]), 1)
@@ -153,6 +157,28 @@ class TheQuickWayTests(unittest.TestCase):
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         self.assertTrue((self.app.work.folder_of(self.unit) / "README.md").exists())
+
+    def test_the_readme_is_asked_as_any_other_turn_of_the_work(self) -> None:
+        # The user, 2026-12-02: "我觉得README就和其它的一样好了，不用单独操作" - the same instructions, tools and words,
+        # so its live session is the work's own, not one begun for it.
+        seen = []
+
+        class _Seen(_Quick):
+            def invoke(self, request, role=""):
+                last = request.messages[-1]["content"]
+                if "on your own" in (request.system or ""):
+                    seen.append(("readme" if "WRITE THE README" in str(last) else "turn", request))
+                return super().invoke(request, role)
+        self._start(_Seen(files=("email.md", "list.csv")), way="quick")
+        run = self._wait()
+        self.assertEqual(run["status"], DONE, run["log"][-6:])
+        turns = [one for kind, one in seen if kind == "turn"]
+        [readme] = [one for kind, one in seen if kind == "readme"]
+
+        def made_of(request):
+            return (request.system, request.language,
+                    [(one.name, one.description, one.read_only) for one in request.tools or []])
+        self.assertEqual(made_of(readme), made_of(turns[-1]))
 
     def test_too_big_it_is_carried_on_thoroughly(self) -> None:
         models = _Quick(too_big=True)
@@ -240,7 +266,7 @@ class WorksListSaysTheWayTests(unittest.TestCase):
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         app = agent.app
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         unit = experience.store.create_work_project("Email to Ada")["unit_id"]
         for n, way in enumerate(("full", "quick")):
             app.db.execute(

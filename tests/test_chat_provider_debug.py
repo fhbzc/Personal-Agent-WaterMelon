@@ -47,7 +47,7 @@ class ProviderDebugTests(unittest.TestCase):
         system = []
 
         def run_and_read(command, **kwargs):
-            flag = command.index("--append-system-prompt-file")
+            flag = command.index("--append-system-prompt-file" if "--append-system-prompt-file" in command else "--system-prompt-file")
             from pathlib import Path
             system.append(Path(command[flag + 1]).read_text(encoding="utf-8"))
             return done

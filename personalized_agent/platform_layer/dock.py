@@ -204,6 +204,7 @@ class Dock:
         strip = (data.rc.left, max(data.rc.top, work[1]), data.rc.right, min(data.rc.bottom, work[3]))
         self.strip = strip
         self.width, self.monitor = width, monitor            # its screen as it was: a change of it seen (_watch)
+        self.work = work                                     # and its work area: a change of that seen too (_fit)
         # ABOVE THE OTHERS WHILE PINNED, AS THE TASKBAR IS (the user, 2026-11-16: "windows上显示桌面，即使右边pin了也会被
         # 最小化，不应该这样"): Show desktop leaves the windows always on top - the strip is its own, nothing is
         # under it to be covered.
@@ -242,11 +243,10 @@ class Dock:
             while not stop.wait(FULL_SCREEN_LOOK):
                 # ANOTHER SCREEN, OR THIS ONE OTHERWISE (the user, 2026-11-19: "如果换显示屏之后，他的sidebar的位置会变" -
                 # a small screen, then the large one again: its strip kept the small one's width, the panel beside it,
-                # neither at the edge): its strip taken again at the right of the screen it is on now.
+                # neither at the edge): its strip taken again at the right of the screen it is on now - and its work
+                # area changed, or the panel not in its strip any more, fitted again too (`_fit`, 2026-11-23).
                 try:
-                    now = _window_screen(handle)[0]
-                    if now != getattr(self, "monitor", now) and self.handle == handle:
-                        self._again(handle)
+                    self._fit(self.handle or handle)         # a panel made again since: its new window
                 except Exception:
                     log.debug("the side panel's screen could not be looked at", exc_info=True)
                 screen = getattr(self, "monitor", None) or monitor     # the screen as it is now (_again)
@@ -274,6 +274,50 @@ class Dock:
                 self.stepped_aside = False
         threading.Thread(target=watch, name="side-panel-full-screen", daemon=True).start()
 
+    def _fit(self, handle: int) -> str:
+        """AS TALL AS THE SCREEN IT IS ON, WHATEVER CHANGED IT (the user, 2026-11-23: "我现在从大屏幕切到小屏幕，再到大屏幕上
+        ... agent高度没占满" - pinned, the big screen, the small one, the big one again: the panel stopped where the small
+        screen's work area had ended, the desktop seen below it). Two ways it stayed short, each looked at every second
+        by `_watch`:
+
+        * the screen came back before its work area did - Windows gives the new screen's size at once, the taskbar's
+          work area for it only after - and the strip was cut to the old one; it was taken by the screen alone, so
+          it was never looked at again. Now its work area as it was when the strip was taken (`work`) is kept, and
+          its strip taken again (`_again`) once that changes as well as when the screen does;
+        * Windows, moving the panel to a screen of another scaling, gives it a size of its own after the strip had
+          put it - not its strip's. Now a panel not as tall as its strip, or not at its edge, is put back into it -
+          once for each place it is found at: one that will not go is not pushed every second.
+
+        What was done: "again" (its strip taken again), "into" (the panel put back into it) or "" (nothing)."""
+        import ctypes
+        if self.handle != handle or not self.strip:
+            return ""
+        monitor, work = _window_screen(handle)
+        if not _a_screen(monitor) or not _a_screen(work):
+            # NO SCREEN TO FIT TO (its log, 2026-11-23: "its screen changed ((0, 0, 0, 0))" - the screens off, or going
+            # from one to another: the strip was taken on a screen of no size). Looked at again in a second.
+            return ""
+        taken = getattr(self, "work", None)
+        # Its left, top and bottom: its right is where the strip itself is taken from the work area.
+        if monitor != getattr(self, "monitor", monitor) \
+                or (taken is not None and (work[0], work[1], work[3]) != (taken[0], taken[1], taken[3])):
+            self._again(handle)
+            return "again"
+        rect, strip = _rect_of(handle), self.strip
+        if (rect[1], rect[2], rect[3]) == (strip[1], strip[2], strip[3]):
+            self._left_as = None                         # its left is its width - the user's, dragged
+            return ""
+        if rect == getattr(self, "_left_as", None):
+            return ""
+        with self._lock:
+            if self.handle != handle or self.strip != strip:
+                return ""
+            ctypes.windll.user32.SetWindowPos(handle, 0, strip[0], strip[1], strip[2] - strip[0], strip[3] - strip[1],
+                                              SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+            self._left_as = rect
+        log.info("the side panel was not in its strip (%s, not %s); put back into it", rect, strip)
+        return "into"
+
     def _again(self, handle: int) -> None:
         """ITS STRIP TAKEN AGAIN on the screen the panel is on now (its size or place changed): at its right edge, as
         wide as before, the panel put into it and the windows it would cover moved again."""
@@ -283,8 +327,8 @@ class Dock:
                 return
             monitor, work = _window_screen(handle)
             width = int(getattr(self, "width", 0) or (self.strip[2] - self.strip[0] if self.strip else 0))
-            if width <= 0:
-                return
+            if width <= 0 or not _a_screen(monitor):
+                return                                       # no screen of any size now: none taken on it
             data = _bar(handle)
             data.uEdge = ABE_RIGHT
             data.rc.left, data.rc.top = monitor[2] - width, monitor[1]
@@ -293,9 +337,13 @@ class Dock:
             shell32.SHAppBarMessage(ABM_QUERYPOS, ctypes.byref(data))
             data.rc.left = data.rc.right - width
             shell32.SHAppBarMessage(ABM_SETPOS, ctypes.byref(data))
-            monitor, work = _window_screen(handle)           # its work area as the strip now leaves it
-            strip = (data.rc.left, max(data.rc.top, work[1]), data.rc.right, min(data.rc.bottom, work[3]))
-            self.strip, self.monitor = strip, monitor
+            after = _window_screen(handle)                   # its work area as the strip now leaves it
+            if _a_screen(after[0]) and _a_screen(after[1]):
+                monitor, work = after
+            strip =(data.rc.left, max(data.rc.top, work[1]), data.rc.right, min(data.rc.bottom, work[3]))
+            # Its work area kept as it is now: read before the taskbar has fitted it to a screen come back, it is the
+            # old one still - when it changes, the strip is taken again as tall as it then is (`_fit`, 2026-11-23).
+            self.strip, self.monitor, self.work = strip, monitor, work
             ctypes.windll.user32.SetWindowPos(handle, 0, strip[0], strip[1], strip[2] - strip[0], strip[3] - strip[1],
                                               SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
             self._remember()
@@ -364,15 +412,6 @@ def _a_film(handle: int) -> bool:
     import ctypes
     ex = ctypes.windll.user32.GetWindowLongW(handle, -20)
     return not ex & 0x00000008 and not ex & 0x00080000          # WS_EX_TOPMOST, WS_EX_LAYERED
-
-
-def _shown(handle: int, on: bool) -> None:
-    """The window shown again (not made the one typed into) or hidden - not waited for."""
-    import ctypes
-    try:
-        ctypes.windll.user32.ShowWindowAsync(ctypes.c_void_p(handle), 4 if on else 0)   # SW_SHOWNOACTIVATE / SW_HIDE
-    except Exception:
-        log.debug("the side panel could not be %s", "shown" if on else "hidden", exc_info=True)
 
 
 def _front_of_others(skip: set) -> int:
@@ -467,6 +506,11 @@ def _bar(handle: int) -> Any:
     data.hWnd = handle
     data.uCallbackMessage = CALLBACK
     return data
+
+
+def _a_screen(box: Rect) -> bool:
+    """Whether a screen's box has a size - (0, 0, 0, 0) where Windows told of none (the screens off, or changing)."""
+    return box[2] > box[0] and box[3] > box[1]
 
 
 def _window_screen(handle: int) -> Tuple[Rect, Rect]:

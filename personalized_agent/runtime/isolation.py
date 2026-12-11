@@ -671,13 +671,6 @@ def isolation_status() -> Dict[str, Any]:
         return dict(_status)
 
 
-def reset_status() -> None:
-    """Find out again on the next call - for tests."""
-    global _status
-    with _status_lock:
-        _status = None
-
-
 def _detect() -> Dict[str, Any]:
     if os.environ.get("PERSONALIZED_AGENT_NO_OS_ISOLATION"):
         return _unisolated("turned off by PERSONALIZED_AGENT_NO_OS_ISOLATION")
@@ -1304,6 +1297,37 @@ def run_container(root: Path) -> str:
     return f"{APP_CONTAINER}.{digest}"
 
 
+#: THE LONGEST TEMP FOLDER A CONTAINER'S CHILD CAN START A PROGRAM FROM (2026-11-25): Windows
+#: makes it <LOCALAPPDATA>\Packages\<container>\AC\Temp, and past the old 260-character limit
+#: whatever the child starts - cmd.exe, git - never comes back: it hangs to the run's timeout
+#: (measured: 258 characters start at once, 263 hang), long paths enabled or not.
+TEMP_PATH_MOST = 259
+
+
+def _container_temp(local: str, container: str) -> str:
+    return os.path.join(local, "Packages", container.lower(), "AC", "Temp")
+
+
+def _short_enough(local: str, container: str) -> str:
+    """`local` as a container's LOCALAPPDATA whose Temp folder Windows can
+    start programs from: as it is when short enough, else the same folder by
+    its short (8.3) name. Still too long - a drive that keeps no short names
+    - and the run is refused at once, saying why, instead of hanging."""
+    if len(_container_temp(local, container)) <= TEMP_PATH_MOST:
+        return local
+    short = local
+    if os.name == "nt":
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(local), buffer, 1024):
+            short = buffer.value
+    if len(_container_temp(short, container)) <= TEMP_PATH_MOST:
+        return short
+    raise OSError(f"the work's folder path is too long for Windows to start programs in it "
+                  f"({len(_container_temp(short, container))} characters for its temporary "
+                  f"folder, at most {TEMP_PATH_MOST}): {local}")
+
+
 def capability_name(kind: str, path: Path) -> str:
     """One capability per folder and kind of access: a child holds those of
     its own folders only."""
@@ -1438,10 +1462,11 @@ class _AppContainer:
                                           for root in folders)):
             local = str(folders[0] / ".agent_runtime" / "localappdata")
         local = local or os.environ.get("LOCALAPPDATA") or str(Path.home())
-        env["LOCALAPPDATA"] = local
         if writable:
             os.makedirs(os.path.join(local, "Packages", container.lower(),
                                      "AC", "Temp"), exist_ok=True)
+            local = _short_enough(local, container)
+        env["LOCALAPPDATA"] = local
         return env
 
     @classmethod

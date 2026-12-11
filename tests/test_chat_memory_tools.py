@@ -1,5 +1,5 @@
 """THE CHAT'S SEARCHES (the user, 2026-11-07): read-only tools for the full agent - the to-dos,
-the projects and tasks, what was learned, what the user was doing - each giving one copy of each
+the projects and tasks, what the user was doing (no lessons: 2026-11-22) - each giving one copy of each
 thing, without mechanical lines or the agent's own records, within a cap; the quick voice has
 none, and is told in a sentence or two what the full agent can do with its tools."""
 
@@ -36,13 +36,6 @@ class _WithData(unittest.TestCase):
         self.assertIsInstance(said, str, said)
         return said
 
-    def todo(self, text, detail="", done=False, days_ago=1):
-        made = self.app.todos.add(text, detail)
-        at = _iso(self.now - timedelta(days=days_ago))
-        self.db.execute("UPDATE todo_items SET created_at = ?, done_at = ? WHERE id = ?",
-                        (at, at if done else "", made["id"]))
-        return made["id"]
-
     def state(self, ident, title, detail="", hours_ago=2.0, about="user", source="agent",
               kind="work"):
         start = self.now - timedelta(hours=hours_ago)
@@ -52,12 +45,11 @@ class _WithData(unittest.TestCase):
             (ident, title, detail, source, about, _iso(start), _iso(start + timedelta(minutes=30)),
              _iso(start), _iso(start), json.dumps({"kind": kind})))
 
-    def project(self, ident, title, line, tasks=(), steps=(), archived=False):
+    def project(self, ident, title, line, tasks=(), archived=False):
         row = Task(id=ident, number=abs(hash(ident)) % 1000, seat=1)
         row.profile = {"scheme": tp.SCHEME, "last_seen": _iso(self.now - timedelta(days=1))}
         row.described = {"title": title, "line": line, "summary": line, "minutes": 120.0,
-                         "kind": "work", "todo": [dict(one, id=f"s{n}") for n, one in
-                                                  enumerate(steps)]}
+                         "kind": "work"}
         if archived:
             row.archived_at = _iso(self.now)
         Kept(self.db, "live").save([row])
@@ -111,9 +103,11 @@ class TheToolsAreOfferedToTheFullAgentAlone(_WithData):
             "Answer with JSON")]
         self.assertLessEqual(summary.count(". "), 2)
         # EVERY TOOL KNOWN, NONE CALLED (2026-11-18: "快速回复也要知道他有这个能力（快速回复会知道所有的能力和
-        # description，只是不能调用)"): the quick voice had said the screen could not be controlled.
+        # description，只是不能调用)"): the quick voice had said the screen could not be controlled. By its name and its
+        # first words, not its whole description (the user, 2026-11-24: the quick voice lean - agent/two_speed.py).
+        from personalized_agent.agent.two_speed import tool_head
         for spec in self.app.agent.tools.specs:
-            self.assertIn(f"- {spec.name}: {' '.join(spec.description.split())}", request.system)
+            self.assertIn(f"- {spec.name}: {tool_head(spec.description)}", request.system)
         self.assertIn("- screen_control_start: ", request.system)
         self.assertIn("You cannot call any of them", request.system)
         self.assertIn("Never say the agent cannot do what one of the full agent's tools below does", request.system)
@@ -129,141 +123,108 @@ class TheToolsAreOfferedToTheFullAgentAlone(_WithData):
             self.assertIn(name, SYSTEM_PROMPT)
 
 
-class TheTodos(_WithData):
+class NoLessons(_WithData):
+    """The user, 2026-11-22: the main chat gets no lesson search - it keeps its own memory
+    (agent/memory_files.py) - and no lesson tools of its own."""
 
-    def test_found_by_words_open_first_done_too_once_each(self) -> None:
-        self.todo("Book the ferry to Lundy", "for the survey weekend")
-        self.todo("Book the ferry to Lundy", "for the survey weekend")
-        self.todo("Return the ferry tickets", done=True, days_ago=20)
-        self.todo("Water the ficus")
-        said = self.call("search_todos", query="ferry")
-        self.assertEqual(said.count("Book the ferry to Lundy"), 1)
-        self.assertIn("Return the ferry tickets", said)
-        self.assertLess(said.index("Book the ferry"), said.index("Return the ferry"))
-        self.assertNotIn("ficus", said)
-        self.assertNotIn("Return the ferry", self.call("search_todos", query="ferry",
-                                                       include_done=False))
-        self.assertIn("ficus", self.call("search_todos"))
-
-
-class TheWork(_WithData):
-
-    def test_a_project_with_its_status_open_steps_and_tasks(self) -> None:
-        self.project("proj_tide", "Tide tables", "A study of the tides at Porthcawl",
-                     tasks=[{"id": "t1", "title": "Plotted the spring tides",
-                             "summary": "Charts of the spring tides"}],
-                     steps=[{"text": "Send the charts to the harbour office"},
-                            {"text": "Draft the method", "done": True}])
-        self.project("proj_bees", "Beekeeping log", "Notes on the hives", archived=True,
-                     tasks=[{"id": "t2", "title": "Counted the frames"}])
-        said = self.call("search_work", query="tides")
-        self.assertIn("Tide tables", said)
-        self.assertIn("active", said)
-        self.assertIn("Send the charts to the harbour office", said)
-        self.assertNotIn("Draft the method", said, "a finished step is not open")
-        self.assertIn("Plotted the spring tides", said)
-        self.assertNotIn("Beekeeping", said)
-        bees = self.call("search_work", query="frames")
-        self.assertIn("Beekeeping log", bees)
-        self.assertIn("dormant", bees)
-
-    def test_the_agents_own_and_mechanical_tasks_are_left_out(self) -> None:
-        self.project("proj_tide", "Tide tables", "A study of the tides",
-                     tasks=[{"id": "t1", "title": "Plotted the spring tides"},
-                            {"id": "t2", "title": "1886 files edited"},
-                            {"id": "t3", "title": "The agent checked the tide tables reminder"}])
-        said = self.call("search_work", query="tide")
-        self.assertIn("Plotted the spring tides", said)
-        self.assertNotIn("1886 files", said)
-        self.assertNotIn("The agent checked", said)
+    def test_no_lesson_search_nor_lesson_tools_and_the_memory_kept(self) -> None:
+        names = {spec.name for spec in self.app.agent.tools.specs}
+        for gone in ("search_lessons", "lesson_add", "lesson_find"):
+            self.assertNotIn(gone, names)
+            self.assertNotIn(gone, SYSTEM_PROMPT)
+        self.assertNotIn("search_lessons", mt.NAMES)
+        self.assertIn("memory_write", names)
+        self.assertNotIn("lesson_add", next(spec for spec in self.app.agent.tools.specs
+                                            if spec.name == "memory_write").description)
+        self.assertNotIn("what was learned", QUICK_RULES)
+        self.assertIsNone(getattr(self.app.agent, "lesson_retriever", None))
+        self.assertNotIn("lesson_find", self.app.RULES_USED_NOTE)
 
 
-class TheLessons(_WithData):
+class TheLookBack(_WithData):
+    """THE LOOK-BACK (the user, 2026-11-22): the full text of this conversation and the others, by words
+    and a time - the exact words a long conversation's summary no longer holds."""
 
-    def rule(self, ident, statement, state="active", kind="general"):
-        self.db.execute("INSERT INTO lesson_rules (id, kind, statement, state, confidence, "
-                        "created_at, updated_at) VALUES (?, ?, ?, ?, 0.9, ?, ?)",
-                        (ident, kind, statement, state, _iso(self.now), _iso(self.now)))
+    def say(self, conversation_id, role, text, days_ago=0.0, origin=None):
+        said = self.app.conversations.add_message(conversation_id, role, text,
+                                                  metadata={"origin": origin} if origin else None)
+        self.db.execute("UPDATE messages SET created_at = ? WHERE id = ?",
+                        (_iso(self.now - timedelta(days=days_ago)), said["id"]))
+        return said["id"]
 
-    def test_by_their_words_without_a_retriever(self) -> None:
-        self.app.agent.lesson_retriever = None
-        self.rule("r1", "Keep replies to the harbour office short and formal")
-        self.rule("r2", "Keep replies to the harbour office short and formal", kind="work")
-        self.rule("r3", "Never schedule anything on Sunday mornings")
-        self.rule("r4", "Write replies to the harbour office in prose", state="retired")
-        self.db.execute("INSERT INTO lesson_evidence (id, kind, at, action, summary, english, "
-                        "reason) VALUES ('e1', 'general', ?, 'edited', '', "
-                        "'The user shortened a reply to the harbour office', 'too long')",
-                        (_iso(self.now),))
-        said = self.call("search_lessons", query="reply to the harbour office")
-        self.assertEqual(said.count("Keep replies to the harbour office short and formal"), 1)
-        self.assertIn("shortened a reply", said)
-        self.assertIn("too long", said)
-        self.assertNotIn("Sunday", said)
-        self.assertNotIn("in prose", said, "a retired rule is not given")
+    def setUp(self) -> None:
+        super().setUp()
+        self.trip = self.app.conversations.create("Lundy trip")
+        self.other = self.app.conversations.create()
+        self.say(self.trip, "user", "Book the ferry for the survey weekend.", 30)
+        self.code = self.say(self.trip, "assistant",
+                             "Booked: the ferry code is K7-4417, leaving Bideford at 08:30.", 29.9)
+        self.say(self.trip, "user", "Thanks. Bring the blue tent, the green one leaks.", 29.8)
+        for n in range(30):
+            self.say(self.trip, "user" if n % 2 == 0 else "assistant", f"Packing list, part {n}.", 20 - n / 2)
+        self.say(self.other, "user", "What was the k7-4417 code for again?", 2)
+        self.say(self.other, "assistant", "It was the Lundy ferry booking.", 2)
+        self.say(self.other, "user", "周二的种子俱乐部改到下午三点了。", 1.5)
+        tests = self.app.conversations.create()
+        self.say(tests, "user", "K7-4417 in a debugger run", 1, origin="chat_debugger")
 
-    def test_by_the_retriever_at_the_chats_place_when_it_takes_one(self) -> None:
-        calls = []
+    def look(self, **args):
+        said = self.app.agent.tools.call("search_conversations", dict(args, _here=self.trip))
+        self.assertIsInstance(said, str, said)
+        return said
 
-        class WithSite:
-            def text(self, kinds, moment, rules=8, examples=4, rewrite_task="", site=""):
-                calls.append(site)
-                return "- [r1] Keep replies short (follow)\n- [r1] Keep replies short (follow)"
-
-        class WithoutSite:
-            def text(self, kinds, moment, rules=8, examples=4, rewrite_task=""):
-                calls.append("none")
-                return "- [r2] Sundays are quiet (lean on it)"
-        self.app.agent.lesson_retriever = WithSite()
-        said = self.call("search_lessons", query="a reply")
-        self.assertEqual(said.count("Keep replies short"), 1)
-        self.app.agent.lesson_retriever = WithoutSite()
-        self.assertIn("Sundays are quiet", self.call("search_lessons", query="Sunday"))
-        self.assertEqual(calls, ["chat", "none"])
-
-    def test_the_applications_own_retriever_works_too(self) -> None:
-        self.rule("r1", "Keep replies to the harbour office short and formal")
-        self.app.agent.lesson_retriever = self.app.lesson_retriever
-        self.assertIn("harbour office", self.call("search_lessons", query="harbour office reply"))
-
-
-class TheActivity(_WithData):
-
-    def test_a_time_range_without_noise_repeats_or_the_agents_own(self) -> None:
-        self.state("s1", "The user is plotting the spring tides", "Charts in a notebook", 3)
-        self.state("s2", "The user is plotting the spring tides", "Charts in a notebook", 2.5)
-        self.state("s3", "16 pages on www.example-shop.com", "", 2.4)
-        self.state("s4", "firefox.exe - 13:39", "", 2.3)
-        self.state("s5", "The agent worked on the tide reminder", "", 2.2, about="agent")
-        self.state("s6", "Scheduled: Has the tide chart moved?", "", 2.1, source="task")
-        self.state("s7", "The user read about kelp forests", "", 40)
-        said = self.call("search_activity")
-        self.assertEqual(said.count("plotting the spring tides"), 1)
-        self.assertIn("1 more time like it", said)
-        for left_out in ("16 pages", "firefox.exe", "The agent worked", "Scheduled:", "kelp"):
-            self.assertNotIn(left_out, said)
-        self.assertIn("kelp", self.call("search_activity", query="kelp"))
-        start = self.now - timedelta(hours=41)
+    def test_a_word_said_long_ago_found_in_this_conversation_and_another(self) -> None:
+        said = self.look(query="K7-4417")
+        self.assertIn(f"[{self.code}]", said)
+        self.assertIn("Booked: the ferry code is K7-4417, leaving Bideford at 08:30.", said)
+        self.assertIn('you (the agent), in "Lundy trip" - this conversation', said)
+        # The other, untitled, named by the first thing the user said in it; letters of any case.
+        self.assertIn('the user, in "What was the k7-4417 code for again?"', said)
+        self.assertNotIn("debugger run", said, "the debugger's tests are not the user's words")
+        self.assertIn("around=", said)
+        self.assertNotIn("What was the", self.look(query="K7-4417", scope="this"))
+        self.assertNotIn("Booked:", self.look(query="K7-4417", who="user"))
         from personalized_agent.scheduler.core import zones
-        wall = zones.wall_of(start, zones.here()).strftime("%Y-%m-%d %H:%M")
-        until = zones.wall_of(start + timedelta(hours=2), zones.here()).strftime("%Y-%m-%d %H:%M")
-        ranged = self.call("search_activity", from_local=wall, until_local=until)
-        self.assertIn("kelp", ranged)
-        self.assertNotIn("spring tides", ranged)
+        since = zones.wall_of(self.now - timedelta(days=3), zones.here()).strftime("%Y-%m-%d %H:%M")
+        recent = self.look(query="K7-4417", from_local=since)
+        self.assertIn("What was the", recent)
+        self.assertNotIn("Booked:", recent)
+        self.assertIn("Nothing found", self.look(query="a word never said"))
+        self.assertIn("error", self.app.agent.tools.call("search_conversations", {}))
+        # Half the words are enough; Chinese by its pairs of characters, not the phrase as asked.
+        self.assertIn("leaving Bideford", self.look(query="Bideford ferry timetable"))
+        self.assertIn("种子俱乐部改到下午三点", self.look(query="种子俱乐部时间"))
 
-    def test_capped_with_a_note_of_how_many_more(self) -> None:
-        for n in range(60):
-            self.state(f"s{n}", f"The user is reading chapter {n} of the tide almanac",
-                       "x " * 400, hours_ago=1 + n / 100)
-        said = self.call("search_activity", query="almanac", limit=50)
-        self.assertLessEqual(len(said), mt.MOST_CHARS + 200)
-        self.assertIn("more not shown", said)
+    def test_the_messages_around_one_found(self) -> None:
+        said = self.look(around=self.code, before=1, after=1)
+        self.assertLess(said.index("Book the ferry"), said.index("K7-4417"))
+        self.assertLess(said.index("K7-4417"), said.index("blue tent"))
+        self.assertIn("- the one asked for", said)
+        self.assertIn("More after these", said)
+        self.assertNotIn("More before these", said)
+        self.assertNotIn("Packing list", said)
+        self.assertIn("error", self.app.agent.tools.call("search_conversations", {"around": "msg_none"}))
+
+    def test_asked_by_the_chat_it_tells_its_own_conversation_apart(self) -> None:
+        from personalized_agent.models.base import ModelResponse, ToolCall
+        asked = []
+
+        def invoke(request, role="primary"):
+            asked.append(request)
+            if len(asked) == 1:
+                return ModelResponse(tool_calls=[ToolCall(id="c1", name="search_conversations",
+                                                          arguments={"query": "K7-4417"})])
+            return ModelResponse(text="It was K7-4417.")
+        self.app.models.invoke = invoke
+        self.app.agent.handle_message("What was the ferry code?", self.trip)
+        result = asked[1].messages[-1]["content"][0]["content"]
+        self.assertIn('"Lundy trip" - this conversation', result)
+        self.assertIn("Booked: the ferry code is K7-4417", result)
 
 
 class NothingIsWritten(_WithData):
 
     def test_every_search_only_reads(self) -> None:
-        self.todo("Book the ferry")
         self.state("s1", "The user is plotting the spring tides")
         self.project("proj_tide", "Tide tables", "A study", tasks=[{"id": "t1", "title": "Plot"}])
         before = self.snapshot()
@@ -271,17 +232,12 @@ class NothingIsWritten(_WithData):
             self.app.agent.tools.call(name, {"query": "tide"})
             self.app.agent.tools.call(name, {})
         after = self.snapshot()
-        # THE ONE WRITE ALLOWED: each retrieval is recorded where the build carries the Debugger
-        # (the user, 2026-11-07: "debugger 版用的是存的"). Nothing of the user's is touched.
-        logged = after.pop("lesson_retrievals", 0) - before.pop("lesson_retrievals", 0)
+        # Nothing at all: no lesson retrieval to record either (search_lessons went, 2026-11-22).
         self.assertEqual(after, before)
-        from personalized_agent.build_flags import debugger_available
-        if debugger_available():
-            self.assertGreaterEqual(logged, 1, "search_lessons recorded")
         with self.assertRaises(PermissionError):
-            mt.ReadOnly(self.db).execute("DELETE FROM todo_items")
+            mt.ReadOnly(self.db).execute("DELETE FROM states")
         with self.assertRaises(PermissionError):
-            mt.ReadOnly(self.db).query("DELETE FROM todo_items")
+            mt.ReadOnly(self.db).query("DELETE FROM states")
 
 
 class TheNoise(unittest.TestCase):

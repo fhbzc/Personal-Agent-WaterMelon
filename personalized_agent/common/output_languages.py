@@ -29,7 +29,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 INTERNAL, DISPLAY, MIXED, UNSPECIFIED = "internal", "display", "mixed", "unspecified"
-MAKERS = {"in_display": DISPLAY, "in_english": INTERNAL}
+# in_reply: the display language, unless the user's newest words are in another (common/languages.py; the user,
+# 2026-11-23) - a display rule.
+MAKERS = {"in_display": DISPLAY, "in_english": INTERNAL, "in_reply": DISPLAY}
 _SKIP = {"languages.py", "output_languages.py"}
 
 #: Words that say a language inside a prompt, rather than through language=.
@@ -69,6 +71,8 @@ def _rules(node: ast.AST) -> Optional[List[Dict[str, str]]]:
             what = _text(node.args[0]) if node.args else None
             if what is None and name == "in_display":
                 what = "everything the user will read"
+            if what is None and name == "in_reply":
+                what = "the answer - in the display language, or in the user's own when they write in another"
             return [{"rule": MAKERS[name], "what": what or "(said in code)"}]
     return None
 

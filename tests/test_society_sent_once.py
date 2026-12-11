@@ -95,7 +95,6 @@ class SentOnceTests(unittest.TestCase):
                                                 (draft["id"],))["error"], "")
 
     def test_the_agent_does_not_send_the_same_words_twice(self) -> None:
-        self.mira.put_in_group("reply", peer=self.theo_id)
         self.mira.agent_send(self.theo_id, "Thanks - I will let you know.", answering=True)
         with self.assertRaises(PermissionError) as said:
             self.mira.agent_send(self.theo_id, "Thanks -  I will let you know. ", answering=True)

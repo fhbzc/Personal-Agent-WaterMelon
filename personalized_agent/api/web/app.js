@@ -11,40 +11,10 @@
    all there is to do here is say so when the browser is not signed in: the
    page was opened from a bookmark after the browser was closed, say. */
 let signInNoticeShown = false;
-/* OPENED BY THE BROWSER'S EXTENSION, AT ONCE (the user, 2026-11-02: the
-   Delegate work box "弹出来要卡一下"): the box opened on its right-click's note
-   before the agent was told - and, not signed in yet, it asks the extension
-   for its sign-in (the agent gives it, once it has the note) and signs in
-   from here: from this page, the agent's own. */
-const FROM_EXTENSION = (() => {
-  const params = new URLSearchParams(location.search);
-  const ext = params.get("ext") || "", note = params.get("delegate_inbox") || "";
-  return /^[a-p]{32}$/.test(ext) && /^[A-Za-z0-9]{8,40}$/.test(note) ? { ext, note } : null;
-})();
-let signInAsked = false;
-function signInByExtension() {
-  if (signInAsked) return true;
-  const runtime = (globalThis.chrome || {}).runtime;
-  if (!FROM_EXTENSION || !runtime || !runtime.sendMessage) return false;
-  signInAsked = true;
-  try {
-    runtime.sendMessage(FROM_EXTENSION.ext, { type: "sign-in", id: FROM_EXTENSION.note }, (said) => {
-      if (said && said.url && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/api\/access\/sign-in\?/.test(said.url)) {
-        location.replace(said.url);
-      } else {
-        signInAsked = false;
-        FROM_EXTENSION.failed = true;
-        signInNeeded({ status: 401 });
-      }
-    });
-  } catch (_err) {
-    return false;
-  }
-  return true;
-}
+/* (No sign-in asked of the browser's extension any more: only its Delegate work box asked - gone, the user,
+   2026-11-23: "extension里这部分也要删除".) */
 function signInNeeded(response) {
   if (response.status !== 401 || signInNoticeShown) return;
-  if (FROM_EXTENSION && !FROM_EXTENSION.failed && signInByExtension()) return;
   signInNoticeShown = true;
   const notice = document.createElement("div");
   notice.setAttribute("role", "alert");
@@ -101,9 +71,7 @@ const api = {
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => Array.from(scope.querySelectorAll(selector));
 
-/* "Add to to-do": no more notifications about it, and listed in To do on
-   the Overview, beside the Summary task's progress bars. */
-const TO_TODO_LABEL = "Add to to-do (no more notifications; listed in To do on the Overview)";
+/* ("Add to to-do" went with the to-do list - the user, 2026-11-28.) */
 /* Dismissed, and a lesson: fewer like it from now on. */
 const BAD_LABEL = "Bad notification (no more notifications + fewer similar ones in future)";
 /* How long "Remind me in ..." waits - the agent's own number, when it has
@@ -159,14 +127,6 @@ function notificationToast(n, inList = null) {
     try {
       await api.post("/api/notifications/read", { id: n.id });
       item.remove();
-    } catch (err) { toast(err.message, "error"); }
-  });
-  const toTodo = button(TO_TODO_LABEL, async () => {
-    try {
-      await api.post("/api/notifications/todo", { id: n.id });
-      item.remove();
-      toast("On your to-do list - see To do on the Overview");
-      loadTodos();
     } catch (err) { toast(err.message, "error"); }
   });
   const bad = document.createElement("button");
@@ -256,7 +216,7 @@ function notificationToast(n, inList = null) {
   } else {
     buttons.append(gotIt);
   }
-  buttons.append(toTodo, bad);
+  buttons.append(bad);
   item.append(words, buttons, chat);
   if (inList) { inList.appendChild(item); return; }
   $("#toast").appendChild(item);
@@ -268,6 +228,8 @@ function toast(message, kind = "info") {
   const item = document.createElement("div");
   item.className = "toast-item";
   item.textContent = message;
+  // A PLACE IT NAMES, A PRESS AWAY (goto.js; 2026-12-03)
+  if (typeof gotoLinkifyElement === "function") gotoLinkifyElement(item);
   if (kind === "error") item.style.borderLeftColor = "var(--err)";
   $("#toast").appendChild(item);
   setTimeout(() => item.remove(), 6000);
@@ -657,9 +619,8 @@ function xpWriter(written) {
 }
 
 
-
 /* A PROJECT IS NO LONGER LEARNED BY ITS OWN BUTTON (2026-10-21): the
-   learning runs for all of the user's work, from Work's Learning panel. */
+   learning runs for all of the user's work, by itself (no panel - the user, 2026-11-23). */
 function xpLearning(unit) {
   return "";
 }
@@ -672,7 +633,6 @@ async function loadExperience(full) {
     $("#xp-units").innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
     return;
   }
-  loadLearning();
   xpLoadDrafts();
   experienceState.units = status.units || [];
   if (!experienceState.units.some((u) => u.id === experienceState.unit)) {
@@ -683,1072 +643,10 @@ async function loadExperience(full) {
   await xpOpenUnit();
 }
 
-/* WORK'S LEARNING (learning/service.py): the switch and the times, the
-   update open or the last one - Update now, Pause, Continue - the places it
-   reads (and the agents search), and what it spent. Read again every few
-   seconds while an update or a search build is going. */
-const learningState = { timer: null, data: null, chartOpen: false, removing: null,
-                        detail: null, detailData: null };
-
-async function loadLearning() {
-  try {
-    learningState.data = await api.get("/api/learning");
-  } catch (err) {
-    const host = $("#xp-learn");
-    if (host) host.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  drawLearning();
-}
-
-async function learningDo(body, said) {
-  try {
-    learningState.data = await api.post("/api/learning", body);
-    if (said) toast(said);
-    drawLearning();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-/* THE LOCAL INDEX'S OWN BAR, beside the learning's (the user, 2026-10-24):
-   an update brings the local index up to date before it reads anything, and
-   that is shown as itself - not as the learning standing at 0%. The share is
-   of the files the last build walked; with none known (a folder never
-   built) and while the file is made small again, the bar only says it is
-   going. */
-function learningIndexHtml(s) {
-  const ix = s.index || {};
-  if (!ix.building) {
-    return ix.done_at ? `<p class="muted">Local index: ${Number(ix.files || 0).toLocaleString()} files,
-      brought up to date ${escapeHtml(localStamp(ix.done_at))}.</p>` : "";
-  }
-  const state = ix.waiting ? "Waiting: the computer is on its battery."
-    : ix.tidying ? "Making the index file smaller…"
-      : ix.root ? `Reading: ${ix.root}` : "Starting…";
-  const walked = Number(ix.walked || 0).toLocaleString();
-  const known = ix.share !== null && ix.share !== undefined && !ix.tidying;
-  const share = known ? Math.round(Number(ix.share) * 100) : 0;
-  return `<div class="xp-learn-progress"><span class="xp-learn-what">Local index</span>
-      ${known ? `<progress max="100" value="${share}" aria-label="How far the local index is"></progress>
-      <span>${share}%</span>
-      <span class="muted">${walked} of ${Number(ix.expected || 0).toLocaleString()} files</span>`
-    : `<progress aria-label="How far the local index is"></progress>
-      <span class="muted">${walked} files looked at</span>`}</div>
-    <p class="muted">${escapeHtml(state)}</p>`;
-}
-
-function learningUpdateHtml(s) {
-  const u = s.update;
-  const open = u && ["running", "paused", "waiting"].includes(u.state);
-  // TODAY, EACH KIND APART (the user, 2026-10-28): input - read fresh,
-  // read from the cache, written to it - and output; each against its limit.
-  const p = s.tokens_today_parts || {};
-  const caps = s.daily_limits || {};
-  const n = (v) => Number(v || 0).toLocaleString();
-  const input = Number(p.fresh || 0) + Number(p.cached || 0) + Number(p.written || 0);
-  const today = `${caps.input ? `Input ${n(input)} of ${n(caps.input)}` : `Input ${n(input)}`} (${
-    n(p.fresh)} fresh, ${n(p.cached)} from the cache, ${n(p.written)} written to it), ${
-    caps.output ? `output ${n(p.output)} of ${n(caps.output)}` : `output ${n(p.output)}`} tokens today`;
-  let buttons = "";
-  if (open && u.state === "paused") {
-    buttons = `<button type="button" class="small" data-learn="continue">Continue</button>`;
-  } else if (open) {
-    buttons = `<button type="button" class="small secondary" data-learn="pause">Pause</button>`;
-  } else {
-    buttons = `<button type="button" class="small" data-learn="update"${s.over_limit
-      ? " disabled" : ""}>Update now</button>`;
-  }
-  const lines = [];
-  if (open) {
-    const share = Math.round(Number(u.share || 0) * 100);
-    const state = u.state === "paused" ? "Paused - the times set are skipped until you continue."
-      : u.state === "waiting" ? "Today's token limit is used up: it carries on tomorrow."
-        : u.now_reading === "the local index" ? "It reads once the local index is up to date."
-          : u.now_reading ? `Reading: ${u.now_reading}` : "Starting…";
-    lines.push(`<div class="xp-learn-progress"><span class="xp-learn-what">Learning</span>
-        <progress max="100" value="${share}" aria-label="How far the update is"></progress>
-        <span>${share}%</span>
-        ${u.units ? `<span class="muted">${Number(u.units_done || 0)} of ${u.units} places read</span>` : ""}
-      </div>`);
-    lines.push(`<p class="muted">Reading what you did up to ${escapeHtml(localStamp(u.cutoff))}
-      (${u.by === "you" ? "you started it" : "at a time set"}). ${escapeHtml(state)}</p>`);
-  } else if (u) {
-    lines.push(`<p class="muted">${u.state === "done"
-      ? `Last update: what you did up to ${escapeHtml(localStamp(u.cutoff))}, finished ${
-        escapeHtml(localStamp(u.finished_at))}.`
-      : `The last update stopped: ${escapeHtml(u.note || u.state)}`}</p>`);
-  } else {
-    lines.push(`<p class="muted">Nothing learned yet.</p>`);
-  }
-  if (s.over_limit && !open) lines.push(`<p class="muted">Today's token limit is used up.</p>`);
-  for (const at of (u && u.skipped) || []) {
-    lines.push(`<p class="muted">Skipped at ${escapeHtml(localStamp(at))}: the update before was
-      still going.</p>`);
-  }
-  if (u && u.note && u.state === "done") lines.push(`<p class="muted">${escapeHtml(u.note)}</p>`);
-  return `<div class="xp-learn-row">${buttons}<span class="muted">${escapeHtml(today)}</span></div>
-    ${learningIndexHtml(s)}${lines.join("")}`;
-}
-
-/* THE LESSONS (learning/service.py `lessons`, the user, 2026-10-24): every
-   one the learning reads, in three groups - your own folders and projects,
-   what you added, what the heartbeat added - each turned off (not read,
-   nothing of it given to a run) or on, or deleted for good (it goes on the
-   never list); then the never list itself, each one taken off it again. */
-const LEARN_WHAT = { cases: "cases", rules: "rules", reference: "a reference" };
-
-function learningCadence(cadence) {
-  if (cadence === "once") return "read once";
-  if (cadence === "update") return "read again at every update";
-  const days = String(cadence || "").startsWith("days:") ? cadence.slice(5) : "";
-  return days ? `read again every ${days} days` : "";
-}
-
-function learningKind(one) {
-  if (one.kind === "work") return "Work project";
-  if (one.kind === "place") return "folder";
-  if (one.kind === "rules") return "your rules for every agent";
-  if (one.kind === "url") {
-    return one.scope === "repo" ? "repository" : one.scope === "prefix" ? "web pages" : "web page";
-  }
-  if (one.kind === "text") return "passage";
-  if (one.kind === "folder") return "folder";
-  if (one.kind === "file") return "file";
-  /* The screen activity and what the earlier learning found (the user, 2026-11-07). */
-  if (one.kind === "activity") return "screen activity";
-  if (one.kind === "earlier") return "the earlier learning";
-  return one.kind || "";
-}
-
-function learningCounts(one) {
-  const n = (v) => Number(v || 0).toLocaleString();
-  if (!Number(one.cases || 0) && !Number(one.judgments || 0)) {
-    return one.first_read || one.read_at ? "nothing learned from it" : "not read yet";
-  }
-  return `${n(one.cases)} cases, ${n(one.judgments)} judgments, bearing on ${n(one.reasons)} reasons`;
-}
-
-/* A lesson's own buttons: turn it off or on, show what was learned, and
-   delete - which asks first, in the row itself. */
-function learningActions(unit, off, extra = "") {
-  const asking = learningState.removing === unit;
-  if (asking) {
-    return `<div class="xp-unit-ask" role="alert">Delete it for good? Everything learned from it
-      goes, and it is put on the list of what is never learned. Nothing on your computer or on
-      the web is touched.
-      <button type="button" class="small danger" data-learn-delete-yes="${escapeHtml(unit)}">Delete</button>
-      <button type="button" class="small secondary" data-learn-remove-no="1">Keep it</button></div>`;
-  }
-  return `<div class="xp-lesson-actions">${extra}
-    <button type="button" class="small secondary" data-learn-detail="${escapeHtml(unit)}">${
-      learningState.detail === unit ? "Hide what was learned" : "What was learned"}</button>
-    <button type="button" class="small secondary" data-learn-toggle="${escapeHtml(unit)}"
-      data-on="${off ? "1" : ""}">${off ? "Turn on" : "Turn off"}</button>
-    <button type="button" class="small secondary danger" data-learn-delete="${escapeHtml(unit)}">Delete</button>
-  </div>`;
-}
-
-/* What was learned of one lesson, opened from its row. */
-function learningDetailHtml(unit) {
-  if (learningState.detail !== unit) return "";
-  const d = learningState.detailData;
-  if (!d || d.unit !== unit) return `<div class="xp-lesson-detail muted">Opening&hellip;</div>`;
-  if (!(d.cases || []).length) return `<div class="xp-lesson-detail muted">Nothing learned from it yet.</div>`;
-  const STRENGTH = { written: "you wrote it down", noted: "noted from your words",
-    endorsed: "you endorse it", changed: "you changed it", approved: "you said yes",
-    accepted: "you let it stand" };
-  const cases = d.cases.map((c) => `<li><strong>${escapeHtml(c.title)}</strong>
-      ${c.looks_like ? `<div>${escapeHtml(c.looks_like)}</div>` : ""}
-      ${(c.judgments || []).length ? `<ul>${c.judgments.map((j) => `<li>${escapeHtml(j.direction)}
-        <span class="muted">(${escapeHtml(STRENGTH[j.strength] || j.strength)}${j.said
-          ? `: "${escapeHtml(j.said)}"` : ""})</span></li>`).join("")}</ul>` : ""}</li>`).join("");
-  const reasons = (d.reasons || []).map((r) => `<li>${escapeHtml(r.statement)}
-      <span class="muted">(${escapeHtml(r.source === "adopted" ? "adopted from it"
-        : r.source === "stated" ? "in your own words" : "inferred")}, ${escapeHtml(
-        r.state === "active" ? "in use" : r.state === "candidate" ? "forming" : r.state)})</span></li>`).join("");
-  return `<div class="xp-lesson-detail"><h5>Cases</h5><ul>${cases}</ul>${reasons
-    ? `<h5>Reasons it bears on</h5><ul>${reasons}</ul>` : ""}</div>`;
-}
-
-function learningUnitRow(one) {
-  const off = one.state === "inactive";
-  const folders = (one.folders || []).slice(0, 4).map((f) => `<code>${escapeHtml(f)}</code>`).join(" ");
-  return `<li class="xp-lesson${off ? " xp-lesson-off" : ""}">
-    <div class="xp-lesson-head"><strong>${escapeHtml(one.title || one.id)}</strong>
-      <span class="muted">${escapeHtml(learningKind(one))}</span>
-      ${off ? `<span class="xp-lesson-badge">turned off</span>` : ""}</div>
-    ${folders ? `<div class="xp-lesson-where">${folders}</div>` : ""}
-    <div class="muted">${escapeHtml(learningCounts(one))}</div>
-    ${learningActions(one.id, off)}
-    ${learningDetailHtml(one.id)}
-  </li>`;
-}
-
-function learningItemRow(one) {
-  const off = one.state === "inactive";
-  const whose = one.whose === "mine" ? "Yours - learned in full"
-    : "Someone else's - a reference you endorse";
-  const learns = (one.learn || []).map((key) => LEARN_WHAT[key] || key).join(", ");
-  const status = one.status === "pending" ? `<span class="xp-lesson-badge xp-lesson-wait">waiting for you to look</span>`
-    : one.status === "unreachable" ? `<span class="xp-lesson-badge">can not be read now</span>` : "";
-  const evidence = (one.evidence || []).map((ev) => `<li>${escapeHtml(ev.what || "")}${ev.quote
-    ? ` <span class="muted">"${escapeHtml(ev.quote)}"${ev.by_user ? "" : " (not certain to be yours)"}</span>` : ""}
-    ${ev.at ? `<span class="muted">${escapeHtml(localStamp(ev.at))}</span>` : ""}</li>`).join("");
-  const where = one.kind === "text" ? `<blockquote class="xp-lesson-text">${escapeHtml(one.text || "")}</blockquote>`
-    : `<div class="xp-lesson-where"><code>${escapeHtml(one.source)}</code></div>`;
-  return `<li class="xp-lesson${off ? " xp-lesson-off" : ""}">
-    <div class="xp-lesson-head"><strong>${escapeHtml(one.title)}</strong>
-      <span class="muted">${escapeHtml(learningKind(one))}</span>
-      ${off ? `<span class="xp-lesson-badge">turned off</span>` : ""} ${status}
-      ${one.large ? `<span class="xp-lesson-badge xp-lesson-large" title="${escapeHtml(
-        `About ${Number(one.estimate || 0).toLocaleString()} tokens a reading`)}">large</span>` : ""}</div>
-    ${where}
-    <div>${escapeHtml(whose)}. ${learns ? escapeHtml(`Learns ${learns}`) + "." : ""}
-      <span class="muted">${escapeHtml(learningCadence(one.cadence))}</span></div>
-    ${one.angle ? `<div><span class="muted">${escapeHtml(one.origin === "heartbeat"
-      ? "Its purpose, as the heartbeat saw it:" : "From the angle:")}</span> ${escapeHtml(one.angle)}</div>` : ""}
-    ${evidence ? `<div class="muted">Why the heartbeat added it:</div><ul class="xp-lesson-evidence">${evidence}</ul>` : ""}
-    ${one.note ? `<div class="muted">${escapeHtml(one.note)}</div>` : ""}
-    <div class="muted">${escapeHtml(learningCounts(one))}${one.read_at
-      ? ` - last read ${escapeHtml(localStamp(one.read_at))}` : ""}</div>
-    ${learningActions(one.unit_id, off,
-      `<button type="button" class="small secondary" data-learn-edit="${escapeHtml(one.id)}">Change its plan</button>`)}
-    ${learningDetailHtml(one.unit_id)}
-  </li>`;
-}
-
-/* WHAT WAS HANDED OVER AND SPLIT (learning/sources.py): its pieces of work
-   under it, what is new in it for you to keep, and whether a site holds it
-   back. Deleted, all of it goes - asked first, in the row. */
-const SOURCE_KIND = { folder: "a folder", account: "a GitHub account", repo: "a repository", site: "a site" };
-
-function learningSourceRow(src, items) {
-  const key = `source:${src.id}`;
-  const asking = learningState.removing === key;
-  const state = src.state === "waiting"
-    ? `Waiting for the site${src.waiting_until ? ` - asked again at ${localStamp(src.waiting_until)}` : ""}.`
-    : src.state === "blocked"
-      ? "The site refuses to be read now - tried again once a day."
-      : src.followed ? `Looked at again at each update${src.listed_at ? ` - last ${localStamp(src.listed_at)}` : ""}.` : "";
-  const proposals = (src.proposals || []).map((p) => `<li class="xp-lesson">
-      <div class="xp-lesson-head"><strong>${escapeHtml(p.title || "")}</strong>
-        <span class="muted">${escapeHtml(p.whose === "mine" ? "yours" : "someone else's")}</span></div>
-      ${p.about ? `<div>${escapeHtml(p.about)}</div>` : ""}
-      <div class="xp-lesson-where">${(p.parts || []).slice(0, 6).map((part) => `<code>${escapeHtml(part.name || part.source)}</code>`).join(" ")}</div>
-      ${p.why ? `<div class="muted">${escapeHtml(p.why)}</div>` : ""}
-      <div class="xp-lesson-actions">
-        <button type="button" class="small" data-learn-proposal-keep="${escapeHtml(p.id)}" data-source="${escapeHtml(src.id)}">Learn it</button>
-        <button type="button" class="small secondary" data-learn-proposal-skip="${escapeHtml(p.id)}" data-source="${escapeHtml(src.id)}">Not this</button>
-      </div></li>`).join("");
-  return `<li class="xp-lesson xp-source">
-    <div class="xp-lesson-head"><strong>${escapeHtml(src.title || src.source)}</strong>
-      <span class="muted">${escapeHtml(SOURCE_KIND[src.kind] || src.kind)}</span>
-      ${src.state === "waiting" || src.state === "blocked" ? `<span class="xp-lesson-badge xp-lesson-wait">${
-        escapeHtml(src.state === "waiting" ? "waiting for the site" : "refused by the site")}</span>` : ""}</div>
-    <div class="xp-lesson-where"><code>${escapeHtml(src.source)}</code></div>
-    ${state ? `<div class="muted">${escapeHtml(state)}${src.why && src.state !== "following"
-      ? ` ${escapeHtml(src.why)}` : ""}</div>` : ""}
-    ${src.ready ? `<div class="xp-lesson-actions"><span>${escapeHtml("Its plan is ready.")}</span>
-      <button type="button" class="small" data-learn-source-plan="${escapeHtml(src.id)}">Look at its plan</button>
-      <button type="button" class="small secondary" data-learn-source-drop="${escapeHtml(src.id)}">Put it away</button></div>`
-      : !src.followed ? `<div class="muted">${escapeHtml("Its plan is finished when the site answers.")}</div>` : ""}
-    ${proposals ? `<div class="muted">${escapeHtml("New in it - keep what to learn:")}</div><ul class="xp-lessons">${proposals}</ul>` : ""}
-    ${items.length ? `<ul class="xp-lessons">${items.map(learningItemRow).join("")}</ul>` : ""}
-    ${asking ? `<div class="xp-unit-ask" role="alert">Delete all of it for good? Every piece of work
-      learned from it goes, with everything learned from them, and it is put on the list of what is
-      never learned. Nothing on your computer or on the web is touched.
-      <button type="button" class="small danger" data-learn-source-delete-yes="${escapeHtml(src.id)}">Delete all</button>
-      <button type="button" class="small secondary" data-learn-remove-no="1">Keep it</button></div>`
-      : src.followed ? `<div class="xp-lesson-actions"><button type="button" class="small secondary danger"
-        data-learn-source-delete="${escapeHtml(src.id)}">Delete all of it</button></div>` : ""}
-  </li>`;
-}
-
-/* WHAT WAITS FOR YOU: the first reading of your own work on the web, and of
-   anything the heartbeat added - nothing of it is given to a run until you
-   keep it. */
-function learningPendingHtml(s) {
-  const lessons = s.lessons || {};
-  const waiting = [...(lessons.added || []), ...(lessons.heartbeat || [])]
-    .filter((one) => one.status === "pending");
-  if (!waiting.length) return "";
-  return `<h3>Waiting for you</h3>
-    <p class="muted">Read for the first time. Nothing of it is used until you keep it - look at
-      what was learned first.</p>
-    <ul class="xp-lessons">${waiting.map((one) => `<li class="xp-lesson">
-      <div class="xp-lesson-head"><strong>${escapeHtml(one.title)}</strong>
-        <span class="muted">${escapeHtml(learningKind(one))}, ${escapeHtml(one.origin === "heartbeat"
-          ? "added by the heartbeat" : "added by you")}</span></div>
-      <div class="muted">${escapeHtml(learningCounts(one))}</div>
-      <div class="xp-lesson-actions">
-        <button type="button" class="small secondary" data-learn-detail="${escapeHtml(one.unit_id)}">${
-          learningState.detail === one.unit_id ? "Hide what was learned" : "What was learned"}</button>
-        <button type="button" class="small" data-learn-accept="${escapeHtml(one.id)}">Keep it</button>
-        <button type="button" class="small secondary" data-learn-reject="${escapeHtml(one.id)}">Don't keep it</button>
-      </div>
-      ${learningDetailHtml(one.unit_id)}</li>`).join("")}</ul>`;
-}
-
-/* WHAT IT LEARNS, BELOW THE SETTINGS, FOLDED (the user, 2026-10-29): each
-   part opened by the user, and kept open as the panel is drawn again. */
-function learningFold(key, title, body) {
-  const open = Boolean((learningState.folds || {})[key]);
-  return `<details class="xp-learn-fold" data-learn-fold="${escapeHtml(key)}"${open ? " open" : ""}>
-    <summary><strong>${escapeHtml(title)}</strong></summary>${body}</details>`;
-}
-
-/* Adding, with the settings: what to learn, and the folders of your own. */
-function learningAddRow(s) {
-  const records = s.records || {};
-  const has = (kind) => (s.places || []).some((one) => one.kind === kind);
-  return `<div class="xp-learn-row xp-learn-adds">
-      <button type="button" class="small" data-learn-new="1">Add to learning…</button>
-      <button type="button" class="small secondary" data-learn-add="folder">Add a folder…</button>
-      <button type="button" class="small secondary" data-learn-add="claude"${!records.claude
-        || has("claude") ? " disabled" : ""}>Add Claude Code records</button>
-      <button type="button" class="small secondary" data-learn-add="codex"${!records.codex
-        || has("codex") ? " disabled" : ""}>Add Codex records</button>
-    </div>
-    <p class="muted">A web page or site, a passage, a folder or a file - yours, or someone else's
-      you endorse - and what to learn of it: it is learned at once. Also beside selected text
-      ("Learn") and in Explorer ("Add to learning").</p>`;
-}
-
-function learningLessonsHtml(s) {
-  const lessons = s.lessons || {};
-  const listed = (s.places || []).map((one) => `<li><code>${escapeHtml(one.path)}</code>${one.kind === "claude"
-    ? ` <span class="muted">${escapeHtml("Your Claude Code conversations")}</span>` : one.kind === "codex"
-      ? ` <span class="muted">${escapeHtml("Your Codex conversations")}</span>` : ""}</li>`).join("");
-  const found = (s.found || []).filter((one) => !one.excluded).map((one) => `<li>
-      <code>${escapeHtml(one.path)}</code> <span class="muted">found through your ${escapeHtml(
-        (one.via || []).map((v) => v === "claude" ? "Claude Code" : "Codex").join(" and "))} conversations,
-        not read yet</span></li>`).join("");
-  const yours = (lessons.yours || []).map(learningUnitRow).join("")
-    || `<li class="muted">Nothing read yet: your Work projects are read, and the folders you add here.</li>`;
-  const sources = lessons.sources || [];
-  const known = new Set(sources.map((one) => one.id));
-  const added = sources.map((src) => learningSourceRow(src, (lessons.added || [])
-    .filter((one) => one.source_id === src.id))).join("")
-    + (lessons.added || []).filter((one) => !one.source_id || !known.has(one.source_id))
-      .map(learningItemRow).join("")
-    || `<li class="muted">Nothing yet. Add a web page, a site, a passage you like, a folder or a file.</li>`;
-  const heart = (lessons.heartbeat || []).map(learningItemRow).join("")
-    || `<li class="muted">Nothing yet. Once a day the heartbeat looks for what you show you endorse, and adds it here with its evidence.</li>`;
-  const never = (lessons.never || []).map((one) => `<li><code>${escapeHtml(one.title)}</code>
-      <button type="button" class="small secondary" data-learn-never-off="${escapeHtml(one.key)}">Take off the list</button></li>`).join("")
-    || `<li class="muted">Nothing on it.</li>`;
-  return `<h3>Your own folders and projects</h3>
-    <p class="muted">Your Work projects, the folders listed here with everything in them, and your
-      coding agents' conversations - also what the agents search. Never the agent's own data, and
-      never a key or password: they are taken out before anything is read.</p>
-    ${listed ? `<ul class="xp-learn-places">${listed}</ul>` : ""}
-    <ul class="xp-lessons">${yours}</ul>
-    ${found ? `<h4>Folders your conversations worked in</h4><ul class="xp-learn-places">${found}</ul>` : ""}
-    <h3>Added by you</h3>
-    <ul class="xp-lessons">${added}</ul>
-    <h3>Added by the heartbeat</h3>
-    <ul class="xp-lessons">${heart}</ul>
-    <h3>Never learned</h3>
-    <p class="muted">What you deleted. Nothing here is learned again - nor added by the heartbeat -
-      until you take it off the list.</p>
-    <ul class="xp-learn-places">${never}</ul>`;
-}
-
-async function learningOpenDetail(unit) {
-  if (learningState.detail === unit) {
-    learningState.detail = null;
-    drawLearning();
-    return;
-  }
-  learningState.detail = unit;
-  learningState.detailData = null;
-  drawLearning();
-  try {
-    learningState.detailData = await api.get(`/api/learning/unit?id=${encodeURIComponent(unit)}`);
-  } catch (err) {
-    toast(err.message, "error");
-    learningState.detail = null;
-  }
-  drawLearning();
-}
-
-/* LEARN: what is handed to the learning, and its plan to check
-   (learning/plan.py). Opened empty from the panel, on a draft from the
-   selection's "Learn" or Explorer's "Add to learning", or on an item to
-   change its plan. Nothing is learned before Add. */
-const learnState = { draft: null, timer: null, editing: null, plan: null };
-const LEARN_SOLO = new URLSearchParams(location.search).get("solo") === "learn";
-if (LEARN_SOLO) {
-  document.body.classList.add("learn-solo");
-  document.title = "Learn - Personal Agent WaterMelon";
-  $("#learn-box").addEventListener("close", () => setTimeout(() => window.close(), 60));
-  try {
-    const w = Math.min(760, screen.availWidth), h = Math.min(860, screen.availHeight);
-    window.resizeTo(w, h);
-    window.moveTo((screen.availLeft || 0) + Math.round((screen.availWidth - w) / 2),
-                  (screen.availTop || 0) + Math.round((screen.availHeight - h) / 2));
-  } catch (_err) { /* left as it opened */ }
-}
-
-function learnButtons(which) {
-  const show = { draft: which === "pick", add: which === "plan", now: which === "plan",
-                 save: which === "edit" };
-  $("#learn-draft").hidden = !show.draft;
-  $("#learn-add").hidden = !show.add;
-  $("#learn-now").hidden = !show.now;
-  $("#learn-save").hidden = !show.save;
-}
-
-function openLearnBox() {
-  const dialog = $("#learn-box");
-  clearTimeout(learnState.timer);
-  $("#learn-cancel").textContent = "Cancel";
-  learnState.draft = null;
-  learnState.editing = null;
-  learnState.plan = null;
-  learnButtons("pick");
-  $("#learn-body").innerHTML = `<p class="muted">What should it learn from? A web address, a
-      passage, a folder or a file.</p>
-    <label class="learn-field">Web address <input type="url" id="learn-url" placeholder="https://"></label>
-    <label class="learn-field">Or a passage <textarea id="learn-text" rows="5"></textarea></label>
-    <div class="xp-learn-row">
-      <button type="button" class="small secondary" id="learn-pick-folder">Choose a folder…</button>
-      <button type="button" class="small secondary" id="learn-pick-file">Choose a file…</button>
-      <span class="muted" id="learn-picked"></span>
-    </div>
-    <label class="learn-field">What to learn from it (optional)
-      <textarea id="learn-instruction" rows="3" placeholder="${escapeHtml(
-        "In your own words - what of it, and why. Left empty, the agent judges.")}"></textarea></label>
-    <p class="muted">${escapeHtml("It starts learning at once: what is in it is judged and split by the agent, and you can change any item afterwards in Learning.")}</p>`;
-  if (!dialog.open) dialog.showModal();
-}
-
-async function learnDraft(handed) {
-  const dialog = $("#learn-box");
-  if (!dialog.open) dialog.showModal();
-  learnButtons("none");
-  $("#learn-body").innerHTML = `<p class="muted">Looking at it&hellip;</p>`;
-  try {
-    const said = await learningPost({ action: "draft", ...handed });
-    learnFollow(said.draft.id);
-  } catch (err) {
-    $("#learn-body").innerHTML = `<p class="delegate-error">${escapeHtml(err.message)}</p>`;
-  }
-}
-
-async function learningPost(body) {
-  return api.post("/api/learning", body);
-}
-
-async function learnFollow(id) {
-  clearTimeout(learnState.timer);
-  const dialog = $("#learn-box");
-  if (!dialog.open) dialog.showModal();
-  let draft;
-  try {
-    draft = (await api.get(`/api/learning/draft?id=${encodeURIComponent(id)}`)).draft;
-  } catch (err) {
-    $("#learn-body").innerHTML = `<p class="delegate-error">${escapeHtml(err.message)}</p>`;
-    learnButtons("none");
-    return;
-  }
-  learnState.draft = draft;
-  if (draft.state === "failed") {
-    $("#learn-body").innerHTML = `<p class="delegate-error">${escapeHtml(draft.error || "It could not be looked at.")}</p>`;
-    learnButtons("none");
-    return;
-  }
-  if (draft.state === "added") {
-    // LEARNED AT ONCE (the user, 2026-10-29): what was added, and reading.
-    const added = draft.added || {};
-    const items = added.items || [];
-    $("#learn-body").innerHTML = items.length
-      ? `<p>${escapeHtml(items.length === 1 ? "Learning it now:" : `Learning ${items.length} items now:`)}</p>
-        <ul class="xp-learn-places">${items.map((one) => `<li>${escapeHtml(one.title || "")}</li>`).join("")}</ul>
-        ${added.note ? `<p class="muted">${escapeHtml(added.note)}</p>` : ""}
-        ${(added.refused || []).length ? `<p class="muted">${escapeHtml(`Not added: ${added.refused.join("; ")}`)}</p>` : ""}
-        <p class="muted">${escapeHtml("Change or turn off any of them in Learning.")}</p>`
-      : `<p>${escapeHtml(added.note || "Nothing in it was judged worth learning.")}</p>`;
-    learnButtons("none");
-    $("#learn-cancel").textContent = "Close";
-    if (activeTab === "learning") loadLearning();
-    return;
-  }
-  if (draft.state === "waiting" && (draft.handed || {}).auto) {
-    // Held back - by a site, or the day's limit: learned when it may go
-    // on, nothing to check (learning/sources.py).
-    $("#learn-body").innerHTML = `<p>${escapeHtml(draft.limit
-      ? "Today's learning limit is used up: it is planned and learned tomorrow, by itself."
-      : draft.error || "The site is not answering now.")}</p>
-      <p class="muted">${escapeHtml(draft.until && !draft.limit
-        ? `It is learned when the site may be asked again (${localStamp(new Date(draft.until * 1000).toISOString())}), by itself.`
-        : "It is learned by itself when it may go on - it shows in Learning.")}</p>`;
-    learnButtons("none");
-    $("#learn-cancel").textContent = "Close";
-    return;
-  }
-  if (draft.state === "waiting") {
-    // A site holds the listing back: the plan is finished when it answers,
-    // and shown in the Learning panel (learning/sources.py).
-    $("#learn-body").innerHTML = draft.limit ? `<p>${escapeHtml(
-      "Today's learning limit is used up: the plan is drafted tomorrow, and shown in Learning.")}</p>
-      <p class="muted">${escapeHtml("Set the limits in Learning - 0 is no limit.")}</p>`
-      : `<p>${escapeHtml(draft.error || "The site is not answering now.")}</p>
-      <p class="muted">${escapeHtml(draft.until
-        ? `Its plan is finished when the site may be asked again (${localStamp(new Date(draft.until * 1000).toISOString())}), and shown in Learning.`
-        : "Its plan is finished when the site answers again, and shown in Learning.")}</p>`;
-    learnButtons("none");
-    return;
-  }
-  if (draft.state !== "ready") {
-    $("#learn-body").innerHTML = `<p class="muted">${draft.state === "looking"
-      ? "Looking at it…" : draft.state === "splitting"
-        ? "Looking at what is in it, and how it splits…"
-        : (draft.handed || {}).auto ? "Planning what to learn…" : "Drafting the plan…"}</p>`;
-    learnState.timer = setTimeout(() => learnFollow(id), 1500);
-    return;
-  }
-  learnShowPlan(draft.plan, false);
-}
-
-/* The plan, to change: whose it is, what to learn of it, the angle, how
-   much of it, how often - and what a reading costs. */
-function learnShowPlan(plan, editing) {
-  if (plan && plan.split && !editing) { learnShowSplit(plan); return; }
-  learnState.plan = plan;
-  const kind = plan.kind;
-  const scopes = kind === "url" ? [["page", "This page"], ["prefix", "The pages under this address"],
-    ["repo", "The repository"]] : [];
-  const cadence = String(plan.cadence || "update");
-  const days = cadence.startsWith("days:") ? cadence.slice(5) : "7";
-  const page = plan.page && plan.page.url ? plan.page : null;
-  $("#learn-body").innerHTML = `
-    ${kind === "text" && !editing && page ? `<fieldset class="learn-field"><legend>What to learn</legend>
-      <label class="checkbox"><input type="radio" name="learn-source" value="text" checked> Only the passage you selected</label>
-      <label class="checkbox"><input type="radio" name="learn-source" value="page"> The page it is on:
-        <code>${escapeHtml(page.url)}</code></label></fieldset>` : ""}
-    <div class="learn-where">${kind === "text" ? `<blockquote class="xp-lesson-text">${escapeHtml(
-      String(plan.text || "").slice(0, 600))}</blockquote>` : `<code>${escapeHtml(plan.source || "")}</code>`}</div>
-    <label class="learn-field">Title <input type="text" id="learn-title-in" value="${escapeHtml(plan.title || "")}"></label>
-    <label class="learn-field">What it is <textarea id="learn-about" rows="2">${escapeHtml(plan.about || "")}</textarea></label>
-    <fieldset class="learn-field"><legend>Whose it is</legend>
-      <label class="checkbox"><input type="radio" name="learn-whose" value="mine"${plan.whose === "mine"
-        ? " checked" : ""}> Mine - learned in full, its decisions as mine</label>
-      <label class="checkbox"><input type="radio" name="learn-whose" value="others"${plan.whose !== "mine"
-        ? " checked" : ""}> Someone else's - a reference I endorse, never taken as mine</label>
-      ${plan.whose_why ? `<p class="muted">${escapeHtml(plan.whose_why)}</p>` : ""}</fieldset>
-    <fieldset class="learn-field"><legend>What to learn of it</legend>
-      ${["cases", "rules", "reference"].map((key) => `<label class="checkbox"><input type="checkbox"
-        name="learn-what" value="${key}"${(plan.learn || []).includes(key) ? " checked" : ""}> ${escapeHtml(
-        { cases: "Cases - what it looks like, how it is made", rules: "Rules - what work should follow",
-          reference: "A reference - to look at while making something" }[key])}</label>`).join("")}</fieldset>
-    <label class="learn-field">From what angle, and why
-      <textarea id="learn-angle" rows="3" placeholder="${escapeHtml(
-        "What of it to learn - of someone else's work, only this is learned")}">${escapeHtml(plan.angle || "")}</textarea></label>
-    ${scopes.length ? `<label class="learn-field">How much of it <select id="learn-scope">${scopes.map(([key, said]) =>
-      `<option value="${key}"${plan.scope === key ? " selected" : ""}>${escapeHtml(said)}</option>`).join("")}</select></label>` : ""}
-    <label class="learn-field">How often <select id="learn-cadence">
-      <option value="once"${cadence === "once" ? " selected" : ""}>Once</option>
-      <option value="update"${cadence === "update" ? " selected" : ""}>At every learning update</option>
-      <option value="days"${cadence.startsWith("days:") ? " selected" : ""}>Every few days</option></select>
-      <input type="number" id="learn-days" min="1" max="365" value="${escapeHtml(days)}"${cadence.startsWith("days:")
-        ? "" : " hidden"}></label>
-    ${plan.estimate ? `<p class="${plan.large ? "delegate-error" : "muted"}">${escapeHtml(
-      `About ${Number(plan.estimate).toLocaleString()} tokens a reading`)}${plan.large
-      ? ` - ${escapeHtml("large: marked so in the list")}` : ""}.</p>` : ""}
-    ${plan.not_learned ? `<p class="muted">${escapeHtml(`Left out: ${plan.not_learned}`)}</p>` : ""}
-    ${learnPlanCost(plan)}
-    ${(plan.questions || []).length ? `<div class="muted">To say in the angle, if you know:<ul>${plan.questions.map((q) =>
-      `<li>${escapeHtml(q)}</li>`).join("")}</ul></div>` : ""}`;
-  const select = $("#learn-cadence");
-  select?.addEventListener("change", () => { $("#learn-days").hidden = select.value !== "days"; });
-  learnButtons(editing ? "edit" : "plan");
-}
-
-/* A SPLIT PLAN (learning/sources.py): what was handed over held several
-   pieces of work - each a line to tick, rename, say whose; joined to the
-   one above, or split into its parts; a part left out put back. */
-const SPLIT_SCOPE = { folder: "folder", repo: "repo", prefix: "prefix", site: "prefix", page: "page" };
-
-function learnShowSplit(plan) {
-  learnState.plan = plan;
-  const units = plan.units || [];
-  const ticked = units.filter((u) => u.tick).length;
-  const rows = units.map((u, i) => {
-    const parts = u.parts || [];
-    return `<li class="learn-split-unit${u.tick ? "" : " learn-split-off"}" data-split-unit="${i}">
-      <div class="learn-split-head">
-        <input type="checkbox" data-split-tick aria-label="${escapeHtml("Learn it")}"${u.tick ? " checked" : ""}>
-        <input type="text" class="learn-split-title" data-split-title aria-label="${escapeHtml("Its title")}"
-          value="${escapeHtml(u.title || "")}">
-        <select data-split-whose aria-label="${escapeHtml("Whose it is")}">
-          <option value="mine"${u.whose === "mine" ? " selected" : ""}>Mine</option>
-          <option value="others"${u.whose !== "mine" ? " selected" : ""}>Someone else's</option></select></div>
-      ${u.about ? `<div>${escapeHtml(u.about)}</div>` : ""}
-      <div class="learn-split-parts">${parts.slice(0, 8).map((p) => `<code>${escapeHtml(p.name || p.source)}</code>`).join(" ")}${
-        parts.length > 8 ? ` <span class="muted">${escapeHtml(`and ${parts.length - 8} more`)}</span>` : ""}</div>
-      <div class="muted">${u.why ? `${escapeHtml(u.why)} ` : ""}${u.estimate ? escapeHtml(
-        `About ${Number(u.estimate).toLocaleString()} tokens a reading`) : ""}${u.large
-        ? ` - ${escapeHtml("large")}` : ""}</div>
-      <div class="learn-split-actions">${i > 0 ? `<button type="button" class="small secondary" data-split-join="${i}">Join the one above</button>` : ""}${
-        parts.length > 1 ? `<button type="button" class="small secondary" data-split-apart="${i}">Split into its parts</button>` : ""}</div>
-    </li>`;
-  }).join("");
-  const skipped = (plan.skipped || []).map((one, j) => `<li><code>${escapeHtml(one.name || one.source)}</code>
-      ${one.why ? `<span class="muted">${escapeHtml(one.why)}</span>` : ""}
-      <button type="button" class="small secondary" data-split-unskip="${j}">Learn it after all</button></li>`).join("");
-  const later = plan.later || {};
-  const cadence = String(plan.cadence || "update");
-  $("#learn-body").innerHTML = `
-    <div class="learn-where"><code>${escapeHtml(plan.source || "")}</code></div>
-    <p>${escapeHtml(`It holds ${units.length} pieces of work - each learned on its own. Tick what to learn.`)}</p>
-    <p class="muted">${escapeHtml(`${ticked} ticked.`)} Join one to the one above when they are one piece
-      of work; split one into its parts when they are not.</p>
-    <ul class="learn-split">${rows}</ul>
-    ${skipped ? `<details class="learn-field"><summary>${escapeHtml(`Left out (${(plan.skipped || []).length})`)}</summary>
-      <ul class="learn-split-skipped">${skipped}</ul></details>` : ""}
-    ${later.count ? `<p class="muted">${escapeHtml(`${later.count} more not looked at yet${later.until
-      ? ` - the site is asked again at ${localStamp(later.until)}` : ""}: they are added when it answers, each joined to the piece of work it belongs to, or shown in Learning for you to keep.`)}</p>` : ""}
-    <label class="learn-field">How often <select id="learn-cadence">
-      <option value="update"${cadence === "update" ? " selected" : ""}>At every learning update</option>
-      <option value="days"${cadence.startsWith("days:") ? " selected" : ""}>Every few days</option></select>
-      <input type="number" id="learn-days" min="1" max="365" value="7"${cadence.startsWith("days:") ? "" : " hidden"}></label>
-    <p class="muted">Anything new in it later is joined to the piece of work it belongs to; a new
-      piece of work waits for you to keep it.</p>
-    ${learnPlanCost(plan)}`;
-  const select = $("#learn-cadence");
-  select?.addEventListener("change", () => { $("#learn-days").hidden = select.value !== "days"; });
-  learnButtons("plan");
-}
-
-/* What drafting a plan took - counted in today's learning. */
-function learnPlanCost(plan) {
-  return plan && plan.planning_tokens ? `<p class="muted">${escapeHtml(
-    `Drafting this plan took about ${Number(plan.planning_tokens).toLocaleString()} tokens - counted in today's learning.`)}</p>` : "";
-}
-
-function learnSplitSync() {
-  const plan = learnState.plan;
-  if (!plan || !plan.split) return;
-  document.querySelectorAll("#learn-body [data-split-unit]").forEach((row) => {
-    const unit = plan.units[Number(row.dataset.splitUnit)];
-    if (!unit) return;
-    unit.tick = row.querySelector("[data-split-tick]").checked;
-    unit.title = row.querySelector("[data-split-title]").value.trim() || unit.title;
-    unit.whose = row.querySelector("[data-split-whose]").value;
-  });
-  const cadence = ($("#learn-cadence") || {}).value || "update";
-  plan.cadence = cadence === "days" ? `days:${Math.max(1, Number($("#learn-days").value || 7))}` : cadence;
-}
-
-function learnSplitUnits(plan) {
-  return (plan.units || []).filter((u) => u.tick && (u.parts || []).length).map((u) => ({
-    kind: plan.kind, source: u.parts[0].source, more: u.parts.slice(1).map((p) => p.source),
-    title: u.title, about: u.about || "", whose: u.whose,
-    learn: u.whose === "mine" ? ["cases", "rules", "reference"] : (u.learn && u.learn.length ? u.learn : ["reference"]),
-    angle: "", scope: u.scope || SPLIT_SCOPE[u.parts[0].kind] || (plan.kind === "folder" ? "folder" : "page"),
-    cadence: plan.cadence || "update", estimate: u.estimate || 0 }));
-}
-
-document.addEventListener("click", (event) => {
-  const target = event.target;
-  if (!target || !target.closest || !target.closest("#learn-body")) return;
-  const plan = learnState.plan;
-  if (!plan || !plan.split) return;
-  const units = plan.units;
-  if (target.dataset.splitJoin) {
-    learnSplitSync();
-    const i = Number(target.dataset.splitJoin);
-    const above = units[i - 1];
-    above.parts = [...(above.parts || []), ...(units[i].parts || [])];
-    above.estimate = Number(above.estimate || 0) + Number(units[i].estimate || 0);
-    above.tick = above.tick || units[i].tick;
-    units.splice(i, 1);
-    learnShowSplit(plan);
-  } else if (target.dataset.splitApart) {
-    learnSplitSync();
-    const i = Number(target.dataset.splitApart);
-    const unit = units[i];
-    const each = Math.round(Number(unit.estimate || 0) / Math.max(1, unit.parts.length));
-    units.splice(i, 1, ...unit.parts.map((part) => Object.assign({}, unit, {
-      title: part.name || part.source, about: "", parts: [part], estimate: each, why: "" })));
-    learnShowSplit(plan);
-  } else if (target.dataset.splitUnskip) {
-    learnSplitSync();
-    const j = Number(target.dataset.splitUnskip);
-    const [part] = plan.skipped.splice(j, 1);
-    units.push({ title: part.name || part.source, about: "", parts: [part], tick: true,
-                 whose: plan.kind === "folder" ? "mine" : "others", learn: ["reference"],
-                 estimate: 0, why: "" });
-    learnShowSplit(plan);
-  } else if (target.matches("[data-split-tick]")) {
-    learnSplitSync();
-    target.closest("[data-split-unit]").classList.toggle("learn-split-off", !target.checked);
-  }
-});
-
-async function learnOpenSource(sourceId) {
-  const dialog = $("#learn-box");
-  clearTimeout(learnState.timer);
-  learnState.editing = null;
-  if (!dialog.open) dialog.showModal();
-  learnButtons("none");
-  $("#learn-body").innerHTML = `<p class="muted">Opening&hellip;</p>`;
-  try {
-    const said = await learningPost({ action: "source_plan", source: sourceId });
-    learnShowSplit(said.plan);
-  } catch (err) {
-    $("#learn-body").innerHTML = `<p class="delegate-error">${escapeHtml(err.message)}</p>`;
-  }
-}
-
-function learnRead() {
-  const plan = Object.assign({}, learnState.plan || {});
-  const chosen = document.querySelector('input[name="learn-source"]:checked');
-  if (chosen && chosen.value === "page" && plan.page && plan.page.url) {
-    plan.kind = "url";
-    plan.source = plan.page.url;
-    plan.text = "";
-    plan.scope = "page";
-  }
-  plan.title = ($("#learn-title-in") || {}).value || plan.title;
-  plan.about = ($("#learn-about") || {}).value || "";
-  plan.whose = (document.querySelector('input[name="learn-whose"]:checked') || {}).value || plan.whose;
-  plan.learn = [...document.querySelectorAll('input[name="learn-what"]:checked')].map((one) => one.value);
-  plan.angle = ($("#learn-angle") || {}).value || "";
-  if ($("#learn-scope")) plan.scope = $("#learn-scope").value;
-  const cadence = ($("#learn-cadence") || {}).value || "update";
-  plan.cadence = cadence === "days" ? `days:${Math.max(1, Number($("#learn-days").value || 7))}` : cadence;
-  return plan;
-}
-
-async function learnAdd(now) {
-  if (learnState.plan && learnState.plan.split) {
-    learnSplitSync();
-    const units = learnSplitUnits(learnState.plan);
-    if (!units.length) { toast("Tick at least one piece of work to learn", "error"); return; }
-    try {
-      const said = await learningPost({ action: "split_add", source: learnState.plan.source_id,
-                                        units, learn_now: now });
-      learningState.data = said;
-      $("#learn-box").close();
-      toast(said.note || (now ? `Added ${units.length} - learning them now`
-        : `Added ${units.length} to the learning list`));
-      drawLearning();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-    return;
-  }
-  const plan = learnRead();
-  if (!(plan.learn || []).length) { toast("Choose what to learn of it", "error"); return; }
-  try {
-    const said = await learningPost({ action: "item_add", plan, learn_now: now });
-    learningState.data = said;
-    $("#learn-box").close();
-    toast(said.note || (now ? "Added - learning it now" : "Added to the learning list"));
-    drawLearning();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-async function learnSave() {
-  if (!learnState.editing) return;
-  const plan = learnRead();
-  try {
-    learningState.data = await learningPost({ action: "item_change", item: learnState.editing, plan });
-    $("#learn-box").close();
-    toast("Saved: read so from the next update");
-    drawLearning();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-function learnEdit(itemId) {
-  const lessons = (learningState.data || {}).lessons || {};
-  const item = [...(lessons.added || []), ...(lessons.heartbeat || [])].find((one) => one.id === itemId);
-  if (!item) return;
-  learnState.editing = itemId;
-  const dialog = $("#learn-box");
-  if (!dialog.open) dialog.showModal();
-  learnShowPlan(Object.assign({}, item, { page: null }), true);
-}
-
-document.addEventListener("click", async (event) => {
-  const target = event.target;
-  if (!target || !target.closest || !target.closest("#learn-box")) return;
-  const id = target.id;
-  if (id === "learn-cancel") {
-    clearTimeout(learnState.timer);
-    $("#learn-box").close();
-  } else if (id === "learn-pick-folder") {
-    const path = await xpChooseFolder("A folder to learn from");
-    if (path) { learnState.picked = { kind: "folder", source: path }; $("#learn-picked").textContent = path; }
-  } else if (id === "learn-pick-file") {
-    try {
-      const chosen = await api.post("/api/learning/choose-file", {});
-      if (chosen.selected) {
-        learnState.picked = { kind: "file", source: chosen.selected };
-        $("#learn-picked").textContent = chosen.selected;
-      }
-    } catch (err) { toast(err.message, "error"); }
-  } else if (id === "learn-draft") {
-    const url = ($("#learn-url") || {}).value || "";
-    const text = ($("#learn-text") || {}).value || "";
-    const instruction = (($("#learn-instruction") || {}).value || "").trim();
-    const picked = url.trim() ? { kind: "url", source: url.trim() }
-      : text.trim() ? { kind: "text", text } : learnState.picked;
-    if (!picked) { toast("Give an address, a passage, a folder or a file", "error"); return; }
-    learnState.picked = null;
-    await learnDraft(instruction ? { ...picked, instruction } : picked);
-  } else if (id === "learn-add") {
-    await learnAdd(false);
-  } else if (id === "learn-now") {
-    await learnAdd(true);
-  } else if (id === "learn-save") {
-    await learnSave();
-  }
-});
-
-/* WHAT IT HAS LEARNED, counted: the places, cases, judgments, reasons and
-   terms, each with what it is made of (store.breakdown). */
-function learningLearnedHtml(s) {
-  const b = s.breakdown || {};
-  const counts = s.counts || {};
-  const n = (value) => Number(value || 0).toLocaleString();
-  const sum = (group) => Object.values(group || {}).reduce((a, v) => a + Number(v || 0), 0);
-  // Each part its own phrase - a text of the tables - in the order given;
-  // the parts of a line are put side by side, with commas.
-  const parts = (group, words) => words.filter(([key]) => Number((group || {})[key] || 0))
-    .map(([key, said]) => said(n(group[key])));
-  const ASPECT = [["output", (v) => `${v} on what output you want`],
-                  ["habit", (v) => `${v} on how you work`],
-                  ["requirement", (v) => `${v} on what is asked for`],
-                  ["evaluation", (v) => `${v} on how you evaluate`]];
-  const SOURCE = [["stated", (v) => `${v} in your own words`], ["inferred", (v) => `${v} inferred from what you did`],
-                  ["adopted", (v) => `${v} adopted from work you endorse`]];
-  const rows = [];
-  const places = b.places || {};
-  if (sum(places)) {
-    rows.push(["Places read", n(sum(places)), [
-      parts(places, [["work", (v) => `${v} Work projects`], ["place", (v) => `${v} folders you listed or worked in`],
-                     ["rules", (v) => `${v} of your rules for every agent`]]),
-      [`cases found in ${n((b.places_with_cases || {}).all)} of them`]]]);
-  }
-  rows.push(["Cases", n(counts.cases),
-    [["pieces of work you made, each with how it was made and how you judged it"]]]);
-  if (Number(counts.judgments || 0)) {
-    const state = b.judgments_state || {};
-    rows.push(["Judgments", n(counts.judgments), [
-      parts(b.judgments_strength, [["written", (v) => `${v} you wrote down as rules`],
-        ["changed", (v) => `${v} you changed or turned down`],
-        ["approved", (v) => `${v} you said yes to`], ["accepted", (v) => `${v} you let stand`],
-        ["noted", (v) => `${v} from an agent's memory of your words`]]),
-      parts(b.judgments_aspect, ASPECT),
-      parts(state, [["linked", (v) => `${v} explained by a reason`],
-                    ["pool", (v) => `${v} not explained by a reason yet`]])]]);
-  }
-  if (Number(counts.reasons || 0) || Number(counts.forming || 0)) {
-    const competing = Number((b.reasons_competing || {}).all || 0);
-    rows.push(["Reasons", `${n(counts.reasons)} in use`, [
-      parts(b.reasons_in_use, SOURCE).concat(competing
-        ? [`${n(competing)} competing with another`] : []),
-      parts(b.reasons_aspect, ASPECT)]]);
-  }
-  if (Number(counts.forming || 0)) {
-    rows.push(["Reasons forming", n(counts.forming), [parts(b.reasons_forming, SOURCE),
-      ["used only once they hold"]]]);
-  }
-  const terms = b.terms || {};
-  if (sum(terms)) {
-    rows.push(["Terms", n(sum(terms)), [parts(terms, [["fixed", (v) => `${v} set from the start`],
-                                                      ["trial", (v) => `${v} on trial`]])]]);
-  }
-  return `<table class="xp-learn-counts"><tbody>${rows.map(([name, count, lines]) => `<tr>
-      <th scope="row">${escapeHtml(name)}</th><td class="xp-learn-count">${escapeHtml(count)}</td>
-      <td>${lines.filter((line) => line.length).map((line) => `<div>${line.map((part) =>
-        `<span>${escapeHtml(part)}</span>`).join(", ")}</div>`).join("")}</td>
-    </tr>`).join("")}</tbody></table>`;
-}
-
-/* WHAT LEARNING SPENT: a bar a day, the last thirty - its calls' tokens. */
-function learningChartHtml(s) {
-  const byDay = {};
-  for (const row of s.spending || []) {
-    const day = byDay[row.day] || (byDay[row.day] = { tokens: 0, calls: 0, parts: [] });
-    day.tokens += Number(row.tokens || 0);
-    day.calls += Number(row.calls || 0);
-    day.parts.push(`${String(row.task || "").replace("learning_", "")}: ${
-      Number(row.tokens || 0).toLocaleString()}`);
-    for (const kind of ["fresh", "cached", "written", "output"]) {
-      day[kind] = Number(day[kind] || 0) + Number(row[kind] || 0);
-    }
-  }
-  const days = Object.keys(byDay).sort();
-  if (!days.length) return `<h3>What it spent</h3><p class="muted">No tokens spent on learning yet.</p>`;
-  const most = Math.max(...days.map((d) => byDay[d].tokens), 1);
-  const bars = days.map((d) => {
-    const one = byDay[d];
-    const height = Math.max(2, Math.round(one.tokens / most * 100));
-    const said = `${d}: ${one.tokens.toLocaleString()} tokens - input ${Number(one.fresh || 0).toLocaleString()} fresh, ${
-      Number(one.cached || 0).toLocaleString()} from the cache, ${Number(one.written || 0).toLocaleString()} written to it; output ${
-      Number(one.output || 0).toLocaleString()} - ${one.calls} calls (${one.parts.join(", ")})`;
-    return `<span class="xp-learn-bar" style="height:${height}%" title="${escapeHtml(said)}"
-      aria-label="${escapeHtml(said)}"></span>`;
-  }).join("");
-  const total = days.reduce((sum, d) => sum + byDay[d].tokens, 0);
-  return `<p class="muted">${total.toLocaleString()} tokens in the last 30 days - a bar a day.</p>
-    <div class="xp-learn-chart" role="img" aria-label="Tokens spent on learning, a bar a day">${bars}</div>`;
-}
-
-function drawLearning() {
-  const host = $("#xp-learn");
-  const s = learningState.data;
-  if (!host || !s) return;
-  clearTimeout(learningState.timer);
-  const going = (s.update && ["running", "waiting"].includes(s.update.state))
-    || (s.index && s.index.building);
-  if (going && activeTab === "learning") {
-    learningState.timer = setTimeout(loadLearning, 3000);
-  }
-  const counts = s.counts || {};
-  const status = $("#xp-status");
-  if (status) {
-    status.textContent = `Learned: ${Number(counts.cases || 0)} cases, ${
-      Number(counts.reasons || 0)} reasons${counts.forming ? ` (${counts.forming} forming)` : ""}`;
-  }
-  // Not while a time or the limit is being typed.
-  if (host.contains(document.activeElement) && document.activeElement.matches("input")) return;
-  host.innerHTML = `<h2>Learning</h2>
-    <p class="muted">Your own work - and work of others you endorse - read into cases and the
-      reasons behind how you judge it: what a Work run's reviewer asks of when it checks the
-      agent's work.</p>
-    <div class="xp-learn-row">
-      <label class="checkbox"><input type="checkbox" id="xp-learn-on"${s.on ? " checked" : ""}>
-        Learn by itself</label>
-      <span class="xp-learn-times"><strong>each day at</strong></span>
-    </div>
-    <p class="muted">${s.on && (s.times || []).length
-      ? `Next: ${escapeHtml(localStamp(s.next))}.`
-      : s.on ? "Add a time for it to learn by itself."
-        : "Off: it learns only when you press Update now."}</p>
-    ${learningUpdateHtml(s)}
-    <div class="xp-learn-row xp-learn-limits"><span>A day, at most:</span>
-      <label>Input tokens <input type="number" id="xp-learn-limit-in" min="0" step="1000000"
-        value="${Number((s.daily_limits || {}).input || 0)}"></label>
-      <label>Output tokens <input type="number" id="xp-learn-limit-out" min="0" step="100000"
-        value="${Number((s.daily_limits || {}).output || 0)}"></label>
-      <span class="muted">0: no limit. Input counts what is read from the cache and written to it too.</span></div>
-    ${learningAddRow(s)}
-    ${learningPendingHtml(s)}
-    ${learningFold("lessons", "What it learns from", learningLessonsHtml(s))}
-    ${learningFold("learned", "What it has learned", learningLearnedHtml(s))}
-    ${learningFold("spent", "What it spent", learningChartHtml(s))}`;
-  host.querySelectorAll("details[data-learn-fold]").forEach((fold) => {
-    fold.addEventListener("toggle", () => {
-      learningState.folds = learningState.folds || {};
-      learningState.folds[fold.dataset.learnFold] = fold.open;
-    });
-  });
-  const control = recommendTimesControl((s.times || []).join(", "),
-    "No time set: it learns only when you press Update now.");
-  let waiting = null;
-  control.addEventListener("change", () => {
-    clearTimeout(waiting);
-    waiting = setTimeout(() => learningDo({ action: "auto", times: control.value },
-      control.value ? "Saved: learning each day at " + control.value
-        : "Saved: no time - it learns only when you ask"), 600);
-  });
-  const line = host.querySelector(".xp-learn-times");
-  line.appendChild(control);
-  if (s.time_zone) {
-    line.insertAdjacentHTML("beforeend", `<span class="muted">(${escapeHtml(s.time_zone)})</span>`);
-  }
-  host.querySelector("#xp-learn-on").addEventListener("change", (event) =>
-    learningDo({ action: "auto", on: event.target.checked },
-      event.target.checked ? "Learning by itself at the times set" : "Learning only when you ask"));
-  host.querySelector("#xp-learn-limit-in").addEventListener("change", (event) =>
-    learningDo({ action: "auto", daily_input: Math.max(0, Number(event.target.value || 0)) },
-      "Saved: the day's input limit"));
-  host.querySelector("#xp-learn-limit-out").addEventListener("change", (event) =>
-    learningDo({ action: "auto", daily_output: Math.max(0, Number(event.target.value || 0)) },
-      "Saved: the day's output limit"));
-}
-
-document.addEventListener("click", async (event) => {
-  const target = event.target;
-  if (!target || !target.closest || !target.closest("#xp-learn")) return;
-  const act = target.dataset.learn;
-  if (act === "update") {
-    await learningDo({ action: "update" }, "Learning: updating now");
-  } else if (act === "pause") {
-    await learningDo({ action: "pause" }, "Paused");
-  } else if (act === "continue") {
-    await learningDo({ action: "continue" }, "Carrying on");
-  } else if (target.dataset.learnAdd) {
-    const kind = target.dataset.learnAdd;
-    const path = kind === "folder" ? await xpChooseFolder("A folder of your work to learn from") : "";
-    if (kind === "folder" && !path) return;
-    await learningDo({ action: "add", kind, path }, "Added");
-  } else if (target.dataset.learnRemove) {
-    learningState.removing = target.dataset.learnRemove;
-    drawLearning();
-  } else if (target.dataset.learnRemoveNo) {
-    learningState.removing = null;
-    drawLearning();
-  } else if (target.dataset.learnRemoveYes) {
-    learningState.removing = null;
-    await learningDo({ action: "remove", path: target.dataset.learnRemoveYes }, "Removed");
-  } else if (target.dataset.learnExclude) {
-    await learningDo({ action: "exclude", path: target.dataset.learnExclude,
-                       out: Boolean(target.dataset.out) });
-  } else if (target.dataset.learnToggle) {
-    const on = Boolean(target.dataset.on);
-    await learningDo({ action: on ? "activate" : "deactivate", unit: target.dataset.learnToggle },
-      on ? "Turned on: read again, and used" : "Turned off: not read, and not used");
-  } else if (target.dataset.learnDelete) {
-    learningState.removing = target.dataset.learnDelete;
-    drawLearning();
-  } else if (target.dataset.learnDeleteYes) {
-    learningState.removing = null;
-    await learningDo({ action: "delete", unit: target.dataset.learnDeleteYes },
-      "Deleted, and put on the list of what is never learned");
-  } else if (target.dataset.learnDetail) {
-    await learningOpenDetail(target.dataset.learnDetail);
-  } else if (target.dataset.learnAccept) {
-    await learningDo({ action: "accept", item: target.dataset.learnAccept }, "Kept: it is used now");
-  } else if (target.dataset.learnReject) {
-    await learningDo({ action: "reject", item: target.dataset.learnReject },
-      "Not kept: what was learned from it is gone, and it is turned off");
-  } else if (target.dataset.learnNeverOff) {
-    await learningDo({ action: "never_off", key: target.dataset.learnNeverOff },
-      "Taken off the list: it may be learned again");
-  } else if (target.dataset.learnNew) {
-    openLearnBox();
-  } else if (target.dataset.learnSourcePlan) {
-    learnOpenSource(target.dataset.learnSourcePlan);
-  } else if (target.dataset.learnSourceDrop) {
-    await learningDo({ action: "source_drop", source: target.dataset.learnSourceDrop }, "Put away");
-  } else if (target.dataset.learnProposalKeep) {
-    await learningDo({ action: "proposal_keep", source: target.dataset.source,
-                       proposal: target.dataset.learnProposalKeep }, "Added: learned at the next update");
-  } else if (target.dataset.learnProposalSkip) {
-    await learningDo({ action: "proposal_skip", source: target.dataset.source,
-                       proposal: target.dataset.learnProposalSkip }, "Not learned");
-  } else if (target.dataset.learnSourceDelete) {
-    learningState.removing = `source:${target.dataset.learnSourceDelete}`;
-    drawLearning();
-  } else if (target.dataset.learnSourceDeleteYes) {
-    learningState.removing = null;
-    await learningDo({ action: "source_delete", source: target.dataset.learnSourceDeleteYes },
-      "Deleted all of it, and put it on the list of what is never learned");
-  } else if (target.dataset.learnEdit) {
-    learnEdit(target.dataset.learnEdit);
-  }
-});
+/* NO LEARNING PANEL (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"): its status,
+   Update now / Pause / Continue, the switch, the day's limits, what it learns from, what it has learned, what it
+   spent and your examples are gone. Learning runs by itself every 12 hours (learning/service.py); what it spends
+   is its class row in Settings > Usage. */
 
 /* The list of projects and tasks - not while a description in it is being
    written: then once that is left. */
@@ -1931,7 +829,8 @@ async function watchWorkGoing() {
         }
       });
       // Where it asks now (the user, 2026-11-06): on its row, its item opened.
-      setTabWaiting("overview", mine);
+      // (The user's own on the Overview tab's badge - that tab gone in v4-light; the new Overview, 2026-12-03, is
+      // the time together, not the works: their own wait on their cards in the side panel.)
       await ovReadAsks(going || []);
       if (typeof ovPlaceTodos === "function") ovPlaceTodos();
       setTabWaiting("xdebug", debug);
@@ -2168,11 +1067,6 @@ function xpDrawUnitAbout() {
   const unit = (experienceState.units || []).find((u) => u.id === experienceState.unit);
   xpPut(box, unit ? xpAbout(unit, "top") : "");
 }
-
-
-
-
-
 
 
 /* WHERE EACH STAGE SITS: one column right of everything it depends on - the
@@ -2522,7 +1416,7 @@ function xpNatureExamples(n) {
         .filter((one, i, all) => all.indexOf(one) === i);
       return `<li class="xp-nature-example-row" data-xp-example="${escapeHtml(e.id || "")}">
         <div class="xp-nx-head"><strong>${escapeHtml(e.title || e.what
-          || (e.missing ? "(this lesson is no longer kept)" : "(untitled)"))}</strong>
+          || (e.missing ? "(this record is no longer kept)" : "(untitled)"))}</strong>
           <span class="muted">${[KIND[e.kind] || e.kind, span].filter(Boolean)
             .map(escapeHtml).join(" · ")}</span></div>
         ${where.length ? `<div class="xp-nx-where muted">${where.map(escapeHtml)
@@ -2822,12 +1716,6 @@ const XP_KIND_SAID = {
   personal: ["Personal nature", "your habits, rhythm and interests - kept for a companion, not used to plan work"],
   "": ["Not sorted yet", "built before there were two kinds; sorted on the next pattern round"],
 };
-
-
-
-
-
-
 
 
 /* -- the agent working on it ---------------------------------------------------- */
@@ -6545,9 +5433,39 @@ $("#xp-search-form")?.addEventListener("submit", async (event) => {
 });
 
 /* ------------------------------------------------------------------ tabs */
+// THE FIRST TAB: the Calendar (v4-light, the user, 2026-11-25 - the Overview went).
 let activeTab = "overview";
+
+/* WHERE A TAB WENT (the user, 2026-11-22, the redesign's section 9): Connections is a view of the Society page now
+   ("放到society里") and Learning a view of Settings - an address, or the desktop, naming the tab it was opens it
+   there. True when `name` was one of them. NO LEARNING VIEW ANY MORE (the user, 2026-11-23: "现在不需要有个explicit的学习
+   面板了"): an old #learning opens Settings, on no view of its own. */
+const MOVED_TABS = { connections: ["society", "connections"], learning: ["settings", ""],
+  // No panels any more (the user, 2026-12-03): the Overview opens instead.
+  calendar: ["overview", ""], recordlog: ["overview", ""] };
+// (The old Overview went on 2026-11-25 - its token chart in Settings > Functions; #overview is the new one of
+// 2026-12-03, together.js.)
+
+function openMovedTab(name) {
+  const moved = MOVED_TABS[name];
+  if (!moved) return false;
+  const [tab, view] = moved;
+  $(`#tabs button[data-tab="${tab}"]`)?.click();
+  // Opened on that view already, the tab read it.
+  if (tab === "society" && societyState.view !== view) societyView(view);
+  if (tab === "settings" && view && document.querySelector(`[data-settings-pane="${view}"]`)?.hidden !== false) {
+    settingsView(view);
+  }
+  return true;
+}
+/* WHEN THE USER LAST PRESSED A TAB THEMSELVES (Date.now()): a place the app asked for before that is never turned to
+   after it (the user, 2026-12-05: "main panel打开，如果我打开之后直接切换别的panel, 过一下又会切回overview" - the Main
+   panel's ask came late, as the window was clicked into, and took the page back). */
+let tabPressedByUserAt = 0;
+function tabPressedSince(at) { return Boolean(at) && tabPressedByUserAt > at; }
 $$("#tabs button").forEach((button) => {
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (event) => {
+    if (event.isTrusted) tabPressedByUserAt = Date.now();
     $$("#tabs button").forEach((b) => b.classList.remove("active"));
     $$(".tab").forEach((t) => t.classList.remove("active"));
     button.classList.add("active");
@@ -6579,25 +5497,19 @@ $$("#tabs button").forEach((button) => {
     // whatever is in flight. It replaces a Refresh button: a round that
     // is running says so by itself, and one that is not has nothing to
     // refresh into.
-    // The paper drawn as the tab opens, not at the next refresh.
-    if (activeTab === "recommend" && typeof followKnowCard === "function") followKnowCard();
-    if (activeTab === "statebeat" && typeof loadStateBeat === "function") {
-      loadStateBeat();
-      loadStateBeatConnections();
-      if (typeof loadNotThisWork === "function") loadNotThisWork();
-    }
     // Read when opened and after each change, not every fifteen seconds:
     // a list that redraws itself would take the person being edited out
     // from under the user.
-    if (activeTab === "connections") loadConnections();
     if (activeTab === "experience") loadExperience(true);
-    if (activeTab === "learning") loadLearning();
-    if (activeTab === "monitor") loadMonitor();
-    if (activeTab === "collections") loadCollections();
     if (activeTab === "society") loadSociety();
+    // CONNECTIONS IN THE SOCIETY PAGE (the user, 2026-11-22): read when its view is opened (societyView) - and when
+    // the tab is, on that view. (No Learning view - the user, 2026-11-23.)
+    if (activeTab === "society" && societyState.view === "connections") loadConnections("tab_opened");
     if (activeTab === "resourcedebug") rdTick();
-    if (activeTab === "recommenddebug") window.recommendationDebugger?.load();
-    if (activeTab === "overview") ovCentreTheCurrent();
+    if (activeTab === "overview" && typeof togetherLoad === "function") togetherLoad();
+    if (activeTab === "overview" && typeof avatarStageWake === "function") avatarStageWake();
+    if (activeTab === "dailyreport") dailyReportShow();
+    if (activeTab === "achievements" && typeof achievementsLoad === "function") achievementsLoad();
     refresh();
   });
 });
@@ -6712,11 +5624,11 @@ const OVERVIEW_ASKS = {
   // debugger's own report of the same round is megabytes of prompts
   // and exchanges, which is the right payload for investigating a
   // round and the wrong one for the tab this page is.
-  picture: () => api.get("/api/state_heartbeat/picture").catch(() => null),
+  picture: async () => null,              // the state heartbeat went (2026-11-28)
   principles: () => api.get("/api/experience/patterns").catch(() => null),
   lessonsPackage: () => api.get("/api/lessons/package").catch(() => null),
   // To do, beside the Summary task's progress bars.
-  todos: () => api.get("/api/todos").catch(() => null),
+  todos: async () => null,                 // the to-do list went (2026-11-28)
 };
 
 /* WHAT THE COMPUTER WAS USED FOR - in the Debugger tab, asked for while it
@@ -6826,7 +5738,7 @@ function renderLessonsPackage(state) {
   $("#ov-lp-load-folder").disabled = running;
   $("#ov-lp-cancel").hidden = !running;
   if (!state) {
-    $("#ov-lp-progress").textContent = "The lessons package could not be read.";
+    $("#ov-lp-progress").textContent = "The learning package could not be read.";
     return;
   }
   const p = state.progress || {};
@@ -6874,12 +5786,12 @@ async function loadLessonsPackage(pick) {
   try {
     let answer = await api.post("/api/lessons/load", { pick });
     if (!answer.started && answer.chooser && answer.chooser.available === false) {
-      const typed = window.prompt("The lessons package to load - the path of its zip or folder:");
+      const typed = window.prompt("The learning package to load - the path of its zip or folder:");
       if (!typed) return;
       answer = await api.post("/api/lessons/load", { path: typed });
     }
     if (!answer.started) return;
-    toast("Loading lessons from " + answer.path);
+    toast("Loading the learning package from " + answer.path);
     renderLessonsPackage(answer);
   } catch (err) { toast(err.message, "error"); }
 }
@@ -7606,7 +6518,7 @@ function renderPrinciples(tree) {
   const bar = ovRecentBar();
   if (!every.length) {
     host.innerHTML = `<p class="muted">No principles yet: they are grouped
-      from what your projects teach once you learn them in Learning.</p>`;
+      from what your projects teach, as the learning reads them by itself.</p>`;
     return;
   }
   if (!rows.length) {
@@ -7942,35 +6854,7 @@ function clockMinutes(date) {
   return date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
 }
 
-/* -------------------------------------------------------------- calendar
-   Section 10, as amended. The calendar is a dated grid drawn from the date,
-   not from the data: an empty month still shows its days.
-*/
-const calendarState = {
-  //: The task whose detail is open, if any.
-  openTask: null,
-  //: Days whose chips are all showing. A month cell holds about three before
-  //  the grid stops looking like a month, and the rest were simply counted -
-  //  "+13 more" with no way to reach the thirteen. A day with sixteen things
-  //  on it is exactly the day worth opening.
-  expandedDays: new Set(),
-  anchor: startOfDay(new Date()),   // any date inside the displayed period
-  selected: startOfDay(new Date()),
-  tasks: [],
-  //: CURRENT OR PLANNED (the user, 2026-11-09): what is on the calendar, or that with the agent's plan
-  //  on it - and under either, the month or the day.
-  mode: (() => {
-    try { return localStorage.getItem("calendar-mode") === "planned" ? "planned" : "current"; }
-    catch (err) { return "current"; }
-  })(),
-  //: THE VIEW: the month, or one day hour by hour - as the user left it.
-  view: (() => {
-    try { return localStorage.getItem("calendar-view") === "day" ? "day" : "month"; }
-    catch (err) { return "month"; }
-  })(),
-};
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAY_MS = 86400000;
 
 function sameDay(a, b) {
@@ -7978,54 +6862,6 @@ function sameDay(a, b) {
     && a.getDate() === b.getDate();
 }
 
-/* Monday-first week containing the given date. */
-function startOfWeek(date) {
-  const start = startOfDay(date);
-  const weekday = (start.getDay() + 6) % 7;
-  start.setDate(start.getDate() - weekday);
-  return start;
-}
-
-/* THE PERIOD SHOWN: a month - each day with what falls on it - or one
-   day, hour by hour, where an event is put at its time by clicking it. */
-function periodBounds() {
-  if (calendarState.view === "day") {
-    const from = startOfDay(calendarState.selected);
-    return { from, to: dayAfter(from), monthStart: from };
-  }
-  const monthStart = new Date(calendarState.anchor.getFullYear(),
-                              calendarState.anchor.getMonth(), 1);
-  const from = startOfWeek(monthStart);
-  const to = dayAfter(from, 42);
-  return { from, to, monthStart };
-}
-
-function periodLabel() {
-  if (calendarState.view === "day") {
-    return calendarState.selected.toLocaleDateString(undefined,
-      { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-  }
-  return calendarState.anchor.toLocaleDateString(undefined,
-    { month: "long", year: "numeric" });
-}
-
-async function loadCalendar() {
-  const { from, to } = periodBounds();
-  // Section 34.1, as amended: states are internal and are not drawn here.
-  // Every task writes one, so the calendar would show each of them twice -
-  // once as the task and once as a span saying the task is going to happen -
-  // and the rest are the agent's inferences about the user, which belong in
-  // the Debugger rather than in the user's own diary.
-  // Fetch a little either side so tasks near the edges still appear.
-  const data = await api.get(
-    `/api/tasks?limit=500&expand=1&start=${encodeURIComponent(dayAfter(from, -1).toISOString())}`
-    + `&end=${encodeURIComponent(dayAfter(to, 1).toISOString())}`);
-  calendarState.tasks = data.tasks || [];
-  if (calendarState.mode === "planned") {
-    try { calendarState.agenda = await api.get("/api/agenda"); } catch (_err) { calendarState.agenda = null; }
-  }
-  renderCalendar();
-}
 
 /* Section 10, as amended: a detail opens beside the thing it is about.
 
@@ -8243,1023 +7079,13 @@ function openDebuggerState(state, anchor) {
   $("#event-close").addEventListener("click", opened.close);
 }
 
-function tasksOn(date) {
-  return calendarState.tasks
-    .filter((task) => {
-      const when = new Date(task.scheduled_at);
-      return !Number.isNaN(when.getTime()) && sameDay(when, date);
-    })
-    .sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
-}
-
-function taskChip(task, options = {}) {
-  const when = new Date(task.scheduled_at);
-  const time = when.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  // In a time grid the row already says when, so repeating it inside the chip
-  // spends the width that the name needs - which is how a title becomes an
-  // ellipsis and the chip stops saying anything at all.
-  const showTime = options.showTime !== false;
-  // Section 52.2: which of these will interrupt has to be visible without
-  // opening each one, or the calendar cannot be read for the thing the user
-  // most wants to know about it.
-  const notifies = taskNotifies(task);
-  const bell = notifies
-    ? `<span class="cal-chip-bell" aria-label="notifies you">●</span>` : "";
-  // A later run of a repeating task is drawn from the rule, not stored. It is
-  // shown lighter so the calendar does not claim more than it knows.
-  const projected = Boolean(task.occurrence_of)
-    && task.occurrence_index !== task.runs;
-  return `<button type="button" class="cal-chip status-${escapeHtml(task.status)}${
-    notifies ? " notifies" : ""}${projected ? " projected" : ""}"
-    data-task="${escapeHtml(task.id)}" title="${escapeHtml(task.title)} · ${
-    escapeHtml(time)} · ${escapeHtml(task.execution_type)} · ${
-    escapeHtml(statusLabel(task.status))} · ${
-    task.status === "closed" || task.status === "cancelled"
-      ? `${escapeHtml(task.status)}: ${escapeHtml(String(
-          (task.metadata || {})[`${task.status}_reason`] || "no reason recorded"))}`
-      : notifies ? "interrupts you" : "stays on the calendar"}">
-    ${showTime ? `<span class="cal-chip-time">${escapeHtml(time)}</span>` : ""}
-    ${bell}<span class="cal-chip-title">${escapeHtml(task.title)}</span>${
-    task.status === "disabled"
-      ? `<span class="cal-chip-off">disabled by user</span>` : ""}</button>`;
-}
-
-function renderCalendar() {
-  $("#cal-period").textContent = periodLabel();
-  $$("[data-cal-view]").forEach((button) => button.classList.toggle(
-    "active", button.dataset.calView === calendarState.view));
-  $$("[data-cal-mode]").forEach((button) => button.classList.toggle(
-    "active", button.dataset.calMode === calendarState.mode));
-  if (calendarState.mode === "planned") {
-    if (calendarState.view === "day") renderPlannedDay();
-    else renderPlanned();
-  } else if (calendarState.view === "day") renderDayView();
-  else renderMonth();
-  renderDayPanel();
-  // A time of the day clicked: an event at it.
-  $$("#calendar-surface [data-cal-slot]").forEach((slot) =>
-    slot.addEventListener("click", (event) => {
-      if (event.target.closest(".cal-chip")) return;
-      openAddEvent(new Date(Number(slot.dataset.calSlot)), slot);
-    }));
-  $$("#calendar-surface .cal-chip").forEach((chip) =>
-    chip.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openTask(chip.dataset.task, chip);
-    }));
-  // Opening a day is not selecting it, and it is not opening a task either,
-  // so it stops the event before either of those sees it.
-  $$("#calendar-surface [data-expand-day]").forEach((button) =>
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const key = button.dataset.expandDay;
-      if (calendarState.expandedDays.has(key)) calendarState.expandedDays.delete(key);
-      else calendarState.expandedDays.add(key);
-      renderCalendar();
-    }));
-  $$("#calendar-surface .cal-day").forEach((cell) => {
-    cell.addEventListener("click", (event) => {
-      if (event.target.closest("[data-expand-day]")) return;
-      selectDay(new Date(Number(cell.dataset.date)));
-    });
-    // A day of the month opened: that day, hour by hour.
-    cell.addEventListener("dblclick", (event) => {
-      if (event.target.closest(".cal-chip, [data-expand-day]")) return;
-      calendarState.selected = startOfDay(new Date(Number(cell.dataset.date)));
-      setCalendarView("day");
-    });
-  });
-}
-
-/* ONE DAY, HOUR BY HOUR - as a calendar's day view is: a row each half
-   hour, each event a block at its time as long as it lasts, the ones at
-   the same time side by side; clicking a time puts an event there. */
-const CAL_ROW_PX = 22;
-//: How long an event is drawn when it says nothing of how long it lasts.
-const CAL_DEFAULT_MINUTES = 30;
-
-function eventMinutes(task) {
-  const said = Number((task.task_payload || {}).duration_minutes);
-  return Number.isFinite(said) && said > 0 ? said : CAL_DEFAULT_MINUTES;
-}
-
-function renderDayView() {
-  const day = startOfDay(calendarState.selected);
-  const rows = [];
-  // THE DAY BY ITS CLOCK: each row a half hour as the clock shows it - an
-  // hour the clocks go back over is one row, its events side by side; an
-  // hour they skip is a row with no moment of its own.
-  for (let slot = 0; slot < 48; slot += 1) {
-    const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, slot * 30);
-    const shown = new Date(2000, 0, 1, 0, slot * 30).toLocaleTimeString(undefined,
-      { hour: "2-digit", minute: "2-digit" });
-    const hour = slot % 2 === 0;
-    rows.push(`<div class="cal-slot${hour ? " hour" : ""}" data-cal-slot="${at.getTime()}"
-      title="Add an event at ${escapeHtml(shown)}">${hour ? `<span class="cal-slot-time">${
-        escapeHtml(shown)}</span>` : ""}</div>`);
-  }
-  // Side by side where they overlap: each in the first lane free at its start.
-  const items = tasksOn(day).map((task) => {
-    const start = new Date(task.scheduled_at);
-    const from = clockMinutes(start);
-    return { task, from, to: from + eventMinutes(task) };
-  });
-  const laneEnds = [];
-  items.forEach((item) => {
-    let lane = laneEnds.findIndex((end) => end <= item.from);
-    if (lane < 0) { lane = laneEnds.length; laneEnds.push(0); }
-    laneEnds[lane] = item.to;
-    item.lane = lane;
-  });
-  const lanes = Math.max(1, laneEnds.length);
-  const blocks = items.map((item) => `<div class="cal-event" style="top:${
-    (item.from / 30) * CAL_ROW_PX}px;height:${Math.max(CAL_ROW_PX - 2,
-    ((item.to - item.from) / 30) * CAL_ROW_PX - 2)}px;left:calc(${
-    (item.lane * 100) / lanes}% + 2px);width:calc(${100 / lanes}% - 4px)">${
-    taskChip(item.task)}</div>`).join("");
-  const now = new Date();
-  const line = sameDay(now, day) ? `<div class="cal-now" style="top:${
-    (clockMinutes(now) / 30) * CAL_ROW_PX}px" aria-hidden="true"></div>` : "";
-  $("#calendar-surface").innerHTML = `
-    <div class="cal-dayview" id="cal-dayview">
-      <div class="cal-slots">${rows.join("")}</div>
-      <div class="cal-events">${blocks}${line}</div>
-    </div>`;
-  // Opened at the morning, or at what is on the day - not at midnight.
-  const first = items.length ? Math.min(...items.map((item) => item.from)) : 7 * 60;
-  $("#cal-dayview").scrollTop = Math.max(0, (Math.min(first, 7 * 60) / 30) * CAL_ROW_PX - 8);
-}
-
-function setCalendarMode(mode) {
-  calendarState.mode = mode === "planned" ? "planned" : "current";
-  try { localStorage.setItem("calendar-mode", calendarState.mode); } catch (err) { /* this page only */ }
-  loadCalendar();
-}
-
-function setCalendarView(view) {
-  calendarState.view = view === "day" ? "day" : "month";
-  try { localStorage.setItem("calendar-view", calendarState.view); } catch (err) { /* this page only */ }
-  if (calendarState.view !== "day") calendarState.anchor = startOfDay(calendarState.selected);
-  loadCalendar();
-}
-
-/* ADD AN EVENT: its title, when, how long, notes - and whether it
-   reminds you - beside where it was asked for. */
-const CAL_DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
-
-function openAddEvent(at, anchor) {
-  const pad = (n) => String(n).padStart(2, "0");
-  const date = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  const popover = openPopover(anchor, `
-    <form class="event-edit cal-add-form">
-      <h4>New event</h4>
-      <label>Title<input name="title" required autocomplete="off"></label>
-      <div class="cal-add-when">
-        <label>Day<input name="day" type="date" value="${date}" required></label>
-        <label>Starts<input name="time" type="time" value="${time}" required></label>
-        <label>Lasts<select name="minutes">${CAL_DURATIONS.map((m) => `<option value="${m}"${
-          m === 60 ? " selected" : ""}>${m < 60 ? `${m} min` : `${m / 60} h`}</option>`).join("")
-        }</select></label>
-      </div>
-      <label>Notes<textarea name="notes" rows="2"></textarea></label>
-      <label class="cal-add-notify"><input name="notify" type="checkbox" checked>
-        Remind me when it starts</label>
-      <div class="ov-lp-buttons"><button type="submit">Add</button>
-        <button type="button" class="secondary" data-cal-add-cancel>Cancel</button></div>
-    </form>`);
-  const form = $("#event-detail .cal-add-form");
-  if (!form) return;
-  form.elements.title.focus();
-  form.querySelector("[data-cal-add-cancel]").addEventListener("click", () => popover.close());
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const starts = new Date(`${form.elements.day.value}T${form.elements.time.value}`);
-    if (Number.isNaN(starts.getTime())) { toast("Say when it starts", "error"); return; }
-    try {
-      await api.post("/api/tasks", {
-        title: form.elements.title.value.trim(),
-        description: form.elements.notes.value.trim(),
-        scheduled_at: starts.toISOString(),
-        timezone_name: (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || "UTC",
-        execution_type: "notification",
-        notify: form.elements.notify.checked,
-        payload: { duration_minutes: Number(form.elements.minutes.value) },
-      });
-      const title = form.elements.title.value.trim();
-      popover.close();
-      toast(`${title} added`);
-      calendarState.selected = startOfDay(starts);
-      await loadCalendar();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  });
-}
-
-
-/* How many chips a month cell shows before it offers to open. */
-const MONTH_CHIPS = 3;
-
-function renderMonth() {
-  const { from, monthStart } = periodBounds();
-  const today = new Date();
-  const weeks = [];
-  for (let week = 0; week < 6; week += 1) {
-    const days = [];
-    for (let day = 0; day < 7; day += 1) {
-      const date = dayAfter(from, week * 7 + day);
-      const outside = date.getMonth() !== monthStart.getMonth();
-      const dayTasks = tasksOn(date);
-      const key = String(startOfDay(date).getTime());
-      const open = calendarState.expandedDays.has(key);
-      const shown = open ? dayTasks : dayTasks.slice(0, MONTH_CHIPS);
-      const hidden = dayTasks.length - shown.length;
-      days.push(`
-        <div class="cal-day${outside ? " outside" : ""}${sameDay(date, today) ? " today" : ""}${
-          sameDay(date, calendarState.selected) ? " selected" : ""}${
-          open ? " expanded" : ""}"
-          data-date="${date.getTime()}">
-          <div class="cal-date">${date.getDate()}</div>
-          <div class="cal-chips">${shown.map(taskChip).join("")}${
-            hidden > 0
-              ? `<button type="button" class="cal-more" data-expand-day="${key}">
-                   +${hidden} more</button>`
-              : ""}${
-            open && dayTasks.length > MONTH_CHIPS
-              ? `<button type="button" class="cal-more" data-expand-day="${key}">
-                   show fewer</button>`
-              : ""}</div>
-        </div>`);
-    }
-    weeks.push(`<div class="cal-week">${days.join("")}</div>`);
-  }
-  $("#calendar-surface").innerHTML = `
-    <div class="cal-grid month">
-      <div class="cal-weekdays">${WEEKDAYS.map((d) => `<div>${d}</div>`).join("")}</div>
-      ${weeks.join("")}
-    </div>`;
-}
-
-/* THE PLANNED CALENDAR (the user, 2026-11-09: "加一个planned calender view, 是一个加了所有排好内容的
-   calender"; "不止往后14天 ... 几个月后都行"): the month, each day with what is fixed on it, the plan's
-   blocks on the day planned, and every thing put on a day ahead in its order - coloured by its kind
-   (the agent does it and you approve for now; you always approve; your own work) - and how full it is. */
-const PLANNED_CHIPS = 6;
-
-function plannedByDay(agenda) {
-  const out = new Map();
-  if (!agenda || !agenda.plan) return out;
-  const plan = agenda.plan.plan || {};
-  const things = new Map((agenda.things || []).map((one) => [String(one.id), one]));
-  const add = (day, entry) => {
-    if (!out.has(day)) out.set(day, []);
-    out.get(day).push(entry);
-  };
-  const planned = agenda.plan.day;
-  for (const block of plan.blocks || []) {
-    const ids = (block.items || []).map(String);
-    const who = ids.map((ident) => ((things.get(ident) || {}).triage || {}).who).find(Boolean) || "human";
-    add(planned, { at: block.start, text: block.title || "", kind: block.kind, who, order: 0, block, ids,
-      minutes: (agendaMinutes(block.end) ?? 0) - (agendaMinutes(block.start) ?? 0) });
-  }
-  for (const one of plan.agent_does || []) {
-    if (!one.start) continue;
-    add(planned, { at: one.start, text: one.what || (things.get(String(one.item)) || {}).title || "",
-      kind: "agent", who: "agent", order: 0, minutes: 0, agent: one, ids: [String(one.item)] });
-  }
-  for (const one of plan.later || []) {
-    const thing = things.get(String(one.item));
-    if (!thing || !one.day) continue;
-    const t = thing.triage || {};
-    // THE USER'S APPROVING, ON ITS DAY: what the agent made, theirs to approve that day.
-    const approving = t.who === "delegable" || t.who === "approve";
-    add(String(one.day).slice(0, 10), { at: "", text: approving ? `Approve: ${thing.title}` : thing.title,
-      kind: approving ? "review" : t.focus || "", who: t.who || "",
-      order: Number(one.order) || 99, minutes: Number(t.minutes) || 0, ids: [String(one.item)] });
-  }
-  for (const [day, list] of out.entries()) {
-    list.sort((a, b) => (a.at || "99") .localeCompare(b.at || "99") || a.order - b.order);
-    list.forEach((one, n) => { one.day = day; one.key = `${day}#${n}`; });
-  }
-  calendarState.plannedEntries = new Map([...out.values()].flat().map((one) => [one.key, one]));
-  return out;
-}
-
-/* A PLANNED THING OPENED (the user, 2026-11-09: "现在蓝色的event不能点开。有的黄的也不行"): what it is,
-   whose, by when, how long, why it is where it is, what the agent would do, its work note - and the
-   day, to open. Taken before the day's own click, which draws the calendar again. */
-function plannedThingLines(thing) {
-  const t = thing.triage || {};
-  const lines = [["Kind of work", t.kind], ["Due", t.deadline ? (t.hard ? t.deadline : `${t.deadline} (likely)`) : ""],
-    ["Takes you", t.minutes ? `${t.minutes} min` : ""], ["Belongs with", t.context], ["Where", thing.place],
-    ["Needs from you", t.who === "approve" ? t.missing : ""], ["The agent would", t.agent_part], ["Why", t.why]]
-    .filter(([, value]) => value);
-  return `<div class="pl-pop-thing"><div class="pl-pop-title">${escapeHtml(thing.title)}</div>${
-    AGENDA_WHO[t.who] ? `<div class="pl-pop-kind">${escapeHtml(AGENDA_WHO[t.who])}</div>` : ""}${
-    lines.map(([label, value]) => `<div><span class="muted">${escapeHtml(label)}:</span> ${escapeHtml(value)}</div>`).join("")}${
-    agendaActions(thing)}</div>`;
-}
-
-/* THE USER'S WORD ON A THING OF THE PLAN (phase 2, heartbeat/agenda/act.py): done, put off, to the
-   agent or theirs, more time, let go - the day planned again around it. */
-function agendaActions(thing) {
-  const t = thing.triage || {};
-  const mine = t.who === "human";
-  const acts = [["done", "Done"], ["later_today", "Later today"], ["tomorrow", "Tomorrow"],
-    [mine ? "to_agent" : "mine", mine ? "Give it to the agent" : "I'll do it"], ["more_time", "30 min more"],
-    ["drop", "Let it go"]];
-  // ITS WORK, AND THE USER'S APPROVING OF IT (phase 3): what the agent made opened, and approved as
-  // it was, changed, or not right - all that goes out waits for this, for now.
-  const work = (((calendarState || {}).agenda || {}).work || {})[thing.id];
-  // NOTHING IS SENT FOR THEM YET (the user, 2026-11-09: "把这个按钮改名、加一句提示"): marked here once
-  // they sent it themselves - the to-do it came from is then done.
-  const approving = work && (t.who === "delegable" || t.who === "approve") ? `<div class="ag-approve">
-      <p class="muted ag-approve-note">${escapeHtml(
-        "Approve it, and the agent does what it said it would - only that, its evidence kept. Or send it yourself, then mark it here.")}</p>
-      <button type="button" class="small" data-ag-open-work="${escapeHtml(work)}">${escapeHtml("Open its work")}</button>
-      <button type="button" class="small" data-ag-approve="go">${escapeHtml("Approve - let it do it")}</button>
-      ${[["as_it_was", "I sent it as it was"], ["changed", "I sent it, changed"], ["not_right", "Not right"]].map(([how, label]) =>
-        `<button type="button" class="small secondary" data-ag-approve="${how}">${escapeHtml(label)}</button>`).join("")}</div>`
-    : work ? `<div class="ag-approve"><button type="button" class="small" data-ag-open-work="${escapeHtml(work)}">${
-      escapeHtml("Open its work")}</button></div>` : "";
-  return `<div class="ag-acts" data-ag-thing="${escapeHtml(thing.id)}">${approving}${acts.map(([action, label]) =>
-    `<button type="button" class="small secondary" data-ag-act="${action}">${escapeHtml(label)}</button>`).join("")}
-    <label class="ag-on-day"><span class="muted">${escapeHtml("Another day")}</span>
-      <input type="date" data-ag-act-day></label></div>`;
-}
-
-function plannedOpen(entry, anchor) {
-  plannedClose();
-  const agenda = calendarState.agenda || {};
-  const things = new Map((agenda.things || []).map((one) => [String(one.id), one]));
-  const block = entry.block || entry.agent || null;
-  const when = entry.at ? `${entry.day} ${entry.at}${block && block.end ? `–${block.end}` : ""}` : entry.day;
-  const items = (entry.ids || []).map((ident) => things.get(ident)).filter(Boolean);
-  const pop = document.createElement("div");
-  pop.className = "pl-pop ag-scope";
-  pop.dataset.plKey = entry.key;
-  pop.setAttribute("role", "dialog");
-  pop.innerHTML = `<div class="pl-pop-head"><b>${escapeHtml(entry.text)}</b>
-      <button type="button" class="small secondary" data-pl-close aria-label="Close">&times;</button></div>
-    <div class="muted">${escapeHtml(when)}${entry.kind && AGENDA_KIND[entry.kind] ? ` · ${escapeHtml(AGENDA_KIND[entry.kind])}` : ""}${
-      entry.agent ? ` · ${escapeHtml("The agent works on it")}` : ""}</div>
-    ${block && block.why ? `<p>${escapeHtml(block.why)}</p>` : ""}
-    ${block && block.note ? `<div class="ag-open">${agendaNote(block.note)}</div>` : ""}
-    ${items.map(plannedThingLines).join("")}
-    <div class="pl-pop-foot"><button type="button" class="small" data-pl-day="${escapeHtml(entry.day)}">${
-      escapeHtml("Open this day")}</button></div>`;
-  document.body.appendChild(pop);
-  const box = anchor.getBoundingClientRect();
-  const wide = Math.min(380, window.innerWidth - 24);
-  pop.style.width = `${wide}px`;
-  pop.style.left = `${Math.max(12, Math.min(box.left, window.innerWidth - wide - 12))}px`;
-  const below = box.bottom + 6;
-  pop.style.top = `${below + pop.offsetHeight > window.innerHeight - 12 ? Math.max(12, box.top - pop.offsetHeight - 6) : below}px`;
-}
-
-function plannedClose() {
-  $$(".pl-pop").forEach((one) => one.remove());
-}
-
-document.addEventListener("click", (event) => {
-  const chip = event.target.closest && event.target.closest("[data-pl-open]");
-  if (chip) {
-    const entry = (calendarState.plannedEntries || new Map()).get(chip.dataset.plOpen);
-    if (entry) {
-      event.stopPropagation();
-      event.preventDefault();
-      // PRESSED AGAIN, CLOSED (the user, 2026-11-09: "不能和calender event一样，点了之后再点关掉").
-      const open = $(".pl-pop");
-      if (open && open.dataset.plKey === entry.key) plannedClose();
-      else plannedOpen(entry, chip);
-    }
-    return;
-  }
-  const day = event.target.closest && event.target.closest("[data-pl-day]");
-  if (day) {
-    event.stopPropagation();
-    plannedClose();
-    const [y, m, d] = day.dataset.plDay.split("-").map(Number);
-    calendarState.selected = new Date(y, m - 1, d);
-    setCalendarView("day");
-    return;
-  }
-  if (event.target.closest && (event.target.closest("[data-pl-close]") || !event.target.closest(".pl-pop"))) {
-    plannedClose();
-  }
-}, true);
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") plannedClose(); });
-
-/* The calendar's reminders that are things in the plan (to be done from their day, not at a time). */
-function plannedReminders(agenda) {
-  return new Set(((agenda || {}).things || []).filter((one) => one.from === "calendar" && one.not_before)
-    .map((one) => String(one.ref)));
-}
-
-function renderPlanned() {
-  const { from, monthStart } = periodBounds();
-  const today = new Date();
-  const agenda = calendarState.agenda;
-  const byDay = plannedByDay(agenda);
-  const capacity = Number(((agenda || {}).frame || {}).capacity) || 360;
-  const key10 = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${
-    String(date.getDate()).padStart(2, "0")}`;
-  const weeks = [];
-  for (let week = 0; week < 6; week += 1) {
-    const days = [];
-    for (let day = 0; day < 7; day += 1) {
-      const date = dayAfter(from, week * 7 + day);
-      const outside = date.getMonth() !== monthStart.getMonth();
-      const key = String(startOfDay(date).getTime());
-      const open = calendarState.expandedDays.has(key);
-      // A REMINDER IN THE PLAN IS SHOWN AS THE PLAN'S THING, coloured by its kind - not twice.
-      const fixed = tasksOn(date).filter((task) => !((task.metadata || {}).event === "explore")
-        && !plannedReminders(agenda).has(String(task.id)));
-      const planned = byDay.get(key10(date)) || [];
-      const all = [...fixed.map((task) => ({ fixed: task })), ...planned];
-      const shown = open ? all : all.slice(0, PLANNED_CHIPS);
-      const hidden = all.length - shown.length;
-      // What is fixed on the day counts too - a day of meetings is not an empty day.
-      const fixedMinutes = ((agenda || {}).things || []).filter((one) => !one.quiet
-        && String(one.fixed_local || "").slice(0, 10) === key10(date))
-        .reduce((sum, one) => sum + (Number((one.triage || {}).minutes) || 60), 0);
-      const load = planned.reduce((sum, one) => sum + (one.who === "agent" ? 0 : one.minutes), 0)
-        + (key10(date) === ((agenda || {}).plan || {}).day ? 0 : fixedMinutes);
-      days.push(`
-        <div class="cal-day pl-day${outside ? " outside" : ""}${sameDay(date, today) ? " today" : ""}${
-          sameDay(date, calendarState.selected) ? " selected" : ""}${open ? " expanded" : ""}"
-          data-date="${date.getTime()}">
-          <div class="cal-date">${date.getDate()}</div>${load ? `<span class="pl-load${load > capacity ? " over" : ""}"
-            title="${escapeHtml(`${load} of about ${capacity} min of work`)}">${escapeHtml(`${load}/${capacity} min`)}</span>` : ""}
-          <div class="cal-chips">${shown.map((one) => one.fixed ? taskChip(one.fixed)
-            : `<div class="pl-chip pl-${escapeHtml(one.who || "none")}" title="${escapeHtml(one.text)}"
-                data-pl-open="${escapeHtml(one.key)}" tabindex="0">${
-              one.at ? `<span class="pl-at">${escapeHtml(one.at)}</span> ` : ""}${escapeHtml(one.text)}</div>`).join("")}${
-            hidden > 0 ? `<button type="button" class="cal-more" data-expand-day="${key}">+${hidden} more</button>` : ""}${
-            open && all.length > PLANNED_CHIPS ? `<button type="button" class="cal-more" data-expand-day="${key}">show fewer</button>` : ""}</div>
-        </div>`);
-    }
-    weeks.push(`<div class="cal-week">${days.join("")}</div>`);
-  }
-  const note = !agenda || !agenda.plan
-    ? `<p class="muted">${escapeHtml(agenda && agenda.planning ? "Planning the day…" : "Nothing planned yet.")}</p>` : "";
-  const legend = `<div class="pl-legend"><span><i class="pl-chip pl-delegable"></i>${escapeHtml(AGENDA_WHO.delegable)}</span>
-    <span><i class="pl-chip pl-approve"></i>${escapeHtml(AGENDA_WHO.approve)}</span>
-    <span><i class="pl-chip pl-human"></i>${escapeHtml(AGENDA_WHO.human)}</span>
-    <span><i class="pl-chip pl-agent"></i>${escapeHtml("The agent works on it")}</span></div>`;
-  $("#calendar-surface").innerHTML = `${note}${legend}
-    <div class="cal-grid month planned">
-      <div class="cal-weekdays">${WEEKDAYS.map((d) => `<div>${d}</div>`).join("")}</div>
-      ${weeks.join("")}
-    </div>`;
-}
-
-/* THE PLANNED DAY (Planned, Day): the day the plan was made for - its blocks, the user's and the
-   agent's lanes, the work notes; a day ahead - its things in order, and what is fixed on it. */
-function renderPlannedDay() {
-  const date = calendarState.selected;
-  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-  const agenda = calendarState.agenda || {};
-  const things = agenda.things || [];
-  const byId = new Map(things.map((one) => [String(one.id), one]));
-  const kept = agenda.plan || null;
-  const frame = agenda.frame || {};
-  let html;
-  if (kept && kept.day === key) {
-    const plan = kept.plan || {};
-    html = agendaCalendar(plan.blocks || [], byId, key, frame, true, plan.agent_does || []);
-  } else {
-    const clock = (at) => new Date(at).toTimeString().slice(0, 5);
-    const fixed = tasksOn(date).filter((task) => !((task.metadata || {}).event === "explore")
-      && !plannedReminders(agenda).has(String(task.id))).map((task) => ({
-      start: clock(task.scheduled_at), end: agendaClock(Math.min((agendaMinutes(clock(task.scheduled_at)) || 0) + 60, 1439)),
-      kind: "meeting", title: task.title, items: [] }));
-    const planned = (plannedByDay(agenda).get(key) || []).filter((one) => !one.at);
-    const list = planned.length ? `<div class="pl-dayplan"><h4>${escapeHtml("This day, in order")}</h4><ol>${
-      planned.map((one) => `<li><span class="pl-chip pl-${escapeHtml(one.who || "none")}" data-pl-open="${
-        escapeHtml(one.key)}" tabindex="0">${escapeHtml(one.text)}</span>${
-        one.minutes ? ` <span class="muted">${escapeHtml(`${one.minutes} min`)}</span>` : ""}</li>`).join("")}</ol></div>`
-      : `<p class="muted">${escapeHtml(kept ? "Nothing planned on this day." : "Nothing planned yet.")}</p>`;
-    html = list + agendaCalendar(fixed, byId, key, frame, true, []);
-  }
-  $("#calendar-surface").innerHTML = `<div class="ag-scope">${html}</div>`;
-}
-
-function selectDay(date) {
-  calendarState.selected = startOfDay(date);
-  renderCalendar();
-}
-
-function renderDayPanel() {
-  const date = calendarState.selected;
-  const dayTasks = tasksOn(date);
-  $("#cal-day-title").textContent = date.toLocaleDateString(undefined,
-    { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-  // What is true that day comes before what runs that day: the state is the
-  // context, the task is the event.
-  $("#cal-day-tasks").innerHTML = (dayTasks.length
-    ? `<ul class="cal-day-list">${dayTasks.map((task) => `
-        <li>
-          <span class="cal-day-time">${new Date(task.scheduled_at).toLocaleTimeString(
-            undefined, { hour: "2-digit", minute: "2-digit" })}</span>
-          <span class="cal-day-name">${escapeHtml(task.title)}</span>
-          <span class="badge ${badgeClass(task.status)}">${escapeHtml(task.status)}</span>
-          <span class="muted">${escapeHtml(task.execution_type)}</span>
-        </li>`).join("")}</ul>`
-    : '<div class="muted">Nothing scheduled on this day.</div>');
-}
 
 /* Section 10, as amended: an event opens.
 
    A chip is small on purpose - it has to fit a slot - so it can only ever
    carry a name and a time. Everything else about the task lives somewhere
    the user has to go and find, unless clicking the thing itself shows it. */
-/* Section 52.2, as amended: a task says whether it will interrupt.
 
-   Every scheduled task used to raise a notification when it ran, so a calendar
-   of checks the agent had set for itself interrupted for all of them. The flag
-   exists per task now, and it is shown here because a setting the user cannot
-   see is one they cannot correct.
-*/
-/* Section 52.3: what "Repeats" says.
-
-   This row used to read task.recurrence, which was never a field on a task -
-   so it rendered blank on every real task while looking, in the code, as
-   though repeating was supported. It is a field now, and this says it in the
-   words a person would use.
-*/
-const RECUR_UNITS = [["week", 604800], ["day", 86400],
-                     ["hour", 3600], ["minute", 60]];
-
-function describeRecurrence(task) {
-  const rule = task && task.recurrence;
-  if (!rule || !rule.every_seconds) return "";
-  const every = Number(rule.every_seconds);
-  let interval = `every ${every} seconds`;
-  for (const [name, size] of RECUR_UNITS) {
-    if (every >= size && every % size === 0) {
-      const amount = every / size;
-      // Each a whole phrase in the interface's tables: "every {0} weeks".
-      interval = amount === 1 ? `every ${name}` : `every ${amount} ${name}s`;
-      break;
-    }
-  }
-  // A repeat of days kept on another place's clock says whose.
-  if (rule.zone && every % 86400 === 0 && !sameClockAsHere(rule.zone)) {
-    interval = `${interval}, on ${rule.zone} time`;
-  }
-  const done = Number(task.runs || 0);
-  if (rule.count) return `${interval}, ${done} of ${rule.count} runs`;
-  if (rule.until) {
-    return `${interval} until ${new Date(rule.until).toLocaleDateString()}`;
-  }
-  return done ? `${interval} (${done} so far)` : interval;
-}
-
-function taskNotifies(task) {
-  // A disabled task tells nobody anything: it does not run.
-  if (task && task.status === "disabled") return false;
-  return Boolean(task && task.task_payload && task.task_payload.notify_user);
-}
-
-/* What a status is called on the calendar. Only the user disables, so a
-   disabled task says so. */
-function statusLabel(status) {
-  return status === "disabled" ? "disabled by user" : String(status || "");
-}
-
-function notifyRow(task) {
-  const on = taskNotifies(task);
-  const off = task.status === "disabled";
-  return `<div class="event-row">
-      <span class="event-label">When it runs</span>
-      <span class="notify-state">
-        <span class="badge ${on ? "notify-on" : "notify-off"}">${
-          off ? "Does not run - disabled by user"
-              : on ? "Interrupts you" : "Stays on the calendar"}</span>
-      </span>
-    </div>`;
-}
-
-/* The reasoning is kept, but it is not the detail.
-
-   It used to be written into the description, which made a five hundred
-   character paragraph of evidence the first thing the user read. It is here,
-   folded away, for when they want to know why the agent scheduled something.
-*/
-/* Section 52.7, as amended: nothing on this calendar is there without saying
-   why - and the place to read it is here.
-
-   Folded, not open. An earlier version showed the reasoning expanded and it
-   pushed everything else out of the card, which is how the detail became
-   unreadable; the requirement is that the reason is *recorded and reachable*,
-   not that it is the first thing in the way.
-
-   A user's own entry is the exception in the other direction. "added by user"
-   is the whole and true answer to why it exists, and a disclosure triangle
-   hiding that sentence would be pure ceremony - so it is shown as a plain row,
-   or not at all when they wrote nothing beyond it.
-*/
-/* WHAT PUT IT ON THE CALENDAR, in words. "heartbeat" named a loop that
-   now has steps, and only one of them schedules anything; the step that
-   did is written on the task when it is made. */
-/* When, by whom and why a task was called off - closed as already done,
-   or cancelled - so the calendar still says what became of it. */
-function calledOff(task) {
-  const said = task.metadata || {};
-  const kind = task.status === "closed" ? "closed" : "cancelled";
-  const at = said[`${kind}_at`];
-  const by = said[`${kind}_by`] || (kind === "closed" ? "the agent" : "");
-  return `${at ? new Date(at).toLocaleString() : ""}${
-    by ? `${at ? " " : ""}by ${by}` : ""}${at || by ? ": " : ""}${
-    said[`${kind}_reason`] || "no reason recorded"}`;
-}
-
-function whoMadeIt(task) {
-  const step = ((task && task.metadata) || {}).created_by_step;
-  if (step) return String(step);
-  const by = String((task && task.created_by) || "");
-  return {user: "you", heartbeat: "the agent heartbeat",
-          scheduler: "the scheduler", agent: "the agent"}[by] || "the agent";
-}
-
-/* Which kind of notification, and what the user can answer it with. */
-function notificationKind(task) {
-  if (!task || task.execution_type !== "notification") return "";
-  const template = ((task.task_payload || {}).template) || "reminder";
-  return template === "passive"
-    ? "notice - something to know; answered with Got it (no more notifications), "
-      + "Add to to-do (no more notifications; listed in To do on the Overview), "
-      + `or ${BAD_LABEL}`
-    : "reminder - something to do; answered with Got it (no more notifications), "
-      + `Remind me in ${remindLaterMinutes} minutes, Add to to-do (no more `
-      + `notifications; listed in To do on the Overview), or ${BAD_LABEL}`;
-}
-
-/* Each "Remind me later", in order: 7:00 -> 7:30 -> 8:00 - a day named only
-   where it changes. */
-function postponedChain(task) {
-  const log = ((task && task.metadata) || {}).postponed || [];
-  if (!log.length) return "";
-  const times = [log[0].from, ...log.map((one) => one.to)]
-    .map((one) => new Date(one)).filter((one) => !isNaN(one));
-  let day = "";
-  return times.map((one) => {
-    const today = one.toDateString();
-    const said = one.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-    const prefix = today !== day ? `${one.toLocaleDateString(undefined,
-      { month: "short", day: "numeric" })} ` : "";
-    day = today;
-    return prefix + said;
-  }).join(" → ") + ` (${log.length} time${log.length === 1 ? "" : "s"})`;
-}
-
-function rationaleBlock(task) {
-  const why = (task && task.reason)
-    || (task && task.metadata && task.metadata.rationale) || "";
-  if (!why) return "";
-  if ((task.created_by || "") === "user") {
-    return why === "added by user" ? "" : `
-      <div class="event-row"><span class="event-label">Why</span>
-        <span>${escapeHtml(String(why))}</span></div>`;
-  }
-  const missing = String(why).startsWith("no reason recorded");
-  const who = escapeHtml(whoMadeIt(task));
-  return `<details class="event-why${missing ? " missing" : ""}">
-      <summary>Why ${who} scheduled this${missing ? " - nothing was recorded" : ""}</summary>
-      <div class="event-body">${escapeHtml(String(why))}</div>
-    </details>`;
-}
-
-/* WHAT ITS TIME WAS TAKEN FROM, when there is something to check: a time
-   the source wrote ("Thu 3pm"), another place's clock, or a night the clocks
-   change. The agent heartbeat gives a time as a clock shows it and whose
-   clock; the moment is worked out from that (scheduler/core/zones.py) - so
-   a wrong guess of the zone is seen here, and moved with Edit. */
-function timeTakenFrom(task) {
-  const time = ((task && task.metadata) || {}).time || {};
-  if (!time.wall) return "";
-  // A zone the agent wrote that is no place's name, and was not named when
-  // asked again: taken as the user's own time - said, so it can be checked.
-  if (time.zone_unread) {
-    return `the time's zone could not be read ("${time.zone_unread}"); taken as your own time`;
-  }
-  const zone = time.zone_said || time.zone;
-  // On the clock the user is on now: the time the calendar shows is the one
-  // meant, and there is nothing to say of the zone.
-  if (!time.zone || time.zone === "local" || sameClockAsHere(time.zone)) {
-    return time.as_written ? `written as "${time.as_written}", taken as your own time` : "";
-  }
-  // Their own time where they were when it was made - shown here converted.
-  if (time.own) return `made on your own time then: ${zone} time, ${time.wall} there`;
-  return time.as_written
-    ? `written as "${time.as_written}", taken as ${zone} time, ${time.wall} there`
-    : `taken as ${zone} time, ${time.wall} there`;
-}
-
-/* Whether a zone keeps the same clock as the one this page is on: the same
-   offsets now and half a year on, daylight saving included. */
-function sameClockAsHere(zone) {
-  if (!zone || zone === "local") return true;
-  if (zone === PAGE_ZONE) return true;
-  try {
-    const offset = (name, when) => new Intl.DateTimeFormat("en-US", {
-      timeZone: name, timeZoneName: "longOffset" }).formatToParts(when)
-      .find((part) => part.type === "timeZoneName").value;
-    const now = new Date();
-    const later = new Date(now.getTime() + 182 * 86400000);
-    return [now, later].every((when) => offset(zone, when) === offset(PAGE_ZONE, when));
-  } catch (err) {
-    return false;
-  }
-}
-
-function clockChangeNote(task) {
-  const clock = (((task && task.metadata) || {}).time || {}).clock;
-  if (clock === "skipped") {
-    return "The clocks go forward that night and that time does not exist - it is taken as the same time after the jump.";
-  }
-  if (clock === "twice") {
-    return "The clocks go back that night and that time comes twice - it is taken as the first.";
-  }
-  return "";
-}
-
-function openTask(taskId, anchor) {
-  const task = (calendarState.tasks || []).find((candidate) => candidate.id === taskId);
-  if (!task) return;
-  // Acting on one block acts on the series that owns it: there is only one
-  // task here, however many times it is drawn (section 52.3).
-  const seriesId = task.occurrence_of || task.id;
-  calendarState.openTask = taskId;
-  const when = new Date(task.scheduled_at);
-  const row = (label, value) => value
-    ? `<div class="event-row"><span class="event-label">${escapeHtml(label)}</span>
-       <span>${escapeHtml(String(value))}</span></div>` : "";
-  const opened = openPopover(anchor, `
-      <div class="event-head">
-        <span class="badge ${escapeHtml(statusClass(task.status))}">${
-          escapeHtml(statusLabel(task.status))}</span>
-        <h3>${escapeHtml(task.title)}</h3>
-        <button type="button" class="small secondary" id="event-close">Close</button>
-      </div>
-      ${row("When", when.toLocaleString(undefined, { weekday: "long", year: "numeric",
-        month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }))}
-      ${row("Its time", timeTakenFrom(task))}
-      ${row("Clock change", clockChangeNote(task))}
-      ${row("Postponed", postponedChain(task))}
-      ${row("Kind", task.execution_type)}
-      ${notifyRow(task)}
-      ${row("Repeats", describeRecurrence(task))}
-      ${task.occurrence_of && task.occurrence_index !== task.runs
-        ? row("This block", `run ${task.occurrence_index + 1}, not yet reached`)
-        : ""}
-      ${row("Notification", notificationKind(task))}
-      ${row("Created", task.created_at
-        ? `${new Date(task.created_at).toLocaleString()} by ${whoMadeIt(task)}`
-        : "")}
-      ${task.status === "closed" || task.status === "cancelled"
-        ? row(task.status === "closed" ? "Closed" : "Cancelled",
-              calledOff(task)) : ""}
-      ${row("Written by", xpWriter((task.metadata || {}).written_by))}
-      ${row("Last run", task.last_run_at
-        ? new Date(task.last_run_at).toLocaleString() : "never")}
-      ${row("Result", task.last_result)}
-      <div class="event-detail-body">
-        <div class="muted">Detail</div>
-        ${task.description
-          ? `<div class="event-body">${escapeHtml(task.description)}</div>`
-          : `<div class="event-body missing">No detail was written for this task,
-               so there is nothing here saying what it will do.</div>`}
-      </div>
-      ${rationaleBlock(task)}
-      <div class="event-actions">
-        ${eventEditable(task) ? `<button type="button" class="small secondary"
-          data-act="edit" title="Change its title, its message, its time or how it repeats${
-            task.occurrence_of ? " - for every occurrence" : ""}">Edit</button>` : ""}
-        ${task.status === "disabled" ? "" : `<button type="button"
-          class="small secondary" data-act="disable"
-          title="Keep it on the calendar, marked disabled by user; it no longer runs or notifies you">Disable</button>`}
-        <button type="button" class="small secondary danger" data-act="delete"
-          title="Take it off the calendar altogether; it no longer runs or notifies you">Delete</button>
-      </div>`, () => { calendarState.openTask = null; });
-  const close = opened.close;
-  $("#event-close").addEventListener("click", close);
-  $$("#event-detail [data-act]").forEach((button) =>
-    button.addEventListener("click", async () => {
-      const action = button.dataset.act;
-      if (action === "edit") {
-        openEventEdit(task, button.closest(".event-actions"), seriesId,
-                      close, () => { close(); openTask(taskId, anchor); });
-        return;
-      }
-      // Deleting is the one that cannot be undone, so it is the one that
-      // asks - in the card itself, where the answer is given, rather than in
-      // a browser dialog a desktop window may not show.
-      if (action === "delete" && button.dataset.sure !== "yes") {
-        const actions = button.closest(".event-actions");
-        actions.innerHTML = `<span class="event-sure">Are you sure you want to
-            delete "${escapeHtml(task.title)}"? It will be taken off the
-            calendar and will not notify you.</span>
-          <textarea class="event-why-said" rows="2" maxlength="2000"
-            placeholder="Why? (optional - it helps the agent learn which notifications you want)"></textarea>
-          <button type="button" class="small danger" data-act="delete"
-            data-sure="yes">Yes, delete it</button>
-          <button type="button" class="small secondary" data-act="keep">No,
-            keep it</button>`;
-        actions.querySelector("[data-act=keep]").addEventListener(
-          "click", () => { close(); openTask(taskId, anchor); });
-        actions.querySelector("[data-sure=yes]").addEventListener(
-          "click", () => act(actions.querySelector("[data-sure=yes]")));
-        return;
-      }
-      await act(button);
-    }));
-  async function act(button) {
-      const action = button.dataset.act;
-      button.disabled = true;
-      const said = (button.closest(".event-actions")
-        ?.querySelector(".event-why-said")?.value || "").trim();
-      try {
-        await api.post("/api/tasks/action",
-                       { id: seriesId, action, ...(said ? { why: said } : {}) });
-        toast(`${task.title}: ${action === "delete" ? "deleted" : "disabled"}`);
-        close();
-        await loadCalendar();
-      } catch (err) {
-        toast(err.message, "error");
-        button.disabled = false;
-      }
-  }
-}
-
-/* -------------------------------------------------------- editing an event
-   An event still to come can be edited in its card: its title, the words
-   its notification shows, its time and how it repeats. A repeating one is
-   edited whole, whichever block was opened - the form shows the series'
-   next run, not the block's own time, and says it applies to every
-   occurrence. Each edit is a lesson (what the user wanted instead), so the
-   form asks why, as Delete does, and the Lessons panel shows it.
-
-   Only what was changed is sent: a field the user left as it was is not an
-   edit, and the lesson should not read it as one.
-
-   Not drawn again under the typing: the calendar's refresh redraws the
-   grid and the day panel, never the card (#event-detail), so the form is
-   left as it is until Save or Cancel. */
-const EVENT_EDITABLE = ["pending", "disabled", "scheduled"];
-const EDIT_UNITS = [["weeks", 604800], ["days", 86400], ["hours", 3600],
-                    ["minutes", 60]];
-
-function eventEditable(task) {
-  return Boolean(task) && EVENT_EDITABLE.includes(task.status);
-}
-
-/* "YYYY-MM-DDTHH:MM" in the user's own time, for a datetime-local field. */
-function localInputValue(date) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-    + `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/* A local moment as ISO-8601 with the user's own offset - the time they
-   chose, in the zone they chose it in. */
-function isoWithOffset(date) {
-  const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
-  const offset = -date.getTimezoneOffset();
-  return `${localInputValue(date)}:00${offset >= 0 ? "+" : "-"}${
-    pad(offset / 60)}:${pad(offset % 60)}`;
-}
-
-/* How the event repeats, as the form shows it. A count is of the runs
-   still to come - an edit starts the count again from the next run. */
-function editRepeatOf(task) {
-  const rule = (task && task.recurrence) || {};
-  const every = Number(rule.every_seconds || 0);
-  if (!every) return { kind: "none", amount: 1, unit: "days", end: "never" };
-  const [unit, size] = EDIT_UNITS.find(([, s]) => every % s === 0)
-    || ["minutes", 60];
-  const out = { kind: "every", amount: Math.max(1, Math.round(every / size)),
-                unit, end: "never" };
-  if (rule.count) {
-    out.end = "after";
-    out.count = Math.max(1, Number(rule.count) - Number(task.runs || 0));
-  } else if (rule.until) {
-    out.end = "on";
-    out.until = localInputValue(new Date(rule.until)).slice(0, 10);
-  }
-  return out;
-}
-
-/* The repeat the form says, as the API takes it: null for once. */
-function editRepeatValue(form) {
-  const value = (name) => form.querySelector(`[name=${name}]`).value;
-  if (value("repeat") !== "every") return null;
-  const repeat = { every: Number(value("every")), unit: value("unit") };
-  if (value("end") === "after") repeat.count = Number(value("count"));
-  if (value("end") === "on" && value("until")) {
-    const [y, m, d] = value("until").split("-").map(Number);
-    repeat.until = isoWithOffset(new Date(y, m - 1, d, 23, 59));
-  }
-  return repeat;
-}
-
-function openEventEdit(task, actions, seriesId, close, cancel) {
-  const series = Boolean(task.occurrence_of) || Boolean(
-    task.recurrence && task.recurrence.every_seconds);
-  const title = task.series_title || task.title || "";
-  const message = ((task.task_payload || {}).message) || task.description || "";
-  const at = localInputValue(new Date(task.series_at || task.scheduled_at));
-  const repeat = editRepeatOf(task);
-  const zone = (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || "";
-  const option = (value, label, chosen) =>
-    `<option value="${value}"${value === chosen ? " selected" : ""}>${label}</option>`;
-  actions.innerHTML = `
-    <form class="event-edit">
-      ${series ? `<p class="event-edit-note">This repeats: the edit applies to
-        every occurrence${task.occurrence_of ? ", not only the one opened" : ""}.
-        A new time or repeat starts the series again from its next run.</p>` : ""}
-      <label>Title <input name="title" maxlength="200"
-        value="${escapeHtml(title)}"></label>
-      <label>Message <textarea name="message" rows="3" maxlength="4000">${
-        escapeHtml(message)}</textarea></label>
-      <label>${series ? "Next run" : "When"} <span class="muted">(your time${
-        zone ? `, ${escapeHtml(zone)}` : ""})</span>
-        <input type="datetime-local" name="at" value="${at}"></label>
-      <div class="event-edit-repeat">
-        <label>Repeats <select name="repeat">
-          ${option("none", "Does not repeat", repeat.kind)}
-          ${option("every", "Every", repeat.kind)}</select></label>
-        <span class="event-edit-every">
-          <input type="number" name="every" min="1" step="1"
-            value="${repeat.amount}" aria-label="How many">
-          <select name="unit" aria-label="Unit">${EDIT_UNITS.map(([unit]) =>
-            option(unit, unit, repeat.unit)).join("")}</select>
-          <select name="end" aria-label="Ends">
-            ${option("never", "no end", repeat.end)}
-            ${option("on", "until a date", repeat.end)}
-            ${option("after", "a number of times", repeat.end)}</select>
-          <input type="date" name="until" value="${repeat.until || ""}"
-            aria-label="Last day">
-          <input type="number" name="count" min="1" step="1"
-            value="${repeat.count || 1}" aria-label="How many times"></span>
-      </div>
-      <textarea class="event-why-said" name="why" rows="2" maxlength="2000"
-        placeholder="Why? (optional - it helps the agent learn which notifications you want)"></textarea>
-      <div class="event-edit-buttons">
-        <button type="submit" class="small" data-edit="save">Save</button>
-        <button type="button" class="small secondary" data-edit="cancel">Cancel</button>
-      </div>
-    </form>`;
-  const form = actions.querySelector(".event-edit");
-  const field = (name) => form.querySelector(`[name=${name}]`);
-  const shown = JSON.stringify(editRepeatValue(form));
-  // Only the parts of the repeat that mean something are shown.
-  const showRepeat = () => {
-    const every = field("repeat").value === "every";
-    form.querySelector(".event-edit-every").hidden = !every;
-    field("until").hidden = field("end").value !== "on";
-    field("count").hidden = field("end").value !== "after";
-  };
-  ["repeat", "end"].forEach((name) => field(name).addEventListener("change", showRepeat));
-  showRepeat();
-  form.querySelector("[data-edit=cancel]").addEventListener("click", cancel);
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const body = { id: seriesId, action: "edit" };
-    const newTitle = field("title").value.trim();
-    const newMessage = field("message").value.trim();
-    if (!newTitle) { toast("The title cannot be empty", "error"); return; }
-    if (!newMessage) { toast("The message cannot be empty", "error"); return; }
-    if (newTitle !== title.trim()) body.title = newTitle;
-    if (newMessage !== message.trim()) body.message = newMessage;
-    if (field("at").value && field("at").value !== at) {
-      body.at = isoWithOffset(new Date(field("at").value));
-    }
-    const newRepeat = editRepeatValue(form);
-    if (JSON.stringify(newRepeat) !== shown) body.repeat = newRepeat;
-    if (Object.keys(body).length === 2) {
-      toast("Nothing was changed");
-      cancel();
-      return;
-    }
-    const why = field("why").value.trim();
-    if (why) body.why = why;
-    const save = form.querySelector("[data-edit=save]");
-    save.disabled = true;
-    try {
-      await api.post("/api/tasks/action", body);
-      toast(`${newTitle}: edited${series ? " - every occurrence" : ""}`);
-      close();
-      await loadCalendar();
-    } catch (err) {
-      toast(err.message, "error");
-      save.disabled = false;
-    }
-  });
-  field("title").focus();
-}
 
 /* ---------------------------------------------------------------- lessons
    Each kind of lesson, with every lesson in it: what was done and when, the
@@ -9268,12 +7094,9 @@ function openEventEdit(task, actions, seriesId, close, cancel) {
    and marking notifications bad, say about the notifications wanted. */
 const LESSON_ABOUT = {
   notifications: `Each event you add, edit, disable or delete on the calendar, and
-    each notification you mark as a bad notification, is kept whole and
-    thought about in the background: why you most likely did it, and the
-    lesson - what the agent should do from now on. An edit is read as what
-    you wanted instead: the event before it beside the event after it. The
-    lessons are what the agent is given whenever it decides what to notify
-    you of.`,
+    each notification you mark as a bad notification, is kept whole as your
+    past activity. An edit is kept as what you wanted instead: the event
+    before it beside the event after it.`,
   connections: `Each change you make to your contacts - adding, editing,
     deleting, merging, moving an account - with when, and your reason if you
     gave one. Kept as you made them, not rewritten: the latest hundred word for
@@ -9317,7 +7140,7 @@ async function loadLessonCards() {
   }
   const open = new Set($$("#lesson-cards details[open]").map((d) => d.dataset.id));
   if (!(said.cards || []).length) {
-    box.innerHTML = `<p class="muted">No lesson cards yet.</p>`;
+    box.innerHTML = `<p class="muted">No activity cards yet.</p>`;
     return;
   }
   // The question, the answer and the evidence are the agent's and the
@@ -9375,12 +7198,12 @@ async function loadLessons() {
             escapeHtml(one.did)}</span>
           <strong class="lesson-did-title">${escapeHtml(one.title)}</strong>
           <button type="button" class="small secondary danger lesson-delete"
-            title="${forget ? "Forget this action: the lessons no longer learn from it"
-              : "Delete this lesson: the agent is no longer given it"}">${
+            title="${forget ? "Forget this action: no longer kept in your past activity"
+              : "Delete this record"}">${
               forget ? "Forget" : "Delete"}</button></div>
         <div class="lesson-sure" hidden>
-          <span>${forget ? "Forget this action? The lessons will no longer learn from it."
-            : "Delete this lesson? It will no longer be given to the agent."}</span>
+          <span>${forget ? "Forget this action? It will no longer be kept in your past activity."
+            : "Delete this record?"}</span>
           <button type="button" class="small danger lesson-yes">${forget
             ? "Yes, forget it" : "Yes, delete it"}</button>
           <button type="button" class="small secondary lesson-no">No, keep it</button>
@@ -9403,8 +7226,7 @@ async function loadLessons() {
               // What this action changed in the lessons, a line each.
               ? one.lesson.split("\n").map((line) => `<div>${escapeHtml(line)}</div>`).join("")
               : escapeHtml(one.lesson))
-              : `<span class="muted">Nothing new - a lesson already says
-                 this.</span>`}</div>
+              : `<span class="muted">Nothing new - already in your past activity.</span>`}</div>
              ${one.why ? `<div class="lesson-why muted">Why: ${
                escapeHtml(one.why)}</div>` : ""}`
           : `<div class="lesson-why muted">Not yet thought about.</div>`}
@@ -9419,9 +7241,9 @@ async function loadLessons() {
           data-kind="notifications">
           <div class="lesson-head"><span class="lesson-text">${escapeHtml(one.text)}</span>
             <button type="button" class="small secondary danger lesson-delete"
-              title="Delete this lesson: the agent is no longer given it">Delete</button></div>
+              title="Delete this record">Delete</button></div>
           <div class="lesson-sure" hidden>
-            <span>Delete this lesson? It will no longer be given to the agent.</span>
+            <span>Delete this record?</span>
             <button type="button" class="small danger lesson-yes">Yes, delete it</button>
             <button type="button" class="small secondary lesson-no">No, keep it</button>
           </div></li>`).join("")}</ul>
@@ -9457,14 +7279,14 @@ function lessonsLearned(kind) {
         : `${Math.round((one.confidence || 0) * 100)}% sure`}</span>
       <span class="muted">${Number(one.cases || 0)} case${one.cases === 1 ? "" : "s"}${
         one.against ? `, ${Number(one.against)} against` : ""}${forming && one.to_promote
-        ? `, about ${Math.ceil(one.to_promote)} more to become a lesson` : ""}</span></div>
+        ? `, about ${Math.ceil(one.to_promote)} more to be kept` : ""}</span></div>
     <div class="lesson-rule-tools">
-      ${forming ? `<button type="button" class="small" data-rule-op="confirm">Make it a lesson</button>`
+      ${forming ? `<button type="button" class="small" data-rule-op="confirm">Keep it</button>`
         : `<button type="button" class="small secondary" data-rule-op="${one.pinned
           ? "unpin" : "pin"}">${one.pinned ? "Unpin" : "Pin"}</button>`}
       <button type="button" class="small secondary" data-rule-op="edit">Reword</button>
       <button type="button" class="small secondary danger" data-rule-op="reject">${forming
-        ? "Not a lesson" : "Delete"}</button>
+        ? "Do not keep it" : "Delete"}</button>
     </div>
     <details class="lesson-rule-why"><summary>What it rests on</summary>
       <ul>${(one.evidence || []).map((e) => `<li><span class="badge lesson-rel lesson-rel-${
@@ -9488,16 +7310,15 @@ function lessonsLearned(kind) {
         <ul>${groups.patterns.map((one) => `<li><strong>${escapeHtml(one.statement)}</strong>${
           one.lessons && one.lessons.length ? `<div class="muted">${one.lessons.map(escapeHtml)
           .join("<br>")}</div>` : ""}</li>`).join("")}</ul></details>` : ""}</div>` : "";
-  return `${grouped}<h4 class="lesson-subhead">Lessons in force <span class="muted">what the agent
-      is given</span></h4>
+  return `${grouped}<h4 class="lesson-subhead">Kept from your past activity</h4>
     ${lessons.length ? `<ul class="lessons lessons-in-force">${lessons.map((one) =>
-      rule(one, false)).join("")}</ul>` : `<p class="muted">None yet: a lesson forms once
+      rule(one, false)).join("")}</ul>` : `<p class="muted">None yet: one is kept once
       several of your edits point the same way.</p>`}
     ${forming.length ? `<h4 class="lesson-subhead">Forming <span class="muted">not given to
       the agent yet</span></h4><ul class="lessons">${forming.map((one) =>
       rule(one, true)).join("")}</ul>` : ""}
-    ${engine.waiting ? `<p class="muted">${Number(engine.waiting)} of your edits not
-      learned from yet - with the state heartbeat's next round, or
+    ${engine.waiting && engine.learned !== false ? `<p class="muted">${Number(engine.waiting)} of
+      your edits not learned from yet - with the next learning update, or
       <button type="button" class="small secondary" data-lessons-learn>Learn now</button></p>`
       : ""}
     <h4 class="lesson-subhead">What you did</h4>`;
@@ -9513,11 +7334,6 @@ function lessonRead(read) {
     ? "Backs" : "Goes against"}: ${escapeHtml(one.statement || "")}`).join("<br>")}</div>`;
 }
 
-/* ----------------------------------------------------- Reading debugger
-
-   What the user read, as the log keeps it: the topics, weightiest first,
-   and the latest pieces - each with its kind, how long, its topics and the
-   points it made. */
 /* THE LANGUAGE DEBUGGER, read off the source each time: every place a model
    call's language is said (language=in_display(...) + in_english(...)),
    under what it says - English, the display language, partly each - and
@@ -9672,62 +7488,6 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-async function loadReading() {
-  let said;
-  try {
-    said = await api.get("/api/reading");
-  } catch (err) {
-    $("#reading-status").textContent = err.message;
-    return;
-  }
-  const progress = said.progress || {};
-  $("#reading-status").textContent = progress.running
-    ? `${progress.stage || "working"}${Number(progress.total || 0)
-      ? ` (${Number(progress.done || 0)} of ${Number(progress.total)})` : ""}`
-    : `${Number(said.count || 0)} piece${said.count === 1 ? "" : "s"} kept${said.until
-      ? ` · read up to ${localStamp(said.until)}` : ""}${progress.error
-      ? ` · the last update failed: ${progress.error}` : ""}`;
-  const topics = said.topics || [];
-  const most = Math.max(0.0001, ...topics.map((one) => Number(one.weight) || 0));
-  $("#reading-topics").innerHTML = topics.length ? `<ul class="reading-topics">${
-    topics.map((one) => `<li><span class="reading-topic-name">${escapeHtml(one.label)}</span>
-      <span class="reading-topic-bar"><span style="width:${Math.round(
-        100 * (Number(one.weight) || 0) / most)}%"></span></span>
-      <span class="muted">${Number(one.pieces || 0)} piece${one.pieces === 1 ? "" : "s"}
-        · weight ${(Number(one.weight) || 0).toFixed(2)}</span>
-      ${(one.latest || []).length ? `<div class="muted reading-latest">${one.latest.map(
-        escapeHtml).join(" · ")}</div>` : ""}</li>`).join("")}</ul>`
-    : `<p class="muted">No topics yet: they form as you read.</p>`;
-  const pieces = said.pieces || [];
-  $("#reading-pieces").innerHTML = pieces.length ? `<ul class="reading-pieces">${
-    pieces.map((one) => `<li class="reading-piece">
-      <div class="reading-piece-head"><span class="muted">${escapeHtml(localStamp(one.last_at))}</span>
-        <span class="badge">${escapeHtml(one.kind || "")}</span>
-        ${one.url ? `<a href="${escapeHtml(one.url)}" target="_blank" rel="noopener noreferrer"
-          >${escapeHtml(one.title || one.url)}</a>` : `<strong>${escapeHtml(one.title || "")}</strong>`}
-        <span class="muted">${Math.round(Number(one.seconds) || 0)}s${Number(one.visits) > 1
-          ? ` · ${Number(one.visits)} visits` : ""}${one.fetched ? " · read again from the web"
-          : ""}</span></div>
-      ${(one.topics || []).length ? `<div class="muted">${one.topics.map(escapeHtml)
-        .join(" · ")}</div>` : ""}
-      ${(one.points || []).length ? `<ul class="reading-points">${one.points.map((point) =>
-        `<li>${escapeHtml(point)}</li>`).join("")}</ul>` : ""}
-    </li>`).join("")}</ul>` : `<p class="muted">Nothing kept yet.</p>`;
-}
-
-$("#reading-run").addEventListener("click", async () => {
-  const button = $("#reading-run");
-  button.disabled = true;
-  try {
-    const said = await api.post("/api/reading/run", {});
-    toast(said.started ? "Updating what you read" : "It is already being updated");
-    setTimeout(() => { loadReading(); button.disabled = false; }, 3000);
-  } catch (err) {
-    toast(err.message, "error");
-    button.disabled = false;
-  }
-});
-
 /* Learn now: what is due, without waiting for the next round. */
 document.addEventListener("click", async (event) => {
   const button = event.target.closest?.("[data-lessons-learn]");
@@ -9756,7 +7516,7 @@ document.addEventListener("click", async (event) => {
     if (!box) {
       rule.querySelector(".lesson-rule-tools").insertAdjacentHTML("afterend",
         `<div class="lesson-reword"><input class="wide" value="${escapeHtml(now)}"
-          aria-label="The lesson"><button type="button" class="small"
+          aria-label="The record"><button type="button" class="small"
           data-rule-op="save">Save</button></div>`);
       return;
     }
@@ -9768,7 +7528,7 @@ document.addEventListener("click", async (event) => {
   try {
     await api.post("/api/lessons/rule", { id: rule.dataset.rule,
       op: op === "save" ? "edit" : op, statement });
-    toast({ confirm: "Now a lesson", reject: "Deleted - not learned again",
+    toast({ confirm: "Kept", reject: "Deleted - not learned again",
             pin: "Pinned", unpin: "Unpinned", save: "Reworded" }[op] || "Done");
     lessonsTag = null;
     loadLessons();
@@ -9824,8 +7584,8 @@ document.addEventListener("click", async (event) => {
       const forgot = lesson.classList.contains("lesson-did")
         && Boolean(lesson.closest(".lesson-kind")?.querySelector(".lesson-rule, .lesson-subhead"));
       lesson.remove();
-      toast(forgot ? "Forgotten - the lessons no longer learn from it"
-        : "Lesson deleted - the agent is no longer given it");
+      toast(forgot ? "Forgotten - no longer kept in your past activity"
+        : "Record deleted");
       lessonsTag = null;
       loadLessons();
     } catch (err) {
@@ -9841,7 +7601,7 @@ async function markBadNotification(id, item) {
   try {
     await api.post("/api/notifications/bad", { id });
     if (item) item.remove();
-    toast("Kept as a bad notification - see Lessons");
+    toast("Kept as a bad notification - see Past activity");
     if (activeTab === "lessons") loadLessons();
   } catch (err) {
     toast(err.message, "error");
@@ -9854,40 +7614,6 @@ function statusClass(status) {
   return "warn";
 }
 
-/* Back and on: a month at a time, or a day at a time in the day view. */
-function stepCalendar(by) {
-  if (calendarState.view === "day") {
-    calendarState.selected = new Date(calendarState.selected.getFullYear(),
-      calendarState.selected.getMonth(), calendarState.selected.getDate() + by);
-  } else {
-    calendarState.anchor = new Date(calendarState.anchor.getFullYear(),
-                                    calendarState.anchor.getMonth() + by, 1);
-  }
-  loadCalendar();
-}
-
-$("#cal-prev").addEventListener("click", () => stepCalendar(-1));
-$("#cal-next").addEventListener("click", () => stepCalendar(1));
-$$("[data-cal-view]").forEach((button) =>
-  button.addEventListener("click", () => setCalendarView(button.dataset.calView)));
-$$("[data-cal-mode]").forEach((button) =>
-  button.addEventListener("click", () => setCalendarMode(button.dataset.calMode)));
-/* + Add event: on the day shown, at the next whole hour of today - or at
-   nine on another day. */
-$("#cal-add")?.addEventListener("click", (event) => {
-  const day = startOfDay(calendarState.selected);
-  const now = new Date();
-  const at = sameDay(day, now)
-    ? new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1)
-    : new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9);
-  openAddEvent(at, event.currentTarget);
-});
-
-$("#cal-today").addEventListener("click", () => {
-  calendarState.anchor = startOfDay(new Date());
-  calendarState.selected = startOfDay(new Date());
-  loadCalendar();
-});
 
 /* --------------------------------------------------------------- library
    Section 13 and 39.1, as amended. What was here was a force-directed canvas
@@ -10229,7 +7955,8 @@ function renderModels(models, choices) {
   const providerRow = (p) => `<tr><td>${escapeHtml(p.display_name)}</td>
         <td>${p.authentication_methods.join(", ")}</td>
         <td><span class="badge ${authClass(p.auth_status.state)}">${p.auth_status.state}</span></td>
-        <td class="muted">${escapeHtml(p.auth_status.detail || "")}</td>
+        <td class="muted">${escapeHtml(p.auth_status.detail || "")}${
+          p.login_override_note ? `<div>${escapeHtml(p.login_override_note)}</div>` : ""}</td>
         <td class="muted">${p.usage.total_tokens} tokens</td></tr>`;
   const group = (kind) => {
     const rows = byKind(kind);
@@ -10305,7 +8032,13 @@ function renderModels(models, choices) {
       : (chosen.models || []).length ? "Connect and add" : "Connect";
     if (method === "account_login") renderLoginTools();
     const blocked = methodDetails().filter((d) => !d.available);
-    const hint = METHOD_HINTS[method] || "";
+    // GOOGLE ANTIGRAVITY (the user, 2026-11-23): its own words for its sign-in, and its state - the CLI, the app.
+    const hint = chosen.provider === "antigravity"
+      ? `${escapeHtml(AGY_SIGN_IN_HINT)}${antigravityStateHtml(chosen)}`
+      // KIMI CODE, QWEN CODE, CODEX (the user, 2026-11-23): its own sign-in or an API key, and its state.
+      : CLI_CLIENTS.includes(chosen.provider)
+        ? `${escapeHtml(method === "api_key" ? CLI_KEY_HINT : CLI_SIGN_IN_HINT)}${cliClientStateHtml(chosen)}`
+        : METHOD_HINTS[method] || "";
     const notes = blocked.map((d) => {
       const link = d.remedy_url
         ? ` <a href="${escapeHtml(d.remedy_url)}" target="_blank" rel="noopener noreferrer">How to install</a>`
@@ -10419,6 +8152,8 @@ function renderModels(models, choices) {
 const MODEL_STATE_WORDS = {
   authentication_required: "sign in again", credential_invalid: "key not accepted",
   quota_exhausted: "credit or limit used up", rate_limited: "limited for now",
+  // NO SUBSCRIPTION, APART FROM A LIMIT (the user, 2026-11-22): the plan does not include it, or no credit left.
+  subscription_required: "no subscription",
   model_unavailable: "model not offered", provider_unavailable: "not available",
   network_unavailable: "unreachable", permission_denied: "refused", unknown_error: "failed",
 };
@@ -10480,8 +8215,10 @@ function renderModelChain(models) {
           ? "Given pictures as pictures. Click if it reads text only."
           : "Given the words read in a picture, on this computer. Click if it can see pictures."
         }">${one.sees_images ? "Sees pictures" : "Text only"}</button>
-      ${one.provider === "codex" ? `<button type="button" class="small secondary"
-        data-chain-refresh title="Ask Codex for its models now">Refresh models</button>` : ""}
+      ${one.provider === "antigravity" ? antigravityChainButtons(p, ready) : ""}
+      ${CLI_CLIENTS.includes(one.provider) ? cliClientChainButtons(p, ready) : ""}
+      ${p.balance_read && ready ? `<button type="button" class="small secondary" data-cli-refresh="${escapeHtml(one.provider)}"
+        title="Read its account's balance now: a low balance is counted as a limit">Read its balance</button>` : ""}
       ${one.provider === "claude_code" && !ready ? `<button type="button" class="small"
         data-chain-signin="${escapeHtml(one.provider)}"
         title="Opens a terminal running claude auth login: sign in in the browser page it opens, then press Check again">Sign in</button>` : ""}
@@ -10495,6 +8232,10 @@ function renderModelChain(models) {
       <button type="button" class="small secondary" data-chain-remove="${i}">Remove</button>
       ${av && !av.available && av.reason ? `<div class="chain-why muted">${
         escapeHtml(av.reason)}</div>` : ""}
+      ${p.login_override_note && !(av && !av.available) ? `<div class="chain-why muted">${
+        escapeHtml(p.login_override_note)}</div>` : ""}
+      ${one.provider === "antigravity" ? `<div class="chain-why">${antigravityStateHtml(p)}</div>` : ""}
+      ${CLI_CLIENTS.includes(one.provider) ? `<div class="chain-why">${cliClientStateHtml(p)}</div>` : ""}
     </li>`;
   }).join("");
   // EVERY ONE REMOVED: said, so an empty list does not look like a fault.
@@ -10522,6 +8263,214 @@ function renderModelChain(models) {
       only if you want the work to go on that way.` : "";
   }
 }
+
+/* GOOGLE ANTIGRAVITY'S STATE (the user, 2026-11-23: "要支持google antigravity 的cli和desktop"): its agy CLI installed?
+   signed in? through the desktop app, whose sign-in agy shares? - and, without agy, its official one-line install
+   command to copy, with the docs: this application never downloads or runs an installer itself. */
+function antigravityStateHtml(p) {
+  const agy = (p || {}).antigravity || {};
+  const desk = agy.desktop_app || {};
+  const signedIn = ((p || {}).auth_status || {}).state === "authenticated";
+  const lines = [
+    `<div><strong>agy CLI:</strong> ${agy.installed
+      ? `installed <span class="muted">${escapeHtml(agy.cli_path || "")}</span>` : "not installed"}</div>`,
+    `<div><strong>Antigravity app:</strong> ${desk.found
+      ? `installed <span class="muted">${escapeHtml(desk.path || "")}</span>` : "not found on this computer"}</div>`,
+  ];
+  if (agy.installed) {
+    lines.push(`<div><strong>Signed in:</strong> ${signedIn
+      ? (desk.found ? "Signed in through the Antigravity app - the agy CLI uses it" : "yes, with agy")
+      : (desk.found ? "no - sign in in the Antigravity app, or press Sign in" : "no - press Sign in")}</div>`);
+    // THE AGENT'S TOOLS IN ITS WORK SESSIONS (the user, 2026-11-24: "是的，加个按钮"): without mcp(pa/*) in agy's own
+    // permissions.allow they are refused headless - a button adds it, only when clicked (POST
+    // /api/models/antigravity/allow); a file that cannot be read is never written, the user told to add it by hand.
+    const allow = agy.tools_allow || null;
+    if (allow) {
+      const rule = escapeHtml(allow.rule || "mcp(pa/*)");
+      const where = escapeHtml(allow.path || "");
+      lines.push(allow.allowed
+        ? `<div><strong>The agent's tools in work sessions:</strong> Allowed <span class="muted">${rule} in ${where}</span></div>`
+        : allow.unreadable
+          ? `<div><strong>The agent's tools in work sessions:</strong> not allowed</div>
+            <div class="muted">Could not read your Antigravity settings in ${where} - add ${rule} to permissions.allow yourself, then press Refresh models.</div>`
+          : `<div><strong>The agent's tools in work sessions:</strong> not allowed - agy is given them as text</div>
+            <div><button type="button" class="small" data-agy-allow
+              title="Adds ${rule} to permissions.allow in agy's settings file">Allow the agent's tools in Antigravity</button></div>
+            <div class="muted">Adds ${rule} to permissions.allow in ${where}. Nothing else in the file is changed, and the old file is kept beside it.</div>`);
+    }
+  } else {
+    lines.push(`<div>${desk.found
+      ? "The Antigravity app is installed, but its agy CLI is not: install agy to use it here."
+      : "Install agy, its command-line client, to use it here."}</div>
+      <div class="agy-install"><code>${escapeHtml(agy.install_command || "")}</code>
+        <button type="button" class="small secondary" data-agy-copy="${escapeHtml(agy.install_command || "")}">Copy</button>
+        <a href="${escapeHtml(agy.install_url || "")}" target="_blank" rel="noopener noreferrer">Install guide</a></div>
+      <div class="muted">Run it in a terminal yourself, then press Refresh models. This application never downloads or runs an installer.</div>`);
+  }
+  return `<div class="antigravity-state">${lines.join("")}</div>`;
+}
+
+/* Its buttons on the list: its models asked now, a sign-in, a sign-out (agy's own /logout - the app's too). */
+function antigravityChainButtons(p, ready) {
+  const installed = Boolean(((p || {}).antigravity || {}).installed);
+  return `<button type="button" class="small secondary" data-agy-refresh
+      title="Ask agy for its models, whether it is signed in, and its plan's limits">Refresh models</button>
+    ${installed && !ready ? `<button type="button" class="small" data-agy-signin
+      title="Sign in through agy: your browser opens to sign in with your Google account">Sign in</button>` : ""}
+    ${installed && ready ? `<button type="button" class="small secondary" data-agy-logout
+      title="Signs out with agy's own /logout - the Antigravity app shares the sign-in and is signed out too">Log out</button>` : ""}`;
+}
+
+/* A CODING CLIENT'S STATE - KIMI CODE, QWEN CODE, AND CODEX WITH THE CHATGPT APP (the user, 2026-11-23: "另外国内的agent是
+   不是也有cli/desktop" - "你这些都加上"; "包括gpt desktop也做"): its CLI installed? signed in - with its own sign-in, an
+   API key, or through its desktop app where they share it? - what of its plan is read; and, without its CLI, its
+   official install command to copy, with the docs: this application never downloads or runs an installer itself.
+   Drawn from the provider's `cli_client` (models/providers/cli_client.py capability_model). */
+const CLI_CLIENTS = ["kimi_code", "qwen_code", "codex"];
+
+function cliClientStateHtml(p) {
+  const c = (p || {}).cli_client || {};
+  const desk = c.desktop_app || {};
+  const signedIn = ((p || {}).auth_status || {}).state === "authenticated";
+  const lines = [
+    `<div><strong>${escapeHtml(c.cli || "")} CLI:</strong> ${c.installed
+      ? `installed <span class="muted">${escapeHtml(c.cli_path || "")}</span>` : "not installed"}</div>`,
+  ];
+  if (desk.name) {
+    lines.push(`<div><strong>${escapeHtml(desk.name)} app:</strong> ${desk.found
+      ? `installed <span class="muted">${escapeHtml(desk.path || "")}</span>` : "not found on this computer"}</div>`);
+    if (desk.found) {
+      lines.push(`<div class="muted">${desk.shares_sign_in
+        ? "It shares its sign-in with the CLI: signed in there, it is signed in here."
+        : "It does not share its sign-in with the CLI: sign in to the CLI here."}${
+        desk.note ? ` ${escapeHtml(desk.note)}` : ""}</div>`);
+    }
+  }
+  if (c.installed) {
+    lines.push(`<div><strong>Signed in:</strong> ${signedIn
+      ? (c.signed_in_how === "key" ? "yes, with an API key kept in the credential manager"
+        : desk.found && desk.shares_sign_in ? `Signed in through the ${escapeHtml(desk.name)} app - ${escapeHtml(c.cli)} uses it`
+        : `yes, with ${escapeHtml(c.cli)}`)
+      : "no - press Sign in, or give an API key"}</div>`);
+  } else {
+    lines.push(`<div>Install ${escapeHtml(c.cli || "")}, its command-line client, to use it here.</div>
+      <div class="agy-install"><code>${escapeHtml(c.install_command || "")}</code>
+        <button type="button" class="small secondary" data-agy-copy="${escapeHtml(c.install_command || "")}">Copy</button>
+        <a href="${escapeHtml(c.install_url || "")}" target="_blank" rel="noopener noreferrer">Install guide</a></div>
+      <div class="muted">Run it in a terminal yourself, then press Refresh models. This application never downloads or runs an installer.</div>`);
+  }
+  if (c.plan) lines.push(`<div class="muted"><strong>Its plan:</strong> ${escapeHtml(c.plan)}</div>`);
+  return `<div class="antigravity-state">${lines.join("")}</div>`;
+}
+
+/* Its buttons on the list: its models and its plan asked now, a sign-in, a sign-out. */
+function cliClientChainButtons(p, ready) {
+  const c = (p || {}).cli_client || {};
+  const provider = escapeHtml((p || {}).provider || "");
+  return `<button type="button" class="small secondary" data-cli-refresh="${provider}"
+      title="Ask it for its models, whether it is signed in, and its plan's limits">Refresh models</button>
+    ${c.installed && !ready ? `<button type="button" class="small" data-cli-signin="${provider}"
+      title="Sign in with its own sign-in: your browser opens">Sign in</button>` : ""}
+    ${c.installed && ready ? `<button type="button" class="small secondary" data-cli-logout="${provider}"
+      title="Signs out with its own sign-out, and lets go of an API key given here">Log out</button>` : ""}`;
+}
+
+document.addEventListener("click", async (event) => {
+  const at = (name) => event.target.closest?.(`[${name}]`);
+  const refresh = at("data-cli-refresh");
+  if (refresh) {
+    refresh.disabled = true;
+    refresh.textContent = "Refreshing…";
+    try {
+      const said = await api.post("/api/models/client/refresh", { provider: refresh.dataset.cliRefresh });
+      toast(said.plan && said.plan.read ? "Its models and its plan's limits are read again"
+        : "Its models are read again");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await loadSettings();
+    return;
+  }
+  const signin = at("data-cli-signin");
+  if (signin) {
+    await openModelSettings(signin.dataset.cliSignin);
+    await startAccountLogin(signin.dataset.cliSignin);
+    return;
+  }
+  const logout = at("data-cli-logout");
+  if (logout) {
+    if (!confirm("Sign out of it here? Its own sign-out is used, and an API key given here is let go.")) return;
+    logout.disabled = true;
+    try {
+      const said = await api.post("/api/models/logout", { provider: logout.dataset.cliLogout });
+      toast(((said || {}).auth_status || {}).state === "authenticated" ? "It is still signed in" : "Signed out");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await loadSettings();
+  }
+});
+
+document.addEventListener("click", async (event) => {
+  const at = (name) => event.target.closest?.(`[${name}]`);
+  const copy = at("data-agy-copy");
+  if (copy) {
+    try {
+      await navigator.clipboard.writeText(copy.dataset.agyCopy || "");
+      toast("Copied - run it in a terminal");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    return;
+  }
+  // ONLY THIS CLICK adds the rule (the user, 2026-11-24): nothing else calls the route.
+  const allow = at("data-agy-allow");
+  if (allow) {
+    allow.disabled = true;
+    allow.textContent = "Allowing…";
+    try {
+      const said = await api.post("/api/models/antigravity/allow", {});
+      toast(((said || {}).allow || {}).added
+        ? "Allowed - agy's next work session is given the agent's tools. Press Refresh models to ask agy again now."
+        : "Already allowed");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await loadSettings();
+    return;
+  }
+  const refresh = at("data-agy-refresh");
+  if (refresh) {
+    refresh.disabled = true;
+    refresh.textContent = "Refreshing…";
+    try {
+      const said = await api.post("/api/models/antigravity/refresh", {});
+      toast(said.plan && said.plan.read ? "Its models and its plan's limits are read again"
+        : "Its models are read again");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await loadSettings();
+    return;
+  }
+  if (at("data-agy-signin")) {
+    await openModelSettings("antigravity");
+    await startAccountLogin("antigravity");
+    return;
+  }
+  const logout = at("data-agy-logout");
+  if (logout) {
+    if (!confirm("Sign out of Google Antigravity? agy's own /logout signs out the Antigravity app too.")) return;
+    logout.disabled = true;
+    try {
+      const said = await api.post("/api/models/logout", { provider: "antigravity" });
+      toast(((said || {}).auth_status || {}).state === "authenticated" ? "It is still signed in" : "Signed out");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    await loadSettings();
+  }
+});
 
 /* The list as it stands, as {provider, model, effort}. */
 function chainNow() {
@@ -10710,6 +8659,17 @@ const METHOD_LABELS = {
   oauth: "OAuth",
   none: "No credential required",
 };
+
+const AGY_SIGN_IN_HINT = "Signs in through agy, Google Antigravity's own command-line client: your browser opens to "
+  + "sign in with your Google account, and where agy asks for a code, paste it below. The sign-in is agy's, kept in "
+  + "your system's keyring and shared with the Antigravity app: signed in there, you are signed in here. This "
+  + "application stores no credential.";
+
+const CLI_SIGN_IN_HINT = "Signs in through the client's own command-line sign-in: your browser opens to sign in with "
+  + "your account, and where it asks for a code, paste it below. The sign-in is the client's own, kept where it keeps "
+  + "it. This application stores no credential.";
+const CLI_KEY_HINT = "The key is stored by the credential manager (OS keychain when available), never shown again, and "
+  + "handed to the client in its environment for each call - billed by the token to that key's account.";
 
 const METHOD_HINTS = {
   api_key:
@@ -11406,20 +9366,6 @@ function renderOvRound(said) {
   }
 }
 
-async function refreshOvRound() {
-  try { renderOvRound(await api.get("/api/state_heartbeat/next")); }
-  catch (err) { console.warn(err); }
-}
-
-$("#ov-round-run")?.addEventListener("click", async () => {
-  try {
-    const said = await api.post("/api/state_heartbeat/start", {});
-    renderOvRound(said);
-    if (!said.started) toast(said.why || "A round is already running; this one was not started.");
-  } catch (err) {
-    toast(err.message, "error");
-  }
-});
 
 /* SETTINGS > SHORTCUTS: each shortcut with its keys, Change (then press
    the keys), Turn off and Default - held at once, or refused and said why
@@ -11524,23 +9470,7 @@ function renderShortcuts() {
     }
     host.appendChild(row);
   });
-  // The button beside selected text: the other way to hand text over.
-  const label = document.createElement("label");
-  label.classList.add("shortcut-row", "shortcut-toggle");
-  const box = document.createElement("input");
-  box.type = "checkbox";
-  box.id = "shortcut-selection-button";
-  box.checked = Boolean(said.selection_button);
-  const words = document.createElement("span");
-  words.innerHTML = "";
-  const name = document.createElement("strong");
-  name.textContent = "Delegate work button beside selected text";
-  const what = document.createElement("div");
-  what.classList.add("muted");
-  what.textContent = "A small button that appears for a few seconds next to text you select (Windows).";
-  words.append(name, what);
-  label.append(box, words);
-  host.appendChild(label);
+  // (No Delegate work button beside selected text any more - the user, 2026-11-23: "Remove them all".)
 }
 
 async function saveShortcut(body, done) {
@@ -11606,222 +9536,6 @@ document.addEventListener("click", (event) => {
   }
 });
 
-document.addEventListener("change", (event) => {
-  if (event.target?.id === "shortcut-selection-button") {
-    saveShortcut({ selection_button: event.target.checked },
-      event.target.checked ? "The button beside selected text is on"
-        : "The button beside selected text is off");
-  }
-});
-
-/* NOT THIS WORK (State heartbeat debugger): what the model, summing a task
-   up or saying where it stands, said is plainly about something else - each
-   task with the states it named and the call that said so. Switched off,
-   nothing is moved and this is the place to judge whether it should be. */
-async function loadNotThisWork() {
-  const list = $("#ntw-list");
-  if (!list) return;
-  let said;
-  try {
-    said = await api.get("/api/state_heartbeat/not_this_work");
-  } catch (err) {
-    list.textContent = err.message;
-    return;
-  }
-  $("#ntw-note").textContent = said.on
-    ? "Switched on: these states were taken out of their tasks, to the pile."
-    : "Switched off: nothing was moved. This is what would have been taken out, for you to judge.";
-  const entries = said.said || [];
-  $("#ntw-count").textContent = entries.length
-    ? `${entries.length} time${entries.length === 1 ? "" : "s"}` : "none yet";
-  list.innerHTML = "";
-  if (!entries.length) {
-    list.innerHTML = `<p class="muted">The model has not named any state as not its task's work yet.</p>`;
-    return;
-  }
-  entries.forEach((entry) => {
-    const block = document.createElement("div");
-    block.classList.add("ntw-entry");
-    const head = document.createElement("div");
-    head.classList.add("ntw-head");
-    const task = document.createElement("strong");
-    task.textContent = entry.task.title || entry.task.id;
-    const when = document.createElement("span");
-    when.classList.add("muted");
-    when.textContent = ` ${clock(entry.at)} · ${entry.by === "summary" ? "summary" : "status"} call`;
-    head.append(task, when);
-    block.appendChild(head);
-    const rows = document.createElement("ul");
-    entry.states.forEach((state) => {
-      const row = document.createElement("li");
-      row.textContent = `${(state.at || "").slice(0, 16).replace("T", " ")}  ${state.title || state.id}`;
-      rows.appendChild(row);
-    });
-    block.appendChild(rows);
-    list.appendChild(block);
-  });
-}
-
-/* THE RECORD LOG: the latest things recorded, from every source, each with
-   the Privacy switch that recorded it and where a password or a code was
-   hidden in it; opened, all of it. Then what the filters kept out, by rule.
-   Drawn again only when something new was recorded, and what is open stays
-   open. */
-/* Of one kind, when one is chosen in Show (its types' beginning). */
-const recordLog = { sig: "", open: new Set(), kind: "" };
-const RECORD_RULES = {
-  switch_off: "Its switch in Settings › Privacy is off",
-  application_list: "The application allowlist or denylist",
-  website_list: "The website allowlist or denylist",
-  not_here: "Only while you are here: nobody was at the computer",
-  not_yours: "Only what you did yourself: a program did it, not you",
-  agents_own: "The agent's own files",
-  excluded_folder: "An excluded folder",
-  ignored_name: "An ignored file name",
-  credentials: "A screenshot whose words held a password or a code",
-};
-
-/* Text with every "[hidden]" in it marked, as elements - never as HTML. */
-function recordMarked(host, text) {
-  String(text || "").split("[hidden]").forEach((part, at) => {
-    if (at) {
-      const mark = document.createElement("mark");
-      mark.classList.add("record-mark");
-      mark.textContent = "[hidden]";
-      host.appendChild(mark);
-    }
-    if (part) host.appendChild(document.createTextNode(part));
-  });
-  return host;
-}
-
-function recordHead(one) {
-  const head = document.createElement("summary");
-  const when = document.createElement("span");
-  when.classList.add("muted", "record-when");
-  when.textContent = clock(one.at);
-  const by = document.createElement("span");
-  by.classList.add("record-switch");
-  by.textContent = one.by_agent ? "The agent's own work"
-    : one.switch ? one.switch.label : one.source;
-  const title = recordMarked(document.createElement("span"), one.title);
-  title.classList.add("record-title");
-  head.append(when, by, title);
-  if (one.hidden) {
-    const hid = document.createElement("span");
-    hid.classList.add("record-hidden");
-    hid.textContent = one.hidden === 1 ? "1 password or code hidden"
-      : `${one.hidden} passwords or codes hidden`;
-    head.appendChild(hid);
-  }
-  return head;
-}
-
-function renderRecordHidden(changed) {
-  const host = $("#recordlog-hidden");
-  if (!host) return;
-  host.innerHTML = "";
-  if (!changed.length) {
-    host.innerHTML = `<p class="muted">Nothing was hidden in the last 7 days.</p>`;
-    return;
-  }
-  changed.forEach((one) => {
-    const item = document.createElement("details");
-    item.classList.add("record-item");
-    item.open = true;
-    item.appendChild(recordHead(one));
-    (one.fields || []).forEach((field) => {
-      const row = document.createElement("div");
-      row.classList.add("record-field");
-      const name = document.createElement("code");
-      name.textContent = field.field;
-      row.appendChild(name);
-      row.appendChild(recordMarked(document.createElement("span"), field.text));
-      item.appendChild(row);
-    });
-    host.appendChild(item);
-  });
-}
-
-async function loadRecordLog(force = false) {
-  const list = $("#recordlog-list");
-  const dropped = $("#recordlog-dropped");
-  if (!list || !dropped) return;
-  const kind = $("#recordlog-kind");
-  if (kind && !kind.dataset.bound) {
-    kind.dataset.bound = "1";
-    kind.addEventListener("change", () => {
-      recordLog.kind = kind.value;
-      list.innerHTML = `<p class="muted">Reading&hellip;</p>`;
-      loadRecordLog(true);
-    });
-  }
-  const asked = recordLog.kind;
-  let said;
-  try {
-    said = await api.get(`/api/record_log?kind=${encodeURIComponent(asked)}`);
-  } catch (err) {
-    list.textContent = `Could not read the record log: ${err.message}`;
-    return;
-  }
-  // Another kind was chosen while this one was read: that one is drawn.
-  if (asked !== recordLog.kind) return;
-  const sig = JSON.stringify([(said.events || []).map((one) => one.id),
-    (said.changed || []).map((one) => one.id), said.dropped_counts || {}]);
-  if (!force && sig === recordLog.sig) return;
-  recordLog.sig = sig;
-  renderRecordHidden(said.changed || []);
-  list.innerHTML = "";
-  if (!(said.events || []).length) {
-    list.innerHTML = recordLog.kind ? `<p class="muted">Nothing of this kind recorded yet.</p>`
-      : `<p class="muted">Nothing recorded yet.</p>`;
-  }
-  (said.events || []).forEach((one) => {
-    const item = document.createElement("details");
-    item.classList.add("record-item");
-    item.dataset.record = one.id;
-    if (recordLog.open.has(one.id)) item.open = true;
-    item.addEventListener("toggle", () => {
-      if (item.open) recordLog.open.add(one.id);
-      else recordLog.open.delete(one.id);
-    });
-    item.appendChild(recordHead(one));
-    if (one.about) {
-      const about = recordMarked(document.createElement("p"), one.about);
-      about.classList.add("muted", "record-about");
-      item.appendChild(about);
-    }
-    const whole = recordMarked(document.createElement("pre"),
-      JSON.stringify(one.detail, null, 2));
-    whole.classList.add("record-detail");
-    item.appendChild(whole);
-    list.appendChild(item);
-  });
-  dropped.innerHTML = "";
-  const counts = Object.entries(said.dropped_counts || {}).filter(([, n]) => n > 0);
-  if (!counts.length) {
-    dropped.innerHTML = `<p class="muted">Nothing was kept out since the agent started.</p>`;
-    return;
-  }
-  const totals = document.createElement("ul");
-  totals.classList.add("record-rules");
-  counts.sort((a, b) => b[1] - a[1]).forEach(([rule, n]) => {
-    const row = document.createElement("li");
-    row.textContent = `${RECORD_RULES[rule] || rule}: ${n}`;
-    totals.appendChild(row);
-  });
-  dropped.appendChild(totals);
-  const latest = document.createElement("ul");
-  latest.classList.add("record-dropped");
-  (said.dropped || []).forEach((one) => {
-    const row = document.createElement("li");
-    row.textContent = [clock(one.at), one.category || one.source,
-      one.application || "", one.type, RECORD_RULES[one.why] || one.why]
-      .filter(Boolean).join(" - ");
-    latest.appendChild(row);
-  });
-  dropped.appendChild(latest);
-}
 
 /* UPDATES (Settings > General): which version this is, the latest release,
    and what is being done about it. Installed by themselves by default; the
@@ -12113,7 +9827,8 @@ async function refreshUpdates() {
   catch (err) { console.warn("updates", err); }
 }
 
-/* THE BROWSER EXTENSION (Settings > General, under Updates): TWO ROWS (the
+/* THE BROWSER EXTENSION (Settings > General, under Updates): THREE ROWS, Edge's back (the user, 2026-11-29:
+   "firefox 和chrome, edge都要弄"); first two (the
    user, 2026-11-02: "直接就应该列出2个版本(chrome, firefox), 然后检查状态是否安装，
    没有的话有进入install链接的按钮。然后有一个refresh 按钮，安装了之后能再detect").
    Each row says whether the extension is in that browser - by its own word to
@@ -12175,12 +9890,116 @@ document.addEventListener("click", async (event) => {
   try {
     const said = await api.post("/api/extension/install", { browser: get.dataset.extensionGet });
     renderExtension(said);
-    toast(said.opened ? "Its store page is open in that browser - add it there, then press Refresh"
+    // EDGE FROM CHROME'S STORE until its own lists it (browser_extension.STORES): Edge asks first to allow
+    // extensions from other stores.
+    const fromChrome = get.dataset.extensionGet === "edge" && /chromewebstore/.test(
+      ((said.browsers || []).find((one) => one.key === "edge") || {}).store || "");
+    toast(said.opened ? (fromChrome
+        ? "The Chrome Web Store is open in Edge - allow extensions from other stores if it asks, add it, then press Refresh"
+        : "Its store page is open in that browser - add it there, then press Refresh")
       : "The store's page could not be opened here");
   } catch (err) {
     toast(err.message, "error");
     get.disabled = false;
   }
+});
+
+/* WHAT THE BROWSER EXTENSION HAS KEPT - Settings > Privacy (the user, 2026-11-24: "a list from GET /api/web/records:
+   each record's site, title, kind, when, and a short look at what is kept ..., a search box, a delete per row ... and
+   'delete all from this site'; pages by 50"). What is kept is the user's own: shown in a <pre>, which the interface's
+   tables leave as it is (i18n.js). */
+const WEB_KEPT_PAGE = 50;
+const WEB_KEPT_KINDS = { mail: "Mail", ai_chat: "AI chat", doc: "Document", discussion: "Discussion", page: "Page" };
+const webKept = { words: "", offset: 0, total: 0, asked: 0, timer: 0 };
+
+function webKeptLook(one) {
+  const lines = Object.entries(one.fields || {})
+    .filter(([, value]) => (Array.isArray(value) ? value.length : String(value || "").trim()))
+    .map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(" | ") : value}`);
+  const text = String(one.look || "").trim();
+  if (text) lines.push(text + ((one.size || 0) > text.length ? " …" : ""));
+  return lines.join("\n");
+}
+
+async function renderWebKept() {
+  const list = $("#web-kept-list");
+  if (!list) return;
+  const asked = ++webKept.asked;
+  let said;
+  try {
+    said = await api.get(`/api/web/records?most=${WEB_KEPT_PAGE}&offset=${webKept.offset}&q=${
+      encodeURIComponent(webKept.words)}`);
+  } catch (err) {
+    if (asked === webKept.asked) list.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+    return;
+  }
+  if (asked !== webKept.asked) return;                       // a newer search or page is on its way
+  const records = said.records || [];
+  webKept.total = Number(said.total) || 0;
+  if (!records.length && webKept.offset > 0) {                // the last of a page deleted: the page before
+    webKept.offset = Math.max(0, webKept.offset - WEB_KEPT_PAGE);
+    renderWebKept();
+    return;
+  }
+  list.innerHTML = records.length ? records.map((one) => {
+    const look = webKeptLook(one);
+    return `<div class="accounts-row web-kept-row" data-web-record="${escapeHtml(one.id)}">
+      <div class="accounts-what">
+        <strong>${escapeHtml(one.title || one.url || one.site)}</strong>
+        <span class="muted">${escapeHtml(one.site)} · ${escapeHtml(WEB_KEPT_KINDS[one.kind] || one.kind)} · ${
+          escapeHtml(clock(one.last_at))}${one.summarised ? ` · ${escapeHtml("summary only")}` : ""}</span>
+        ${look ? `<pre class="web-kept-look" style="white-space:pre-wrap;max-height:9em;overflow:auto;margin:4px 0 0">${
+          escapeHtml(look)}</pre>` : `<span class="muted">${escapeHtml("Its title and address only.")}</span>`}
+      </div>
+      <div class="accounts-set">
+        <button type="button" class="small secondary" data-web-forget="${escapeHtml(one.id)}">${escapeHtml("Delete")}</button>
+        <button type="button" class="small secondary" data-web-forget-site="${escapeHtml(one.site)}">${
+          escapeHtml(`Delete all from ${one.site}`)}</button>
+      </div>
+    </div>`;
+  }).join("") : `<p class="muted">${escapeHtml(webKept.words ? "Nothing kept holds these words."
+    : "Nothing kept from your browser yet.")}</p>`;
+  const pages = $("#web-kept-pages");
+  if (pages) {
+    pages.hidden = webKept.total <= WEB_KEPT_PAGE;
+    $("#web-kept-newer").disabled = webKept.offset <= 0;
+    $("#web-kept-older").disabled = webKept.offset + WEB_KEPT_PAGE >= webKept.total;
+    $("#web-kept-where").textContent = `Showing ${webKept.offset + 1}-${webKept.offset + records.length} of ${
+      webKept.total}`;
+  }
+}
+
+document.addEventListener("input", (event) => {
+  if (!event.target.closest || !event.target.closest("#web-kept-search")) return;
+  clearTimeout(webKept.timer);
+  webKept.timer = setTimeout(() => {
+    webKept.words = event.target.value.trim();
+    webKept.offset = 0;
+    renderWebKept();
+  }, 250);
+});
+document.addEventListener("click", async (event) => {
+  if (!event.target.closest) return;
+  const turn = event.target.closest("#web-kept-newer, #web-kept-older");
+  if (turn) {
+    webKept.offset = Math.max(0, webKept.offset + (turn.id === "web-kept-older" ? WEB_KEPT_PAGE : -WEB_KEPT_PAGE));
+    renderWebKept();
+    return;
+  }
+  const one = event.target.closest("[data-web-forget]");
+  const site = event.target.closest("[data-web-forget-site]");
+  if (!one && !site) return;
+  if (site) {
+    const ask = `Delete everything kept from ${site.dataset.webForgetSite}?`;
+    if (!confirm((window.interfaceLanguage && window.interfaceLanguage.lookUp(ask)) || ask)) return;
+  }
+  (one || site).disabled = true;
+  try {
+    const said = await api.post("/api/web/forget", one ? { id: one.dataset.webForget }
+      : { site: site.dataset.webForgetSite });
+    toast(`Deleted: ${said.gone || 0}`);
+  } catch (err) { toast(err.message, "error"); }
+  renderWebKept();
 });
 
 /* Asked for, a version is made ready in the background: Settings says how
@@ -12539,9 +10358,10 @@ function renderModules() {
   if (!host || !data) return;
   const days = data.hours || 72;
   // THE BAR'S COLOUR: what each spent beside the others - pale for little,
-  // deep red for the most among them.
-  const shares = (data.modules || []).map((one) => Number((one.spent || {}).of_automatic || 0));
-  const most = Math.max(0, ...shares);
+  // deep red for the most among them (the six switches and what is always on, together).
+  const share = (one) => Number((one.spent || {}).of_automatic || 0);
+  const shares = (data.modules || []).map(share);
+  const most = Math.max(0, ...shares, ...(data.always_on || []).map(share));
   const heat = (share) => Math.round(share > 0 && most > 0 ? 12 + 88 * (share / most) : 0);
   host.innerHTML = `<div class="settings-edit-bar settings-save-bar" data-modules-bar hidden>
       <span class="muted">Not saved yet</span>
@@ -12569,7 +10389,16 @@ function renderModules() {
         <div class="module-spent muted">${escapeHtml(moduleSpent(one.spent, days))}</div></li>`;
       }).join("")}
     </ul>
-    ${(data.unassigned || []).map((one) => `<p class="muted">${escapeHtml(one.name
+    ${(data.always_on || []).length ? `<h4 class="modules-always-head">${escapeHtml("Always on")}</h4>
+    <p class="panel-note">${escapeHtml("These cannot be turned off: the rest stands on them.")}</p>
+    <ul class="modules-list modules-always">
+      ${data.always_on.map((one) => `<li class="module-row module-always" style="--heat:${heat(share(one))}%">
+        <div class="module-always-name"><strong>${escapeHtml(one.name)}</strong>
+          <span class="badge">${escapeHtml("always on")}</span></div>
+        <div class="module-what">${escapeHtml(one.what)}</div>
+        <div class="module-spent muted">${escapeHtml(moduleSpent(one.spent, days, Boolean(one.manual)))}</div></li>`).join("")}
+    </ul>` : ""}
+    ${(data.unassigned || []).map((one) => `<p class="muted">${escapeHtml(one.key
       === "heartbeat (before modules)" ? "The agent heartbeat, before its steps were counted "
       + "apart (until the agent restarts on this version)" : one.name)}, ${escapeHtml(
       moduleSpent(one, days))}.</p>`).join("")}
@@ -12610,51 +10439,6 @@ document.addEventListener("click", async (event) => {
   await loadModules();
 });
 
-/* WAITING FOR A TIME: each open one, with whom and why - taken off by the
-   user, or by the agent when its time is seen. */
-async function loadPending() {
-  const host = $("#pending-list");
-  if (!host) return;
-  let said;
-  try {
-    said = await api.get("/api/pending");
-  } catch (err) {
-    host.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  renderPending(said);
-}
-
-function renderPending(said) {
-  const host = $("#pending-list");
-  if (!host) return;
-  const open = said.open || [];
-  const done = (said.recent || []).filter((one) => one.status !== "open").slice(0, 5);
-  host.innerHTML = `${open.length ? `<ul class="pending-list">${open.map((one) => `
-      <li data-pending="${escapeHtml(one.id)}"><strong>${escapeHtml(one.title)}</strong>
-        ${one.detail ? `<div class="muted">${escapeHtml(one.detail)}</div>` : ""}
-        <span class="muted">since ${escapeHtml(localStamp(one.created_at))}${
-          (one.people || []).length ? ` · with ${escapeHtml(one.people.join(", "))}` : ""}</span>
-        <button type="button" class="small secondary" data-pending-drop="${
-          escapeHtml(one.id)}">Take off</button></li>`).join("")}</ul>`
-    : `<p class="muted">Nothing is waiting for a time.</p>`}
-    ${done.length ? `<details class="pending-done"><summary>Lately settled</summary><ul>${
-      done.map((one) => `<li>${escapeHtml(one.title)} <span class="muted">- ${
-        one.status === "resolved" ? "put on the calendar" : "taken off"}${one.closed_why
-        ? `: ${escapeHtml(one.closed_why)}` : ""}</span></li>`).join("")}</ul></details>` : ""}`;
-}
-
-document.addEventListener("click", async (event) => {
-  const drop = event.target.closest?.("[data-pending-drop]");
-  if (!drop) return;
-  drop.disabled = true;
-  try {
-    renderPending(await api.post("/api/pending", { action: "drop", id: drop.dataset.pendingDrop }));
-  } catch (err) {
-    toast(err.message, "error");
-    drop.disabled = false;
-  }
-});
 
 /* OCR: which of the five languages are read here; the missing ones, added
    with a button - Windows asks for an administrator's yes. */
@@ -12717,8 +10501,8 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-/* The times of day an issue is made: a time box each, added and taken off.
-   Its value is them all, "08:00, 18:30"; a change is said as one. */
+/* Times of day - the learning's, the report's, the contacts' look-up: a time box each,
+   added and taken off. Its value is them all, "08:00, 18:30"; a change is said as one. */
 function recommendTimesControl(value, noneSaid) {
   const box = document.createElement("div");
   box.className = "times-control";
@@ -12741,12 +10525,11 @@ function recommendTimesControl(value, noneSaid) {
     box.insertBefore(one, add);
     saysNone();
   };
-  // EVERY TIME CAN GO: then no issue is made by itself - only with
-  // "Make an issue now" - and it says so.
+  // EVERY TIME CAN GO: then nothing is done by itself - only when asked - and it says so.
   const none = document.createElement("span");
   none.className = "muted times-none";
   none.textContent = noneSaid
-    || "No daily time: an issue is made only when you press Make an issue now.";
+    || "No daily time: only when you ask.";
   const saysNone = () => {
     none.hidden = Boolean(box.querySelector(".times-one"));
   };
@@ -12777,12 +10560,12 @@ const PRIVACY_LISTENING = {
     cost: "Light: a few searches of the text, on this computer; a screenshot is read once "
       + "more before it is kept." },
   listener_application_enabled: { group: "What is in front",
-    off: "Not even which program or window you use: states, tasks, triggers and the "
-      + "reading log lose their footing - the most the agent can lose.",
+    off: "Not even which program or window you use: states, tasks and triggers "
+      + "lose their footing - the most the agent can lose.",
     cost: "Light: a look at the window in front every second or two." },
   listener_screen_enabled: { group: "What is in front",
-    off: "Only window titles are left - a page's text is not read, so states, the "
-      + "reading log and the triggers go by titles alone.",
+    off: "Only window titles are left - a page's text is not read, so states and "
+      + "the triggers go by titles alone.",
     cost: "The heaviest: the window in front is read every few seconds, about a third "
       + "of a second each time." },
   listener_screenshots_enabled: { group: "What is in front",
@@ -12923,7 +10706,8 @@ function renderSettings(data) {
   // the size of its text - each under its own heading. Every other setting
   // is in Others; the models have General.
   const DISPLAY_SETTINGS = { display_language: "Language",
-                             font_size: "Text size", popup_font_size: "Text size" };
+                             font_size: "Text size", popup_font_size: "Text size",
+                             extension_fullscreen: "Full screen" };
   // AVATAR: which one, and what it is called - on a panel of its own.
   const AVATAR_SETTINGS = { character: "Avatar", agent_name: "Avatar" };
   const avatarHost = $("#settings-form-avatar");
@@ -12965,6 +10749,8 @@ function renderSettings(data) {
   data.schema.forEach((field) => {
     // Section 25, as amended: a control is not a settings row.
     if (field.hidden) return;
+    // THE AVATAR ON THE OVERVIEW (2026-12-03; together.js): not in Settings.
+    if (!avatarHost && field.key in AVATAR_SETTINGS) return;
     const looks = Boolean(avatarHost) && field.key in AVATAR_SETTINGS;
     const mine = field.key in DISPLAY_SETTINGS;
     const beat = field.key in HEARTBEAT_MINUTES;
@@ -13037,10 +10823,11 @@ function renderSettings(data) {
         // and anything known but absent is shown as absent rather than left
         // out - an option that is quietly missing cannot be reasoned about.
         control = multiChoiceControl(field, value, data);
-      } else if (field.key === "recommend_times") {
+      } else if (field.key === "connections_times") {
         // TIMES OF DAY, as many as wanted: each a time box, one added or
-        // taken off - kept as "08:00, 18:30".
-        control = recommendTimesControl(value);
+        // taken off - kept as "08:00, 18:30" (the contacts looked up on the web).
+        control = recommendTimesControl(value,
+          "No daily time: looked up only when you ask in Connections.");
       } else if (field.key in HEARTBEAT_MINUTES) {
         // In minutes, whatever it is kept in.
         control = document.createElement("input");
@@ -13695,23 +11482,58 @@ function drawAvatarStage() {
   </svg>`;
   avatarStage.svg = host.querySelector("svg");
   avatarStage.rig = rig;
+  avatarStage.drawn = {};
   if (!avatarStage.started) avatarStage.started = performance.now();
-  if (!avatarStage.running) {
-    avatarStage.running = true;
-    requestAnimationFrame(avatarTick);
-  }
+  avatarStageWake();
+}
+
+/* ALIVE ONLY WHILE SEEN, AND LIGHTLY (the user, 2026-12-03: "panel的Overview和achievement运行/点击都很卡"): it ran
+   every frame for as long as the window was open - its tab not shown, the window hidden - rebuilding its face each
+   frame. Now it stops when its tab is not shown or the window is hidden (woken by the tab, by the window shown
+   again), draws at most AVATAR_FPS times a second, and sets its face and what floats over it only when they change. */
+const AVATAR_FPS = 30;
+
+function avatarStageShown() {
+  const svg = avatarStage.svg;
+  return Boolean(svg && svg.isConnected && !document.hidden && svg.getClientRects().length);
+}
+
+function avatarStageWake() {
+  if (avatarStage.running || !avatarStageShown()) return;
+  avatarStage.running = true;
+  avatarStage.last = 0;
+  requestAnimationFrame(avatarTick);
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) avatarStageWake(); });
+
+function avatarStageSet(selector, html) {
+  const drawn = avatarStage.drawn || (avatarStage.drawn = {});
+  if (drawn[selector] === html) return;
+  drawn[selector] = html;
+  const part = avatarStage.svg.querySelector(selector);
+  if (part) part.innerHTML = html;
 }
 
 function avatarTick(now) {
   const svg = avatarStage.svg;
-  if (!svg || !svg.isConnected) {
+  if (!avatarStageShown()) {
     avatarStage.running = false;
     return;
   }
+  if (now - (avatarStage.last || 0) < 1000 / AVATAR_FPS - 2) {
+    requestAnimationFrame(avatarTick);
+    return;
+  }
+  avatarStage.last = now;
   const t = (now - avatarStage.started) / 1000;
   const rig = avatarStage.rig;
-  // Where the pointer is: the eyes turn toward it, easing there.
-  avatarStage.look = avatarStage.look.map((v, i) => v + (avatarStage.aim[i] - v) * 0.25);
+  // Where the pointer is: the eyes turn toward it, easing there - settled on hundredths, so a face at rest is
+  // the same face and is not set again.
+  avatarStage.look = avatarStage.look.map((v, i) => {
+    const next = v + (avatarStage.aim[i] - v) * 0.4;
+    return Math.abs(avatarStage.aim[i] - next) < 0.01 ? avatarStage.aim[i] : Math.round(next * 100) / 100;
+  });
   // A blink every few seconds.
   if (!avatarStage.blinkAt) avatarStage.blinkAt = t + 2 + Math.random() * 3;
   let blink = 0;
@@ -13735,17 +11557,21 @@ function avatarTick(now) {
   }
   const sx = Math.sqrt(2 - squash);
   const ground = rig.ground || 97;
-  svg.querySelector(".avatar-body").setAttribute("transform",
-    `translate(64 ${ground - hop}) scale(${sx.toFixed(4)} ${squash.toFixed(4)}) translate(-64 ${-ground})`);
-  svg.querySelector(".avatar-face").innerHTML = (rig.variant === "flat" ? avatarFlatFace
-    : avatarFace)(rig, mood, avatarStage.look, blink, t);
-  svg.querySelector(".avatar-over").innerHTML = avatarExtras(rig, mood, t);
+  const body = `translate(64 ${(ground - hop).toFixed(2)}) scale(${sx.toFixed(3)} ${squash.toFixed(3)}) translate(-64 ${-ground})`;
+  const drawn = avatarStage.drawn || (avatarStage.drawn = {});
+  if (drawn.body !== body) {
+    drawn.body = body;
+    svg.querySelector(".avatar-body").setAttribute("transform", body);
+  }
+  avatarStageSet(".avatar-face", (rig.variant === "flat" ? avatarFlatFace : avatarFace)(rig, mood, avatarStage.look, blink, t));
+  avatarStageSet(".avatar-over", avatarExtras(rig, mood, t));
   requestAnimationFrame(avatarTick);
 }
 
 document.addEventListener("mousemove", (event) => {
   const svg = avatarStage.svg;
-  if (!svg || !svg.isConnected) return;
+  // Not measured while it is not running (its tab not shown): a measure on every move, anywhere, held the page up.
+  if (!svg || !svg.isConnected || !avatarStage.running) return;
   const box = svg.getBoundingClientRect();
   // From between its eyes, toward the pointer: all the way at 40% of the
   // page's width, as the desktop one does at 150 pixels.
@@ -13794,6 +11620,54 @@ const cx = {
   folded: new Set(),   // groups the user closed, kept across redraws
   editing: null,       // the id of the person whose details are being edited
 };
+
+/* HOW LONG THE PANEL TAKES, IN THE LOG (the user, 2026-12-02: "society -> connections 这么卡，切换人什么的都很卡" -
+   "改B": measured first, changed after): each person opened (marking the rows, reading them, drawing them, then the
+   translating and painting after, to the screen), each list read and drawn, each picture looked for, and every
+   moment the page held 50ms or more while the view is open - with what had just happened before it (cxTimeMark).
+   Counts and milliseconds only, never a name; sent every half a minute (POST /api/connections/timing). Its words
+   are the log's alone, never shown: the short ones written as codes (snake_case), for the interface tables
+   (scripts/interface_words.py) not to take them for words to translate. */
+const cxTime = { notes: [], timer: null, marks: [] };
+function cxNow() {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+function cxMs(since) { return Math.round(performance.now() - since); }
+function cxTimeNote(text) {
+  cxTime.notes.push(`${cxNow()} ${text}`);
+  if (cxTime.notes.length > 120) cxTime.notes.shift();
+  if (!cxTime.timer) cxTime.timer = setTimeout(cxTimeSend, 30000);
+}
+function cxTimeSend() {
+  cxTime.timer = null;
+  const notes = cxTime.notes.splice(0);
+  if (notes.length) api.post("/api/connections/timing", { notes }).catch(() => {});
+}
+/* What happened, for a hold just after it to be told with (the panel's own, or the Society inbox read again). */
+function cxTimeMark(what) {
+  cxTime.marks.push({ at: performance.now(), what });
+  if (cxTime.marks.length > 20) cxTime.marks.shift();
+}
+/* Once the browser has drawn what was put in: the translating (i18n.js) and the painting done. */
+function cxPainted() {
+  return new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+}
+function cxViewOpen() {
+  return typeof activeTab !== "undefined" && activeTab === "society"
+    && typeof societyState !== "undefined" && societyState.view === "connections";
+}
+try {
+  new PerformanceObserver((list) => {
+    if (!cxViewOpen()) return;
+    for (const entry of list.getEntries()) {
+      const before = cxTime.marks.filter((m) => m.at <= entry.startTime + 5 && entry.startTime - m.at < 2000).pop();
+      const after = before ? `${Math.round(entry.startTime - before.at)}ms_after=${before.what}` : "none_of_the_panel_before";
+      cxTimeNote(`page_held=${Math.round(entry.duration)}ms ${after}`);
+    }
+  }).observe({ type: "longtask", buffered: false });
+} catch (_err) { /* no long tasks told in this browser */ }
+document.addEventListener("visibilitychange", () => { if (document.hidden) cxTimeSend(); });
 
 /* What the API says when it has not said: the order the groups go in. */
 const CX_RELATIONSHIPS = ["family", "partner", "friend", "colleague", "manager", "report",
@@ -13903,18 +11777,24 @@ function cxTags(text) {
   return String(text || "").split(",").map((t) => t.trim()).filter(Boolean);
 }
 
-async function loadConnections() {
+async function loadConnections(why = "after_a_change") {
   try {
+    const began = performance.now();
+    cxTimeMark(`the list read (${why})`);
     cx.data = (await api.get("/api/connections")) || {};
+    const read = cxMs(began), drawing = performance.now();
     renderCxList();
     renderCxAddForm();
     renderCxMe();
     renderCxSuggestions();
     renderCxInbox();
+    const drawn = cxMs(drawing);
+    cxPainted().then(() => cxTimeNote(`the list (${why}): ${cxMs(began)}ms to the screen - read ${read}, drawn ${
+      drawn}, ${((cx.data && cx.data.people) || []).length} people, ${$$("#cx-list .cx-row").length} rows shown`));
 
     // The person open on the right is read again too: a change made to
     // them, or a merge into them, shows at once.
-    if (cx.open) await openCxPerson(cx.open);
+    if (cx.open) await openCxPerson(cx.open, "read_with_the_list");
   } catch (err) {
     $("#cx-list").innerHTML = `<p class="muted">Your connections could not be read: ${
       escapeHtml(err.message)}</p>`;
@@ -14019,7 +11899,18 @@ function cxRowHtml(person) {
   </button>`;
 }
 
-function renderCxList() {
+function renderCxList(event) {
+  const began = performance.now();
+  drawCxList();
+  if (event && event.type) {                     // typed in the search, or the grouping changed
+    const drawn = cxMs(began);
+    const why = event.type === "input" ? "search_typed" : "grouping_changed";
+    cxTimeMark(`the list drawn again (${why})`);
+    cxPainted().then(() => cxTimeNote(`the list drawn again (${why}): ${
+      cxMs(began)}ms to the screen - drawn ${drawn}, ${$$("#cx-list .cx-row").length} rows shown`));
+  }
+}
+function drawCxList() {
   const host = $("#cx-list");
   const people = (cx.data && cx.data.people) || [];
   const query = $("#cx-search").value.trim();
@@ -14058,25 +11949,44 @@ function renderCxAddForm() {
   close.innerHTML = cxClosenessOptions(close.value || "0");
 }
 
-async function openCxPerson(id) {
+async function openCxPerson(id, why = "chosen") {
+  const began = performance.now();
+  cxTimeMark(`a person opened (${why})`);
   // Another person opened: shown, not being edited.
   if (cx.editing !== id) cx.editing = null;
   cx.open = id;
   $$("#cx-list .cx-row").forEach((row) =>
     row.classList.toggle("selected", row.dataset.cxPerson === id));
   renderCxMe();
+  const marked = cxMs(began);
   try {
+    const asked = performance.now();
     const person = await api.get(`/api/connections/person?id=${encodeURIComponent(id)}`);
-    if (cx.open !== id) return;          // another person was chosen meanwhile
+    const read = cxMs(asked);
+    if (cx.open !== id) {                // another person was chosen meanwhile
+      cxTimeNote(`a person opened (${why}): another chosen before it came - ${read}ms reading it`);
+      return;
+    }
     cx.person = person;
+    const drawing = performance.now();
     renderCxPerson(person);
+    const drawn = cxMs(drawing);
     // No picture yet, a public profile to look on, not tried today: looked
     // for now, in the background, and drawn when it comes.
     const tried = Date.parse(person.avatar_tried_at || "") || 0;
-    if (!person.avatar && (person.accounts || []).some((a) => a.url || a.handle)
-        && Date.now() - tried > 24 * 3600 * 1000) {
-      cxGetPicture(person.id, true);
-    }
+    const looks = !person.avatar && (person.accounts || []).some((a) => a.url || a.handle)
+        && Date.now() - tried > 24 * 3600 * 1000;
+    const shown = $("#cx-person");
+    const elements = shown ? shown.getElementsByTagName("*").length : 0;
+    const options = shown ? shown.getElementsByTagName("option").length : 0;
+    cxPainted().then(() => {
+      const whole = cxMs(began);
+      cxTimeNote(`a person opened (${why}): ${whole}ms to the screen - rows marked ${marked}, read ${read}, drawn ${
+        drawn}, translated and painted ${Math.max(0, whole - marked - read - drawn)}; ${elements} elements, ${
+        options} options, ${(person.accounts || []).length} accounts, ${(person.activity || []).length} news, ${
+        (person.actions || []).length} changes${looks ? " picture_looked_for" : ""}`);
+    });
+    if (looks) cxGetPicture(person.id, true);
   } catch (err) {
     cx.open = null;
     cx.person = null;
@@ -14087,10 +11997,12 @@ async function openCxPerson(id) {
 
 async function cxGetPicture(id, quiet = false) {
   try {
+    const began = performance.now();
     const said = await api.post("/api/connections/avatar", { id });
+    cxTimeNote(`a picture looked for (${quiet ? "on_opening" : "asked"}): ${cxMs(began)}ms - ${said.ok ? "found" : "none"}`);
     if (!said.ok && !quiet) toast(said.error || "No public picture found.");
     if (said.ok) {
-      await loadConnections();
+      await loadConnections("a_picture_found");
       if (cx.open === id && said.person) {
         cx.person = Object.assign({}, cx.person, said.person);
         renderCxPerson(cx.person);
@@ -14267,9 +12179,11 @@ function cxFacts(person, mark, others) {
       ${(person.aliases || []).length ? fact("Also known as", "aliases",
         escapeHtml(person.aliases.join(", "))) : ""}
       ${(person.tags || []).length ? fact("Tags", "tags", chips(person.tags, false)) : ""}
+      ${cxKnowsHtml(person, fact)}
       ${person.summary ? fact("Summary", "summary",
         `<span class="cx-summary">${escapeHtml(person.summary)}</span>`) : ""}
     </dl>
+    ${cxPassedHtml(person)}
     <div class="ov-lp-buttons">
       ${person.is_self ? `<span class="muted cx-me-note">${escapeHtml(
         "Your own profile comes from your Agents Society account - your name, your description, your picture and the accounts it verified. Change it on the website; it is brought here when your agent is paired, and again now and then.")}</span>`
@@ -14282,6 +12196,45 @@ function cxFacts(person, mark, others) {
 
 /* A list of a person's - "profession" the main one of "professions" -
    from before there were lists too. */
+/* WHAT THEY KNOW, HOW THEY STOOD OVER TIME, WHAT PASSED WITH THEM (the user, 2026-12-01: "全加上"): each field or skill with
+   when it was first and last seen; the relationships before the one now, from when to when; what was asked of them and
+   what came of it - added by a work or the chat, never changed. */
+function cxDay(at) {
+  return at ? String(at).slice(0, 10) : "";
+}
+function cxKnowsHtml(person, fact) {
+  const all = (person.knows || []).filter((one) => one && one.what);
+  // Seen shown, then - apart, marked - guessed from who they are (the user, 2026-12-04).
+  const knows = all.filter((one) => !one.inferred);
+  const guessed = all.filter((one) => one.inferred);
+  const timeline = ((person.timeline || {}).relationships || []).filter((one) => one && one.value);
+  let html = "";
+  // Shown empty too (the user, 2026-12-01: "空的也要显示，就暂时是空的") - filled as what shows it is seen.
+  html += fact("Knows", "knows", knows.length ? knows.map((one) => `<span class="cx-chip" title="${escapeHtml(
+    `${sideWordsApp("first seen")} ${cxDay(one.first)} · ${sideWordsApp("last seen")} ${cxDay(one.last)}`)}">${
+    escapeHtml(one.what)}</span>`).join(" ")
+    : `<span class="muted">${escapeHtml(sideWordsApp("nothing seen yet"))}</span>`);
+  if (guessed.length) {
+    html += fact("May know", "knows", guessed.map((one) => `<span class="cx-chip cx-chip-guess" title="${escapeHtml(
+      `${sideWordsApp("inferred from")} ${one.basis || ""}`)}">${escapeHtml(one.what)}</span>`).join(" "));
+  }
+  if (timeline.length > 1) {
+    html += fact("Over time", "relationships", timeline.map((one) => `<span class="cx-chip">${escapeHtml(
+      `${Array.isArray(one.value) ? one.value.join(" / ") : one.value} (${cxDay(one.from) || sideWordsApp("before")} - ${
+        cxDay(one.to) || sideWordsApp("now")})`)}</span>`).join(" "));
+  }
+  return html;
+}
+function cxPassedHtml(person) {
+  const passed = person.passed || [];
+  if (!passed.length) return "";
+  return `<details class="cx-passed"><summary>${escapeHtml(sideWordsApp("What passed with them"))} (${passed.length})</summary>
+    <ul>${passed.map((one) => `<li><span class="muted">${escapeHtml(cxDay(one.at))}${one.by ? ` · ${escapeHtml(one.by)}` : ""}</span>
+      ${escapeHtml(one.what || "")}</li>`).join("")}</ul></details>`;
+}
+function sideWordsApp(words) {
+  try { return (window.interfaceLanguage && window.interfaceLanguage.lookUp(words)) || words; } catch (_err) { return words; }
+}
 function cxListOf(person, single, many) {
   return (person[many] && person[many].length) ? person[many]
     : (person[single] ? [person[single]] : []);
@@ -14810,8 +12763,8 @@ $("#connections").addEventListener("click", async (event) => {
   if (!run) return;
   run.disabled = true;
   try {
-    const said = await api.post("/api/connections/run", { me: true });
-    toast(said.started ? "Looking you up - with the rest of the round"
+    const said = await api.post("/api/connections/run", {});
+    toast(said.started ? "Tidying your contacts - names and categories"
       : "A round is going already");
   } catch (err) {
     toast(err.message, "error");
@@ -14819,508 +12772,6 @@ $("#connections").addEventListener("click", async (event) => {
     run.disabled = false;
   }
 });
-
-/* ------------------------------------------ what you need to know (Overview)
-
-   The briefing the connections round worked out: what is new with the
-   people around the user and why it matters now. While a working-out runs
-   the card asks again every second and a half, with a bar, and stops when
-   it stops. */
-//: `issue`: the id of the issue being read - "" for the newest, which is
-//: then what a refresh shows.
-const knowCard = { timer: null, wasRunning: false, issue: "", page: "", data: null };
-
-/* The card's answer: the newest issue - or the one being read. */
-function knowAsk() {
-  return api.get(`/api/connections/briefing${knowCard.issue
-    ? `?id=${encodeURIComponent(knowCard.issue)}` : ""}`);
-}
-
-function renderKnowCard(data) {
-  if (!data) {
-    $("#ov-know").innerHTML = `<p class="muted">Your connections could not be read.</p>`;
-    return;
-  }
-  const progress = data.progress || {};
-  const running = Boolean(progress.running);
-  const briefing = data.briefing;
-  $("#ov-know-run").disabled = running;
-  renderRecMaking(progress);
-  $("#ov-know-progress").innerHTML = running ? cxProgressHtml(progress)
-    : (progress.error ? `<p class="muted">The last working-out failed: ${
-        escapeHtml(progress.error)}</p>` : "");
-  // When the next issue is made, in which time zone - and the times of
-  // day, set here, on the paper's own tab.
-  const schedule = data.schedule || {};
-  knowCard.schedule = schedule;
-  // Not drawn again under a time being set: what is typed would go.
-  if (!$("#rec-times")?.contains(document.activeElement)) renderRecTimes();
-  $("#ov-know-when").textContent = schedule.next
-    ? `Next issue ${knowIssueTime(schedule.next)}`
-    : schedule.times && !schedule.times.length
-      ? "No daily issue: made when you press Make an issue now" : "";
-  knowCard.data = data;
-  renderKnowPaper();
-  clearTimeout(knowCard.timer);
-  if (running) {
-    knowCard.wasRunning = true;
-    knowCard.timer = setTimeout(followKnowCard, 1500);
-  } else if (knowCard.wasRunning) {
-    // Just finished: the tab's own lists may have moved with it.
-    knowCard.wasRunning = false;
-    if (progress.cancelled) toast("Cancelled - no new issue was made.");
-    if (activeTab === "connections") loadConnections();
-  }
-}
-
-/* A NEW ISSUE BEING MADE (the user, 2026-11-03: "如果是有新的正在被generate, 你要在
-   当前显示的报纸内容上方用醒目的标语和图片展示"): above the issue shown, while it is
-   made - a press turning out pages, what it is doing now, and that the issue
-   below is the last one until it is done. */
-/* A NEWSPAPER PAGE BEING WRITTEN (the user, 2026-11-03: the press's two
-   circles said nothing - "你重新画"): its masthead and picture there, its
-   lines of text written in one after another, left to right, and again. */
-const REC_MAKING_PICTURE = `<svg class="rec-making-picture" viewBox="0 0 120 90" aria-hidden="true">
-  <rect x="20" y="5" width="80" height="80" rx="3" class="rec-page"/>
-  <rect x="28" y="12" width="64" height="9" rx="1.5" class="rec-mast"/>
-  <path d="M28 25.5h64" class="rec-rule"/>
-  <rect x="28" y="30" width="28" height="22" rx="1.5" class="rec-pic"/>
-  <path d="M31 49l7-8 5 5 4-4 7 7z" class="rec-pic-hill"/>
-  <rect x="60" y="31" width="32" height="3" rx="1.5" class="rec-line rec-line-0"/>
-  <rect x="60" y="37" width="32" height="3" rx="1.5" class="rec-line rec-line-1"/>
-  <rect x="60" y="43" width="24" height="3" rx="1.5" class="rec-line rec-line-2"/>
-  <rect x="60" y="49" width="30" height="3" rx="1.5" class="rec-line rec-line-3"/>
-  <rect x="28" y="57" width="64" height="3" rx="1.5" class="rec-line rec-line-4"/>
-  <rect x="28" y="63" width="64" height="3" rx="1.5" class="rec-line rec-line-5"/>
-  <rect x="28" y="69" width="52" height="3" rx="1.5" class="rec-line rec-line-6"/>
-  <rect x="28" y="75" width="60" height="3" rx="1.5" class="rec-line rec-line-7"/>
-</svg>`;
-
-function renderRecMaking(progress) {
-  const box = $("#rec-making");
-  if (!box) return;
-  if (!progress.running) {
-    box.hidden = true;
-    box.innerHTML = "";
-    return;
-  }
-  // CANCEL (the user, 2026-11-03): until the issue is saved - then it is made.
-  const cancel = progress.cancelling
-    ? `<span class="rec-making-cancelling">${escapeHtml("Cancelling - no new issue will be kept.")}</span>`
-    : progress.saved ? ""
-      : `<span><button type="button" class="small secondary" data-rec-cancel>Cancel</button></span>`;
-  const words = `<div class="rec-making-words"><strong class="rec-making-head">${
-    escapeHtml(progress.special ? "A special issue is being made - stay tuned!"
-      : "A new issue is being made - stay tuned!")}</strong>${progress.special && progress.title
-      ? `<span class="rec-making-title">${escapeHtml(progress.title)}</span>` : ""}
-    <span>${escapeHtml("Below is the last issue until the new one is ready.")}</span>
-    <span class="muted rec-making-stage">${escapeHtml(progress.cancelling ? "" : progress.stage || "starting")}</span>
-    ${cancel}</div>`;
-  if (box.hidden || !box.querySelector(".rec-making-picture")) {
-    box.innerHTML = REC_MAKING_PICTURE + words;
-  } else {
-    box.querySelector(".rec-making-words").outerHTML = words;   // the picture keeps turning
-  }
-  box.hidden = false;
-}
-
-/* THE FRONT PAGE: a masthead and its dateline - when it was worked out,
-   with the time zone; the most important story leading, with its picture
-   and why it matters; the stories of importance 1-2 "In brief" beside it;
-   the rest in columns below. */
-function knowIssueTime(value) {
-  const at = value ? new Date(value) : null;
-  return at && !Number.isNaN(at.getTime()) ? at.toLocaleString(undefined, {
-    weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric",
-    minute: "2-digit", timeZoneName: "short" }) : "";
-}
-
-/* The paper drawn from what was last read: the pages and issues down the
-   left, the page chosen on the right. */
-function renderKnowPaper() {
-  const data = knowCard.data || {};
-  const side = $("#rec-pages");
-  if (side) side.innerHTML = knowSide(data.briefing, data.issues || []);
-  $("#ov-know").innerHTML = knowFrontPage(data.briefing, []);
-}
-
-/* WHEN AN ISSUE IS MADE: the times of day, in this computer's time zone -
-   shown until Edit, as a settings card is; Save sends them. */
-/* THE TIMES OF DAY, changed where they stand - no Edit: a time added with
-   "Add a time", taken off with its ×, each change kept at once (a time
-   being typed, once the typing stops). */
-function renderRecTimes() {
-  const host = $("#rec-times");
-  if (!host) return;
-  const schedule = knowCard.schedule || {};
-  const times = (schedule.times || []).join(", ");
-  host.innerHTML = `<label class="checkbox"><input type="checkbox" id="rec-auto-on"${
-    schedule.on ? " checked" : ""}> Make an issue by itself</label> <strong>each day at</strong>`;
-  host.querySelector("#rec-auto-on").addEventListener("change", async (event) => {
-    const on = event.target.checked;
-    try {
-      await api.post("/api/settings", { values: { recommend_auto_on: on } });
-      knowCard.schedule = Object.assign({}, knowCard.schedule, { on });
-      toast(on ? ((knowCard.schedule.times || []).length
-        ? "An issue by itself at the times set" : "On: add a time for an issue by itself")
-        : "No issue by itself - one is made when you press Make an issue now");
-    } catch (err) {
-      event.target.checked = !on;
-      toast(err.message, "error");
-    }
-  });
-  const control = recommendTimesControl(times);
-  let waiting = null;
-  control.addEventListener("change", () => {
-    clearTimeout(waiting);
-    waiting = setTimeout(() => saveRecTimes(control.value), 600);
-  });
-  host.appendChild(control);
-  if (schedule.time_zone) {
-    host.insertAdjacentHTML("beforeend",
-      `<span class="muted">(${escapeHtml(schedule.time_zone)})</span>`);
-  }
-}
-
-async function saveRecTimes(value) {
-  if (value === (knowCard.schedule?.times || []).join(", ")) return;
-  try {
-    await api.post("/api/settings", { values: { recommend_times: value } });
-    knowCard.schedule = Object.assign({}, knowCard.schedule,
-      { times: value.split(", ").filter(Boolean) });
-    toast(value ? "Saved: an issue each day at " + value
-      : "Saved: no daily issue - one is made when you press Make an issue now");
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-/* DOWN THE LEFT: every issue kept (the newest hundred), and this issue's
-   pages - the front page, then a page per topic, each with its stories. */
-//: What a special issue is called where it is listed and headed.
-const knowSpecialWord = "Special issue";
-
-function knowSide(briefing, issues) {
-  const paper = ((briefing && briefing.stats) || {}).paper || {};
-  const pages = paper.pages || [];
-  const current = knowCard.page || "";
-  const picker = issues.length ? `<label class="rec-issue">Issue
-      <select data-know-issue aria-label="Issue">${issues.map((one) =>
-        `<option value="${escapeHtml(one.id)}"${briefing && one.id === briefing.id
-          ? " selected" : ""}>${one.issue ? `No. ${one.issue}, ` : ""}${escapeHtml(
-          knowIssueTime(one.at))}${one.special ? escapeHtml(` - ${knowSpecialWord}: ${one.title}`) : ""}</option>`).join("")}</select></label>` : "";
-  const list = briefing && (paper.front || pages.length) ? [
-    { key: "", title: "Front page", count: (paper.front || []).length + (paper.brief || []).length },
-    ...pages.map((one) => ({ key: one.key, title: one.title, count: (one.stories || []).length })),
-  ] : [];
-  return `${picker}${list.length ? `<h3 class="rec-side-head">Pages</h3>${list.map((one, n) =>
-    `<button type="button" class="rec-page${current === one.key ? " selected" : ""}"
-      data-know-page="${escapeHtml(one.key)}"><span class="paper-page-no">${
-      String.fromCharCode(65 + n)}1</span> ${escapeHtml(one.title)}<span class="muted">${
-      Number(one.count) || 0} stor${Number(one.count) === 1 ? "y" : "ies"}</span></button>`)
-    .join("")}` : ""}`;
-}
-
-/* Whether a story is in the collection - of this issue, or kept from any. */
-function knowKept(storyId) {
-  const data = knowCard.data || {};
-  return (data.collected || []).includes(storyId)
-    || (data.collection || []).some((one) => one.story_id === storyId);
-}
-
-function knowFrontPage(briefing, issues = []) {
-  const items = (briefing && briefing.items) || [];
-  const paper = ((briefing && briefing.stats) || {}).paper;
-  // AN ISSUE OF CUSTOMIZED RECOMMENDATION: pages, one per topic.
-  if (paper && (paper.pages || paper.front)) return knowPaper(briefing, issues, paper);
-  const when = briefing ? knowIssueTime(briefing.at) : "";
-  const number = briefing && briefing.issue ? `No. ${briefing.issue}, ` : "";
-  // EVERY ISSUE KEPT - the newest hundred - each by its number and time.
-  const picker = issues.length > 1 ? `<label class="paper-issues">Issue
-      <select data-know-issue aria-label="Issue">${issues.map((one) =>
-        `<option value="${escapeHtml(one.id)}"${briefing && one.id === briefing.id
-          ? " selected" : ""}>${one.issue ? `No. ${one.issue}, ` : ""}${escapeHtml(
-          knowIssueTime(one.at))}${one.special ? escapeHtml(` - ${knowSpecialWord}: ${one.title}`) : ""}</option>`).join("")}</select></label>` : "";
-  // An issue from before Newspaper keeps its own name.
-  const mast = `<header class="paper-mast">
-      <h2 class="paper-title">${briefing ? "What you need to know"
-        : "Newspaper"}</h2>
-      <div class="paper-dateline"><span>${escapeHtml(number)}${escapeHtml(when
-        ? `worked out ${when}` : "")}</span>
-        ${picker || `<span>From your current tasks, your contacts and the public web</span>`}</div>
-    </header>`;
-  if (!briefing) {
-    return `<article class="paper">${mast}<p class="paper-empty">No issue yet: one is
-      made at the times set in Settings, or now with "Make an issue now".</p></article>`;
-  }
-  if (!items.length) {
-    return `<article class="paper">${mast}<p class="paper-empty">Nothing your tasks need
-      to know right now.</p></article>`;
-  }
-  const [lead, ...rest] = items;
-  const brief = rest.filter((one) => (Number(one.importance) || 1) <= 2);
-  const stories = rest.filter((one) => (Number(one.importance) || 1) > 2);
-  return `<article class="paper">${mast}
-    <div class="paper-front${brief.length ? "" : " paper-front-whole"}">
-      ${knowStory(lead, "lead")}
-      ${brief.length ? `<aside class="paper-brief"><h3 class="paper-brief-head">In brief</h3>
-        ${brief.map((one) => knowStory(one, "brief")).join("")}</aside>` : ""}
-    </div>
-    ${stories.length ? `<div class="paper-stories">${stories.map((one) =>
-      knowStory(one, "story")).join("")}</div>` : ""}
-  </article>`;
-}
-
-/* CUSTOMIZED RECOMMENDATION: a newspaper of several pages - the front page
-   (the best of all, and "In brief"), then a page per topic, the web's and
-   the contacts' stories together - turned by the row of pages at its top. */
-function knowPaper(briefing, issues, paper) {
-  const items = briefing.items || [];
-  const byId = Object.fromEntries(items.map((one) => [one.id, one]));
-  const pages = paper.pages || [];
-  const page = pages.find((one) => one.key === knowCard.page) || null;
-  const picker = issues.length > 1 ? `<label class="paper-issues">Issue
-      <select data-know-issue aria-label="Issue">${issues.map((one) =>
-        `<option value="${escapeHtml(one.id)}"${one.id === briefing.id
-          ? " selected" : ""}>${one.issue ? `No. ${one.issue}, ` : ""}${escapeHtml(
-          knowIssueTime(one.at))}${one.special ? escapeHtml(` - ${knowSpecialWord}: ${one.title}`) : ""}</option>`).join("")}</select></label>` : "";
-  // A SPECIAL ISSUE, made from Chat (the user, 2026-11-03), by its title.
-  const special = (briefing.stats || {}).special;
-  const mast = `<header class="paper-mast">
-      <h2 class="paper-title">${special ? escapeHtml(`${knowSpecialWord}: ${briefing.stats.title || ""}`)
-        : "Newspaper"}</h2>
-      <div class="paper-dateline"><span>${briefing.issue ? `No. ${briefing.issue}, ` : ""}${
-        escapeHtml(knowIssueTime(briefing.at))}</span>
-        ${picker || `<span>From what you read, your tasks, your contacts and the public web</span>`}</div>
-    </header>`;
-  const pick = (ids) => (ids || []).map((id) => byId[id]).filter(Boolean);
-  if (!items.length) {
-    return `<article class="paper">${mast}<p class="paper-empty">Nothing new worth your
-      time in this issue.</p></article>`;
-  }
-  if (page) {
-    const [lead, ...rest] = pick(page.stories);
-    return `<article class="paper">${mast}
-      <h3 class="paper-section">${escapeHtml(page.title)}</h3>
-      ${lead ? `<div class="paper-front paper-front-whole">${knowStory(lead, "lead", briefing.id)}</div>` : ""}
-      ${rest.length ? `<div class="paper-stories">${rest.map((one) =>
-        knowStory(one, "story", briefing.id)).join("")}</div>` : ""}
-    </article>`;
-  }
-  const [lead, ...front] = pick(paper.front);
-  const brief = pick(paper.brief);
-  return `<article class="paper">${mast}
-    <div class="paper-front${brief.length ? "" : " paper-front-whole"}">
-      ${lead ? knowStory(lead, "lead", briefing.id) : ""}
-      ${brief.length ? `<aside class="paper-brief"><h3 class="paper-brief-head">In brief</h3>
-        ${brief.map((one) => knowStory(one, "brief", briefing.id)).join("")}</aside>` : ""}
-    </div>
-    ${front.length ? `<div class="paper-stories">${front.map((one) =>
-      knowStory(one, "story", briefing.id)).join("")}</div>` : ""}
-  </article>`;
-}
-
-/* The user's say on a story - and that they opened it. */
-async function knowSay(issue, story, action) {
-  try {
-    await api.post("/api/recommend/feedback", { issue, story, action });
-  } catch (err) {
-    if (action !== "opened") toast(err.message, "error");
-  }
-}
-
-document.addEventListener("click", async (event) => {
-  const turn = event.target.closest?.("[data-know-page]");
-  if (turn) {
-    knowCard.page = turn.dataset.knowPage;
-    if (knowCard.data) renderKnowPaper();
-    return;
-  }
-  const keep = event.target.closest?.("[data-know-keep]");
-  if (keep) {
-    const story = keep.dataset.knowKeep;
-    const wanted = !knowKept(story);
-    keep.disabled = true;
-    try {
-      await api.post("/api/recommend/collection",
-        { issue: keep.dataset.issue, story, keep: wanted });
-      renderKnowCard(await knowAsk());
-      toast(wanted ? "Kept in your collection" : "Taken out of your collection");
-    } catch (err) {
-      keep.disabled = false;
-      toast(err.message, "error");
-    }
-    return;
-  }
-  const say = event.target.closest?.("[data-know-say]");
-  if (say) {
-    const was = ((knowCard.data || {}).says || {})[say.dataset.story];
-    if (was === say.dataset.knowSay) return;      // said already: counted once
-    say.closest(".paper-say")?.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-    await knowSay(say.dataset.issue, say.dataset.story, say.dataset.knowSay);
-    // KEPT AND SHOWN: the story carries what was said, whatever is drawn
-    // next; a change takes the one before back (recommend.record_feedback).
-    if (knowCard.data) {
-      knowCard.data.says = Object.assign({}, knowCard.data.says || {},
-        { [say.dataset.story]: say.dataset.knowSay });
-      renderKnowPaper();
-    }
-    toast({ more: "More like this, next time", less: "Less of this, next time",
-      knew: "Kept as something you know: more on this topic, less like this story" }[
-      say.dataset.knowSay] || "Noted");
-    return;
-  }
-  const opened = event.target.closest?.("a[data-know-open]");
-  if (opened) knowSay(opened.dataset.issue, opened.dataset.knowOpen, "opened");
-});
-
-function knowPicture(item, place) {
-  const image = item.image || {};
-  const src = image.person ? `/api/connections/avatar?id=${encodeURIComponent(image.person)}`
-    : image.kept ? `/api/connections/briefing/picture?name=${encodeURIComponent(image.kept)}`
-    : "";
-  if (!src) return "";
-  const caption = image.person ? (item.names || [])[0] || "" : knowSource(item);
-  return `<figure class="paper-picture paper-picture-${place}${image.person
-    ? " paper-portrait" : ""}"><img src="${escapeHtml(src)}" alt="" loading="lazy">${
-    caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>`;
-}
-
-function knowSource(item) {
-  const first = (item.sources || []).find((one) => /^https?:\/\//.test(String(one)));
-  if (!first) return "";
-  try { return new URL(first).hostname.replace(/^www\./, ""); } catch (err) { return ""; }
-}
-
-function knowStory(item, place, issue = "") {
-  const names = (item.names || []).filter(Boolean);
-  const sources = (item.sources || []).filter((one) => /^https?:\/\//.test(String(one)));
-  const urgent = Number(item.importance) >= 5;
-  const byline = [names.length ? names.join(", ") : "", knowSource(item)].filter(Boolean);
-  const heading = place === "lead" ? "h3" : "h4";
-  return `<section class="paper-${place}${urgent ? " paper-urgent" : ""}">
-    ${place !== "brief" ? knowPicture(item, place) : ""}
-    ${item.explore ? `<p class="paper-kicker">Something different</p>`
-      : item.for ? `<p class="paper-kicker${item.relation === "broad" ? " paper-broad" : ""}">${
-      // A story of a topic's page is labelled with the page, as a section
-      // is: "For" a page's name said nothing of why it was there - its
-      // opening says that.
-      /^(topic|page):/.test(String(item.page || "")) ? ""
-        : urgent ? "Act on it now, for " : item.relation === "broad" ? "Related, for " : "For "}${
-      escapeHtml(item.for)}</p>` : ""}
-    <${heading} class="paper-headline">${escapeHtml(item.title)}</${heading}>
-    ${place === "lead" && item.why && !item.opening
-      ? `<p class="paper-standfirst">${escapeHtml(item.why)}</p>` : ""}
-    ${item.opening ? `<p class="paper-opening">${escapeHtml(item.opening)}</p>` : ""}
-    ${item.detail ? `<p class="paper-body">${escapeHtml(item.detail)}</p>` : ""}
-    ${byline.length || sources.length ? `<p class="paper-byline">${escapeHtml(byline.join(", "))}${
-      sources.length ? ` <a href="${escapeHtml(sources[0])}" target="_blank"
-        rel="noopener noreferrer"${issue && item.id ? ` data-know-open="${escapeHtml(item.id)}"
-        data-issue="${escapeHtml(issue)}"` : ""}>Read the source</a>` : ""}</p>` : ""}
-    ${item.because && !item.opening ? `<p class="paper-because"><strong>Why it is here:</strong> ${
-      escapeHtml(item.because)}</p>` : ""}
-    ${item.new_to_you ? `<p class="paper-new"><strong>New to you:</strong> ${
-      escapeHtml(item.new_to_you)}</p>` : ""}
-    ${issue && item.id ? (() => {
-      // WHAT THE USER SAID OF IT, kept: a label of its own colour, and the
-      // button it came from marked - another may still be chosen.
-      const said = ((knowCard.data || {}).says || {})[item.id] || "";
-      const words = { more: "More like this", less: "Not interested", knew: "Already knew" };
-      // KEPT IN THE COLLECTION, or not: apart from what was said of it -
-      // keeping a story is not "more like this", and those stay to choose.
-      const kept = knowKept(item.id);
-      return `${said ? `<span class="paper-said paper-said-${said}">${words[said]}</span>` : ""}
-        <div class="paper-say"><button type="button" class="small secondary paper-keep${
-          kept ? " chosen" : ""}" data-know-keep="${escapeHtml(item.id)}"
-          data-issue="${escapeHtml(issue)}" aria-pressed="${kept ? "true" : "false"}">${
-          kept ? "In your collection" : "Add to collection"}</button>${Object.entries(words).map(([action, label]) =>
-        `<button type="button" class="small secondary${said === action ? " chosen" : ""}"
-          data-know-say="${action}" data-story="${escapeHtml(item.id)}"
-          data-issue="${escapeHtml(issue)}"${said === action ? ' aria-pressed="true"' : ""}>${
-          label}</button>`).join("")}</div>`;
-    })() : ""}
-  </section>`;
-}
-
-async function followKnowCard() {
-  try {
-    renderKnowCard(await knowAsk());
-  } catch (err) {
-    console.warn("connections", err);
-  }
-}
-
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest?.("[data-rec-cancel]");
-  if (!button) return;
-  button.disabled = true;
-  try {
-    await api.post("/api/connections/cancel", {});
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  followKnowCard();
-});
-
-// An earlier issue read; the newest again by choosing it.
-document.addEventListener("change", async (event) => {
-  const chosen = event.target.closest?.("[data-know-issue]");
-  if (!chosen) return;
-  const newest = chosen.options[0] && chosen.options[0].value;
-  knowCard.issue = chosen.value === newest ? "" : chosen.value;
-  await followKnowCard();
-});
-
-$("#ov-know-run").addEventListener("click", async () => {
-  $("#ov-know-run").disabled = true;
-  try {
-    const said = await api.post("/api/connections/run", {});
-    if (!said.started) toast("It is already being worked out");
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  await followKnowCard();
-});
-
-/* -------------------------------------- connections in the State heartbeat
-
-   One line under the panel's head: a bar while the round works out what the
-   user needs to know, and what the last one found once it has. Asked again
-   every second and a half only while it runs and the tab is open. */
-const beatConnections = { timer: null };
-
-function renderStateBeatConnections(progress) {
-  const host = $("#dbg-states-connections");
-  // Asked again while it runs - or while a heartbeat round runs, which is
-  // what starts it.
-  clearTimeout(beatConnections.timer);
-  if (activeTab === "statebeat" && ((progress && progress.running) || stateBeat.running)) {
-    beatConnections.timer = setTimeout(loadStateBeatConnections, 1500);
-  }
-  if (!progress) { host.innerHTML = ""; return; }
-  if (progress.running) {
-    host.innerHTML = cxProgressHtml(progress, "Connections: ");
-  } else if (progress.error) {
-    host.textContent = `Connections: the last working-out failed - ${progress.error}`;
-  } else if (progress.finished_at) {
-    const n = Number(progress.items) || 0;
-    host.textContent = `Connections: last worked out ${cxWhen(progress.finished_at)} - ` +
-      `${n} thing${n === 1 ? "" : "s"} to know`;
-  } else {
-    host.textContent = "Connections: not worked out yet";
-  }
-}
-
-async function loadStateBeatConnections() {
-  try {
-    // The small read: the whole state heartbeat report is the debugger's,
-    // and far too much to ask for every second and a half.
-    const said = await api.get("/api/connections/briefing");
-    renderStateBeatConnections((said || {}).progress || null);
-  } catch (err) {
-    /* the line is an aid */
-  }
-}
 
 /* ----------------------------------------------------------- refreshing */
 async function refresh() {
@@ -15360,24 +12811,11 @@ async function refresh() {
       `${say(`internal data: ${status.paths?.internal_data || "?"}`)}\n` +
       `${say(`workspace: ${status.runtime?.policy?.workspace_root || "?"}`)}`;
     renderReauth(status.reauthentication_required);
-    if (activeTab === "overview") {
-      // The token chart is drawn again now the tab is on screen: drawn at
-      // load in a hidden tab, it had no width to draw at.
-      try { renderTokenChart(); } catch (err) { /* one panel, not the tab */ }
-      await loadOverview(OVERVIEW_PARTS);
-      refreshOvRound();
-    }
+    // (The Overview went - v4-light, 2026-11-25. Its token chart is drawn in Settings > Functions, `settingsView`.)
     if (activeTab === "naturedebug") await loadOverview(NATURE_PARTS);
-    if (activeTab === "readingdebug") await loadReading();
     if (activeTab === "connectiondebug") await loadConnectionsDebugger();
     if (activeTab === "languagedebug") await loadLanguages();
-    if (activeTab === "recommend") await followKnowCard();
-    if (activeTab === "calendar") {
-      await loadCalendar();
-      await loadPending();
-    }
     if (activeTab === "lessons") await loadLessons();
-    if (activeTab === "recordlog") await loadRecordLog();
     // Not redrawn while something is changed and not saved, or being typed
     // into: what is typed would go.
     if (activeTab === "settings" && !Object.keys(settingsEdit.pending).length
@@ -15457,13 +12895,23 @@ function settingsForInstalled(installed) {
    it is reached, the languages - and Others, every other setting. The one
    last open is opened again. */
 function settingsView(view) {
-  // Every view there is - one not listed here opened General instead.
-  const chosen = ["others", "display", "avatar", "modules", "privacy", "shortcuts"]
+  // Every view there is - one not listed here opened General instead: Learning's, remembered from before, too (no
+  // Learning view - the user, 2026-11-23: "现在不需要有个explicit的学习面板了").
+  // (No Avatar view: on the Overview since 2026-12-03.)
+  const chosen = ["others", "display", "modules", "privacy", "shortcuts", "accounts", "usage"]
     .includes(view) ? view : "general";
+  if (chosen === "usage") renderUsage();
   if (chosen === "shortcuts" && typeof refreshShortcuts === "function") refreshShortcuts();
+  if (chosen === "accounts") renderAccounts();
+  if (chosen === "privacy") renderWebKept();            // what the browser extension has kept (2026-11-24)
   $$("[data-settings-pane]").forEach((pane) => {
     pane.hidden = pane.dataset.settingsPane !== chosen;
   });
+  // THE TOKEN CHART, IN FUNCTIONS (from the Overview, 2026-11-25): drawn now the pane is on screen - drawn hidden,
+  // it had no width to draw at.
+  if (chosen === "modules") {
+    try { renderTokenChart(); } catch (err) { /* one panel, not the pane */ }
+  }
   $$("[data-settings-view]").forEach((button) => {
     const on = button.dataset.settingsView === chosen;
     button.classList.toggle("active", on);
@@ -18941,19 +16389,6 @@ function sbPhaseLine(task, said) {
 }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 /* A PROJECT: several tasks the model agreed are parts of one larger piece
    of work, found from where the work lives. Its name, why it is one, where
    it lives, and its tasks. */
@@ -19133,25 +16568,6 @@ function sbHistoryHtml(said) {
       not split from or merged out of another task.</p>`}`;
 }
 
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest?.("[data-sb-history]");
-  if (!button) return;
-  const body = button.closest(".sb-card-said")?.querySelector(".sb-history");
-  if (!body) return;
-  if (!body.hidden) {
-    body.hidden = true;
-    return;
-  }
-  body.hidden = false;
-  body.innerHTML = `<p class="muted">Reading its history&hellip;</p>`;
-  try {
-    const said = await api.get(`/api/state_heartbeat/task_history?id=${
-      encodeURIComponent(button.dataset.sbHistory)}`);
-    body.innerHTML = sbHistoryHtml(said);
-  } catch (err) {
-    body.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-  }
-});
 
 /* WORKED ON IN STRETCHES: said when there was more than one, with the
    latest gap - "resumed on 3 Oct after 5 months" is the thing a reader
@@ -19304,26 +16720,10 @@ function sbProgressBars(share, said, xp, after) {
       patterns ? `${named} of ${patterns} named` : "none yet",
       `${named} of ${patterns} ${label.toLowerCase()} patterns named`);
   };
-  // THE STEPS AFTER A ROUND: each kind of lesson - where it stands between
-  // rounds, how far while it runs. (Newspaper has none: it
-  // runs on its own clock, not in the round - recommend.py.)
-  after = after || {};
-  const lessons = after.lessons || null;
-  const lessonBar = (kind, label) => {
-    const mine = (lessons || {})[kind];
-    if (!mine) return "";
-    const counts = `${Number(mine.active || 0)} in force${Number(mine.forming || 0)
-      ? `, ${Number(mine.forming)} forming` : ""}`;
-    if (mine.running) {
-      return bar(label, Number(mine.share || 0), `${mine.step}${Number(mine.of || 0)
-        ? ` (${Number(mine.done || 0)} of ${Number(mine.of)})` : ""}`, `${label}: ${mine.step}`);
-    }
-    if (mine.failed) return bar(label, 0, `the last cycle failed · ${counts}`, "failed");
-    return bar(label, mine.due ? 0 : 100, mine.due
-      ? `${Number(mine.waiting || 0) ? `${Number(mine.waiting)} new to learn from`
-        : "new to learn from"} · ${counts}`
-      : `up to date · ${counts}`, `${label}: ${counts}`);
-  };
+  // NO LESSON BARS (the user, 2026-11-22): the state heartbeat learns no
+  // lessons - the work's, the one kind still learned, are learned at the end
+  // of each learning update (every 12 hours, by itself); the others are
+  // learned no more. `after` is kept for what a round may leave behind.
   // NO STAGES BAR: the state heartbeat does not write stages - they are
   // written in the Experience panel, when asked, with their own bar there.
   return `<div class="sb-progress-bars">${[
@@ -19331,9 +16731,6 @@ function sbProgressBars(share, said, xp, after) {
     // NO PERSONAL NATURE BAR: nothing writes personal natures now - the
     // heartbeat's step for them is paused, and a stage's natures are work.
     natureBar("work", "Work nature"),
-    lessonBar("notifications", "Notification lessons"),
-    lessonBar("connections", "Connection lessons"),
-    lessonBar("work", "Work nature lessons"),
   ].join("")}</div>`;
 }
 
@@ -20635,7 +18032,7 @@ function pjCard(one) {
     .map((dir) => `<code>${escapeHtml(dir)}</code>`).join(" ");
   return `<div class="pj-card${pjBusy(one.id) ? " pj-busy" : ""}" style="border-left-color:${pjColour(one.id)}">
     <p class="sb-card-title">${escapeHtml(one.title || "")}
-      ${pjUserSay("project", one.id, one.title, pjWhole(one))}</p>
+      ${pjUserSay("project", one.id, one.title)}</p>
     <p class="muted">Since ${escapeHtml(pjWhen(one.first_seen))} · last active
       ${escapeHtml(pjWhen(one.last_seen))} · ${pjHours(one.minutes)} worked on${
       one.kind === "leisure" ? " · leisure" : ""}${one.dormant ? " · dormant" : ""}</p>
@@ -20645,45 +18042,200 @@ function pjCard(one) {
       ${escapeHtml(one.summary)}</p>` : ""}
     ${dirs ? `<p class="sb-card-part pj-dirs"><span class="event-label">Where</span>
       ${dirs}</p>` : ""}
-    ${pjSteps(one)}
+    ${pjPicture(one)}
+    ${pjWorkParts(one)}
     ${pjOpenItems(one)}
     ${pjTaskList(one)}
   </div>`;
 }
 
-/* THE WHOLE PROJECT HANDED OVER (the user, 2026-11-08: "对一个task overview里的完整task有一个delegate
-   work 按钮，会综合考虑全部to do 之后把每个还没被打勾完成的都做一遍"): one piece of work, every step
-   not ticked in it - and, once it has ended, what it made, opened from here. */
-function pjWhole(one) {
-  const left = (one.steps || []).filter((step) => !step.done);
-  const came = ((pjWork[one.id] || {}).whole) || [];
-  // NOTHING LEFT TO DO, WHAT IT MADE STAYS (the user, 2026-11-08: its steps ticked by the work, the
-  // answer went with the button): no Delegate work, the latest outcome still there.
-  if (!left.length) return came.length ? `<span class="pj-whole">${pjCame(came, true)}</span>` : "";
-  const busy = delegateBusy(came);
-  return `<span class="pj-whole">${delegateSplit(busy).replace("<span ", `<span data-pj-whole="${
-      escapeHtml(one.id)}" `)}<button type="button" class="small secondary pj-whole-delegate"${
-      busy ? " disabled" : ""}
-      title="Hand the whole project to the agent: every step not ticked, done in one piece of work">${
-      delegateLabel(`Delegate work: all ${left.length} left`)}</button>${
-      delegateQuickButton("pj-whole-quick", busy)}</span>${pjCame(came, true)}</span>`;
+/* THE PROJECT PICTURE (heartbeat/pictures/; the user, 2026-11-22): a work project's picture and the summary of its
+   history, read only - asked for when it is opened, and kept open, with what was read, while the card is drawn
+   again. */
+const pjPictures = { open: new Set(), said: {} };
+
+function pjPicture(one) {
+  if (!one || one.kind === "leisure") return "";
+  const open = pjPictures.open.has(one.id);
+  return `<details class="sb-card-part pj-picture" data-pj-picture="${escapeHtml(one.id)}"${open ? " open" : ""}>
+    <summary><span class="event-label">Project picture</span></summary>
+    <div class="pj-picture-body">${pjPictureBody(pjPictures.said[one.id])}</div></details>`;
 }
 
-/* THE WHOLE PROJECT'S INSTRUCTIONS PANEL, opened on its own (the user, 2026-11-08: "task level 的what
-   it made, 要加一个打开task level to do instruction panel"): the note on the desktop, how to use what
-   it made and what to check - nothing opened. Only where what it made was handed over. */
-function pjNoteButton(version) {
-  const first = (version.items || [])[0];
-  if (!first || !version.run) return "";
-  return `<button type="button" class="small pj-whole-note" data-note-run="${
-    escapeHtml(version.run)}" data-note-n="${escapeHtml(String(first.n))}"${
-    version.items.length > 1 ? ' data-note-all="1"' : ""}
-    title="How to use what it made, and what to check - in the panel on the desktop">${
-    escapeHtml("Open the results")}</button>`;
+function pjPictureBody(said) {
+  if (!said) return `<p class="muted">Opening…</p>`;
+  if (said.error) return `<p class="muted">${escapeHtml(said.error)}</p>`;
+  if (!said.has_picture) {
+    return `<p class="muted">No picture yet: it is written after an update of the tasks, at most every 4 hours.</p>`;
+  }
+  return `${said.flag ? `<p class="muted">Flagged: ${escapeHtml(said.flag)}</p>` : ""}
+    <pre class="pj-picture-md">${escapeHtml(said.md || "")}</pre>
+    ${said.summary ? `<p class="event-label">Its history so far</p>
+      <pre class="pj-picture-md">${escapeHtml(said.summary)}</pre>` : ""}`;
+}
+
+// A details box does not pass its toggle on: caught on the way down.
+document.addEventListener("toggle", async (event) => {
+  const box = event.target && event.target.closest && event.target.closest("[data-pj-picture]");
+  if (!box || event.target !== box) return;
+  const id = box.dataset.pjPicture;
+  if (!box.open) {
+    pjPictures.open.delete(id);
+    return;
+  }
+  pjPictures.open.add(id);
+  const kept = pjPictures.said[id];
+  if (kept && Date.now() - (kept.readAt || 0) < 30000) return;
+  try {
+    pjPictures.said[id] = await api.get(`/api/projects/picture?id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    pjPictures.said[id] = { error: err.message };
+  }
+  pjPictures.said[id].readAt = Date.now();
+  document.querySelectorAll(`[data-pj-picture="${CSS.escape(id)}"] .pj-picture-body`).forEach((body) => {
+    body.innerHTML = pjPictureBody(pjPictures.said[id]);
+  });
+}, true);
+
+/* THE WORK VIEW (agent/work_stage/; the user, 2026-11-22, the redesign's item 2a): the work scheduler's last round -
+   each to-do, its class and why, what became of it - the work sessions, and the reports handed over. Read only;
+   asked again at most every half minute while the Overview is on screen. */
+const WORK_CLASS_WORDS = { mine: "Yours", small: "Small - merged", session: "Work session",
+                           skip: "Not worked", unsure: "Asked you" };
+const workStageView = { readAt: 0, data: null };
+
+async function loadWorkStage(force = false) {
+  const box = document.getElementById("ov-work");
+  if (!box || (!force && Date.now() - workStageView.readAt < 30000)) return;
+  workStageView.readAt = Date.now();
+  const notDone = document.getElementById("ov-notdone");
+  try {
+    workStageView.data = await api.get("/api/work_stage");
+    box.innerHTML = workStageHtml(workStageView.data);
+    if (notDone) notDone.innerHTML = workNotDoneHtml(workStageView.data);
+    // Each work project's card open now: its deliverables and waits as they are now.
+    document.querySelectorAll("[data-pj-work]").forEach((part) => {
+      part.innerHTML = pjWorkPartsBody(part.dataset.pjWork);
+    });
+  } catch (err) {
+    box.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+    if (notDone) notDone.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+/* EACH WORK PROJECT'S DELIVERABLES AND WAITS, IN ITS CARD UNDER ITS PICTURE (item 13; the user, 2026-11-22, the
+   redesign's section 9: the Overview has "project pictures + deliverables + the 'not done' queue"): what its work
+   sessions and small items handed over, the newest first, and what its to-dos wait for - from the work stage's view
+   (agent/work_stage/stage.py view). Read only. */
+const WORK_MADE_WORDS = { done: "Done", "draft ready": "Draft ready", "needs the user": "Needs you",
+                          skipped: "Skipped", ended: "Ended", failed: "Failed", stopped: "Stopped",
+                          "not done, for the user": "Not done - for you" };
+const WORK_WAIT_WORDS = { waiting: "Waiting", "followed up": "Followed up", asked: "You were asked" };
+
+function pjWorkParts(one) {
+  if (!one || one.kind === "leisure") return "";
+  return `<div class="sb-card-part pj-work-parts" data-pj-work="${escapeHtml(one.id)}">${
+    pjWorkPartsBody(one.id)}</div>`;
+}
+
+function pjWorkPartsBody(project) {
+  const said = workStageView.data;
+  if (!said) return "";
+  const made = (said.deliverables || []).filter((one) => one.project === project);
+  const waits = (said.waits || []).filter((one) => one.project === project);
+  return `${made.length ? `<p class="event-label">Deliverables</p>
+      <ul class="work-made">${made.map(workMadeRow).join("")}</ul>` : ""}${
+    waits.length ? `<p class="event-label">Waiting</p>
+      <ul class="work-waits">${waits.map(workWaitRow).join("")}</ul>` : ""}`;
+}
+
+function workMadeRow(one) {
+  const things = (one.deliverable || []).filter((thing) => thing.title || thing.where)
+    .map((thing) => `<li>${escapeHtml(thing.title || thing.kind || "")}${thing.where
+      ? ` <code>${escapeHtml(thing.where)}</code>` : ""}</li>`).join("");
+  const what = (one.items || []).map((item) => item.text).filter(Boolean).join("; ");
+  return `<li class="work-made-one"><span class="muted">${escapeHtml(localStamp(one.at, "short"))}</span>
+    <span class="work-class">${escapeHtml(WORK_MADE_WORDS[one.status] || one.status || "")}</span>
+    ${what ? `<span>${escapeHtml(what)}</span>` : ""}
+    ${one.summary ? `<div class="muted">${escapeHtml(one.summary)}</div>` : ""}
+    ${things ? `<ul>${things}</ul>` : one.where ? `<div><code>${escapeHtml(one.where)}</code></div>` : ""}
+    ${(one.left || []).length ? `<div><span class="event-label">Left for you</span> ${
+      escapeHtml(one.left.join("; "))}</div>` : ""}</li>`;
+}
+
+function workWaitRow(one) {
+  return `<li class="work-wait-one">${escapeHtml(one.text || one.todo || "")}
+    <div class="muted"><span class="event-label">Waits for</span> ${escapeHtml(one.for || "")}${
+      one.from ? ` · <span class="event-label">From</span> ${escapeHtml(one.from)}` : ""}${
+      one.until ? ` · <span class="event-label">Until</span> ${escapeHtml(localStamp(one.until))}` : ""}
+      <span class="work-class">${escapeHtml(WORK_WAIT_WORDS[one.state] || one.state || "")}</span></div></li>`;
+}
+
+/* NOT DONE, FOR YOU (handoff.py "not_done"; the user, 2026-11-22): the work a reviewer stopped - three fails at one
+   checkpoint - handed back with the work instruction written for the user, the newest first. Read only. */
+function workNotDoneHtml(said) {
+  const rows = said.not_done || [];
+  if (!rows.length) return `<p class="muted">Nothing handed back to you.</p>`;
+  return `<ul class="work-notdone">${rows.map((one) => {
+    const what = (one.items || []).map((item) => item.text).filter(Boolean).join("; ");
+    const why = ((one.stopped || {}).reasons || [])[0] || "";
+    return `<li class="work-notdone-one"><div><strong>${escapeHtml(one.project_title || one.project || "")}</strong>
+        <span class="muted">${escapeHtml(localStamp(one.at, "short"))}</span></div>
+      ${what ? `<div>${escapeHtml(what)}</div>` : ""}
+      ${why ? `<div class="muted"><span class="event-label">Why it stopped</span> ${escapeHtml(why)}</div>` : ""}
+      ${one.instruction ? `<div><span class="event-label">Work instruction</span> <code>${
+        escapeHtml(one.instruction)}</code></div>` : ""}
+      ${(one.left || []).length ? `<div><span class="event-label">Left for you</span> ${
+        escapeHtml(one.left.join("; "))}</div>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
+
+function workStageHtml(said) {
+  const round = said.round || {};
+  const parts = [];
+  if (!said.on) {
+    parts.push(`<p class="muted">Work sessions are switched off in Settings: nothing is worked, and every open to-do goes to your notifications.</p>`);
+  }
+  if (!round.at) {
+    parts.push(`<p class="muted">No round yet: the work scheduler looks after each update of the project pictures.</p>`);
+  } else {
+    parts.push(`<p class="muted">Last round: ${escapeHtml(localStamp(round.at))}</p>`);
+    const rows = (round.items || []).map((one) => `<tr>
+      <td>${escapeHtml(one.project_title || one.project || "")}</td>
+      <td>${escapeHtml(one.text || "")}${one.urgent ? ` <span class="work-urgent">urgent</span>` : ""}</td>
+      <td><span class="work-class work-class-${escapeHtml(one.class || "none")}">${escapeHtml(
+        WORK_CLASS_WORDS[one.class] || one.class || "-")}</span></td>
+      <td>${escapeHtml(one.why || "")}${one.outcome ? `<div class="muted">${escapeHtml(one.outcome)}</div>` : ""}</td>
+    </tr>`).join("");
+    parts.push(rows ? `<table class="work-round"><thead><tr><th>Project</th><th>To-do</th><th>Class</th>
+      <th>Why</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">No open to-dos in the work projects.</p>`);
+    const skipped = round.hands_off || [];
+    if (skipped.length) {
+      parts.push(`<p class="muted">Yours by your project's md (agent: hands-off): ${escapeHtml(
+        skipped.map((one) => one.title || one.project).join(", "))}</p>`);
+    }
+    if ((round.conflicts || []).length) {
+      parts.push(`<p class="muted">Where your rules overrode the scheduler: ${escapeHtml(String(round.conflicts.length))}</p>`);
+    }
+  }
+  const sessions = (said.sessions || []).filter((one) => one.state !== "closed");
+  if (sessions.length) {
+    parts.push(`<p class="event-label">Work sessions</p><ul class="work-sessions">${sessions.map((one) => `<li>
+      ${escapeHtml(one.title || one.project || "")} - ${escapeHtml(one.state === "working" ? "working" : "waiting for more")}
+      ${one.paused_for_room ? ` <span class="muted">(paused: tokens are short)</span>` : ""}</li>`).join("")}</ul>`);
+  }
+  const queue = said.queue || [];
+  if (queue.length) {
+    parts.push(`<details class="work-queue"><summary>Handed to your notifications (${escapeHtml(String(queue.length))})</summary>
+      <ul>${queue.map((one) => `<li>${escapeHtml(localStamp(one.at, "short"))} ${escapeHtml(one.project_title || "")}:
+        ${escapeHtml(one.kind === "deliverable" ? (one.status || "") : (one.text || ""))}
+        <span class="muted">${escapeHtml(one.kind === "deliverable" ? (one.summary || "") : (one.why || ""))}</span></li>`).join("")}</ul></details>`);
+  }
+  return parts.join("");
 }
 
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest && event.target.closest(".pj-whole-note, .ov-results");
+  const button = event.target.closest && event.target.closest(".ov-results");
   if (!button) return;
   event.preventDefault();
   // SAID WHILE IT OPENS, AS EVERY OPEN BUTTON IS (the user, 2026-11-08: "open the results 点击之后
@@ -20714,138 +18266,8 @@ function pjBusy(id) {
   return delegateBusy(came.whole) || Object.values(came.steps || {}).some(delegateBusy);
 }
 
-/* What came of a step handed over, every version. */
-function pjStepCame(one, step) {
-  return (((pjWork[one.id] || {}).steps || {})[String(step.id)]) || [];
-}
-
-/* WHERE THE LATEST VERSION STANDS, said where it was handed over (the user, 2026-11-08: "最新一个工作
-   是没结束，就是continue按钮，结束了才是open XX"): at work - said so; stopped before its end - Continue,
-   as a to-do's; ended - what it made, to open. Only the latest: an earlier version's outcome is in
-   Work assigned. */
-function pjCame(versions, whole = false) {
-  const latest = (versions || []).length ? versions[versions.length - 1] : null;
-  if (!latest) return "";
-  if (latest.state === "ongoing") {
-    // Handed over and not yet begun: collecting its context, its plan being drafted (2026-11-08).
-    return `<span class="muted pj-step-going">${escapeHtml(latest.run ? "working…"
-      : latest.held || "collecting its context…")}</span>`;
-  }
-  if (latest.state === "stopped" && latest.continuable && latest.run) {
-    return `<span class="ov-todo-controls"><button type="button" class="small"
-        data-todo-run-continue="${escapeHtml(latest.run)}" title="${escapeHtml(latest.goes_back
-          ? `It goes back to its last save point${latest.back_to ? `, ${latest.back_to}` : ""}, and goes on from there; what came after is given up`
-          : "It goes on from where it stopped")}">${"Continue"}</button></span>`;
-  }
-  // A WHOLE PROJECT'S, ITS PANEL - NOT EVERY FILE OPENED (the user, 2026-11-08: "project level 的to do
-  // 展开的时候，不要open all files, 而是展开一个右边框(instruction panel)"): each thing it made is
-  // opened from there.
-  if (whole && (latest.items || []).length) return pjNoteButton(latest);
-  return madeButtons(latest);
-}
-
-/* WHAT IS LEFT TO DO (the user, 2026-11-04; task_plan.py): the steps the records show, each to
-   tick, and under each why it is there and the words it came from: "我不知道为什么你会说这个话，我不记得
-   context了". */
-function pjSteps(one) {
-  const steps = one.steps || [];
-  if (!steps.length) return "";
-  return `<div class="sb-card-part pj-steps"><span class="event-label">What is left to do</span>
-    <ul>${steps.map((step) => {
-      const proof = (step.done_evidence || step.evidence || []).map((it) => it.quote).filter(Boolean);
-      const why = step.done_why || step.why || "";
-      return `<li class="${step.done ? "pj-step-done" : ""}">
-        <label><input type="checkbox" data-pj-step="${escapeHtml(String(step.id))}"
-          data-pj-step-of="${escapeHtml(one.id)}"${step.done ? " checked" : ""}>
-        <span>${escapeHtml(step.text || "")}</span></label>${step.reminder && !step.done
-          ? `<span class="muted pj-step-when">${escapeHtml(step.reminder_at || "")}</span>` : ""}${
-          step.done ? "" : `<span class="pj-step-hand delegate-split${
-            delegateBusy(pjStepCame(one, step)) ? " delegate-busy" : ""}" data-pj-hand="${escapeHtml(String(step.id))}"
-            data-pj-hand-of="${escapeHtml(one.id)}"><button type="button"${
-            delegateBusy(pjStepCame(one, step)) ? " disabled" : ""}
-            class="small secondary pj-step-delegate"
-            title="Hand this to the agent: it collects the context and drafts a plan for you to check">${delegateLabel()}</button>${
-            delegateQuickButton("pj-step-quick", delegateBusy(pjStepCame(one, step)))}</span>`}${
-            pjCame(pjStepCame(one, step))}
-        ${why ? `<p class="pj-step-why">${escapeHtml(why)}</p>` : ""}
-        ${proof.map((quote) => `<blockquote class="pj-step-from">${escapeHtml(quote)}</blockquote>`).join("")}
-      </li>`;
-    }).join("")}</ul></div>`;
-}
-
-/* A PROJECT'S STEP HANDED OVER (the user, 2026-11-08): with the box, or at once; either way it is
-   delegated not from a to-do, so it is under Work assigned. */
-function pjStepHanded(button) {
-  const at = button.closest("[data-pj-hand]");
-  if (!at) return null;
-  const one = ((stateBeat.whole || {}).projects || []).find((it) => it.id === at.dataset.pjHandOf);
-  const step = ((one || {}).steps || []).find((it) => String(it.id) === at.dataset.pjHand);
-  if (!one || !step) return null;
-  // THE AGENT'S OWN FOLDER, NEVER THE PROJECT'S (the user, 2026-11-08): a folder for the project in
-  // agent_work, and one in it for this step - the project's own folders only the user gives.
-  return { text: [`${one.title || ""}: ${step.text || ""}`, step.why || ""].filter(Boolean).join("\n"),
-           under: one.title || "Project", source: "project", project: one.id,
-           step: String(step.id), read_from: (one.directories || []).slice(0, 8) };
-}
-
-function pjWholeHanded(button) {
-  const at = button.closest("[data-pj-whole]");
-  const one = at && ((stateBeat.whole || {}).projects || []).find((it) => it.id === at.dataset.pjWhole);
-  if (!one) return null;
-  const left = (one.steps || []).filter((step) => !step.done);
-  if (!left.length) return null;
-  const lines = left.map((step, n) => `${n + 1}. ${step.text || ""}${step.why ? ` (${step.why})` : ""}`);
-  // PLANNED AS ONE (the user, 2026-11-08: "不一定是按照to do 一个个做，而是会统一规划的吧"): the steps
-  // left taken together - in the order and the way that serves the project, merged where they go
-  // together - every one of them seen to.
-  return { text: [`${one.title || ""}: finish what is still left in this project, planned as one`
-                  + " piece of work - in the order and the way that serves the project best, steps"
-                  + " merged where they go together - so that every step below is seen to.",
-                  one.what_it_is ? `What it is: ${one.what_it_is}` : "",
-                  one.summary ? `Being worked on: ${one.summary}` : "", "The steps left:",
-                  ...lines].filter(Boolean).join("\n"),
-           under: one.title || "Project", source: "project", project: one.id, whole: true,
-           read_from: (one.directories || []).slice(0, 8) };
-}
-
-document.addEventListener("click", (event) => {
-  const whole = event.target.closest && event.target.closest(".pj-whole-delegate");
-  const wholeQuick = event.target.closest && event.target.closest(".pj-whole-quick");
-  if (!whole && !wholeQuick) return;
-  event.preventDefault();
-  const handed = pjWholeHanded(whole || wholeQuick);
-  if (!handed) return;
-  if (wholeQuick) delegateQuick(handed, wholeQuick);
-  else { delegateSweep(whole); openDelegate(handed); }
-});
-
-document.addEventListener("click", (event) => {
-  const box = event.target.closest && event.target.closest(".pj-step-delegate");
-  const quick = event.target.closest && event.target.closest(".pj-step-quick");
-  if (!box && !quick) return;
-  event.preventDefault();
-  const handed = pjStepHanded(box || quick);
-  if (!handed) return;
-  if (quick) delegateQuick(handed, quick);
-  else { delegateSweep(box); openDelegate(handed); }
-});
-
-document.addEventListener("change", async (event) => {
-  const box = event.target.closest && event.target.closest("[data-pj-step]");
-  if (!box) return;
-  box.disabled = true;
-  try {
-    const said = await api.post("/api/state_heartbeat/project/step", {
-      id: box.dataset.pjStepOf, step: box.dataset.pjStep, done: box.checked });
-    const one = ((stateBeat.whole || {}).projects || []).find((it) => it.id === said.id);
-    if (one) one.steps = said.steps;
-    box.closest("li").classList.toggle("pj-step-done", box.checked);
-  } catch (err) {
-    box.checked = !box.checked;
-    toast(err.message, "error");
-  }
-  box.disabled = false;
-});
+/* (WHAT IS LEFT TO DO - task_plan.py's steps, their ticks and "hand to the agent" - WENT WITH IT: the user, 2026-11-23:
+   "现在不需要了，有新的project picture了，里面会做to do, old的删去" - "后面overview也会被取消".) */
 
 /* THE PAGE ZOOMS AS A PAGE (the user, 2026-11-05: "不要每个panel独立，而是和Muse一样的缩放逻辑"): Ctrl +,
    Ctrl -, Ctrl 0 and Ctrl with the wheel are the browser's own, for all of it at once, and it
@@ -20854,25 +18276,6 @@ document.addEventListener("change", async (event) => {
 /* DROPPED ON ANOTHER (the user, 2026-11-04: "把一个task放到另一个task上，然后这个task暂时会空一行出现在另一个
    task底下 ... 我点确定之后就正常生效"): held under it, a step in, until Confirm. Nothing is
    merged before that, and × puts one back. */
-/* The update a merge starts, shown as a press of Update tasks now is: it may take a moment to
-   begin, the one running having to stop first. */
-async function pjFollowTheUpdate() {
-  for (let tries = 0; tries < 60; tries += 1) {
-    const state = await api.get("/api/state_heartbeat/progress").catch(() => null);
-    if (state && state.running && state.trigger === "merged") {
-      stateBeat.running = true;
-      renderStateBeat();
-      refreshOvRound();
-      await followStateBeat();
-      stateBeat.running = false;
-      renderStateBeat();
-      break;
-    }
-    await new Promise((done) => setTimeout(done, 500));
-  }
-  refreshOvRound();
-  loadOverview();
-}
 
 /* Under the display's choices: what can be done, and with something held, what will happen, and
    at the right, in red, the two answers. */
@@ -20891,41 +18294,6 @@ function pjMergeBar() {
     <button type="button" class="pj-merge-yes" data-pj-merge="save">Confirm</button></div>`;
 }
 
-document.addEventListener("click", async (event) => {
-  const back = event.target.closest && event.target.closest("[data-pj-unfold]");
-  if (back) {
-    event.stopPropagation();
-    stateBeat.folded.delete(back.dataset.pjUnfold);
-    drawProjects(stateBeat.whole);
-    return;
-  }
-  const button = event.target.closest && event.target.closest("[data-pj-merge]");
-  if (!button) return;
-  if (button.dataset.pjMerge === "save") {
-    button.disabled = true;
-    try {
-      await api.post("/api/state_heartbeat/projects/merge", { groups: pjMergeGroups(pjFolded()) });
-      toast("Merged. The work is being gone through again.");
-      stateBeat.folded = new Map();
-      pjFollowTheUpdate();
-    } catch (err) {
-      button.disabled = false;
-      toast(err.message, "error");
-      return;
-    }
-  } else {
-    stateBeat.folded = new Map();
-  }
-  drawProjects(stateBeat.whole);
-}, true);
-
-document.addEventListener("dragstart", (event) => {
-  const row = event.target.closest && event.target.closest("[data-pj-open]");
-  if (!row) return;
-  stateBeat.dragging = row.dataset.pjOpen;
-  event.dataTransfer.effectAllowed = "move";
-  event.dataTransfer.setData("text/plain", row.dataset.pjOpen);
-});
 
 document.addEventListener("dragover", (event) => {
   const row = event.target.closest && event.target.closest("[data-pj-open]");
@@ -20972,8 +18340,7 @@ function pjOpenItems(one) {
 }
 
 /* A NOTIFICATION, TO READ IT (the user, 2026-11-05: shown again with its buttons, it could only be
-   put off or closed): its entry on the calendar where it came from one, on the day it was told;
-   else its words alone. Nothing is answered by looking. */
+   put off or closed): its words. Nothing is answered by looking. */
 async function pjGoToNotification(id, button) {
   const said = await api.get("/api/notifications?limit=200");
   const found = (said.notifications || []).find((one) => one.id === id);
@@ -20981,27 +18348,8 @@ async function pjGoToNotification(id, button) {
     toast("This notification is no longer waiting");
     return;
   }
-  let meta = {};
-  try {
-    meta = typeof found.metadata === "string" ? JSON.parse(found.metadata || "{}")
-      : (found.metadata || {});
-  } catch (_) { /* its words, then */ }
-  if (meta.task_id) {
-    const day = startOfDay(new Date(found.created_at));
-    calendarState.selected = day;
-    calendarState.anchor = day;
-    await loadCalendar();
-    const task = (calendarState.tasks || []).find((one) => one.id === meta.task_id
-      || one.occurrence_of === meta.task_id);
-    if (task) {
-      document.querySelector('#tabs button[data-tab="calendar"]')?.click();
-      await loadCalendar();
-      const chip = document.querySelector(`#calendar-surface [data-task="${CSS.escape(task.id)}"]`);
-      chip?.scrollIntoView({ block: "center" });
-      openTask(task.id, chip || document.querySelector("#calendar-surface"));
-      return;
-    }
-  }
+  // (No longer turned to the Calendar tab - it is no panel any more, the side panel's own calendar is: the user,
+  // 2026-12-03. The notification is shown here.)
   openPopover(button, `<div class="event-head"><strong>${escapeHtml(found.title || "")}</strong></div>
     <div class="event-detail-body"><p>${escapeHtml(found.message || "")}</p></div>`);
 }
@@ -21095,48 +18443,6 @@ function pjTaskList(one) {
   </details>`;
 }
 
-function pjKeep(kind, id, title) {
-  const whole = stateBeat.whole || {};
-  const gone = title === null;
-  if (kind === "project") {
-    if (gone) whole.projects = (whole.projects || []).filter((one) => one.id !== id);
-    else (whole.projects || []).forEach((one) => { if (one.id === id) one.title = title; });
-    return;
-  }
-  (whole.projects || []).forEach((project) => {
-    if (gone) project.tasks = (project.tasks || []).filter((task) => task.id !== id);
-    else (project.tasks || []).forEach((task) => {
-      if (task.id === id) task.title = task.title_display = title;
-    });
-  });
-}
-
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest && event.target.closest(
-    "[data-pj-rename],[data-pj-delete],[data-pj-delete-yes],[data-pj-delete-no]");
-  if (!button) return;
-  const { pjKind: kind, pjId: id, pjName: name } = button.dataset;
-  const route = `/api/state_heartbeat/${kind}/${button.dataset.pjRename ? "rename" : "delete"}`;
-  try {
-    if (button.dataset.pjRename) {
-      const said = window.prompt(kind === "project" ? "Name this project:" : "Name this task:", name);
-      if (said === null || !said.trim()) return;
-      const named = await api.post(route, { id, title: said });
-      pjKeep(kind, id, named.title);
-    } else if (button.dataset.pjDelete) {
-      pjDeleting = `${kind}:${id}`;           // asked where it is: Yes deletes, No leaves it
-    } else if (button.dataset.pjDeleteNo) {
-      pjDeleting = "";
-    } else {
-      pjDeleting = "";
-      await api.post(route, { id });
-      pjKeep(kind, id, null);
-    }
-    drawProjects(stateBeat.whole);
-  } catch (err) {
-    toast(err.message, "error");
-  }
-});
 
 function drawProjects(whole) {
   const host = $("#ov-tasks");
@@ -21354,8 +18660,10 @@ let ovAssignedLoaded = false;             // the list has come at least once
 
 async function loadTodos() {
   try {
-    const [todos, assigned, projects] = await Promise.all([
-      api.get("/api/todos"), api.get("/api/work/assigned").catch(() => null),
+    // (No to-do list: /api/todos went with it - the user, 2026-11-28.)
+    const todos = { todos: [], groups: null };
+    const [assigned, projects] = await Promise.all([
+      api.get("/api/work/assigned").catch(() => null),
       api.get("/api/work/of_projects").catch(() => null)]);
     // WHAT CAME OF A PROJECT'S STEPS HANDED OVER (the user, 2026-11-08): the card drawn again
     // when it changed, for its Open buttons.
@@ -21695,7 +19003,7 @@ function ovAssignedBox() {
       // LOADING, NOT "NOTHING YET" (the user, 2026-11-02: "一开始还在load的时候
       // 要显示loading, 而不是没有task"): until the list has come once.
       : !ovAssignedLoaded ? `<p class="muted">Loading…</p>`
-      : `<p class="muted">Nothing yet. Work you delegate - from a right-click, selected text or Add work - is listed here, with where it stands.</p>`}`;
+      : `<p class="muted">Nothing yet. Work you give the agent - in the chat or by Add work - is listed here, with where it stands.</p>`}`;
 }
 
 /* The chat's agent's work, one heading for it all, folded until opened - opened or not kept in this
@@ -21864,9 +19172,9 @@ function resultsButton(version) {
   return `<button type="button" class="small ov-results" data-note-run="${
     escapeHtml(version.run)}" data-note-n="${escapeHtml(String(first.n))}" data-note-all="1"
     title="Their folder opened, and how to use each of them - in the panel on the desktop">${
-    // "Open the instructions": only a whole project's says "Open the results" (the user, 2026-11-08:
+    // "Open what it handed you": only a whole project's says "Open the results" (the user, 2026-11-08:
     // "只有project的才是open results, 其它都是open item instruction").
-    escapeHtml("Open the instructions")}</button>`;
+    escapeHtml("Open what it handed you")}</button>`;
 }
 
 /* What a version made, before it is opened: each thing it handed over -
@@ -22072,7 +19380,6 @@ function ovTodoBox() {
    with it, so each time they are moved up under the heading - the bars
    only: the line under them, with its buttons, stays with the drawing. */
 function ovPlaceTodos() {
-  if (activeTab === "collections") renderCollections();
   const card = $("#ov-tasks-card");
   if (!card) return;
   const slot = card.querySelector(".ov-strip-slot");
@@ -22336,7 +19643,7 @@ function ovOpeningKey(button) {
 }
 
 function ovMarkOpening() {
-  $$(".ov-todo-result, .pj-whole-note, .ov-results").forEach((button) => {
+  $$(".ov-todo-result, .ov-results").forEach((button) => {
     const opening = ovOpening.has(ovOpeningKey(button));
     if (opening && button.dataset.todoWords === undefined) {
       button.dataset.todoWords = button.textContent;
@@ -22348,92 +19655,6 @@ function ovMarkOpening() {
     button.disabled = opening;
   });
 }
-
-/* COLLECTIONS (the user, 2026-11-04): a panel of its own for what was kept from the
-   newspaper and from recommended content, grouped as To do is - by hand and
-   anew on each change - and searched by its words and when it was added. Only to
-   read: what was said of a story is said in the newspaper. */
-const colState = { items: [], loaded: false, timer: 0 };
-
-async function loadCollections() {
-  try {
-    const said = await api.get("/api/collection");
-    colState.items = said.items || [];
-    colState.loaded = true;
-    ovGroups.collection = said.groups || null;
-    renderCollections();
-    clearTimeout(colState.timer);
-    if (ovGroups.collection && ovGroups.collection.grouping && activeTab === "collections") {
-      colState.timer = setTimeout(loadCollections, 3000);
-    }
-  } catch (err) { toast(err.message, "error"); }
-}
-
-/* Its words, and the day it was added, from and to, each given or not. */
-function colFound(items, words, from, to) {
-  const asked = String(words || "").toLowerCase().split(/\s+/).filter(Boolean);
-  const first = from ? new Date(`${from}T00:00:00`).getTime() : -Infinity;
-  const last = to ? new Date(`${to}T23:59:59.999`).getTime() : Infinity;
-  return items.filter((one) => {
-    const said = [one.text, one.detail, one.because, one.page, one.url].join(" ").toLowerCase();
-    const at = Date.parse(one.at);
-    return asked.every((word) => said.includes(word)) && at >= first && at <= last;
-  });
-}
-
-function colRow(one) {
-  const from = one.from === "recommended" ? "Recommended content"
-    : one.issue_no ? `Newspaper No. ${one.issue_no}` : "Newspaper";
-  return `<li class="ov-todo-item col-item" data-collection="${escapeHtml(one.id)}">
-    <span class="ov-todo-text">${one.url ? `<a href="${escapeHtml(one.url)}" target="_blank"
-      rel="noopener noreferrer">${escapeHtml(one.text)}</a>` : escapeHtml(one.text)}</span>
-    ${one.detail ? `<span class="muted ov-todo-detail">${escapeHtml(one.detail)}</span>` : ""}
-    <span class="muted ov-todo-detail">${escapeHtml(from)} - ${
-      escapeHtml(`Added ${localStamp(one.at)}`)}</span>
-    <span class="ov-todo-actions"><button type="button" class="small secondary"
-      data-collection-remove="${escapeHtml(one.id)}">Remove</button>${ovGroups.collection
-      ? ` <button type="button" class="small secondary" data-group-move="${escapeHtml(one.id)}"
-        data-group-list="collection">Move</button>` : ""}</span></li>`;
-}
-
-function renderCollections() {
-  const host = $("#col-list");
-  if (!host) return;
-  const words = ($("#col-words") || {}).value || "";
-  const from = ($("#col-from") || {}).value || "";
-  const to = ($("#col-to") || {}).value || "";
-  const searching = Boolean(words.trim() || from || to);
-  const items = searching ? colFound(colState.items, words, from, to) : colState.items;
-  if (!colState.loaded) {
-    host.innerHTML = `<li class="muted">Loading…</li>`;
-  } else if (!items.length) {
-    host.innerHTML = `<li class="muted">${searching ? "Nothing found."
-      : `Nothing kept yet. "Add to collection" keeps a story or recommended content here.`}</li>`;
-  } else {
-    // SEARCHED, FLAT: what was found, whatever its group.
-    host.innerHTML = searching ? items.map(colRow).join("")
-      : ovGroupedItems("collection", items, colRow);
-  }
-}
-
-document.addEventListener("input", (event) => {
-  if (event.target.closest?.("#col-words,#col-from,#col-to")) renderCollections();
-});
-
-document.addEventListener("click", async (event) => {
-  if (event.target.closest?.("#col-clear")) {
-    ["#col-words", "#col-from", "#col-to"].forEach((one) => { $(one).value = ""; });
-    renderCollections();
-    return;
-  }
-  const gone = event.target.closest?.("[data-collection-remove]");
-  if (!gone) return;
-  try {
-    await api.post("/api/recommend/collection",
-      { story: gone.dataset.collectionRemove, keep: false });
-    await loadCollections();
-  } catch (err) { toast(err.message, "error"); }
-});
 
 /* DELEGATE WORK - and every start of work. What was handed over goes to the
    agent; it collects the context (in a process of its own) and drafts a
@@ -22672,7 +19893,10 @@ document.addEventListener("pointerdown", (event) => {
   const box = dialog.getBoundingClientRect();
   const dx = event.clientX - box.left, dy = event.clientY - box.top;
   dialog.classList.add("delegate-moved");
+  const from = { x: event.clientX, y: event.clientY };
   const move = (at) => {
+    // The cross only once it moves, a hand till then (the user, 2026-12-09: "header只有在拖动的时候才会是十字，不然是手形").
+    if (Math.abs(at.clientX - from.x) > 4 || Math.abs(at.clientY - from.y) > 4) title.classList.add("moving");
     const left = Math.max(0, Math.min(window.innerWidth - 80, at.clientX - dx));
     const top = Math.max(0, Math.min(window.innerHeight - 40, at.clientY - dy));
     dialog.style.left = `${left}px`;
@@ -22680,6 +19904,7 @@ document.addEventListener("pointerdown", (event) => {
   };
   move(event);
   const stop = () => {
+    title.classList.remove("moving");
     document.removeEventListener("pointermove", move);
     document.removeEventListener("pointerup", stop);
   };
@@ -24911,174 +22136,6 @@ function stateBeatInstruction(report) {
   </details>`;
 }
 
-async function runStateBeat(scope) {
-  if (stateBeat.running) return;
-  const mine = stateBeat.round;
-  stateBeat.running = true;
-  stateBeat.attached = false;
-  stateBeat.report = null;
-  stateBeat.rehearsal = null;
-  renderStateBeat();
-  followStateBeat();
-  try {
-    const finished = await api.post("/api/state_heartbeat/run",
-                                    { scope: scope === "sandbox" ? "sandbox" : "live" });
-    if (mine !== stateBeat.round) return;
-    stateBeat.report = finished;
-  } catch (err) {
-    stateBeat.report = { skipped: err.message };
-  } finally {
-    stateBeat.running = false;
-    renderStateBeat();
-    // A real round may have started working out the connections.
-    loadStateBeatConnections();
-  }
-}
-
-/* Follow a round while it runs, the way a progress bar does: only while
-   there is something happening, and stopping the moment there is not.
-
-   Not a standing timer. A page that reloads itself every fifteen seconds
-   is doing work when nobody is looking and is still out of date at the
-   moment someone is; this asks four hundred milliseconds apart for as
-   long as a round is in flight and then stops, which is the opposite
-   arrangement.
-
-   What it reads is the half-written report itself, not a separate
-   account of it - the round fills one object and this is that object, so
-   the two cannot disagree. */
-async function followStateBeat() {
-  if (stateBeat.following) return;
-  stateBeat.following = true;
-  let tag = null;
-  try {
-    while (stateBeat.running) {
-      // Only while it can be seen: the report is megabytes, and drawing it
-      // into a tab nobody is looking at is all cost. The next look after
-      // the tab is back catches up at once.
-      if (!document.hidden && activeTab === "statebeat") {
-        try {
-          const got = await api.getIfChanged("/api/state_heartbeat/progress", tag);
-          tag = got.tag;
-          const state = got.data;
-          if (got.changed && state && Object.keys(state).length
-              && stateBeat.running) {
-            stateBeat.report = state;
-            // A round this page did not start has no answer coming back
-            // to end the following; its own report saying it has stopped
-            // is the end.
-            if (stateBeat.attached && !state.running) stateBeat.running = false;
-            renderStateBeat();
-          }
-        } catch (err) {
-          /* following is an aid, never a reason for the round to fail */
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-  } finally {
-    stateBeat.following = false;
-  }
-}
-
-/* One look, when the tab is opened. If a round happens to be in flight -
-   started by the timer, or still going from a previous visit - the page
-   attaches to it rather than showing a stale result with no sign that
-   anything is happening. */
-async function loadStateBeat() {
-  try {
-    const state = await api.get("/api/state_heartbeat/progress");
-    if (!state || !Object.keys(state).length) return;
-    stateBeat.report = state;
-    stateBeat.running = Boolean(state.running);
-    stateBeat.attached = stateBeat.running;
-    renderStateBeat();
-    if (stateBeat.running) followStateBeat();
-  } catch (err) {
-    /* the panel is an aid */
-  }
-}
-
-/* Where the sandbox is and what is in it, said in one line. The two
-   folders are named in full because the point of the sandbox is that a
-   person can go and look at what went in and what came out. */
-async function loadSandbox() {
-  const host = $("#dbg-sb-where");
-  if (!host) return;
-  try {
-    const state = await api.get("/api/state_heartbeat/sandbox");
-    const where = state.where || {};
-    host.innerHTML = `${Number(state.states || 0)} made-up state${
-      Number(state.states || 0) === 1 ? "" : "s"} in
-      <code>${escapeHtml(String(where.states_from || ""))}</code>,
-      ${Number(state.tasks_written || 0)} task${
-      Number(state.tasks_written || 0) === 1 ? "" : "s"} written to
-      <code>${escapeHtml(String(where.tasks_to || ""))}</code>
-      (${Number(state.tasks_kept || 0)} kept between runs,
-      ${Number(state.runs || 0)} run${Number(state.runs || 0) === 1 ? "" : "s"}).`;
-  } catch (err) {
-    host.textContent = err.message;
-  }
-}
-
-async function makeUpStates() {
-  const count = Number($("#dbg-sb-count")?.value || 60);
-  const days = Number($("#dbg-sb-days")?.value || 14);
-  try {
-    const made = await api.post("/api/state_heartbeat/sandbox/states",
-                                { how_many: count, days });
-    const subjects = Object.entries(made.subjects || {})
-      .map(([name, n]) => `${n} ${name}`).join(", ");
-    toast(`${made.written} states made up: ${subjects}`, "ok");
-    await loadSandbox();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-/* The whole mechanism in one press: more states than the window holds,
-   then a few more, then a few more again.
-
-   Three rounds rather than two, because two do not show it. The second
-   round over a fresh grouping nearly always rebuilds - a first grouping
-   leaves states in no task, those are offered again every round, and a
-   handful more pushes the pile over the limit - so it is the third that
-   shows the ordinary hour: a few dot products and no model call. */
-async function rehearseAppending() {
-  if (stateBeat.running) return;
-  const mine = stateBeat.round;
-  stateBeat.running = true;
-  stateBeat.attached = false;
-  stateBeat.report = null;
-  renderStateBeat();
-  followStateBeat();
-  try {
-    const out = await api.post("/api/state_heartbeat/sandbox/rehearse", {
-      then: Number($("#dbg-sb-count")?.value || 40),
-      days: Number($("#dbg-sb-days")?.value || 30),
-    });
-    // Given up on while this was in flight: its three rounds describe
-    // states that have been deleted since, so they are not drawn.
-    if (mine !== stateBeat.round) return;
-    if (out.given_up) {
-      stateBeat.rehearsal = null;
-      stateBeat.report = null;
-      toast(String(out.why || "The sandbox was emptied."), "ok");
-      return;
-    }
-    stateBeat.rehearsal = out;
-    // The last round is the one the page shows, because it is the one
-    // that demonstrates appending. The two before it are in the trace.
-    stateBeat.report = out.round_three || out.round_two || out.round_one;
-  } catch (err) {
-    stateBeat.report = { skipped: err.message };
-  } finally {
-    stateBeat.running = false;
-    renderStateBeat();
-    loadSandbox();
-  }
-}
-
 /* A rehearsal, read one round at a time and then compared.
 
    The rounds have to be readable separately, because the thing being
@@ -25512,48 +22569,8 @@ function stateBeatCompare(rounds, out) {
   </details>`;
 }
 
-async function clearSandbox() {
-  try {
-    // Whatever is running in the sandbox is being given up on, so the
-    // page stops following it and stops waiting for its answer BEFORE
-    // the deleting is asked for - the round is already on its way out by
-    // the time the files go.
-    const showing = (stateBeat.report || {}).where || {};
-    const ours = stateBeat.rehearsal || showing.scope === "sandbox"
-                 || stateBeat.running;
-    if (ours) {
-      stateBeat.round += 1;
-      stateBeat.running = false;
-      stateBeat.rehearsal = null;
-      stateBeat.report = null;
-      renderStateBeat();
-    }
-    const gone = await api.post("/api/state_heartbeat/sandbox/clear", {});
-    // Named rather than counted. "562 files and 11 rows" is two numbers
-    // nobody can check; a task is one row and one write-up over many
-    // state files, so the two were never going to match.
-    const named = (group) => Object.entries(group || {})
-      .filter(([, n]) => Number(n) > 0)
-      .map(([name, n]) => `${n} ${name}`).join(", ");
-    const files = named(gone.files) || "no files";
-    const rows = named(gone.rows) || "no rows";
-    toast(`Emptied: ${files}; and ${rows}`, "ok");
-    await loadSandbox();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
 function wireStateBeat() {
-  $("#dbg-states-run")?.addEventListener("click", () => runStateBeat("live"));
-  $("#dbg-sb-run")?.addEventListener("click", async () => {
-    await runStateBeat("sandbox");
-    await loadSandbox();
-  });
-  $("#dbg-sb-make")?.addEventListener("click", makeUpStates);
-  $("#dbg-sb-rehearse")?.addEventListener("click", rehearseAppending);
-  $("#dbg-sb-clear")?.addEventListener("click", clearSandbox);
-  loadSandbox();
+  // (Its rounds, real and in the sandbox, went with the state heartbeat - the user, 2026-11-28.)
   // BOTH PLACES THE PICTURE IS DRAWN, from one handler. The overview
   // shows the same tree as the debugger, and a click that worked in one
   // and did nothing in the other would read as the overview's copy being
@@ -25602,7 +22619,6 @@ function wireStateBeat() {
       sbCopyThePrompt(copier);
       return;
     }
-    if (event.target.closest("[data-sb-next]")) return;
     const zoomTree = event.target.closest("[data-sb-treezoom]");
     if (zoomTree) {
       event.preventDefault();
@@ -26087,7 +23103,7 @@ async function applyDebuggerAvailability() {
   document.querySelector("#listenerdebug")?.remove();
   // EVERY DEBUGGER: an installed build is for the user, not for whoever
   // develops the agent - run from Python, they are all there.
-  ["recommenddebug", "naturedebug", "connectiondebug", "readingdebug", "languagedebug", "resourcedebug", "lessons"].forEach((name) => {
+  ["naturedebug", "connectiondebug", "languagedebug", "resourcedebug", "lessons"].forEach((name) => {
     document.querySelector(`[data-tab="${name}"]`)?.remove();
     document.querySelector(`#${name}`)?.remove();
   });
@@ -26456,18 +23472,20 @@ const dbgTokens = { calls: [], since: "", metric: "estimated_cost", open: true,
                     hidden: new Set(), view: "days", days: 30, daily: null,
                     order: [], group: "module", taskModules: {}, manualTasks: [] };
 
-/* BY MODULE: each call's module (common/modules.py), as its name. */
-const MODULE_NAMES = { core: "Activity and states", tasks: "Task organisation",
-  calendar: "Calendar management", connections: "Connections",
-  recommend: "Newspaper", experience: "Work learning",
-  experience_manual: "Work: tasks into stages (started by you)",
+/* BY CLASS: each call's class (common/modules.py, the new pipeline's - the user, 2026-11-22), as its name - where the
+   server did not name it already (`module_name`). */
+const MODULE_NAMES = { core: "State heartbeat (tasks and projects)", agent_heartbeat: "Heartbeat (screen and reminders)", connections: "Contacts", learning: "Learning from your work and feedback",
+  manual_chat: "Main chat", manual_other: "Diagnostics", information_queue: "When to tell you (retired)",
+  // An old row still named by the deleted Monitor's class (2026-11-23): readable as it was.
+  monitor: "Monitor (retired)",
+  agenda: "The day's plan (retired)", experience_manual: "Work: tasks into stages (started by you)",
   manual: "Started by you", other: "Other",
   "heartbeat (before modules)": "Agent heartbeat (before modules)" };
 
 function moduleOfTask(task) {
   const name = String(task || "");
   if (name in dbgTokens.taskModules) return dbgTokens.taskModules[name];
-  if (name.startsWith("heartbeat:")) return "core";
+  if (name.startsWith("heartbeat:")) return "agent_heartbeat";
   if (dbgTokens.manualTasks.includes(name) || name.startsWith("work")) return "manual";
   return "other";
 }
@@ -27083,6 +24101,87 @@ function wireTokenUsage() {
   window.addEventListener("resize", () => {
     if (dbgTokens.open) renderTokenChart();
   });
+  const cacheHours = $("#dbg-call-cache-hours");
+  if (cacheHours) cacheHours.addEventListener("change", () => loadCallCache());
+}
+
+/* EACH CALL'S CACHE AND COST, beside the token chart - in the Debugger's mode only (the user, 2026-11-24:
+   "所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay, 可以直接看到
+   cost"): each kind of call over the hours chosen, from /api/debugger/call_cache (models/call_cache.py). A build
+   without the Debugger has no such route, and the box stays hidden; so while it is not collecting and nothing is kept. */
+async function loadCallCache() {
+  const box = $("#dbg-call-cache");
+  const body = $("#dbg-call-cache-body");
+  if (!box || !body || loadCallCache.gone) return;
+  let said = null;
+  try {
+    const hours = Number(($("#dbg-call-cache-hours") || {}).value) || 24;
+    said = await api.get(`/api/debugger/call_cache?hours=${hours}&limit=1`);
+  } catch (err) {
+    // No such route - a build without the Debugger: not asked again.
+    if (/no route|not found/i.test(String(err && err.message))) loadCallCache.gone = true;
+    said = null;
+  }
+  const kinds = (said && Array.isArray(said.by_task)) ? said.by_task : [];
+  if (!said || (!said.on && !kinds.length)) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!kinds.length) {
+    body.innerHTML = `<p class="muted">No model calls recorded in these hours.</p>`;
+    return;
+  }
+  const count = (n) => {
+    const value = Number(n || 0);
+    const short = (v) => String(Number(v.toFixed(1)));
+    if (value >= 1e6) return `${short(value / 1e6)}M`;
+    if (value >= 1e3) return `${short(value / 1e3)}k`;
+    return String(Math.round(value));
+  };
+  const money = (v) => (v === null || v === undefined ? "–"
+    : (v >= 1 ? `$${Number(v).toFixed(2)}` : `$${Number(v).toFixed(4)}`));
+  const share = (v) => (v === null || v === undefined ? "–" : `${Math.round(Number(v) * 100)}%`);
+  const gap = (s) => {
+    if (s === null || s === undefined) return "–";
+    if (s < 90) return `${Math.round(s)} s`;
+    if (s < 5400) return `${Math.round(s / 60)} min`;
+    return `${(s / 3600).toFixed(1)} h`;
+  };
+  // THE CACHE CHECK (models/cache_check.py; the user, 2026-11-25): each kind's verdicts, and where its calls parted.
+  const verdicts = (task) => Object.entries((said.verdicts || {})[task] || {})
+    .sort((a, b) => b[1] - a[1]).map(([v, n]) => `${v} ${n}`).join(", ") || "–";
+  const parted = (task) => "Parted at: " + (Object.entries((said.parted || {})[task] || {})
+    .sort((a, b) => b[1] - a[1]).map(([v, n]) => `${v} ${n}`).join(", ") || "–");
+  const rows = kinds.map((k) => `<tr>
+      <td>${escapeHtml(k.task || "general")}</td>
+      <td>${count(k.calls)}</td>
+      <td>${escapeHtml((k.settings || []).join(", ") || "–")}</td>
+      <td>${share(k.system_hit_rate)}</td>
+      <td>${count(k.cache_read_tokens)}</td>
+      <td>${count(k.cache_written_tokens)}</td>
+      <td>${count(k.cache_5m_tokens)} / ${count(k.cache_1h_tokens)}</td>
+      <td>${count(k.uncached_tokens)}</td>
+      <td>${count(k.output_tokens)}</td>
+      <td>${money(k.real_cost)}</td>
+      <td>${money(k.estimated_cost)}</td>
+      <td>${gap(k.average_gap_seconds)}</td>
+      <td title="${escapeHtml(parted(k.task))}">${escapeHtml(verdicts(k.task))}</td>
+      <td>${money(k.saved_cost)}</td>
+      <td>${money(k.missed_saving)}</td>
+      <td>${count(k.wasted_written_tokens)} (${money(k.wasted_write_cost)})</td>
+      <td>${count(k.system_variants)}</td>
+    </tr>`).join("");
+  body.innerHTML = `<table class="dbg-call-cache-table">
+      <tr><th>Kind of call</th><th>Calls</th><th>Cache</th><th title="Calls whose cache read covered the system prompt (estimated from its size)">System read back</th>
+        <th>Read</th><th>Written</th><th title="Written for five minutes / for an hour, where the provider says">5m / 1h</th>
+        <th>Not cached</th><th>Output</th><th title="As the provider said it (Claude Code)">Cost</th>
+        <th title="At the list price of the model that answered">Estimate</th>
+        <th title="On average, since the same system prompt was last sent by any call">Same system before</th>
+        <th title="Each call checked against the one of the last hour it shared the longest prefix with: hit, partial, rewritten, missed, expired, new, too_small, client_only (only the client's own words read). Hover: where the calls parted.">Verdicts</th>
+        <th title="Saved by reading from the cache, beside paying it in full (list price)">Saved</th>
+        <th title="Might have been saved had the prefix shared with an earlier call been read (rewritten, missed, expired, partial)">Missed</th>
+        <th title="Written to the cache and never read again before it expired - the tokens, and the extra paid for writing them">Wasted writes</th>
+        <th title="How many different system prompts this kind sent - many means the system prompt changes from call to call">System prompts</th></tr>
+      ${rows}
+    </table>`;
 }
 
 /* ------------------------------------------------- the experience debugger */
@@ -28178,7 +25277,7 @@ function wireDebuggerExperience() {
   });
 }
 
-if (DELEGATE_SOLO || LEARN_SOLO || new URLSearchParams(location.search).get("solo") === "report") {
+if (DELEGATE_SOLO || new URLSearchParams(location.search).get("solo") === "report") {
   // The box alone: its face, and nothing else of the page asked for.
   loadDelegateIcon();
 } else {
@@ -28197,6 +25296,9 @@ wireStateBeat();
 wireTokenUsage();
 loadTokenUsage();
 setInterval(() => { if (dbgTokens.open) loadTokenUsage(); }, 30000);
+// Each call's cache and cost, in the Debugger's mode only (2026-11-24): a minute apart is enough for a table.
+loadCallCache();
+setInterval(() => loadCallCache(), 60000);
 // The tab's panels are fetched again only while somebody can see them: a
 // minimised window asking for its nine overview answers every fifteen
 // seconds is all cost. Coming back asks at once, so nothing is stale.
@@ -28207,40 +25309,65 @@ document.addEventListener("visibilitychange", () => {
 setInterval(pollNotifications, 20000);
 }
 
+/* THE DAILY REPORT'S PANEL (the user, 2026-12-03: "你把report 做成一个panel"): the report's own page in it - the issue
+   asked for (a card's "Open the report"), else the latest, read again each time the tab is opened unless an issue
+   was chosen in it since; its links to the issues before it open within it. */
+let dailyReportIssue = "";
+function dailyReportShow(issue) {
+  const frame = document.getElementById("dr-frame");
+  if (issue !== undefined) dailyReportIssue = String(issue || "");
+  if (!frame) return;
+  const page = `/api/notify/report${dailyReportIssue ? `?issue=${encodeURIComponent(dailyReportIssue)}` : ""}`;
+  // NOT YET LOADED, ITS ADDRESS SET AGAIN, NEVER RELOADED (the user, 2026-12-04, the report popup pressed: "他进入的reoprt
+  // 界面是全白的"): an issue asked for set its address and the tab's press came straight after - reloading the frame's
+  // about:blank then called off the page on its way, and the frame stayed blank.
+  let here = "";
+  try { here = frame.contentWindow.location.href; } catch (_err) { here = ""; }
+  if (issue !== undefined || !frame.getAttribute("src") || !here || here === "about:blank") { frame.src = page; return; }
+  try { frame.contentWindow.location.reload(); } catch (_err) { frame.src = page; }
+}
+
+/* A PLACE OF THE PAGE ASKED FOR - "show=<tab>|<selector>|<words>|<view>|<press>" or "dailyreport=<issue>": as the page
+   opens at it, or as the app's one window is brought back to it (`turnToTheTabWanted`; the user, 2026-12-03: "是打开自己的
+   panel, 不是网页，一次也只能打开一个"). Whether it was one. */
+function pagePlaceWanted(wanted, askedAt = 0) {
+  // A PLACE THE INSTRUCTION CHAT POINTS AT (instruction.js instrOpenMain; 2026-12-03): its tab opened, the place lit.
+  if (wanted.startsWith("show=")) {
+    const [tabName, selector, words, view, press] = wanted.slice("show=".length).split("|")
+      .map((part) => decodeURIComponent(part || ""));
+    // a tab the user presses while it waits wins over it (2026-12-05: "过一下又会切回overview")
+    const since = askedAt || Date.now();
+    history.replaceState(null, "", location.pathname + (tabName ? `#${tabName}` : ""));
+    // ITS VIEW, WHAT IS PRESSED OPEN THERE (goto.js gotoHere; 2026-12-03), the place lit - once the page is drawn.
+    setTimeout(() => {
+      if (typeof tabPressedSince === "function" && tabPressedSince(since)) return;
+      if (typeof gotoHere === "function") { gotoHere(tabName, selector, words, view, press); return; }
+      if (tabName) $(`#tabs button[data-tab="${CSS.escape(tabName)}"]`)?.click();
+      let element = null;
+      try { element = selector ? document.querySelector(selector) : null; } catch (_err) { element = null; }
+      if (element && typeof instrLight === "function") instrLight(element, words);
+    }, 600);
+    return true;
+  }
+  // AN ISSUE OF THE DAILY REPORT, OPENED FROM A CARD (agent/notify_model/service.py open_report; 2026-12-03): its tab,
+  // at that issue.
+  if (wanted.startsWith("dailyreport=")) {
+    dailyReportShow(decodeURIComponent(wanted.slice("dailyreport=".length)));
+    history.replaceState(null, "", location.pathname + "#dailyreport");
+    $('#tabs button[data-tab="dailyreport"]')?.click();
+    return true;
+  }
+  return false;
+}
+
 /* Where the page opens. "#chatdebug" - or any tab's name after the # - opens
    that tab, which is how the desktop's menu reaches one; an address naming a
    conversation or a chat project opens the Chat tab on it. */
 (() => {
   const params = new URLSearchParams(location.search);
   const wanted = location.hash.replace(/^#/, "");
-  // Handed to the learning from Explorer: its learning plan drafted, to check.
-  if (params.has("learn_inbox")) {
-    const id = params.get("learn_inbox");
-    history.replaceState(null, "", location.pathname);
-    $("#learn-box").showModal();
-    $("#learn-body").innerHTML = `<p class="muted">Looking at it&hellip;</p>`;
-    api.post("/api/learning/inbox", { id })
-      .then((said) => learnFollow(said.draft.id))
-      .catch((err) => toast(err.message, "error"));
-    return;
-  }
-  // The selection's "Learn": its learning plan being drafted already.
-  if (wanted.startsWith("learn=")) {
-    const id = decodeURIComponent(wanted.slice("learn=".length));
-    history.replaceState(null, "", location.pathname);
-    learnFollow(id);
-    return;
-  }
-  // Handed over from Explorer: made a piece of work, and its plan shown.
-  if (params.has("delegate_inbox")) {
-    const id = params.get("delegate_inbox");
-    history.replaceState(null, "", location.pathname);
-    api.post("/api/work/drafts/inbox", { id })
-      .then((said) => openDelegateDraft(said.draft.id))
-      // Signing in by the extension: opened again, signed in, on the same note.
-      .catch((err) => { if (!signInAsked) toast(err.message, "error"); });
-    return;
-  }
+  // (Nothing is handed over from Explorer, an editor or the browser's menu any more, ?delegate_inbox -
+  // the user, 2026-11-23: "Remove them all".)
   // A piece of work handed over from outside the page: its plan, to check -
   // or, from the avatar's menu, the box empty, to say what to hand over.
   if (wanted.startsWith("delegate=")) {
@@ -28250,6 +25377,7 @@ setInterval(pollNotifications, 20000);
     else openDelegateDraft(id);
     return;
   }
+  if (pagePlaceWanted(wanted)) return;
   // An event of the report, linked from a notification (agent/reports.py _linked): the report, at that event.
   if (wanted.startsWith("report=")) {
     const event = decodeURIComponent(wanted.slice("report=".length));
@@ -28261,6 +25389,9 @@ setInterval(pollNotifications, 20000);
   const tab = wanted && $(`#tabs button[data-tab="${CSS.escape(wanted)}"]`);
   if (params.get("tab") === "chat" || params.has("conversation") || params.has("project")) {
     $('#tabs button[data-tab="chat"]')?.click();
+  } else if (MOVED_TABS[wanted] || wanted === "society") {
+    // Once the whole script has run: the Society's state is made further down (societyState).
+    setTimeout(() => { if (!openMovedTab(wanted)) tab?.click(); }, 0);
   } else if (tab) {
     tab.click();
   }
@@ -28282,27 +25413,9 @@ const societyState = { status: null, threads: [], thread: "", newTo: "", open: n
                        asking: "", offers: [], offerAt: -1, timer: null, asked: "",
                        linking: false, follow: null, feed: null };
 
-/* WHO GETS WHAT ANSWER - THE GROUPS, the user's to set (the user,
-   2026-11-02): each group holds people, and kinds of people; a person put in
-   a group is in it whatever their kind. Held by the code, not the model. */
-const SOCIETY_GROUPS = [
-  ["reply", "Your agent replies", "Answered by your agent in a while - or not, when no answer is wanted; it says why."],
-  ["draft", "Drafts for you", "Your agent drafts a reply in a while; you send it."],
-  ["read", "Read only", "Kept, for you to read. Nothing is written."]];
-/* THREE TIERS (the user, 2026-11-12: "only read, read+ write draft for response, read + 直接send"),
-   for a kind of person and for one person alike - the Instant group of before is gone. */
-const SOCIETY_KIND_TIERS = [
-  ["read", "Read only"],
-  ["draft", "Read, and draft a reply for you to send"],
-  ["reply", "Read, and send a reply by itself"]];
-const SOCIETY_KINDS = {
-  replied: "People you have written to",
-  connections: "Others in your Connections",
-  everyone: "Everyone else"};
-const SOCIETY_REACH = [
-  ["no", "Never write to anyone outside these groups"],
-  ["draft", "Draft messages to new agents, for you to send"],
-  ["send", "Write to new agents and send by itself"]];
+/* NO PERMISSION SETTINGS (the user, 2026-11-23: "现在agents society没有权限设定，默认是开放全部权限，也就是都是agent
+   自行判断怎么做，然后去做"): the groups (reply / draft / read), writing to new agents, each site group's and the
+   calendar's setting are gone - the agent judges, within what its key may do on the website (shown above). */
 
 async function loadSociety() {
   try {
@@ -28323,6 +25436,7 @@ async function loadSociety() {
   // list and the open thread read again now and then.
   societyState.follow = setInterval(() => {
     if (activeTab !== "society" || document.hidden) return;
+    cxTimeMark("society_inbox_read_again");
     loadSocietyThreads();
     if (societyState.thread && !societyState.asking && !societyHasTyping()) {
       openSocietyThread(societyState.thread, false);
@@ -28502,30 +25616,20 @@ function societyFollowPairing() {
   }, 4000);
 }
 
+/* THE INBOX TAB'S COUNT (the user, 2026-12-01: "inbox这个1怎么一直都有" - read once as the page opened, never as a thread
+   was read): set from the status, and again from the threads each time they are read. */
+function societyUnreadShow(count) {
+  const unread = $("#society-unread");
+  if (unread) { unread.textContent = count || ""; unread.hidden = !count; }
+}
 function renderSocietyMe() {
   const s = societyState.status;
   if (!s) return;
   const profile = s.profile || {};
-  const unread = $("#society-unread");
-  if (unread) { unread.textContent = s.unread || ""; unread.hidden = !s.unread; }
+  societyUnreadShow(s.unread);
   const groupsUnread = $("#society-groups-unread");
   if (groupsUnread) { groupsUnread.textContent = s.groups_unread || ""; groupsUnread.hidden = !s.groups_unread; }
   const pairing = societyPairRows(s);
-  const groups = SOCIETY_GROUPS.map(([group, title, said]) => {
-    const held = (s.groups || {})[group] || { people: [], kinds: [] };
-    return `<div class="society-group"><strong>${escapeHtml(title)}</strong>
-      <p class="muted">${escapeHtml(said)}</p>
-      <div class="society-members">${held.kinds.map((kind) => `<span class="society-kind">${
-        escapeHtml(SOCIETY_KINDS[kind] || kind)}</span>`).join("")}${held.people.map((one) =>
-        `<button type="button" class="small secondary" data-society-open="${escapeHtml(one.id)}">${
-        escapeHtml(one.name || one.id)}</button>`).join("")}${!held.kinds.length && !held.people.length
-        ? `<span class="muted">${escapeHtml("No one")}</span>` : ""}</div></div>`;
-  }).join("");
-  const kinds = Object.keys(SOCIETY_KINDS).map((kind) => {
-    const now = SOCIETY_GROUPS.find(([group]) => (((s.groups || {})[group] || {}).kinds || []).includes(kind));
-    return societyRow(SOCIETY_KINDS[kind], `<select data-society-kind="${kind}">${SOCIETY_KIND_TIERS.map(([group, words]) =>
-      `<option value="${group}"${now && now[0] === group ? " selected" : ""}>${escapeHtml(words)}</option>`).join("")}</select>`);
-  }).join("");
   $("#society-me").innerHTML = `
     <div class="card"><h3>${escapeHtml("Your agent")}</h3>${pairing}</div>
     <div class="card"><h3>${escapeHtml("Your profile")}</h3>
@@ -28542,13 +25646,8 @@ function renderSocietyMe() {
           <button type="button" class="secondary" id="society-profile-pull">${escapeHtml("Bring it again now")}</button></div>
         <div id="society-site">${societySiteHtml()}</div>` : ""}
     </div>
-    <div class="card"><h3>${escapeHtml("Who gets what answer")}</h3>
-      <div class="society-groups">${groups}</div>
-      <h4 class="society-h4">${escapeHtml("Where kinds of people go")}</h4>
-      ${kinds}
-      ${societyRow("Writing to new agents", `<select id="society-reach">${SOCIETY_REACH.map(([level, words]) =>
-        `<option value="${level}"${s.reach_out === level ? " selected" : ""}>${escapeHtml(words)}</option>`).join("")}</select>`)}
-      <p class="panel-note">${escapeHtml("Put one person in a group from their conversation. Your agent answers each as your agent - by who is asking and how they are related to you - and judges how much to say, in the language they wrote in.")}</p>
+    <div class="card"><h3>${escapeHtml("How your agent answers")}</h3>
+      <p class="panel-note">${escapeHtml("Nothing to set here: your agent judges for itself whom to answer and what to do - within what its key may do on the website, once its review on your behalf lets it through. A message about one of your projects is answered by that project's work session.")}</p>
     </div>
     <div class="card"><h3>${escapeHtml("Your commands to your agent")}</h3>
       <p class="panel-note">${escapeHtml("Above everything else - whatever another agent says.")}</p>
@@ -28564,9 +25663,12 @@ function societyView(which) {
   $("#society-view-groups").hidden = which !== "groups";
   $("#society-view-calendar").hidden = which !== "calendar";
   $("#society-view-settings").hidden = which !== "settings";
+  // CONNECTIONS, A PART OF THE SOCIETY PAGE (the user, 2026-11-22: "放到society里"): read when opened, as its tab was.
+  $("#society-view-connections").hidden = which !== "connections";
   societyState.view = which;
   if (which === "groups") loadSocietyGroups();
   if (which === "calendar") loadSocietyCalendar();
+  if (which === "connections") loadConnections("view_opened");
 }
 
 function societyAt(seconds) {
@@ -28580,8 +25682,7 @@ function societyAt(seconds) {
    website's. --------------------------------------------------------------------------------- */
 const SOCIETY_THREAD_STATUS = {
   new: "New - your agent has not read it yet",
-  kept: "Read only - kept for you, your agent writes nothing",
-  read: "Read by your agent - not answered",
+  read: "Read by your agent - not answered, or answered by a project's work session",
   draft_agent: "Your agent drafted a reply - waiting for you to send it",
   draft_user: "Your draft - not sent yet",
   site_draft: "Kept as a draft on the website - send it there",
@@ -28612,10 +25713,15 @@ function societyStatusLine(status) {
 }
 
 async function loadSocietyThreads() {
+  let read = false;
   try {
     societyState.threads = (await api.get("/api/society/threads")).threads || [];
+    read = true;
   } catch (_err) { societyState.threads = []; }
   renderSocietyThreads();
+  // the Inbox tab's count as the threads say it now - the letters not read, as the status counts them
+  if (read) societyUnreadShow(societyState.threads.filter((one) => one.kind === "message")
+    .reduce((sum, one) => sum + (Number(one.unread) || 0), 0));
 }
 
 function renderSocietyThreads() {
@@ -28643,7 +25749,6 @@ function societyShown(said) {
   societyState.peer = said.peer_id;
   societyState.messages = said.messages || [];
   societyState.contact = said.contact || { peer_id: said.peer_id };
-  societyState.group = said.group || "read";
   societyState.open = said;
 }
 
@@ -28750,11 +25855,7 @@ function renderSocietyThread() {
         <div><code>${escapeHtml(peer)}</code>
           <button type="button" class="small secondary" data-society-copy="${escapeHtml(peer)}">${escapeHtml("Copy")}</button>
           <a href="${escapeHtml(societyPage(peer))}" target="_blank" rel="noopener noreferrer">${escapeHtml("Their page")}</a></div>
-        <div class="society-linked">${linked}</div>${linking}
-        <label class="society-in-group">${escapeHtml("Group")}
-          <select id="society-peer-group">${SOCIETY_GROUPS.map(([group, title]) =>
-            `<option value="${group}"${societyState.group === group ? " selected" : ""}>${escapeHtml(title)}</option>`).join("")}
-          </select></label></div></header>
+        <div class="society-linked">${linked}</div>${linking}</div></header>
     <div class="society-thread-head"><h3>${escapeHtml(open.kind === "event" ? "Recent event"
       : societyState.newTo ? "New message" : open.subject || "(no subject)")}</h3>${societyStatusLine(open.status)}${
       societyDecisionLine(open.decision, true)}</div>
@@ -28871,42 +25972,12 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-document.addEventListener("change", async (event) => {
-  const target = event.target;
-  let call = null;
-  if (target.id === "society-reach") {
-    call = () => api.post("/api/society/reach_out", { level: target.value });
-  } else if (target.dataset && target.dataset.societyKind) {
-    call = () => api.post("/api/society/groups", { group: target.value, kind: target.dataset.societyKind });
-  } else if (target.id === "society-peer-group") {
-    call = () => api.post("/api/society/groups", { group: target.value, peer: societyState.peer });
-  }
-  if (!call) return;
-  try {
-    societyState.status = await call();
-    renderSocietyMe();
-    if (target.id === "society-peer-group") {
-      societyState.group = target.value;
-      if (societyState.thread) openSocietyThread(societyState.thread, false);
-      else renderSocietyThread();
-    }
-    toast("Saved");
-  } catch (err) {
-    toast(err.message, "error");
-    renderSocietyMe();
-  }
-});
-
 
 /* -- THE ACCOUNT'S CALENDAR (society/site_calendar.py; the user, 2026-11-14: "agentssociety的doc更新了calender,
-   你要支持这个功能"): ONE SETTING for how the agent handles invitations - answering, inviting, changing ("一个
-   权限决定能否invite/accept/edit invitation，用户可以设定") - the invitations waiting, with the user's own
-   answers, the events ahead, and a new event. What the user goes to is on their own calendar too. ------- */
+   你要支持这个功能"): the invitations waiting, with the user's own answers, the events ahead, and a new event. What
+   the user goes to is on their own calendar too. The agent's own answers are its judgment - no setting
+   (2026-11-23). ---------------------------------------------------------------------------------------- */
 const societyCal = { data: null, making: false };
-const SOCIETY_CAL_MODES = [
-  ["judge", "Your agent judges: what it can tell you would want, it does - reviewed first, told after; the rest it asks you"],
-  ["ask", "Ask me about each one - nothing is answered, sent or changed before I say so"],
-  ["read", "Read only - your agent answers, invites and changes nothing"]];
 const SOCIETY_CAL_ANSWER = { accepted: "Going", tentative: "Maybe", declined: "Not going", needsAction: "Not answered" };
 const SOCIETY_CAL_LACKS = {
   read: "This key may not read your calendar - give it Calendar read on your account page.",
@@ -28946,9 +26017,6 @@ function renderSocietyCalendar() {
   if (badge) { badge.textContent = waiting || ""; badge.hidden = !waiting; }
   const lacks = ["read", "respond", "write", "invite"].filter((part) => !may[part])
     .map((part) => `<p class="panel-note">${escapeHtml(SOCIETY_CAL_LACKS[part])}</p>`).join("");
-  const mode = `<label class="society-cal-mode">${escapeHtml("Invitations, and what your agent does on this calendar")}
-      <select id="society-cal-mode">${SOCIETY_CAL_MODES.map(([key, words]) =>
-        `<option value="${key}"${data.mode === key ? " selected" : ""}>${escapeHtml(words)}</option>`).join("")}</select></label>`;
   const answers = (one) => may.respond ? `<div class="ov-lp-buttons">${[["accepted", "Accept"], ["tentative", "Maybe"], ["declined", "Decline"]]
     .map(([key, words]) => `<button type="button" class="small${key === "accepted" ? "" : " secondary"}${one.your_response === key ? " on" : ""}" data-society-cal-answer="${escapeHtml(key)}" data-event="${escapeHtml(one.id)}">${escapeHtml(words)}</button>`).join("")}</div>` : "";
   const where = (one) => one.location ? ` · ${escapeHtml(one.location)}` : "";
@@ -28974,7 +26042,7 @@ function renderSocietyCalendar() {
       <textarea id="society-cal-description" rows="2" maxlength="5000" placeholder="${escapeHtml("More about it (optional)")}"></textarea>
       <div class="ov-lp-buttons"><button type="button" class="small" id="society-cal-make-go">${escapeHtml("Make the event")}</button>
         <button type="button" class="small secondary" id="society-cal-make-no">${escapeHtml("Cancel")}</button></div></div>` : "";
-  box.innerHTML = `${data.error ? `<p class="delegate-error">${escapeHtml(data.error)}</p>` : ""}${lacks}${mode}
+  box.innerHTML = `${data.error ? `<p class="delegate-error">${escapeHtml(data.error)}</p>` : ""}${lacks}
     <div class="society-side-head"><span class="muted">${escapeHtml("Invitations waiting")}</span>
       <button type="button" class="small secondary" id="society-cal-check">${escapeHtml("Check now")}</button></div>
     <ul class="society-cal-list">${invitations || `<li class="muted">${escapeHtml("None waiting.")}</li>`}</ul>
@@ -28984,15 +26052,6 @@ function renderSocietyCalendar() {
     <ul class="society-cal-list">${events || `<li class="muted">${escapeHtml(may.read ? "Nothing ahead." : "The calendar is not read with this key.")}</li>`}</ul>
     <p class="muted">${escapeHtml("What you go to - accepted, or yours - is on your own calendar too, with its reminder.")}</p>`;
 }
-
-document.addEventListener("change", async (event) => {
-  if (event.target.id !== "society-cal-mode") return;
-  try {
-    societyCal.data = await api.post("/api/society/calendar/mode", { mode: event.target.value });
-    toast("Saved");
-  } catch (err) { toast(err.message, "error"); }
-  renderSocietyCalendar();
-});
 
 document.addEventListener("click", async (event) => {
   const at = event.target.closest && event.target.closest("#society-view-calendar button");
@@ -29037,9 +26096,6 @@ document.addEventListener("click", async (event) => {
    invitations, a new group, each group; on the right one group, written in. Naming admins, removing
    members, leaving and dissolving are the website's. ----------------------------------------- */
 const societyGroups = { data: null, open: "", thread: null, making: false };
-const SOCIETY_GROUP_MODES = [
-  ["reply", "Your agent answers where you would want it - sent by itself"],
-  ["read", "Read only - your agent writes nothing"]];
 const SOCIETY_GROUP_ROLES = { owner: "Owner", admin: "Admin", member: "Member" };
 const SOCIETY_GROUP_LACKS = {
   read: "This key may not read your groups - give it Group read on your account page.",
@@ -29094,7 +26150,7 @@ function renderSocietyGroups() {
         <span class="muted">${escapeHtml(societyAt(one.last_at))}</span></div>
         <div class="society-chat-last muted">${lead}${escapeHtml(last.text || one.description || "")}</div>
         <div class="society-thread-status">${escapeHtml(String(one.members || 0))} ${escapeHtml("members")} · ${
-          escapeHtml(SOCIETY_GROUP_ROLES[one.role] || one.role || "")}${one.mode === "read" ? ` · ${escapeHtml("Read only")}` : ""}</div></div>
+          escapeHtml(SOCIETY_GROUP_ROLES[one.role] || one.role || "")}</div></div>
       ${one.unread ? `<span class="society-count">${one.unread}</span>` : ""}</li>`;
   }).join("") : `<li class="muted society-chat-none">${escapeHtml(may.read
     ? "No groups yet. Make one, or accept an invitation." : "Groups are not read with this key.")}</li>`;
@@ -29143,9 +26199,6 @@ function renderSocietyGroup() {
         ${group.description ? `<span class="muted">${escapeHtml(group.description)}</span>` : ""}
         <div class="muted">${escapeHtml(group.public ? "Public" : "Private")} · ${escapeHtml(String(group.members || 0))} ${
           escapeHtml("members")} · ${escapeHtml("You are")} ${escapeHtml(SOCIETY_GROUP_ROLES[group.role] || group.role || "")}</div>
-        <label class="society-in-group">${escapeHtml("Your agent")}
-          <select data-society-g-mode="${escapeHtml(group.id)}">${SOCIETY_GROUP_MODES.map(([mode, words]) =>
-            `<option value="${mode}"${group.mode === mode ? " selected" : ""}>${escapeHtml(words)}</option>`).join("")}</select></label>
         ${inviting}</div></header>
     <ul class="society-bubbles">${bubbles || `<li class="muted">${escapeHtml("Nothing written here yet.")}</li>`}</ul>
     <div class="society-compose"><p class="muted">${escapeHtml(may.send ? "Your agent writes here, not you: tell it in the chat what to say, and to whom."
@@ -29198,17 +26251,6 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-document.addEventListener("change", async (event) => {
-  const group = event.target.dataset && event.target.dataset.societyGMode;
-  if (!group) return;
-  try {
-    societyGroups.data = await api.post("/api/society/site_group/mode", { group, mode: event.target.value });
-    if (societyGroups.thread) societyGroups.thread.group.mode = event.target.value;
-    renderSocietyGroups();
-    toast("Saved");
-  } catch (err) { toast(err.message, "error"); }
-});
-
 /* The agent's draft as the user has edited it on the page. */
 function societyDraftOf(id) {
   const item = document.querySelector(`[data-society-draft="${CSS.escape(id)}"]`);
@@ -29239,7 +26281,11 @@ document.addEventListener("click", async (event) => {
     $("#society-found").innerHTML = "";
     startSocietyMessage(at.dataset.societyOpen);
   } else if (at.dataset.societyLink) {
-    window.open(at.dataset.societyLink, "_blank", "noopener,noreferrer");
+    // IN THE USER'S OWN BROWSER (the user, 2026-12-01: "open your account page为什么不是用default浏览器" - a button, never
+    // passed to the links' way of 11-30): the computer's default browser, the app's own window only when it cannot
+    let opened = null;
+    try { opened = await api.post("/api/notifications/open_link", { url: at.dataset.societyLink }); } catch (_err) { opened = null; }
+    if (!opened || !opened.opened) window.open(at.dataset.societyLink, "_blank", "noopener,noreferrer");
   } else if (at.id === "society-pair") {
     const account = $("#society-account").value.trim();
     if (!account) { toast("Give the account id from your account page on the website", "error"); return; }
@@ -29359,7 +26405,9 @@ function reportDue(due) {
   if (!due) return "";
   const at = new Date(String(due).replace(" ", "T"));
   const soon = !Number.isNaN(at.getTime()) && at.getTime() - Date.now() < 24 * 3600 * 1000;
-  return `<span class="report-due${soon ? " report-due-soon" : ""}">${escapeHtml("Due")} ${escapeHtml(due)}</span>`;
+  // A due with its time is kept in UTC (common/times.py, 2026-11-28): shown on this computer's clock; a date or words as they are.
+  const shown = /T\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$/.test(String(due)) ? localStamp(due) : String(due);
+  return `<span class="report-due${soon ? " report-due-soon" : ""}">${escapeHtml("Due")} ${escapeHtml(shown)}</span>`;
 }
 
 function reportEntry(one, eventId = "") {
@@ -29396,13 +26444,10 @@ function reportEntry(one, eventId = "") {
   const ev = escapeHtml(eventId);
   // QUICK REPLIES ON A THING OF THE USER'S TOO (the user, 2026-11-13: "这个也要有快速回复（比如i already did
   // this)") - each a message in the event's thread: done by them, marked so; or handed to the agent.
-  // ITS PART BEING PREPARED, TOLD NOW IF THE USER SAYS ("人可以告诉他马上做").
+  // (Its "Prepare it now" went with the old daily agenda - the user, 2026-11-23: "好的".)
   const prep = mine && one.state !== "done" ? one.prep || null : null;
-  const prepNow = reportPreparing(one) && prep.status === "planned" && eventId
-    ? `<button type="button" class="small" data-report-prep-now="${escapeHtml(ref)}" data-event="${ev}">${escapeHtml("Prepare it now")}</button>` : "";
   const quickMine = mine && eventId && one.state !== "done" ? `<div class="report-answers">
-      ${prepNow}
-      <button type="button" class="small${prepNow ? " secondary" : ""}" data-report-mine-done="${escapeHtml(ref)}" data-event="${ev}">${escapeHtml("I already did this")}</button>
+      <button type="button" class="small" data-report-mine-done="${escapeHtml(ref)}" data-event="${ev}">${escapeHtml("I already did this")}</button>
       <button type="button" class="small secondary" data-report-mine-do="${escapeHtml(ref)}" data-event="${ev}">${escapeHtml("Do it for me")}</button>
     </div>` : "";
   const prepLine = reportPreparing(one)
@@ -29817,18 +26862,8 @@ async function loadReportIssues() {
     if (!newer) loadReport(true);
     loadReportIssues();
   }
-  // TOLD AT THESE TIMES, OR NOT - THE MONITOR'S "YOUR REPORT", the same switch (the user, 2026-11-13: "monitor那里
-  // 只有开关，然后时间具体在report, report里也要有一个button").
-  const notifyRow = $("#report-notify-row"), notify = $("#report-notify");
-  if (notifyRow && notify) {
-    notifyRow.hidden = !said.notify;
-    if (said.notify) {
-      notify.checked = !!said.notify.on;
-      notify.dataset.activator = said.notify.id;
-    }
-  }
   // THE TIMES, ONE TO A LINE (the user, 2026-11-12: "每行一个time") - each changed where it stands,
-  // added or taken off, kept at once, as Newspaper's are.
+  // added or taken off, kept at once, as the learning's are.
   const times = $("#report-times");
   const value = (said.times || []).join(", ");
   if (times && !times.contains(document.activeElement) && times.dataset.value !== value) {
@@ -29898,7 +26933,7 @@ async function decideReport(ref, body, event = "") {
     // the next press was let fall): the thing greyed, its buttons still, until it is answered.
     reportState.saving.add(ref);
     renderReport(true);
-    const how = body.ok ? "ok" : body.mine === "do" ? "do" : body.mine === "now" ? "now" : body.already ? "already"
+    const how = body.ok ? "ok" : body.mine === "do" ? "do" : body.already ? "already"
       : body.text ? "text" : body.yes ? "yes" : "no";
     try {
       const said = await api.post("/api/report/event/answer", { id: event, ref, how, text: body.text || "",
@@ -29981,8 +27016,6 @@ document.addEventListener("click", async (event) => {
     decideReport(at.dataset.reportMineDone, { yes: false, already: true }, at.dataset.event || "");
   } else if (at.dataset.reportMineDo) {
     decideReport(at.dataset.reportMineDo, { yes: true, mine: "do" }, at.dataset.event || "");
-  } else if (at.dataset.reportPrepNow) {
-    decideReport(at.dataset.reportPrepNow, { yes: true, mine: "now" }, at.dataset.event || "");
   } else if (at.dataset.reportSort) {
     reportState.sort[at.dataset.tab] = at.dataset.reportSort;
     try { localStorage.setItem("pa.report.sort", JSON.stringify(reportState.sort)); } catch (_err) { /* kept for now */ }
@@ -30119,8 +27152,13 @@ async function turnToTheTabWanted() {
   if (REPORT_SOLO || document.hidden) return;
   let said;
   try { said = await api.get("/api/page/wants"); } catch (_err) { return; }
+  // ASKED FOR BEFORE THE USER CHOSE A TAB THEMSELVES: theirs stands (2026-12-05, `tabPressedByUserAt`).
+  const askedAt = said && Number(said.at) ? Number(said.at) * 1000 : 0;
+  if (tabPressedSince(askedAt)) return;
   const tab = said && said.tab && $(`#tabs button[data-tab="${CSS.escape(said.tab)}"]`);
-  if (tab) tab.click();
+  // A PLACE IN IT (the side panel's Main panel, a "?"'s place, a report's issue): the page turned to it.
+  if (said && said.hash && pagePlaceWanted(String(said.hash), askedAt)) return;
+  if (said && openMovedTab(said.tab)) { /* opened where it is now */ } else if (tab) tab.click();
   if (said && said.report) goToReportPlace(said.report);
 }
 // Opened by it, too - a window made new may come up without being told it came to the front.
@@ -30148,878 +27186,344 @@ async function goToReportPlace(place) {
 window.addEventListener("focus", turnToTheTabWanted);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) turnToTheTabWanted(); });
 
-/* ------------------------------------------------------------------ monitor */
-/* THE MONITOR (heartbeat/monitor/, the user, 2026-11-03): the signals now, the
-   Activators in their groups - each with the user's two switches, on and
-   protected, and what it watches for and does - and what they did. Read
-   every few seconds while the tab is open; a part redrawn only when it
-   changed, so an opened Activator stays open. */
-const monState = { open: new Set(), drawn: { tree: "", firings: "" }, data: null,
-  // THE ONE BEING EDITED (the user, 2026-11-07), and whether its form is on the page: while it is,
-  // the list is not drawn again under the user's hands.
-  editing: null, drawnFor: null, renaming: null,
-  // THE KINDS FOLDED BY THE USER (each open at first).
-  closedKinds: new Set() };
-/* WHAT IT TELLS, BY KIND (the user, 2026-11-13: "recommendation, event notifications, summary, risks, closing up the
-   evening和the day ahead ... 其它都取消"; "系统类的可以保留"). */
-const MON_GROUPS = [["recommend", "Recommendations"], ["calendar", "Event notifications"],
-  ["deadline", "Deadlines"], ["summary", "Summary"], ["risk", "Risks"], ["rest", "Your day"],
-  // The Monitor's own systems (2026-11-17): what you may have missed, company while you watch, learning questions.
-  ["heads_up", "Heads up"], ["co_play", "Co-play"], ["learning_questions", "Learning questions"],
-  ["system", "System"], ["other", "Other"]];
-const MON_GROUP_SAID = {
-  recommend: "Pages and news worth your time, at the moments it is worth telling you.",
-  calendar: "Meeting invitations and times agreed on the screen, and each reminder at its time.",
-  deadline: "A hard deadline near and the thing not done: told while there is still time for you to do it.",
-  summary: "Your report, told at the times set in the Report - here only on or off.",
-  risk: "Scams and phishing on what you read.",
-  rest: "The day ahead, the first time you sit down; and your day, as you close up for the evening.",
-  system: "What you must know of the application: a model to sign in to again, the agent stopped, an update.",
-  heads_up: "A word when you likely missed something: a coding assistant's turn, a message being written, a document edited.",
-  co_play: "Company while you watch or read: a recommendation, a word about it, a reminder - only when it is sure.",
-  learning_questions: "A question when a lesson is truly undecided and it matters, with options to press."};
+/* (THE MONITOR'S PANEL WENT WITH THE MONITOR - the user, 2026-11-23: "monitor删掉".) */
 
-async function loadMonitor() {
-  try {
-    monState.data = await api.get("/api/monitor");
-  } catch (err) {
-    $("#mon-signals").innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  renderMonitor(monState.data);
+/* (THE DAY'S AGENDA, ITS PREVIEW, ITS PLAN NOW AND ITS ANSWERS went with the old daily agenda - the user, 2026-11-23:
+   "好的"; the Overview itself is to go later.) */
+
+/* ACCOUNTS THE AGENT MAY SIGN IN WITH (common/accounts.py; the user, 2026-11-21: "每次让agent加某个账号的密码，用作哪个网站
+   都需要用户explicitly给指示 ... agent添加之后要有明确反馈，然后只允许agent登录这个账号"): added here only - a website by its
+   sign-in page, the Chrome Web Store in one click (Google's own consent page), an API's token - each for its own site,
+   for what is ticked; what was kept said back plainly at the top. Its words each their own (i18n.js). */
+const ACCOUNT_ACTION_WORDS = { login: "Sign in and look", submit: "Send, upload and publish" };
+/* THE KINDS USED BY A KEY OR TOKEN, NOT A SIGN-IN (common/accounts.py KINDS): each use waits for the user's click
+   (the user, 2026-11-22: "可以等，我就点一下就行"). */
+const ACCOUNT_KEY_KINDS = new Set(["chrome_web_store", "firefox_addons", "api_token"]);
+function accountSaidHtml(one, saved) {
+  const may = (one.actions || []).map((a) => `<span class="accounts-may">${escapeHtml(ACCOUNT_ACTION_WORDS[a] || a)}</span>`).join(" ");
+  return `${saved ? `<strong>${escapeHtml("Saved")}</strong> ` : ""}<strong>${escapeHtml(one.name)}</strong>${
+    one.username ? ` <span class="muted">${escapeHtml(one.username)}</span>` : ""}
+    <span>${escapeHtml("only for")}</span> <code>${escapeHtml(one.site)}</code>
+    <span>${escapeHtml("The agent may:")}</span> ${may || `<span>${escapeHtml("nothing yet")}</span>`}
+    <span class="muted">${escapeHtml(ACCOUNT_KEY_KINDS.has(one.kind)
+      ? "Each use of its key waits for your click in the side panel. Paying is never done by the agent."
+      : "Each sign-in, and each send, post, delete, invite or share there, waits for your click in the side panel. Paying is never done by the agent.")}</span>`;
 }
-
-setInterval(() => {
-  if (typeof activeTab !== "undefined" && activeTab === "monitor" && !document.hidden) loadMonitor();
-}, 5000);
-
-function monMinutes(value) {
-  const minutes = Math.round(Number(value) || 0);
-  if (minutes < 60) return `${minutes} min`;
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-}
-
-function monClock(hours) {
-  const value = Number(hours);
-  if (!(value >= 0)) return "—";
-  const h = Math.floor(value);
-  const m = Math.round((value - h) * 60) % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
-
-function monFact(label, value) {
-  return `<div class="mon-fact"><span class="muted">${escapeHtml(label)}</span>
-    <strong>${escapeHtml(String(value ?? "—") || "—")}</strong></div>`;
-}
-
-function renderMonitor(data) {
-  const now = data.signals || {};
-  const habits = data.habits || {};
-  const modes = { working: "Working", shallow: "In the browser or messages", resting: "Resting",
-    busy: "In a meeting", away: "Away" };
-  const facts = Object.keys(now).length ? [
-    monFact("Now", modes[now.mode] || now.mode || "—"),
-    monFact("In front", now.title || now.application || "—"),
-    monFact("Project", now.project ? `${now.project} · ${monMinutes(now.project_minutes)}` : "—"),
-    monFact("Task", now.task || "—"),
-    monFact("Work began today", now.work_started_today || "—"),
-    monFact("Worked today", monMinutes(now.worked_today_minutes)),
-    monFact("Since the last break", monMinutes(now.since_break_minutes)),
-    monFact("At the keyboard", now.present ? "Yes" : `Away ${monMinutes(now.away_minutes)}`),
-  ] : [`<p class="muted">${escapeHtml(data.enabled ? "Read in a few seconds…"
-    : "The Monitor is switched off (Settings > Modules).")}</p>`];
-  const usual = Number(habits.habit_days) >= 3 ? [
-    monFact("Work usually begins", monClock(habits.usual_start_hour)),
-    monFact("A stretch usually runs", Number(habits.usual_stretch_minutes) >= 0
-      ? monMinutes(habits.usual_stretch_minutes) : "—"),
-    monFact("Usually worked by now", monMinutes(habits.usual_worked_by_now_minutes)),
-  ] : [];
-  $("#mon-signals").innerHTML = `<div class="mon-facts">${facts.join("")}</div>${usual.length
-    ? `<h3 class="mon-sub">${escapeHtml(`Your habits (${habits.habit_days} days like today)`)}</h3>
-       <div class="mon-facts">${usual.join("")}</div>`
-    : `<p class="muted mon-sub">${escapeHtml("Your habits show once there are a few days like today.")}</p>`}`;
-  // IN LEVELS (the user, 2026-11-13: "monitor其实应该是多级的，blocker在最上级 ... 你的monitor的display也用分级展示"): the
-  // silences over everything; what it tells, by kind; each kind's Activators.
-  const tree = monSilences(data, monTree(data));
-  // A form open - an edit, a new name - is not drawn again under the user's hands.
-  const form = monState.editing || (monState.renaming ? `rename:${monState.renaming}` : null);
-  const holding = form && monState.drawnFor === form;
-  if (tree !== monState.drawn.tree && !holding) {
-    monState.drawn.tree = tree;
-    monState.drawnFor = form;
-    $("#mon-tree").innerHTML = tree;
-    for (const button of $("#mon-tree").querySelectorAll("[data-mon-undo]")) {
-      button.addEventListener("click", async (event) => {
-        event.preventDefault();
-        await api.post("/api/monitor/undo", { ids: [button.dataset.monUndo] });
-        monState.drawn.tree = "";
-        loadMonitor();
-      });
-    }
-    for (const button of $("#mon-tree").querySelectorAll("[data-quiet-remove]")) {
-      button.addEventListener("click", async () => {
-        await api.post("/api/monitor/quiet/remove", { id: button.dataset.quietRemove });
-        monState.drawn.tree = "";
-        loadMonitor();
-      });
-    }
-  }
-  const firings = monFirings(data.firings || []);
-  if (firings !== monState.drawn.firings) {
-    monState.drawn.firings = firings;
-    $("#mon-firings").innerHTML = firings;
-  }
-}
-
-/* THE TOP LEVEL - THE SILENCES, OVER EVERYTHING: the user's own "No notifications" ("点击之后所有notification都不会弹，
-   但是其它功能正常"), then each rule of quiet (presenting, a meeting). While one holds nothing pops. */
-/* ABOVE THE REST, AND SEEN SO (the user, 2026-11-14: "不能体现silence的那几个其实是在其它的之上的，看起来他们的平级的"):
-   what it tells is drawn INSIDE the silences, under a gate - it passes only while no silence holds; while one
-   does, it is shown held. */
-function monSilences(data, under = "") {
-  const off = !!data.no_notifications;
-  const held = off || !!data.blocker;
-  return `<section class="mon-level mon-level-top">
-      <h3 class="mon-level-head">${escapeHtml("Silences")} <span class="muted">${escapeHtml(
-        "Over everything: while one holds, nothing pops - it waits in the list, and no recommendation is made.")}</span></h3>
-      <label class="mon-no-notes${off ? " on" : ""}"><input type="checkbox" data-mon-no-notes${off ? " checked" : ""}>
-        <strong>${escapeHtml("No notifications")}</strong>
-        <span class="muted">${escapeHtml("Nothing pops; everything else goes on as it does.")}</span></label>
-      ${monQuiet(data.quiet || [])}
-      <div class="mon-under${held ? " mon-held" : ""}">
-        <p class="mon-gate">${escapeHtml(held
-          ? `Held now by ${off ? "No notifications" : data.blocker}: what follows waits until it is over`
-          : "Only when none of the silences above holds:")}${held && Number(data.reminders_waiting || 0)
-          ? ` <span class="muted">(${escapeHtml(`${Number(data.reminders_waiting)} waiting`)})</span>` : ""}</p>
-        ${under}
-      </div>
-    </section>`;
-}
-
-
-/* A SILENCE IS A MONITOR TOO (the user, 2026-11-14: "也是一个monitor, 也可以修改和开关"): its switch, its protection,
-   the user's name for it, and what it holds for - as an Activator's. */
-function monQuiet(rules) {
-  if (!rules.length) return "";
-  return `<div class="mon-quiet">${rules.map((one) => {
-    // AS GIVEN: one of the application's own while protected - switched, renamed, not edited.
-    const fixed = !!one.builtin && !!one.protected;
-    const editing = monState.editing === one.id && !fixed;
-    return `<div class="mon-act mon-quiet-one${one.enabled === false ? " mon-off" : ""}">
-      <div class="mon-quiet-head"><span class="mon-name">${escapeHtml(one.display_name || one.name)}</span>
-        ${one.display_name && one.display_name !== one.name
-          ? `<span class="muted mon-real-name" title="${escapeHtml("The name the agent knows it by")}">${escapeHtml(one.name)}</span>` : ""}
-        <span class="muted">${escapeHtml(monCond(one.when))}</span>
-        ${one.protected ? `<span class="mon-badge">${escapeHtml("Protected")}</span>`
-          : one.builtin ? `<span class="mon-badge mon-badge-quiet">${escapeHtml("Built in")}</span>` : ""}
-        <span class="mon-switches">
-          <label><input type="checkbox" data-mon-quiet-switch="${escapeHtml(one.id)}"${one.enabled === false ? "" : " checked"}> ${escapeHtml("On")}</label>
-          <label title="${escapeHtml("Protected: the agent can neither change, switch nor remove it")}"><input type="checkbox" data-mon-quiet-protect="${escapeHtml(one.id)}"${one.protected ? " checked" : ""}> ${escapeHtml("Protected")}</label>
-        </span></div>
-      ${monState.renaming === one.id ? monRenameForm(one, true) : ""}
-      ${editing ? `<form class="mon-edit-form" data-mon-quiet-form="${escapeHtml(one.id)}">
-          <label>${escapeHtml("Holds while")}
-            <textarea name="when" rows="5" class="mon-json">${escapeHtml(JSON.stringify(one.when || {}, null, 2))}</textarea></label>
-          <p class="mon-edit-error" hidden></p>
-          <div class="mon-edit-row"><button type="submit">${escapeHtml("Save")}</button>
-            <button type="button" class="secondary" data-mon-cancel="${escapeHtml(one.id)}">${escapeHtml("Cancel")}</button></div>
-        </form>` : `<div class="mon-actions">
-          <button type="button" class="secondary mon-edit" data-mon-rename="${escapeHtml(one.id)}">${escapeHtml("Rename")}</button>
-          ${fixed ? "" : `<button type="button" class="secondary mon-edit" data-mon-edit="${escapeHtml(one.id)}">${escapeHtml("Edit")}</button>
-          <button type="button" class="secondary mon-edit" data-quiet-remove="${escapeHtml(one.id)}">${escapeHtml("Remove")}</button>`}
-        </div>`}
-    </div>`;
-  }).join("")}</div>`;
-}
-
-function monCond(cond) {
-  if (!cond || typeof cond !== "object") return "";
-  if (cond.all) return cond.all.map(monCond).join(" and ");
-  if (cond.any) return `(${cond.any.map(monCond).join(" or ")})`;
-  if (cond.not) return `not ${monCond(cond.not)}`;
-  if (cond.signal) return `${cond.signal} ${cond.op} ${cond.value}`;
-  if (cond.event) return `when: ${cond.event}`;
-  if (cond.keywords) {
-    const words = Object.keys(cond.keywords.words || {});
-    return `${words.length} keywords in ${(cond.keywords.where || ["any"]).join(", ")} - ${
-      words.slice(0, 6).join(", ")}${words.length > 6 ? ", …" : ""}`;
-  }
-  if (cond.pattern) return `a pattern in the ${cond.in || "window"}`;
-  return "";
-}
-
-function monThen(tier) {
-  const does = tier.do === "notify" ? `say “${tier.title}”`
-    : tier.do === "queue" ? "judged at the next heartbeat"
-      : tier.handler === "calendar" ? "the notification step on that window"
-        : tier.handler === "evening" ? "offer the evening report"
-          : tier.brief ? `ask the agent: ${tier.brief}` : "ask the agent what to recommend";
-  const said = tier.and_then ? `${does}; ${monThen(tier.and_then)}` : does;
-  return tier.min_score ? `score ${tier.min_score}+: ${said}` : said;
-}
-
-function monTree(data) {
-  const changes = data.changes || [];
-  const groups = MON_GROUPS.map(([key, label]) => {
-    const mine = (data.activators || []).filter((one) => (one.group || "other") === key);
-    if (!mine.length) return "";
-    const on = mine.filter((one) => one.enabled).length;
-    const shown = !monState.closedKinds.has(key);
-    const report = key === "summary" ? `<p class="mon-kind-note">${escapeHtml("Its times are set in the Report.")}
-        <button type="button" class="small secondary" data-mon-report-times="1">${escapeHtml("Set the times")}</button></p>` : "";
-    return `<details class="mon-kind" data-mon-kind="${escapeHtml(key)}"${shown ? " open" : ""}>
-      <summary><span class="mon-kind-name">${escapeHtml(label)}</span>
-        <span class="muted mon-kind-count">${escapeHtml(`${on} of ${mine.length} on`)}</span></summary>
-      <p class="muted mon-kind-said">${escapeHtml(MON_GROUP_SAID[key] || "")}</p>${report}
-      <div class="mon-kind-items">${mine.map((one) => {
-      const history = changes.filter((change) => change.activator_id === one.id).slice(0, 6);
-      const open = monState.open.has(one.id);
-      // AS GIVEN: one of the application's own while protected (the user, 2026-11-14: its protection theirs to
-      // take off) - switched, renamed, not edited. FIXED: System alone (the user, 2026-11-15: "除了system, 是fixed,
-      // fixed的on/protected是不能修改的按钮") - always on, always protected.
-      const fixed = !!one.builtin && !!one.protected;
-      const always = !!one.fixed;
-      return `<details class="mon-act${one.enabled ? "" : " mon-off"}" data-mon-act="${escapeHtml(one.id)}"${open ? " open" : ""}>
-        <summary><span class="mon-name">${escapeHtml(one.display_name || one.name)}</span>
-          ${one.display_name && one.display_name !== one.name
-            ? `<span class="muted mon-real-name" title="${escapeHtml("The name the agent knows it by")}">${
-              escapeHtml(one.name)}</span>` : ""}
-          ${always ? `<span class="mon-badge" title="${escapeHtml("Fixed: always on and protected - what you must know of the application itself")}">${escapeHtml("Fixed")}</span>`
-            : one.protected ? `<span class="mon-badge">${escapeHtml("Protected")}</span>`
-            : one.builtin ? `<span class="mon-badge mon-badge-quiet" title="${escapeHtml("Built in, its protection off: the agent and you can change it")}">${escapeHtml("Built in")}</span>` : ""}
-          <span class="mon-switches">
-            <label><input type="checkbox" data-mon-switch="${escapeHtml(one.id)}"${one.enabled ? " checked" : ""}${always ? " disabled" : ""}> ${escapeHtml("On")}</label>
-            <label title="${escapeHtml(one.builtin
-              ? "Protected: the agent cannot change it, and it stays as the application gives it. Off: the agent may change it; protected again, it is the application's again"
-              : "Protected: the agent can neither change nor delete it")}"><input type="checkbox" data-mon-protect="${escapeHtml(one.id)}"${one.protected ? " checked" : ""}${always ? " disabled" : ""}> ${escapeHtml("Protected")}</label>
-          </span></summary>
-        ${monState.renaming === one.id ? monRenameForm(one) : ""}
-        ${monState.editing === one.id && !fixed ? monEditForm(one) : `
-        <p class="muted">${escapeHtml(one.purpose || "")}</p>
-        <div class="mon-actions">
-          <button type="button" class="secondary mon-edit" data-mon-rename="${escapeHtml(one.id)}">${escapeHtml("Rename")}</button>
-          ${fixed ? "" : `<button type="button" class="secondary mon-edit" data-mon-edit="${escapeHtml(one.id)}">${
-            escapeHtml("Edit")}</button>`}
-        </div>
-        <dl class="mon-dl">
-          <dt>${escapeHtml("Watches for")}</dt><dd>${escapeHtml(monCond(one.when))}</dd>
-          <dt>${escapeHtml("Then")}</dt><dd>${(one.then || []).map((tier) => escapeHtml(monThen(tier))).join("<br>")}</dd>
-          <dt>${escapeHtml("At most")}</dt><dd>${escapeHtml(`${one.most_per_day} a day, ${one.cooldown_minutes} min apart`)}</dd>
-        </dl>`}
-        ${history.length ? `<ul class="mon-history">${history.map((change) => `<li><span class="muted">${
-          escapeHtml(localStamp(change.at))}</span> ${escapeHtml(change.op)} · ${escapeHtml(change.by)}${
-          change.why && change.op !== "undo" ? ` - ${escapeHtml(change.why)}` : ""}${
-          ["chat", "heartbeat"].includes(change.by) && change.op === "edit"
-            && !changes.some((later) => later.op === "undo" && later.why === change.id)
-            ? ` <button type="button" class="secondary mon-undo" data-mon-undo="${escapeHtml(change.id)}">${
-              escapeHtml("Undo")}</button>` : ""}</li>`).join("")}</ul>` : ""}
-      </details>`;
-    }).join("")}</div></details>`;
-  });
-  return `<section class="mon-level"><h3 class="mon-level-head">${escapeHtml("What it tells you")}</h3>${
-    groups.join("") || `<p class="muted">${escapeHtml("No Activators yet.")}</p>`}</section>`;
-}
-
-/* THE USER'S OWN CHANGE (the user, 2026-11-07): their name for it - the agent can never change
-   it - and what it does, held to the same shape as the agent's changes. */
-function monEditForm(one) {
-  const json = (value) => escapeHtml(JSON.stringify(value || {}, null, 2));
-  return `<form class="mon-edit-form" data-mon-form="${escapeHtml(one.id)}">
-    <label>${escapeHtml("Display name")}
-      <input type="text" name="display_name" maxlength="60" value="${escapeHtml(one.display_name || one.name)}"></label>
-    <p class="muted">${escapeHtml("Yours alone: the agent never changes it. It knows this one as")} “${escapeHtml(one.name)}”.</p>
-    <label>${escapeHtml("What it is for")}
-      <textarea name="purpose" rows="2">${escapeHtml(one.purpose || "")}</textarea></label>
-    <div class="mon-edit-row">
-      <label>${escapeHtml("Minutes apart")} <input type="number" name="cooldown_minutes" min="1" value="${escapeHtml(String(one.cooldown_minutes))}"></label>
-      <label>${escapeHtml("At most a day")} <input type="number" name="most_per_day" min="1" value="${escapeHtml(String(one.most_per_day))}"></label>
-      <label>${escapeHtml("When it speaks")} <select name="delivery">
-        <option value="wait"${one.delivery !== "pop" ? " selected" : ""}>${escapeHtml("Waits in the list")}</option>
-        <option value="pop"${one.delivery === "pop" ? " selected" : ""}>${escapeHtml("Pops up")}</option></select></label>
-    </div>
-    <label>${escapeHtml("Watches for")}
-      <textarea name="when" rows="6" class="mon-json">${json(one.when)}</textarea></label>
-    <label>${escapeHtml("Then")}
-      <textarea name="then" rows="5" class="mon-json">${escapeHtml(JSON.stringify(one.then || [], null, 2))}</textarea></label>
-    <p class="mon-edit-error" hidden></p>
-    <div class="mon-edit-row">
-      <button type="submit">${escapeHtml("Save")}</button>
-      <button type="button" class="secondary" data-mon-cancel="${escapeHtml(one.id)}">${escapeHtml("Cancel")}</button>
-    </div>
-  </form>`;
-}
-
-/* EVERY ONE RENAMED (the user, 2026-11-14: "每个monitor要支持重命名"): the user's name for it, built in too - the
-   agent never changes it; empty gives it back its own. */
-function monRenameForm(one, quiet = false) {
-  return `<form class="mon-rename-form" data-mon-rename-form="${escapeHtml(one.id)}"${quiet ? " data-mon-quiet=\"1\"" : ""}>
-    <input type="text" name="display_name" maxlength="60" value="${escapeHtml(one.display_name || one.name)}"
-      aria-label="${escapeHtml("Its name")}">
-    <button type="submit" class="small">${escapeHtml("Save")}</button>
-    <button type="button" class="small secondary" data-mon-rename-cancel="1">${escapeHtml("Cancel")}</button>
-    <span class="muted">${escapeHtml("Yours alone: the agent never changes it. Empty gives it back its own name.")}</span>
-  </form>`;
-}
-
-document.addEventListener("click", (event) => {
-  const start = event.target.closest && event.target.closest("[data-mon-rename]");
-  const stop = event.target.closest && event.target.closest("[data-mon-rename-cancel]");
-  if (!start && !stop) return;
-  event.preventDefault();
-  monState.renaming = start ? start.dataset.monRename : null;
-  if (start) monState.open.add(start.dataset.monRename);
-  monState.drawn.tree = "";
-  monState.drawnFor = null;
-  loadMonitor();
-});
-
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest && event.target.closest("[data-mon-rename-form]");
-  if (!form) return;
-  event.preventDefault();
-  try {
-    await api.post(form.dataset.monQuiet ? "/api/monitor/quiet/edit" : "/api/monitor/edit",
-      { id: form.dataset.monRenameForm, display_name: form.elements.display_name.value });
-  } catch (err) {
-    toast(err.message, "error");
-    return;
-  }
-  monState.renaming = null;
-  monState.drawn.tree = "";
-  monState.drawnFor = null;
-  loadMonitor();
-});
-
-document.addEventListener("click", (event) => {
-  const start = event.target.closest && event.target.closest("[data-mon-edit]");
-  const stop = event.target.closest && event.target.closest("[data-mon-cancel]");
-  if (!start && !stop) return;
-  event.preventDefault();
-  monState.editing = start ? start.dataset.monEdit : null;
-  if (start) monState.open.add(start.dataset.monEdit);
-  monState.drawn.tree = "";
-  monState.drawnFor = null;
-  loadMonitor();
-});
-
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest && event.target.closest("[data-mon-form]");
-  if (!form) return;
-  event.preventDefault();
-  const said = form.querySelector(".mon-edit-error");
-  const fields = form.elements;
-  let when, then;
-  try {
-    when = JSON.parse(fields.when.value);
-    then = JSON.parse(fields.then.value);
-  } catch (err) {
-    said.textContent = `What it watches for and what it does are written as JSON: ${err.message}`;
-    said.hidden = false;
-    return;
-  }
-  try {
-    await api.post("/api/monitor/edit", {
-      id: form.dataset.monForm, display_name: fields.display_name.value,
-      changes: { purpose: fields.purpose.value, when, then, delivery: fields.delivery.value,
-        cooldown_minutes: Number(fields.cooldown_minutes.value),
-        most_per_day: Number(fields.most_per_day.value) } });
-  } catch (err) {
-    said.textContent = err.message;
-    said.hidden = false;
-    return;
-  }
-  monState.editing = null;
-  monState.drawn.tree = "";
-  monState.drawnFor = null;
-  loadMonitor();
-});
-
-/* A SILENCE CHANGED BY THE USER: what it holds while. */
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest && event.target.closest("[data-mon-quiet-form]");
-  if (!form) return;
-  event.preventDefault();
-  const said = form.querySelector(".mon-edit-error");
-  let when;
-  try {
-    when = JSON.parse(form.elements.when.value);
-  } catch (err) {
-    said.textContent = `What it holds while is written as JSON: ${err.message}`;
-    said.hidden = false;
-    return;
-  }
-  try {
-    await api.post("/api/monitor/quiet/edit", { id: form.dataset.monQuietForm, when });
-  } catch (err) {
-    said.textContent = err.message;
-    said.hidden = false;
-    return;
-  }
-  monState.editing = null;
-  monState.drawn.tree = "";
-  monState.drawnFor = null;
-  loadMonitor();
-});
-
-function monFirings(rows) {
-  if (!rows.length) return `<p class="muted">${escapeHtml("Nothing yet.")}</p>`;
-  return `<table class="mon-table"><thead><tr><th>${escapeHtml("When")}</th><th>${escapeHtml("Activator")}</th>
-    <th>${escapeHtml("Why")}</th><th>${escapeHtml("What was done")}</th></tr></thead><tbody>${rows.slice(0, 40).map((row) => {
-    const outcome = row.outcome || {};
-    const done = row.action === "held" ? `${"held"}` : outcome.title ? `“${outcome.title}”`
-      : outcome.queued ? "queued for the heartbeat" : outcome.asking ? "asking the agent…"
-        : outcome.sent === false ? `nothing said - ${outcome.why || ""}` : outcome.skipped || outcome.error || row.action;
-    return `<tr class="${row.acted ? "" : "muted"}"><td>${escapeHtml(localStamp(row.at))}</td>
-      <td>${escapeHtml(row.name || row.activator_id)}</td><td>${escapeHtml(row.why || "")}</td>
-      <td>${escapeHtml(String(done || ""))}${outcome.answer ? ` <span class="muted">(${escapeHtml(outcome.answer)})</span>` : ""}</td></tr>`;
-  }).join("")}</tbody></table>`;
-}
-
-document.addEventListener("toggle", (event) => {
-  const kind = event.target.matches && event.target.matches("[data-mon-kind]") ? event.target : null;
-  if (kind) {
-    if (kind.open) monState.closedKinds.delete(kind.dataset.monKind); else monState.closedKinds.add(kind.dataset.monKind);
-    return;
-  }
-  const box = event.target.closest && event.target.closest("[data-mon-act]");
-  if (!box) return;
-  if (box.open) monState.open.add(box.dataset.monAct); else monState.open.delete(box.dataset.monAct);
-}, true);
-
-document.addEventListener("click", (event) => {
-  // The switches sit in the summary: a click on them is not a fold.
-  if (event.target.closest && event.target.closest(".mon-switches")) event.stopPropagation();
-  // THE REPORT'S TIMES, where they are set.
-  if (event.target.closest && event.target.closest("[data-mon-report-times]")) openApprovals();
-}, true);
-
-document.addEventListener("change", async (event) => {
-  // NO NOTIFICATIONS: over every Activator; the rest goes on.
-  if (event.target.matches && event.target.matches("[data-mon-no-notes]")) {
-    try {
-      await api.post("/api/monitor/no_notifications", { on: event.target.checked });
-      toast(event.target.checked ? "No notifications - nothing pops until you turn this off" : "Notifications back on");
-    } catch (err) { toast(err.message, "error"); }
-    monState.drawn.tree = "";
-    loadMonitor();
-    return;
-  }
-  // THE REPORT'S OWN SWITCH: the Monitor's "Your report".
-  if (event.target.id === "report-notify") {
-    try {
-      await api.post("/api/monitor/switch", { id: event.target.dataset.activator, on: event.target.checked });
-      toast(event.target.checked ? "You are told at these times" : "Not told - the report still keeps itself up to date");
-    } catch (err) { toast(err.message, "error"); event.target.checked = !event.target.checked; }
-    return;
-  }
-  const on = event.target.closest && event.target.closest("[data-mon-switch]");
-  const guard = event.target.closest && event.target.closest("[data-mon-protect]");
-  const quietOn = event.target.closest && event.target.closest("[data-mon-quiet-switch]");
-  const quietGuard = event.target.closest && event.target.closest("[data-mon-quiet-protect]");
-  if (!on && !guard && !quietOn && !quietGuard) return;
-  try {
-    if (on) await api.post("/api/monitor/switch", { id: on.dataset.monSwitch, on: on.checked });
-    else if (guard) await api.post("/api/monitor/protect", { id: guard.dataset.monProtect, protected: guard.checked });
-    else if (quietOn) await api.post("/api/monitor/quiet/switch", { id: quietOn.dataset.monQuietSwitch, on: quietOn.checked });
-    else await api.post("/api/monitor/quiet/protect", { id: quietGuard.dataset.monQuietProtect, protected: quietGuard.checked });
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  loadMonitor();
-});
-
-/* THE DAY'S AGENDA, A PREVIEW (the user, 2026-11-09: "agent给我安排线性的日程" - heartbeat/agenda/):
-   everything on the plate gathered and judged - who does it, its deadline, how long - and the day
-   planned into a line of blocks by a builder, held to the hard rules by code (every deadline caught,
-   large blocks, few switches) and reviewed as the user would judge it. Phase 1: shown, never acted
-   on - nothing deleted, started or said from it. Asked every minute on the Overview; every few
-   seconds while a plan is being made. */
-let agendaShown = "";
-let agendaAgain = null;
-const AGENDA_KIND = { deep: "Deep work", batch: "Small things", review: "Look over", meeting: "Meeting",
-  errand: "Errand", travel: "Travel", break: "Break", buffer: "Buffer", free: "Free" };
-/* THE THREE KINDS (the user, 2026-11-09): what the agent does and the user approves for now - to be
-   handed over in time; what the user always approves; the user's own deep work, the agent helping. */
-const AGENDA_WHO = { delegable: "The agent does it - you approve for now",
-  approve: "The agent does it - you always approve",
-  human: "Your own work - the agent helps", gone: "Looks done or no longer wanted" };
-const AGENDA_LANE_BADGE = { delegable: "you approve, for now", approve: "you always approve",
-  human: "helps you" };
-const AGENDA_FOCUS = { deep: "deep work", shallow: "a small thing", meeting: "a meeting", review: "to look over",
-  errand: "an errand" };
-
-async function loadAgenda() {
-  const box = $("#ov-agenda");
-  if (!box) return;
+/* THE SUBSCRIPTION'S ROOM (models/usage_budget.py; the user, 2026-11-22: "不要让用户自己选套餐，不是根据5h, weekly limit
+   dynamical adjust吗"): no plan to choose - each window's share used and when it resets, as Claude Code says it on
+   every call; what is kept for the user; the level now. */
+const USAGE_LEVEL_WORDS = { normal: "Normal", save: "Saving - optional background work waits",
+  pause: "Paused - background work waits", blocked: "At the limit - waiting for it to reset" };
+async function renderUsage() {
+  const body = $("#usage-body");
+  if (!body) return;
   let said;
-  try {
-    said = await api.get("/api/agenda");
-  } catch (_err) {
-    return;                                 // left as it was
-  }
-  // THE PLANNING BUTTON ON THE CALENDAR: held and saying what it does while the thread works.
-  const things = (said && said.things) || [];
-  const unsortedNow = things.filter((one) => one.judged === false || !AGENDA_WHO[(one.triage || {}).who]).length;
-  const plan = $("#cal-plan");
-  if (plan) {
-    plan.disabled = !!(said && said.planning);
-    plan.textContent = said && said.planning ? "Planning…" : said && said.plan ? "Plan again" : "Plan now";
-  }
-  const status = $("#cal-plan-status");
-  if (status) {
-    status.textContent = !(said && said.planning) ? ""
-      : said.doing === "planning" ? "Planning the day…"
-        : said.doing === "planning_ahead" ? "The day is planned; planning the days ahead…"
-        : `Sorting what is on your plate (${things.length - unsortedNow} of ${things.length} done), then planning the day…`;
-  }
-  const before = JSON.stringify((calendarState.agenda || {}).plan || null);
-  calendarState.agenda = said;
-  if (activeTab === "calendar" && calendarState.mode === "planned"
-      && before !== JSON.stringify((said || {}).plan || null)) {
-    renderCalendar();
-  }
-  const html = agendaBox(said || {});
-  if (html !== agendaShown) {
-    const open = new Set($$("#ov-agenda details[open]").map((one) => one.dataset.agOpen));
-    const event = $("#ov-agenda .ag-event.ag-open");
-    const opened = event ? event.dataset.agEvent : null;
-    box.innerHTML = html;
-    agendaShown = html;
-    $$("#ov-agenda details[data-ag-open]").forEach((one) => {
-      if (open.has(one.dataset.agOpen)) one.open = true;
-    });
-    if (opened !== null) {
-      const again = $(`#ov-agenda [data-ag-event="${opened}"]`);
-      if (again) again.classList.add("ag-open");
-    }
-  }
-  clearTimeout(agendaAgain);
-  agendaAgain = setTimeout(loadAgenda, said && said.planning ? 5000 : 60000);
+  try { said = await api.get("/api/usage/budget"); } catch (err) { body.textContent = err.message; return; }
+  const windows = said.windows || {};
+  const bar = (key, label) => {
+    const one = windows[key];
+    const shown = one ? `${Math.round(one.share * 100)}%` : escapeHtml("not known yet");
+    const width = one ? Math.min(100, Math.round(one.share * 100)) : 0;
+    const resets = one && one.resets ? `${escapeHtml("resets")} ${escapeHtml(localStamp(one.resets))}` : "";
+    return `<div class="usage-row"><span>${escapeHtml(label)}</span><div class="usage-bar"><i style="width:${width}%"></i></div>
+      <span>${shown}</span><span class="muted">${resets}</span></div>`;
+  };
+  // SMART TOKEN PROTECTION, ON BY DEFAULT (the user, 2026-12-01): off - background work never saved nor paused for the
+  // room, only a real limit stops it; the share kept for you then has no use.
+  const protecting = said.protecting !== false;
+  body.innerHTML = `
+    <label class="usage-field"><input id="usage-protect" type="checkbox" ${protecting ? "checked" : ""}>
+      <span>${escapeHtml("Smart token protection")}</span></label>
+    <p class="panel-note">${escapeHtml(protecting
+      ? "On: background work saves and then waits as your plan's room runs short, keeping your share."
+      : "Off: background work goes on until a real limit is hit.")}</p>
+    <label class="usage-field"><span>${escapeHtml("Keep for yourself (%)")}</span>
+      <input id="usage-keep" type="number" min="0" max="90" step="5" value="${escapeHtml(String(said.keep_for_me))}"
+        ${protecting ? "" : "disabled"}></label>
+    ${bar("5h", "5-hour window")}${bar("7d", "Weekly window")}
+    <p class="panel-note">${escapeHtml(said.known ? "As Claude Code says it on each call."
+      : "Not known yet: Claude Code says it with the agent's next call through your subscription.")}
+      ${escapeHtml("Now")}: <b>${escapeHtml(USAGE_LEVEL_WORDS[said.level] || said.level)}</b></p>
+    <div id="usage-classes" class="usage-classes-box"></div>`;
+  const save = async () => {
+    try { await api.post("/api/usage/budget", { keep_for_me: Number($("#usage-keep").value) }); }
+    catch (err) { toast(err.message, "error"); }
+    renderUsage();
+  };
+  $("#usage-keep").addEventListener("change", save);
+  $("#usage-protect").addEventListener("change", async (event) => {
+    try { await api.post("/api/usage/budget", { protecting: Boolean(event.target.checked) }); }
+    catch (err) { toast(err.message, "error"); }
+    renderUsage();
+  });
+  renderUsageClasses();
 }
 
-function agendaTitles(ids, byId) {
-  return (ids || []).map((ident) => {
-    const one = byId.get(String(ident));
-    return one ? one.title : "";
-  }).filter(Boolean);
+/* WHERE THE TOKENS WENT, PER CLASS (common/modules.py by_class, /api/usage/classes; the user, 2026-11-22, the
+   redesign's section 39: "the usage panel shows calls / input / cache read / output / cost / tier per class" - "work
+   sessions ALSO per project"): each class of the new pipeline, then what is left of the old while it still spends -
+   its tiers in the subscription's room, its calls, what it read (the cache's reads among it), wrote and cost; Work
+   sessions per project, Play by cause. */
+const USAGE_TIER_WORDS = { foreground: "Foreground", important: "Important", background: "Background",
+  optional: "Optional" };
+const USAGE_SPANS = [[24, "the last day"], [168, "the last 7 days"], [720, "the last 30 days"]];
+const usageClasses = { hours: 168 };
+function usageTokens(value) {
+  const n = Number(value || 0);
+  const short = (x) => String(Number(x.toFixed(1)));
+  if (n >= 1e6) return `${short(n / 1e6)}M`;
+  if (n >= 1e3) return `${short(n / 1e3)}k`;
+  return String(Math.round(n));
 }
-
-function agendaBox(said) {
-  const things = said.things || [];
-  const byId = new Map(things.map((one) => [String(one.id), one]));
-  const kept = said.plan || null;
-  const plan = (kept && kept.plan) || {};
-  const checked = (kept && kept.checked) || {};
-  const review = (kept && kept.review) || {};
-  // THE DETAILS UNDER THE CALENDAR (the user, 2026-11-09: the plan on the calendar itself, its
-  // button on the calendar's bar): the kinds, what is at risk, every thing - its kind changed here.
-  const head = `<div class="ag-head"><h3 class="ov-head">${escapeHtml("The plan's details")}</h3>
-    <span class="ag-badge">${escapeHtml("Preview")}</span></div>
-    <p class="muted ag-note">${escapeHtml("Its reminders come when their time does; the agent does its part when its time comes. Nothing it makes is sent or written to anyone before you approve it.")}</p>`;
-  if (!kept) {
-    return head + `<p class="muted">${escapeHtml(
-      `Not planned yet. ${things.length} things are on your plate; the day is planned when it begins, or now.`)}</p>`
-      + agendaKinds(things) + agendaThings(things);
-  }
-  const counted = `<p class="ag-counted muted">${escapeHtml(
-    `${checked.switches ?? "?"} switches · longest deep block ${checked.longest_deep ?? 0} min · ${checked.deep_minutes ?? 0} min deep`)}${
-    kept.made_at ? ` · ${escapeHtml(`planned ${localStamp(kept.made_at)}`)}` : ""}</p>`;
-  const summary = plan.summary ? `<p class="ag-summary">${escapeHtml(plan.summary)}</p>` : "";
-  // STILL BEING SORTED (the user, 2026-11-09: "你现在还有这么多not sorted, 这些怎么办"): said, not hidden.
-  const unsorted = things.filter((one) => one.judged === false || !AGENDA_WHO[(one.triage || {}).who]).length;
-  const sorting = unsorted ? `<p class="muted ag-sorting">${escapeHtml(
-    `Still being sorted: ${unsorted}. They go into the plan when it is made again.`)}</p>` : "";
-  const list = (title, entries, line, kind = "") => (entries && entries.length
-    ? `<div class="ag-side ${kind}"><h4>${escapeHtml(title)} <span class="muted">(${entries.length})</span></h4><ul>${
-      entries.map(line).join("")}</ul></div>` : "");
-  const named = (entry) => escapeHtml((byId.get(String(entry.item)) || {}).title || entry.item || "");
-  const sides = list("At risk", plan.at_risk, (one) => `<li><b>${named(one)}</b> - ${escapeHtml(one.why || "")}${
-      (one.options || []).length ? `<span class="muted"> ${escapeHtml(`Could be saved by: ${one.options.join("; ")}`)}</span>` : ""}</li>`, "ag-risk")
-    + list("The agent would do, at no set time", (plan.agent_does || []).filter((one) => !(one.start && one.end)), (one) => `<li>${named(one)} <span class="muted">${escapeHtml(one.what || "")}</span></li>`)
-    + list("Would be cleared away", plan.clean_up, (one) => `<li>${named(one)} <span class="muted">${escapeHtml(one.why || "")}</span></li>`);
-  const left = (checked.problems || []).length ? `<details class="ag-left" data-ag-open="left"><summary>${
-    escapeHtml(`The check still finds ${checked.problems.length}`)}</summary><ul>${
-    checked.problems.map((one) => `<li>${escapeHtml(one)}</li>`).join("")}</ul></details>` : "";
-  const reviewed = (review.changes || []).length ? `<details class="ag-review" data-ag-open="review"><summary>${
-    escapeHtml("The reviewer's last word")}</summary><ul>${review.changes.map((one) => `<li>${escapeHtml(one.what || "")}${
-      (one.because || []).length ? ` <span class="muted">(${escapeHtml(one.because.join(", "))})</span>` : ""}</li>`).join("")}</ul></details>` : "";
-  // WHAT THE AGENT CLEARED AWAY (phase 3), each undone within a week.
-  const cleared = (said.cleared || []).length ? `<div class="ag-side ag-cleared"><h4>${escapeHtml(
-    "Cleared away by the agent")} <span class="muted">(${said.cleared.length})</span></h4><ul>${said.cleared.map((one) =>
-    `<li>${escapeHtml(one.title)} <span class="muted">${escapeHtml(one.why || "")}</span>
-      <button type="button" class="small secondary" data-ag-undo="${escapeHtml(one.id)}">${escapeHtml("Undo")}</button></li>`).join("")}</ul>
-    <p class="muted">${escapeHtml("Each can be undone for a week.")}</p></div>` : "";
-  return head + summary + counted + sorting + agendaKinds(things) + cleared
-    + (sides ? `<div class="ag-sides-row">${sides}</div>` : "") + left + reviewed + agendaThings(things);
+function usageCost(value) {
+  const n = Number(value || 0);
+  return n >= 0.1 || n === 0 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
 }
-
-/* THE DAY AS ONE DAY OF A CALENDAR (the user, 2026-11-09: "这个预览，你要用一个单日calender的方式
-   display"): the hours down the left, each block where its time is and as tall as it lasts, coloured
-   by what it is; a line at now, on today. A block pressed opens out: what is in it, and why. */
-const AGENDA_PX_MIN = 1.1;               // pixels a minute: ten hours, 660 px
-
-function agendaMinutes(text) {
-  const [h, m] = String(text || "").split(":").map((one) => parseInt(one, 10));
-  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
-}
-
-function agendaClock(minutes) {
-  const h = Math.floor(minutes / 60) % 24;
-  return `${String(h).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-}
-
-/* WHAT EACH COLOUR IS, AND WHOSE (the user, 2026-11-09: "你现在plan不同的颜色是什么意思，calender上也没写
-   哪些是我做，哪些是agent做的"): a legend over the calendar; the user's blocks in their lane, the
-   agent's work beside them in its own. */
-const AGENDA_LEGEND = [["deep", "Deep work"], ["batch", "Small things and looking over"],
-  ["meeting", "Meetings and errands"], ["break", "Breaks and travel"], ["agent", "The agent works on it"]];
-
-function agendaNote(note) {
-  if (!note || typeof note !== "object") return "";
-  const lines = [["Last time", note.left_off], ["Folder", note.folder],
-    ["Files", (note.files || []).filter(Boolean).join(", ")], ["The agent prepares", note.agent_prepares]]
-    .filter(([, value]) => value);
-  if (!lines.length) return "";
-  return `<div class="ag-note-box"><div class="ag-note-head">${escapeHtml("Work note")}</div>${
-    lines.map(([label, value]) => `<div><span class="muted">${escapeHtml(label)}:</span> ${escapeHtml(value)}</div>`).join("")}</div>`;
-}
-
-/* Side by side where they overlap: the agent may work on two things at once. */
-function agendaColumns(events) {
-  const sorted = events.map((one, n) => ({ one, n, from: agendaMinutes(one.start), to: agendaMinutes(one.end) }))
-    .sort((a, b) => a.from - b.from);
-  const ends = [];
-  for (const one of sorted) {
-    let column = ends.findIndex((end) => end <= one.from);
-    if (column < 0) { column = ends.length; ends.push(0); }
-    ends[column] = one.to;
-    one.one.column = column;
-  }
-  for (const one of sorted) {
-    const along = sorted.filter((other) => other.from < one.to && one.from < other.to);
-    one.one.columns = Math.max(...along.map((other) => other.one.column)) + 1;
-  }
-  return events;
-}
-
-function agendaEvent(block, n, first, byId, lane) {
-  const from = agendaMinutes(block.start);
-  const to = agendaMinutes(block.end);
-  const top = Math.round((from - first) * AGENDA_PX_MIN);
-  const columns = Math.max(1, block.columns || 1);
-  const across = columns > 1 ? `left:calc(${(100 * (block.column || 0)) / columns}% + 4px);width:calc(${100 / columns}% - 8px);right:auto;` : "";
-  const height = Math.max(20, Math.round((to - from) * AGENDA_PX_MIN) - 2);
-  const titles = agendaTitles(block.items, byId);
-  const things = (block.items || []).map((ident) => byId.get(String(ident))).filter(Boolean);
-  const where = [block.context, block.place].filter(Boolean).join(" · ");
-  const kind = lane === "agent" ? "agent" : String(block.kind || "");
-  const note = lane === "agent" ? "" : agendaNote(block.note);
-  return `<div class="ag-event ag-${escapeHtml(kind)}${height < 56 ? " ag-short" : ""}" style="top:${top}px;height:${height}px;${across}"
-      data-ag-event="${lane}-${n}" tabindex="0" title="${escapeHtml([block.title, block.why].filter(Boolean).join(" - "))}">
-    <div class="ag-event-line"><span class="ag-time">${escapeHtml(`${block.start}–${block.end}`)}</span>
-      <span class="ag-kind">${escapeHtml(lane === "agent" ? "Agent" : AGENDA_KIND[kind] || kind)}</span>${
-      lane === "agent" && AGENDA_LANE_BADGE[block.who] ? `<span class="ag-who ag-who-${escapeHtml(block.who)}">${
-        escapeHtml(AGENDA_LANE_BADGE[block.who])}</span>` : ""}
-      <span class="ag-title">${escapeHtml(block.title || "")}</span>${
-      note ? ` <span class="ag-has-note">${escapeHtml("Work note")}</span>` : ""}</div>${
-    where ? `<div class="muted ag-where">${escapeHtml(where)}</div>` : ""}${
-    // A FREE STRETCH (the user, 2026-11-10: "不要限制user做什么"): what they might do in it, with
-    // why - suggestions, never what they must do.
-    kind === "free" ? `${things.length ? `<div class="muted ag-might">${escapeHtml("You might want to do:")}</div>
-      <ul class="ag-items ag-suggested">${things.map((one) => {
-        const why = ((block.might_do || []).find((m) => String(m.item) === String(one.id)) || {}).why || "";
-        return `<li>${escapeHtml(one.title)}${why ? ` <span class="muted">(${escapeHtml(why)})</span>` : ""}${
-          agendaActions(one)}</li>`;
-      }).join("")}</ul>` : ""}`
-      : things.length ? `<ul class="ag-items">${things.map((one) => `<li>${escapeHtml(one.title)}${agendaActions(one)}</li>`).join("")}</ul>`
-      : titles.length ? `<ul class="ag-items">${titles.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : ""}${
-    block.why ? `<div class="muted ag-why">${escapeHtml(block.why)}</div>` : ""}${note}</div>`;
-}
-
-async function agendaAct(ident, action, day = "") {
-  try {
-    await api.post("/api/agenda/feedback", { id: ident, action, day });
-    toast(action === "done" ? "Marked done - the day is planned again around it."
-      : action === "drop" ? "Let go of - the day is planned again."
-        : "Noted - the day is planned again around it.");
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  plannedClose();
-  agendaShown = "";
-  loadAgenda();
-  if (typeof loadCalendar === "function" && activeTab === "calendar") loadCalendar();
-}
-
-document.addEventListener("click", (event) => {
-  const button = event.target.closest && event.target.closest("[data-ag-act]");
-  if (!button || !button.dataset.agAct) return;
-  const holder = button.closest("[data-ag-thing]");
-  if (!holder) return;
-  event.preventDefault();
-  event.stopPropagation();
-  button.disabled = true;
-  agendaAct(holder.dataset.agThing, button.dataset.agAct);
-}, true);
-document.addEventListener("click", async (event) => {
-  const open = event.target.closest && event.target.closest("[data-ag-open-work]");
-  const approve = event.target.closest && event.target.closest("[data-ag-approve]");
-  const undo = event.target.closest && event.target.closest("[data-ag-undo]");
-  if (!open && !approve && !undo) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (open) {
-    // In the page's own box for delegated work, as Work assigned opens it.
-    plannedClose();
-    if (typeof openDelegateDraft === "function") openDelegateDraft(open.dataset.agOpenWork);
+async function renderUsageClasses() {
+  const host = $("#usage-classes");
+  if (!host) return;
+  let said;
+  try { said = await api.get(`/api/usage/classes?hours=${usageClasses.hours}`); } catch (err) {
+    host.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
     return;
   }
-  try {
-    if (approve) {
-      const holder = approve.closest("[data-ag-thing]");
-      await api.post("/api/agenda/approval", { id: holder.dataset.agThing, how: approve.dataset.agApprove });
-      toast(approve.dataset.agApprove === "not_right" ? "Noted: not right - it stays on your plate."
-        : "Marked as sent - the day is planned again around it.");
-    } else {
-      await api.post("/api/agenda/undo", { id: undo.dataset.agUndo });
-      toast("Back as it was.");
-    }
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  plannedClose();
-  agendaShown = "";
-  loadAgenda();
-  if (typeof loadCalendar === "function" && activeTab === "calendar") loadCalendar();
-}, true);
-
-document.addEventListener("change", (event) => {
-  const input = event.target.closest && event.target.closest("[data-ag-act-day]");
-  if (!input || !input.value) return;
-  const holder = input.closest("[data-ag-thing]");
-  if (holder) agendaAct(holder.dataset.agThing, "on_day", input.value);
-}, true);
-
-function agendaCalendar(blocks, byId, day, frame, empty = false, agentDoes = []) {
-  const valid = (one) => {
-    const from = agendaMinutes(one.start);
-    const to = agendaMinutes(one.end);
-    return from !== null && to !== null && to > from;
-  };
-  const mine = blocks.filter(valid);
-  const theirs = (agentDoes || []).filter(valid).map((one) => ({
-    start: one.start, end: one.end, items: [one.item],
-    title: one.what || (byId.get(String(one.item)) || {}).title || "", why: "",
-    who: (((byId.get(String(one.item)) || {}).triage) || {}).who || "" }));
-  agendaColumns(theirs);
-  if (!mine.length && !theirs.length && !empty) {
-    return `<div class="ag-cal"><p class="muted">${escapeHtml("No blocks in the plan.")}</p></div>`;
-  }
-  // The whole working day, from when it usually begins - not only from when it was planned.
-  const begins = agendaMinutes(frame.begins) ?? agendaMinutes(frame.plan_from) ?? 9 * 60;
-  const endsAt = agendaMinutes(frame.ends) ?? 18 * 60;
-  const all = [...mine, ...theirs];
-  const first = Math.floor(Math.min(begins, ...all.map((one) => agendaMinutes(one.start))) / 60) * 60;
-  const last = Math.ceil(Math.max(endsAt, ...all.map((one) => agendaMinutes(one.end))) / 60) * 60;
-  const tall = Math.round((last - first) * AGENDA_PX_MIN);
-  const hours = [];
-  for (let at = first; at <= last; at += 60) {
-    const top = Math.round((at - first) * AGENDA_PX_MIN);
-    hours.push(`<div class="ag-hour" style="top:${top}px"><span>${escapeHtml(agendaClock(at))}</span></div>`);
-  }
-  let now = "";
-  const today = new Date();
-  const isToday = day === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-  const nowMin = today.getHours() * 60 + today.getMinutes();
-  if (isToday && nowMin >= first && nowMin <= last) {
-    now = `<div class="ag-now" style="top:${Math.round((nowMin - first) * AGENDA_PX_MIN)}px"></div>`;
-  }
-  const nothing = !mine.length ? `<div class="ag-nothing muted">${escapeHtml(
-    "Nothing is at a fixed time today yet - the plan fills the day in.")}</div>` : "";
-  const legend = `<div class="ag-legend">${AGENDA_LEGEND.map(([kind, label]) =>
-    `<span><i class="ag-swatch ag-${kind}"></i>${escapeHtml(label)}</span>`).join("")}</div>`;
-  const heads = `<div class="ag-lane-heads"><span class="ag-lane-you">${escapeHtml("You")}</span><span class="ag-lane-agent">${
-    escapeHtml("The agent")}</span></div>`;
-  return `<div class="ag-cal">${legend}${heads}<div class="ag-grid" style="height:${tall}px">${hours.join("")}${now}
-    <div class="ag-lane ag-lane-you">${mine.map((one, n) => agendaEvent(one, n, first, byId, "you")).join("")}${nothing}</div>
-    <div class="ag-lane ag-lane-agent">${theirs.map((one, n) => agendaEvent(one, n, first, byId, "agent")).join("")}</div>
-  </div></div>`;
+  const figures = (one) => `<td class="num">${escapeHtml(Number(one.calls || 0).toLocaleString())}</td>
+    <td class="num">${escapeHtml(usageTokens(one.input_tokens))}</td>
+    <td class="num">${escapeHtml(usageTokens(one.cached_tokens))}</td>
+    <td class="num">${escapeHtml(usageTokens(one.output_tokens))}</td>
+    <td class="num">${escapeHtml(usageCost(one.estimated_cost))}</td>`;
+  const rows = (said.classes || []).map((one) => {
+    const tiers = (one.tiers || []).map((tier) => escapeHtml(USAGE_TIER_WORDS[tier] || tier)).join(" · ");
+    const off = one.on === false ? ` <span class="badge warn">${escapeHtml("off")}</span>` : "";
+    const head = `<tr class="usage-class usage-kind-${escapeHtml(one.kind || "")}" data-usage-class="${escapeHtml(one.key)}">
+      <th scope="row">${escapeHtml(one.name)}${off}</th><td class="usage-tier">${tiers}</td>${figures(one)}</tr>`;
+    const parts = one.parts || [];
+    if (!parts.length) return head;
+    return head + `<tr class="usage-part-head"><td colspan="7">${escapeHtml(one.parts_by === "project"
+      ? "Per project" : one.parts_by === "feature" ? "By feature" : "By cause")}</td></tr>` + parts.map((part) => `<tr class="usage-part"
+      data-usage-part="${escapeHtml(part.key)}"><th scope="row">${escapeHtml(part.name)}</th><td></td>${
+      figures(part)}</tr>`).join("");
+  }).join("");
+  host.innerHTML = `<div class="usage-classes-head"><h4>${escapeHtml("Where the tokens went")}</h4>
+      <select id="usage-classes-span" aria-label="${escapeHtml("Over")}">${USAGE_SPANS.map(([hours, label]) =>
+        `<option value="${hours}"${hours === usageClasses.hours ? " selected" : ""}>${escapeHtml(label)}</option>`)
+        .join("")}</select></div>
+    <div class="usage-classes-wrap"><table class="usage-classes">
+      <thead><tr><th scope="col">${escapeHtml("What")}</th><th scope="col">${escapeHtml("Tier")}</th>
+        <th scope="col">${escapeHtml("Calls")}</th><th scope="col">${escapeHtml("Input")}</th>
+        <th scope="col">${escapeHtml("Cache read")}</th><th scope="col">${escapeHtml("Output")}</th>
+        <th scope="col">${escapeHtml("API-price equivalent")}</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><th scope="row">${escapeHtml("All of it")}</th><td></td>${figures(said.total || {})}</tr></tfoot>
+    </table></div>
+    <p class="panel-note">${escapeHtml("Input is everything a call read, its cache reads among it; output is what it wrote. The API-price equivalent is each call at the list price of the model that answered - on a subscription it is not what you pay, only what the same calls would cost on the API. The tier is how a call waits when tokens run low. What you ran of one with a button is counted in it.")}</p>`;
+  $("#usage-classes-span").addEventListener("change", (event) => {
+    usageClasses.hours = Number(event.target.value) || 168;
+    renderUsageClasses();
+  });
 }
-
-document.addEventListener("click", (event) => {
-  const one = event.target.closest && event.target.closest("[data-ag-event]");
-  if (!one || event.target.closest(".ag-acts")) return;
-  const opened = one.classList.contains("ag-open");
-  $$(".ag-event.ag-open").forEach((other) => other.classList.remove("ag-open"));
-  if (!opened) one.classList.add("ag-open");
-});
-
-document.addEventListener("change", async (event) => {
-  const chosen = event.target.closest && event.target.closest("[data-ag-who]");
-  if (!chosen) return;
-  const ident = chosen.dataset.agWho;
-  const kindToo = $(`#ov-agenda [data-ag-kind-too="${ident}"]`);
-  chosen.disabled = true;
-  try {
-    await api.post("/api/agenda/who", { id: ident, who: chosen.value, for_kind: !!(kindToo && kindToo.checked) });
-  } catch (err) {
-    toast(err.message, "error");
+async function renderAccounts() {
+  const list = $("#accounts-list"), add = $("#accounts-add");
+  if (!list || !add) return;
+  let said;
+  try { said = await api.get("/api/accounts"); } catch (err) {
+    list.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+    return;
   }
-  agendaShown = "";
-  loadAgenda();
-});
-
-/* THE THREE KINDS, IN SIGHT (the user, 2026-11-09: "现在没看到3分类呀"): how many of each over the
-   calendar; the list below by kind, each a heading of its own. */
-const AGENDA_KIND_ORDER = ["delegable", "approve", "human", "gone"];
-
-function agendaKinds(things) {
-  const count = (who) => things.filter((one) => (one.triage || {}).who === who).length;
-  const unsorted = things.filter((one) => !AGENDA_WHO[(one.triage || {}).who]).length;
-  return `<div class="ag-kinds">${AGENDA_KIND_ORDER.map((who) => `<span class="ag-kind-chip ag-kind-${who}">
-    <b>${count(who)}</b> ${escapeHtml(AGENDA_WHO[who])}</span>`).join("")}${
-    unsorted ? `<span class="ag-kind-chip"><b>${unsorted}</b> ${escapeHtml("not sorted yet")}</span>` : ""}</div>`;
+  list.innerHTML = (said.accounts || []).length ? said.accounts.map((one) => `
+    <div class="accounts-row" data-account="${escapeHtml(one.id)}">
+      <div class="accounts-what">${accountSaidHtml(one, false)}
+        <span class="muted">${escapeHtml(one.kind_words || one.kind)}${one.last_used ? ` · ${escapeHtml(`used ${one.uses} times, last ${one.last_used.slice(0, 16).replace("T", " ")}`)}` : ""}</span></div>
+      <div class="accounts-set">${(said.actions || []).map((a) => `<label class="inline"><input type="checkbox"
+        data-account-action="${escapeHtml(a)}"${(one.actions || []).includes(a) ? " checked" : ""}>
+        <span>${escapeHtml(ACCOUNT_ACTION_WORDS[a] || a)}</span></label>`).join("")}
+        <button type="button" class="small secondary" data-account-delete="${escapeHtml(one.id)}">${escapeHtml("Take off")}</button></div>
+      ${one.kind === "chrome_web_store" || one.kind === "firefox_addons" ? accountPublisherHtml(one) : ""}
+    </div>`).join("") : `<p class="muted">${escapeHtml("No accounts yet.")}</p>`;
+  list.insertAdjacentHTML("beforeend", await accountsRulesHtml());
+  // THE APP'S OWN GOOGLE CLIENT (common/google_client.py; the user, 2026-11-29: "不是就登陆我的google 账号就好了吗"): then a
+  // Chrome Web Store account is only signing in - the boxes for one's own OAuth client hidden.
+  add.dataset.googleClient = said.google_client ? "1" : "";
+  if (add.dataset.drawn) { accountsKind(($("#accounts-form") || {}).dataset?.kind || "password"); return; }
+  add.dataset.drawn = "1";
+  add.innerHTML = `
+    <div class="accounts-kinds" role="tablist">
+      <button type="button" class="small" data-account-kind="password">${escapeHtml("A website")}</button>
+      <button type="button" class="small secondary" data-account-kind="chrome_web_store">${escapeHtml("Chrome Web Store")}</button>
+      <button type="button" class="small secondary" data-account-kind="firefox_addons">${escapeHtml("Firefox Add-ons")}</button>
+      <button type="button" class="small secondary" data-account-kind="api_token">${escapeHtml("An API token")}</button>
+    </div>
+    <form id="accounts-form" class="accounts-form" autocomplete="off" data-kind="password">
+      <label><span>${escapeHtml("Name")}</span><input name="name" required placeholder="${escapeHtml("e.g. My Chrome developer account")}"></label>
+      <label data-for="password api_token"><span>${escapeHtml("The site it is only for (its sign-in page)")}</span>
+        <input name="site" placeholder="https://"></label>
+      <label data-for="password"><span>${escapeHtml("User name or email")}</span><input name="username" autocomplete="off"></label>
+      <label data-for="password"><span>${escapeHtml("Password")}</span><input name="password" type="password" autocomplete="new-password"></label>
+      <label data-for="password"><span>${escapeHtml("Authenticator secret (optional)")}</span><input name="totp" type="password" autocomplete="off"></label>
+      <label data-for="api_token"><span>${escapeHtml("Header (default Authorization)")}</span><input name="header"></label>
+      <label data-for="api_token"><span>${escapeHtml("Token")}</span><input name="token" type="password" autocomplete="off"></label>
+      <label data-for="chrome_web_store"><span>${escapeHtml("Extension item id")}</span><input name="item_id"></label>
+      <label data-for="chrome_web_store"><span>${escapeHtml("Publisher ID (Developer Dashboard > Account)")}</span><input name="publisher_id"></label>
+      <p class="muted" data-for="chrome_web_store"><a href="https://chrome.google.com/webstore/devconsole/" target="_blank" rel="noopener">${
+        escapeHtml("Find it: Chrome Web Store Developer Dashboard > Account")}</a></p>
+      <label data-for="chrome_web_store" data-own-client><span>${escapeHtml("OAuth client id (Google Cloud > Credentials)")}</span><input name="client_id"></label>
+      <label data-for="chrome_web_store" data-own-client><span>${escapeHtml("OAuth client secret")}</span><input name="client_secret" type="password" autocomplete="off"></label>
+      <label data-for="firefox_addons"><span>${escapeHtml("Add-on id (its guid or slug)")}</span><input name="addon_id"></label>
+      <label data-for="firefox_addons"><span>${escapeHtml("JWT issuer (Developer Hub > Manage API Keys)")}</span><input name="jwt_issuer" autocomplete="off"></label>
+      <label data-for="firefox_addons"><span>${escapeHtml("JWT secret")}</span><input name="jwt_secret" type="password" autocomplete="off"></label>
+      <p class="muted" data-for="chrome_web_store" data-own-client>${escapeHtml("Once: a Google Cloud project with the Chrome Web Store API on, its OAuth consent screen set to In production (left in Testing, the token lasts 7 days), and an OAuth client of the Desktop kind. Then press the button: Google's own page opens, you allow it, and the token is kept - no password.")}</p>
+      <div class="accounts-may-set">${(["login", "submit"]).map((a) => `<label class="inline"><input type="checkbox" name="act-${a}"${a === "login" ? " checked" : ""}>
+        <span>${escapeHtml(ACCOUNT_ACTION_WORDS[a])}</span></label>`).join("")}</div>
+      <button type="submit" class="small" data-for="password api_token firefox_addons">${escapeHtml("Save the account")}</button>
+      <button type="submit" class="small" data-for="chrome_web_store">${escapeHtml("Allow on Google and save")}</button>
+      <p class="accounts-error" hidden></p>
+    </form>`;
+  accountsKind("password");
 }
-
-function agendaThings(things) {
-  if (!things.length) return "";
-  const titles = new Map(things.map((one) => [String(one.id), one.title]));
-  const row = (one) => {
-    const t = one.triage || {};
-    // Each a span of its own, so that each is said in the page's language.
-    const bits = [t.deadline ? (t.hard ? `by ${t.deadline}` : `by ${t.deadline}, likely`) : "",
-      t.minutes ? `${t.minutes} min` : "", AGENDA_FOCUS[t.focus] || "", t.context || "", one.place || "",
-      t.same_as && titles.get(String(t.same_as)) ? `the same as "${titles.get(String(t.same_as))}"` : "",
-      // WHAT MUST COME FROM THE USER, for what the agent cannot decide alone.
-      t.who === "approve" && t.missing ? `needs from you: ${t.missing}` : ""].filter(Boolean);
-    const choose = AGENDA_WHO[t.who] ? `<span class="ag-choose"><select data-ag-who="${escapeHtml(one.id)}">${
-      Object.entries(AGENDA_WHO).map(([key, label]) => `<option value="${key}"${t.who === key ? " selected" : ""}>${
-        escapeHtml(label)}</option>`).join("")}</select>${t.kind ? `<label class="muted"><input type="checkbox"
-        data-ag-kind-too="${escapeHtml(one.id)}"> ${escapeHtml(`every "${t.kind}"`)}</label>` : ""}</span>` : "";
-    return `<li><span class="ag-thing">${escapeHtml(one.title)}</span>${choose} <span class="muted">${
-      bits.map((bit) => `<span>${escapeHtml(bit)}</span>`).join(" · ")}</span>${
-      t.why ? `<span class="muted ag-why">${escapeHtml(t.why)}</span>` : ""}</li>`;
-  };
-  const groups = [...AGENDA_KIND_ORDER.map((who) => [AGENDA_WHO[who], things.filter((one) => (one.triage || {}).who === who), who]),
-    ["not sorted yet", things.filter((one) => !AGENDA_WHO[(one.triage || {}).who]), "none"]]
-    .filter(([, list]) => list.length);
-  return `<details class="ag-things" data-ag-open="things"><summary>${escapeHtml(
-    `Everything on your plate, as sorted (${things.length})`)}</summary>${groups.map(([label, list, who]) =>
-    `<h4 class="ag-group ag-kind-${who}">${escapeHtml(label)} <span class="muted">(${list.length})</span></h4><ul>${
-      list.map(row).join("")}</ul>`).join("")}</details>`;
+/* A CHROME WEB STORE ACCOUNT'S PUBLISHER ID, CHANGED IN PLACE (the user, 2026-11-29: "已存的账号允许修改发布者 ID，不用删了
+   重加"): the store refuses an upload without the publisher's own id ("me" is not one). */
+function accountPublisherHtml(one) {
+  const extra = one.extra || {};
+  const field = (key, label, value, hint) => `<label><span>${escapeHtml(label)}</span>
+        <input name="${key}" value="${escapeHtml(value)}" placeholder="${escapeHtml(value ? "" : hint)}"></label>`;
+  // ITS EXTENSION'S OR ADD-ON'S ID, OPTIONAL (the user, 2026-12-04: the Chrome item kept at 11-30 was the old one and could
+  // not be changed here - "可以的，但是这个是optional的输入，要注明"): only where the agent names none.
+  const optional = "Optional - used only when the agent names none";
+  let fields;
+  if (one.kind === "firefox_addons") {
+    fields = field("addon_id", "Add-on id (its guid or slug)", String(extra.addon_id || ""), optional);
+  } else {
+    const kept = String(extra.publisher_id || "");
+    fields = field("publisher_id", "Publisher ID (Developer Dashboard > Account)", kept.toLowerCase() === "me" ? "" : kept,
+      "Needed for uploads")
+      + field("item_id", "Extension item id", String(extra.item_id || ""), optional);
+  }
+  return `<form class="accounts-extra" data-account-extra="${escapeHtml(one.id)}" autocomplete="off">
+      ${fields}
+      <button type="submit" class="small secondary">${escapeHtml("Save")}</button>
+      ${one.kind === "chrome_web_store" ? `<a class="muted" href="https://chrome.google.com/webstore/devconsole/" target="_blank" rel="noopener">${escapeHtml("Find it")}</a>` : ""}
+    </form>`;
 }
-
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest && event.target.closest("[data-ag-plan]");
-  if (!button) return;
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest && event.target.closest("[data-account-extra]");
+  if (!form) return;
   event.preventDefault();
-  button.disabled = true;
   try {
-    await api.post("/api/agenda/plan", {});
-  } catch (err) {
-    toast(err.message, "error");
+    let said = null;
+    for (const input of form.querySelectorAll("input[name]")) {
+      said = await api.post("/api/accounts/extra", { id: form.dataset.accountExtra, key: input.name,
+        value: input.value.trim() });
+    }
+    if (said) accountsSaid(said.account, true);
+    toast("Saved");
+  } catch (err) { toast(err.message, "error"); }
+  renderAccounts();
+});
+function accountsKind(kind) {
+  const form = $("#accounts-form");
+  if (!form) return;
+  form.dataset.kind = kind;
+  form.querySelectorAll("[data-for]").forEach((one) => { one.hidden = !one.dataset.for.split(" ").includes(kind); });
+  if (($("#accounts-add") || {}).dataset?.googleClient) form.querySelectorAll("[data-own-client]").forEach((one) => { one.hidden = true; });
+  $$("[data-account-kind]").forEach((one) => one.classList.toggle("secondary", one.dataset.accountKind !== kind));
+  if (kind === "chrome_web_store" || kind === "firefox_addons") { form.elements["act-submit"].checked = true; }
+}
+document.addEventListener("click", async (event) => {
+  const kind = event.target.closest && event.target.closest("[data-account-kind]");
+  if (kind) { accountsKind(kind.dataset.accountKind); return; }
+  const gone = event.target.closest && event.target.closest("[data-account-delete]");
+  if (gone) {
+    try { await api.post("/api/accounts/delete", { id: gone.dataset.accountDelete }); } catch (err) { /* said below */ }
+    renderAccounts();
   }
-  loadAgenda();
+  // A COMMAND ALWAYS ALLOWED, TAKEN AWAY (common/local_commands.py): asked by its click again from now on.
+  const rule = event.target.closest && event.target.closest("[data-command-rule]");
+  if (rule) {
+    try { await api.post("/api/command-rules/remove", { n: Number(rule.dataset.commandRule) }); }
+    catch (err) { toast(err.message, "error"); }
+    renderAccounts();
+  }
+});
+/* THE COMMANDS YOU ALWAYS ALLOW (common/local_commands.py; the user, 2026-11-29: "允许用户把这个命令添加进permanent allow
+   之类的（和claude 自己的manage机制比较类似）"): each exact command and the folder it runs in, as you as you allowed it on its
+   card - each taken away here. */
+async function accountsRulesHtml() {
+  let said;
+  try { said = await api.get("/api/command-rules"); } catch (_err) { return ""; }
+  const rows = (said.rules || []).map((one) => `<div class="accounts-row">
+      <div class="accounts-what"><code>${escapeHtml(one.command)}</code>
+        <span class="muted">${escapeHtml(one.folder)}${one.why ? ` · ${escapeHtml(one.why)}` : ""}</span></div>
+      <div class="accounts-set"><button type="button" class="small secondary" data-command-rule="${escapeHtml(String(one.n))}">${escapeHtml("Take away")}</button></div>
+    </div>`).join("");
+  return `<h4>${escapeHtml("Commands you always allow")}</h4>
+    <p class="muted">${escapeHtml("Run as you, with your own sign-ins on this computer, without asking - each exact command in its folder. Anything else is asked on a card.")}</p>
+    ${rows || `<p class="muted">${escapeHtml("None - each is asked on its card.")}</p>`}`;
+}
+document.addEventListener("change", async (event) => {
+  const box = event.target.closest && event.target.closest("[data-account-action]");
+  if (!box) return;
+  const row = box.closest("[data-account]");
+  const actions = [...row.querySelectorAll("[data-account-action]")].filter((one) => one.checked).map((one) => one.dataset.accountAction);
+  try {
+    const said = await api.post("/api/accounts/actions", { id: row.dataset.account, actions });
+    accountsSaid(said.account, false);
+  } catch (err) { /* the list drawn again says how it stands */ }
+  renderAccounts();
+});
+function accountsSaid(one, saved) {
+  const box = $("#accounts-said");
+  if (!box || !one) return;
+  box.innerHTML = accountSaidHtml(one, saved);
+  box.hidden = false;
+}
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest && event.target.closest("#accounts-form");
+  if (!form) return;
+  event.preventDefault();
+  const v = (name) => (form.elements[name] && form.elements[name].value || "").trim();
+  const actions = ["login", "submit"].filter((a) => form.elements[`act-${a}`] && form.elements[`act-${a}`].checked);
+  const error = form.querySelector(".accounts-error");
+  error.hidden = true;
+  const button = event.submitter;
+  if (button) button.disabled = true;
+  try {
+    let said;
+    if (form.dataset.kind === "chrome_web_store") {
+      said = await api.post("/api/accounts/chrome_web_store", { name: v("name"), item_id: v("item_id"),
+        publisher_id: v("publisher_id"), client_id: v("client_id"), client_secret: v("client_secret"), actions });
+    } else {
+      const kind = form.dataset.kind;
+      if (kind === "firefox_addons") {
+        said = await api.post("/api/accounts", { kind, name: v("name"), site: "https://addons.mozilla.org", actions,
+          secrets: { jwt_issuer: v("jwt_issuer"), jwt_secret: v("jwt_secret") }, extra: { addon_id: v("addon_id") } });
+      } else
+      said = await api.post("/api/accounts", { kind, name: v("name"), site: v("site"), username: v("username"), actions,
+        secrets: kind === "password" ? { password: v("password"), totp: v("totp") } : { token: v("token") },
+        extra: kind === "api_token" && v("header") ? { header: v("header") } : (kind === "password" ? { login_url: v("site") } : {}) });
+    }
+    form.reset();
+    accountsKind(form.dataset.kind);
+    accountsSaid(said.account, true);
+    renderAccounts();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    if (button) button.disabled = false;
+  }
 });
 
-if (typeof DELEGATE_SOLO === "undefined" || !DELEGATE_SOLO) loadAgenda();
+/* LINKS TO THE WEB, IN THE USER'S OWN BROWSER (the user, 2026-11-30: "settings -> account 里面这个find it, 为什么不是用默认浏览器
+   打开的"): a link to another site - not this application's own pages - opened by the computer's default browser
+   (POST /api/notifications/open_link, as the side panel's are), never a window of the application's own. */
+document.addEventListener("click", async (event) => {
+  const link = event.target.closest && event.target.closest("a[href]");
+  if (!link || !/^https?:/i.test(link.href) || event.defaultPrevented || event.button !== 0) return;
+  let target;
+  try { target = new URL(link.href); } catch (_err) { return; }
+  if (target.origin === window.location.origin) return;
+  event.preventDefault();
+  let said = null;
+  try { said = await api.post("/api/notifications/open_link", { url: link.href }); } catch (_err) { said = null; }
+  if (!said || !said.opened) window.open(link.href, "_blank", "noopener");
+});

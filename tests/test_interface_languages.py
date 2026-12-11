@@ -110,20 +110,7 @@ class TheDesktopsWordsTests(unittest.TestCase):
         self.assertEqual(words.translated("Quit", "en"), "Quit")
         self.assertEqual(words.translated("Send the revised draft", "zh"), "Send the revised draft")
 
-    def test_the_hover_panel_put_together_in_the_language(self) -> None:
-        from personalized_agent.common import interface_words as words
-        from personalized_agent.ui.desktop import _schedule_line
-
-        def fill(key, *values):
-            return words.fill(key, "zh", *values)
-        line = _schedule_line(fill("State heartbeat"),
-                              {"running": True, "last_run_seconds_ago": 300,
-                               "next_run_in_seconds": 600}, fill)
-        self.assertNotRegex(line, r"[A-Za-z]{3}")
-        self.assertIn("5", line)
-        self.assertIn("10", line)
-        # In English, as it always read.
-        self.assertEqual(_schedule_line("Heartbeat", {"enabled": False}), "Heartbeat: off")
+        # (In English, as it always read: tests/test_panels.py test_a_disabled_component_says_so_rather_than_showing_nothing.)
 
     def test_a_long_text_with_many_places_is_matched_at_once(self) -> None:
         from personalized_agent.common import interface_words as words

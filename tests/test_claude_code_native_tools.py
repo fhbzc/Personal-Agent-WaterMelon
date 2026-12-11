@@ -163,6 +163,73 @@ class TheCommandTests(unittest.TestCase):
         self.assertNotIn("--mcp-config", plain)
         self.assertIn("reply with a single JSON object", plain[-1])
 
+    def test_lean_when_none_of_the_clients_own_tools_are_wanted(self) -> None:
+        """2026-11-22: "每次调用模型都要经过 Claude Code 命令行，光启动就要几秒" - measured 5.9-7.6 s with the client's own
+        instructions and tools, 2.7-3.5 s without: a call using none of them gets the app's instructions alone."""
+        request = ModelRequest(messages=[{"role": "user", "content": "hi"}], system="be brief")
+        lean = self.provider._command(request, "haiku")
+        self.assertEqual(lean[lean.index("--system-prompt") + 1], "be brief")
+        for flag in ("--tools=", "--setting-sources=", "--disable-slash-commands"):
+            self.assertIn(flag, lean)
+        self.assertNotIn("--append-system-prompt", lean)
+        self.assertNotIn("", lean, "no empty argument")
+        with ToolBridge([SPEC], lambda *_: {}) as bridge:
+            full = self.provider._command(ModelRequest(messages=[{"role": "user", "content": "hi"}], tools=[SPEC],
+                                                       system="be brief"), "opus", bridge=bridge)
+        self.assertIn("--append-system-prompt", full, "with the agent's tools through it: as before")
+        self.assertNotIn("--tools=", full)
+
+    def test_the_main_chat_in_its_own_words_with_only_the_clients_tools_it_may_use(self) -> None:
+        """2026-12-02: "这个肯定要删掉" - "换成只用 app 自己的 ... 好的"; the user's settings kept ("要不你继续加载吧")."""
+        def command(**extra):
+            request = ModelRequest(messages=[{"role": "user", "content": "hi"}], tools=[SPEC], system="be brief",
+                                   task="agent_instruction", **extra)
+            with ToolBridge([SPEC], lambda *_: {}) as bridge:
+                return self.provider._command(request, "opus", bridge=bridge)
+        chat = command(native_read=[], builtin_web=True)
+        self.assertIn("--tools=Read,Glob,Grep,WebSearch,WebFetch", chat)
+        self.assertEqual(chat[chat.index("--system-prompt") + 1].split(chr(10) * 2)[0], "be brief", "its own words alone")
+        self.assertNotIn("--append-system-prompt", chat)
+        self.assertNotIn("--setting-sources=", chat, "the user's own settings load")
+        self.assertEqual(chat[chat.index("--mcp-config") + 1].count("mcpServers"), 1, "its tools stay")
+        self.assertIn("--tools=", command(), "none of the client's own when it may use none")
+        self.assertNotIn("", command(), "no empty argument")
+
+    def test_lean_with_the_agents_own_tools_only_for_the_kinds_measured(self) -> None:
+        """2026-11-24: "你测试一下2，是不是不影响质量，只减少token消耗" - the chat's learning while quiet, its tools all the
+        agent's over its server, answered as well without the client's own instructions and tools; work, the chat
+        and any call with the client's own web or reading keep today's command."""
+        def command(task, **extra):
+            request = ModelRequest(messages=[{"role": "user", "content": "hi"}], tools=[SPEC], system="be brief",
+                                   task=task, **extra)
+            with ToolBridge([SPEC], lambda *_: {}) as bridge:
+                return self.provider._command(request, "opus", bridge=bridge), bridge.config()
+        self.assertIn("--tools=", command("work_monitor")[0], "the work monitor, lean (2026-11-29)")
+        lean, config = command("chat_digest")
+        self.assertEqual(lean[lean.index("--system-prompt") + 1].split("\n\n")[0], "be brief")
+        for flag in ("--tools=", "--setting-sources=", "--disable-slash-commands"):
+            self.assertIn(flag, lean)
+        self.assertNotIn("--append-system-prompt", lean)
+        self.assertNotIn("", lean, "no empty argument")
+        # Its tools stay: the call's server and them allowed by name, their protocol in its instructions.
+        self.assertEqual(lean[lean.index("--mcp-config") + 1], config)
+        self.assertEqual(lean[lean.index("--allowedTools") + 1], "mcp__pa__run_python")
+        self.assertIn("--strict-mcp-config", lean)
+        self.assertIn(cc.NATIVE_TOOLS, lean[lean.index("--system-prompt") + 1])
+        # Every other kind - work, the chat, the Connections round, the project picture - as before.
+        for task in ("work_session", "work_run", "chat_fast", "connections", "project_picture"):
+            full, _ = command(task)
+            self.assertIn("--append-system-prompt", full, task)
+            self.assertNotIn("--tools=", full, task)
+        # The kind measured, but with the client's own web or reading, or in a live session: as before.
+        for extra in ({"builtin_web": True}, {"native_read": []}, {"live": {"system": "be brief"}}):
+            full, _ = command("chat_digest", **extra)
+            self.assertIn("--append-system-prompt", full, extra)
+            self.assertNotIn("--tools=", full, extra)
+        # Without the sandbox: its own command, never lean.
+        loose, _ = command("chat_digest", unconfined={"places": []})
+        self.assertNotIn("--tools=", loose)
+
     def test_its_own_web_search_in_place_of_the_agents(self) -> None:
         """With the model's own search, Claude Code searches and reads pages
         with its WebSearch and WebFetch - the agent's web tools not offered -
@@ -180,7 +247,7 @@ class TheCommandTests(unittest.TestCase):
         def capture(command, **_kw):
             # The system prompt and the settings are read from their files
             # while the call runs.
-            at = command.index("--append-system-prompt-file")
+            at = command.index("--append-system-prompt-file" if "--append-system-prompt-file" in command else "--system-prompt-file")
             command = [*command[:at], "--append-system-prompt",
                        open(command[at + 1], encoding="utf-8").read(), *command[at + 2:]]
             if "--settings" in command:
@@ -248,60 +315,6 @@ class TheCommandTests(unittest.TestCase):
         self.assertNotIn(tool_name("web_search"), values(unchecked, "--allowedTools"))
         self.assertIn(tool_name("fetch_url"), values(unchecked, "--allowedTools"))
 
-    def test_its_own_reading_tools_denied_where_the_agents_may_not_read(self) -> None:
-        """Read, Glob and Grep offered - and denied, as Claude Code writes a
-        place, everything the app's own reading refuses."""
-        import tempfile
-        from pathlib import Path
-        from personalized_agent.runtime.filesystem import unreadable_for
-        from personalized_agent.runtime.permissions import WorkspacePolicy
-        # Not in the temp directory: beside its many thousands nothing is
-        # offered (below).
-        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as top:
-            top = Path(top)
-            (top / "home" / "work").mkdir(parents=True)
-            (top / "home" / "secret").mkdir()
-            (top / "home" / "notes.txt").write_text("n")
-            (top / "elsewhere").mkdir()
-            policy = WorkspacePolicy(workspace_root=top / "home",
-                                     writable_root=top / "home" / "work",
-                                     protected_paths=[top / "home" / "secret"])
-            denied = [Path(one).resolve() for one in unreadable_for(policy)]
-            home = (top / "home").resolve()
-            self.assertIn((top / "elsewhere").resolve(), denied)
-            self.assertIn((top / "home" / "secret").resolve(), denied)
-            self.assertFalse(any(one == home or home.is_relative_to(one) or
-                                 one == (top / "home" / "notes.txt").resolve()
-                                 for one in denied), "the readable root stays open")
-        # Beside too many to list - a work folder in the temp directory: not
-        # offered at all, never offered unbounded.
-        from personalized_agent.runtime import filesystem
-        with tempfile.TemporaryDirectory() as top:
-            top = Path(top)
-            (top / "work").mkdir()
-            for n in range(filesystem.DENY_PER_FOLDER + 1):
-                (top / f"other{n}").write_text("x")
-            self.assertIsNone(unreadable_for(WorkspacePolicy(
-                workspace_root=top / "work", writable_root=top / "work")))
-        self.assertEqual(cc.read_rule("C:/Users/me/.ssh"), "Read(//c/Users/me/.ssh/**)")
-        request = ModelRequest(messages=[{"role": "user", "content": "hi"}], tools=[SPEC],
-                               native_read=["C:/Users/me/.ssh"])
-        command = self.provider._command(request, "opus")
-        denied = command[command.index("--disallowed-tools") + 1:
-                         command.index("--strict-mcp-config")]
-        self.assertIn("Read(//c/Users/me/.ssh/**)", denied)
-        for name in cc.NATIVE_READ:
-            self.assertNotIn(name, denied)
-        self.assertEqual(command[command.index("--allowedTools") + 1:
-                                 command.index("--allowedTools") + 4], list(cc.NATIVE_READ))
-        # Writing and running stay shut.
-        for name in ("Write", "Edit", "Bash"):
-            self.assertIn(name, denied)
-        # None: not offered.
-        plain = self.provider._command(ModelRequest(messages=[], tools=[SPEC]), "opus")
-        self.assertIn("Read", plain)
-        self.assertNotIn("--allowedTools", plain)
-
     def test_a_long_system_prompt_goes_in_a_file(self) -> None:
         """Windows ends a command line at 32,767 characters: experience
         learning's prompt never reached the client ("The filename or
@@ -312,7 +325,7 @@ class TheCommandTests(unittest.TestCase):
         seen = {}
 
         def capture(command, **_kw):
-            at = command.index("--append-system-prompt-file")
+            at = command.index("--append-system-prompt-file" if "--append-system-prompt-file" in command else "--system-prompt-file")
             seen["file"] = Path(command[at + 1])
             seen["text"] = seen["file"].read_text(encoding="utf-8")
             seen["length"] = sum(len(one) + 1 for one in command)
@@ -334,6 +347,70 @@ class TheCommandTests(unittest.TestCase):
                 self.provider.invoke(request, "opus")
         self.assertLess(seen["length"], 32_767)
         self.assertNotIn(cc.NATIVE_READ_NOTE, seen["text"])
+
+    def test_a_kind_of_call_its_own_cache_lifetime_or_none(self) -> None:
+        """2026-11-24: per kind of call, the cache kept 5 minutes or none (CACHE_TTL_BY_TASK) - a Play cause after the
+        colon read as its kind; none chosen yet, every call as Claude Code keeps it."""
+        from personalized_agent.common import children
+        # The heartbeat's, as the user chose them (2026-11-24: "可以的").
+        self.assertEqual({k: cc.CACHE_TTL_BY_TASK.get(k) for k in ("heartbeat:step_state", "heartbeat:step_notify",
+                                                                    "heartbeat:step_people", "state_heartbeat")},
+                         # none, by the replay of every call since v4-light (2026-11-27) - the three steps with
+                         # the record moved into each one's message (heartbeat.py RECORD_OPENS)
+                         {"heartbeat:step_state": cc.CACHE_OFF, "heartbeat:step_notify": cc.CACHE_OFF,
+                          "heartbeat:step_people": cc.CACHE_OFF, "state_heartbeat": cc.CACHE_OFF})
+        # BY THE REPLAY (the user, 2026-11-27: "你其它cache可以按现在的改"): made once - none; read again within
+        # minutes - five minutes; a room's design and its look, 5-60 minutes apart - an hour.
+        for task, want in (("play_day_summary", cc.CACHE_OFF), ("notify_model", cc.CACHE_OFF),
+                           ("brief the user", cc.CACHE_OFF), ("work_session_reviewer", "5m"),
+                           ("chat_digest", "5m"), ("play_world_room:new", "1h"), ("play_world_room_look:new", "1h"),
+                           ("play_world_room", "5m"),
+                           # the work's calls, five minutes (the user, 2026-12-02: "可以") - the urgent reviewer too
+                           ("work_session", "5m"), ("work_session_urgent", "5m"),
+                           ("work_session_urgent_reviewer", "5m"), ("work_monitor", "5m"), ("work_step", "5m"),
+                           # the chat too (2026-12-02: "那你改成5min吧"); its follow-up left at the hour
+                           ("agent_instruction", "5m"), ("chat_after_answer", None)):
+            self.assertEqual(cc.CACHE_TTL_BY_TASK.get(task), want, task)
+        # Play's, all in the one table; none of a call that searches is off (its turns read their prefix again).
+        self.assertTrue(set(cc.PLAY_CACHE_TTL.items()) <= set(cc.CACHE_TTL_BY_TASK.items()))
+        for searching in ("play_world_land_check", "play_world_muse", "play_world_great_survey", "play_world_events",
+                          "play_world_keepsake_find"):
+            self.assertNotEqual(cc.CACHE_TTL_BY_TASK.get(searching), cc.CACHE_OFF, searching)
+        seen = {}
+
+        def capture(command, **kw):
+            env = kw.get("env") or {}
+            seen["ttl"] = env.get("CLAUDE_CODE_PROMPT_CACHE_TTL")
+            seen["off"] = env.get("DISABLE_PROMPT_CACHING")
+            raise children.Ended("stopped by the test")
+        chosen = {"heartbeat:step_notify": "5m", "heartbeat:step_state": cc.CACHE_OFF, "play_world_room": "5m"}
+        for task, want in (("heartbeat:step_notify", ("5m", None)), ("heartbeat:step_state", (None, "1")),
+                           # a new room's design: an hour, its own kind's before its cause's (2026-11-27)
+                           ("play_world_room:new", ("1h", None)), ("play_world_room:redrawn", ("5m", None)),
+                           ("heartbeat:step_people", (None, "1")),
+                           # Any other kind: Claude Code's own hour - the 5-minute default was undone (the chat's
+                           # turns minutes apart read the conversation back from the hour's cache).
+                           ("work_run", (None, None)),
+                           ("chat_after_answer", (None, None)),
+                           ("chat_fast", (None, None)),
+                           # Play's (2026-11-24: "1-5都做吧"): a room and its look five minutes, whatever their cause;
+                           # the calls made once none; the picture's search an hour.
+                           ("play_world_room_look:annex", ("5m", None)), ("play_world_great_survey", ("5m", None)),
+                           ("play_world_grow", (None, "1")), ("play_world_keepsake_paint:small", (None, "1")),
+                           ("play_world_keepsake_look:large", (None, "1")), ("play_world_piece_look:new", (None, "1")),
+                           ("co_play", (None, "1")), ("play_world_find", ("1h", None)),
+                           ("play_world_muse", ("5m", None))):
+            request = ModelRequest(messages=[{"role": "user", "content": "hi"}], system="s", task=task)
+            with mock.patch.object(self.provider, "executable", return_value="claude"), \
+                    mock.patch.dict(cc.CACHE_TTL_BY_TASK, chosen), \
+                    mock.patch.dict("os.environ", {}, clear=False), \
+                    mock.patch.object(children, "run", side_effect=capture):
+                import os
+                os.environ.pop("CLAUDE_CODE_PROMPT_CACHE_TTL", None)
+                os.environ.pop("DISABLE_PROMPT_CACHING", None)
+                with self.assertRaises(Exception):
+                    self.provider.invoke(request, "opus")
+            self.assertEqual((seen["ttl"], seen["off"]), want, task)
 
     def test_no_setting_its_own_search_wherever_tools_are(self) -> None:
         # The user, 2026-10-27: "Search with" is gone - nothing to choose.
@@ -360,6 +437,155 @@ class TheCommandTests(unittest.TestCase):
                 self.provider.invoke(request, "opus")
         self.assertIn("was silent for 150s", str(said.exception))
         self.assertEqual(said.exception.availability.failure_class.value, "temporary")
+
+
+class TheirOwnReadingToolsTests(unittest.TestCase):
+    """Read, Glob and Grep offered - and denied, as Claude Code writes a
+    place, everything the app's own reading refuses - only when those places
+    could all be listed; None (too many to list) and they are never offered,
+    on the one-shot path or the live one.
+
+    ON FAKE DRIVES (the user, 2026-11-24): the drives are a folder of the
+    test's own, so what this machine's real drives hold (one held too many
+    to list, and the old test failed) changes nothing."""
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from personalized_agent.runtime import filesystem
+        from personalized_agent.runtime.permissions import WorkspacePolicy
+        self.filesystem = filesystem
+        self.provider = cc.ClaudeCodeProvider()
+        self.provider._resolve = lambda: ("cli", "claude", None)
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.drive = Path(made.name).resolve()
+        (self.drive / "home" / "work").mkdir(parents=True)
+        (self.drive / "home" / "secret").mkdir()
+        (self.drive / "home" / "notes.txt").write_text("n")
+        (self.drive / "elsewhere").mkdir()
+        self.policy = WorkspacePolicy(workspace_root=self.drive / "home",
+                                      writable_root=self.drive / "home" / "work",
+                                      protected_paths=[self.drive / "home" / "secret"])
+        # The machine's drives, its privacy folders and its sign-in stores:
+        # none of the machine's own.
+        for name, value in (("_drives", [self.drive]), ("_privacy_roots", []),
+                            ("_credential_stores", [])):
+            patcher = mock.patch.object(filesystem, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _too_many(self) -> None:
+        """More things beside the readable root than may be listed."""
+        patcher = mock.patch.object(self.filesystem, "DENY_PER_FOLDER", 3)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for n in range(5):
+            (self.drive / f"other{n}").write_text("x")
+
+    # -- what unreadable_for says --------------------------------------------------------
+    def test_a_list_when_the_places_can_be_listed(self) -> None:
+        from pathlib import Path
+        listed = self.filesystem.unreadable_for(self.policy)
+        self.assertIsInstance(listed, list)
+        denied = [Path(one).resolve() for one in listed]
+        home = (self.drive / "home").resolve()
+        self.assertIn((self.drive / "elsewhere").resolve(), denied)
+        self.assertIn((self.drive / "home" / "secret").resolve(), denied)
+        self.assertFalse(any(one == home or home.is_relative_to(one) or
+                             one == (self.drive / "home" / "notes.txt").resolve()
+                             for one in denied), "the readable root stays open")
+
+    def test_none_when_too_many_to_list(self) -> None:
+        self._too_many()
+        self.assertIsNone(self.filesystem.unreadable_for(self.policy))
+        # And past too many in all.
+        with mock.patch.object(self.filesystem, "DENY_PER_FOLDER", 400), \
+                mock.patch.object(self.filesystem, "DENY_IN_ALL", 2):
+            self.assertIsNone(self.filesystem.unreadable_for(self.policy))
+
+    # -- the command, on each path -----------------------------------------------------
+    def _request(self, native_read, live: bool):
+        return ModelRequest(messages=[{"role": "user", "content": "hi"}], tools=[SPEC],
+                            native_read=native_read, tool_runner=lambda *_: {},
+                            live={"key": "fake-drives"} if live else None)
+
+    def _one_shot(self, request) -> list:
+        from personalized_agent.common import children
+        seen = []
+
+        def capture(command, **_kw):
+            seen.append(list(command))
+            raise children.Ended("stopped by the test")
+
+        with mock.patch.object(self.provider, "executable", return_value="claude"), \
+                mock.patch.object(children, "run", side_effect=capture):
+            with self.assertRaises(Exception):
+                self.provider.invoke(request, "opus")
+        self.assertEqual(len(seen), 1)
+        return seen[0]
+
+    def _live(self, request) -> list:
+        from personalized_agent.common import children
+        from personalized_agent.models.providers import claude_live
+        self.addCleanup(lambda: claude_live.pool_of(self.provider).close_all("the test is over"))
+        seen = []
+
+        def capture(command, **_kw):
+            seen.append(list(command))
+            raise OSError("not started by the test")
+
+        with mock.patch.object(self.provider, "executable", return_value="claude"), \
+                mock.patch.object(children, "popen", side_effect=capture):
+            with self.assertRaises(Exception):
+                self.provider.invoke(request, "opus")
+        self.assertTrue(seen, "the live path began a process")
+        self.assertIn("--input-format", seen[0], "the live command")
+        return seen[0]
+
+    @staticmethod
+    def _values(command, flag) -> list:
+        if flag not in command:
+            return []
+        after = command[command.index(flag) + 1:]
+        ends = [n for n, part in enumerate(after) if str(part).startswith("--")]
+        return after[:ends[0] if ends else len(after)]
+
+    def _offered(self, command, places) -> None:
+        denied = self._values(command, "--disallowed-tools")
+        allowed = self._values(command, "--allowedTools")
+        for name in cc.NATIVE_READ:
+            self.assertIn(name, allowed)
+            self.assertNotIn(name, denied)
+        self.assertTrue(places)
+        for place in places:
+            self.assertIn(cc.read_rule(place), denied)
+        for name in ("Write", "Edit", "Bash"):
+            self.assertIn(name, denied, "writing and running stay shut")
+
+    def _not_offered(self, command) -> None:
+        denied = self._values(command, "--disallowed-tools")
+        allowed = self._values(command, "--allowedTools")
+        for name in cc.NATIVE_READ:
+            self.assertIn(name, denied)
+            self.assertNotIn(name, allowed)
+        self.assertFalse(any(str(one).startswith("Read(") for one in denied))
+
+    def test_offered_with_a_list_on_both_paths(self) -> None:
+        listed = self.filesystem.unreadable_for(self.policy)
+        self.assertIsInstance(listed, list)
+        self._offered(self._one_shot(self._request(listed, live=False)), listed)
+        self._offered(self._live(self._request(listed, live=True)), listed)
+
+    def test_never_offered_with_none_on_both_paths(self) -> None:
+        self._too_many()
+        listed = self.filesystem.unreadable_for(self.policy)
+        self.assertIsNone(listed)
+        self._not_offered(self._one_shot(self._request(listed, live=False)))
+        self._not_offered(self._live(self._request(listed, live=True)))
+
+    def test_the_rule_as_claude_code_writes_it(self) -> None:
+        self.assertEqual(cc.read_rule("C:/Users/me/.ssh"), "Read(//c/Users/me/.ssh/**)")
 
 
 class TheRunRunsTheToolsTests(unittest.TestCase):

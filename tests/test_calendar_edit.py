@@ -284,7 +284,8 @@ class CalendarEditTests(unittest.TestCase):
         self.assertIn("WHAT CHANGED", asked)
         self.assertIn("Mornings are for deep work", asked)
         # The time, in the user's own time, both ways.
-        local = lambda moment: moment.astimezone().strftime("%a %d %b %Y %H:%M")
+        from personalized_agent.common.times import zone_mark
+        local = lambda moment: f"{moment.astimezone():%a %d %b %Y %H:%M} ({zone_mark(moment.astimezone())})"
         self.assertIn(f'time: "{local(event.scheduled_at)}" -> "{local(later)}"',
                       asked)
         self.assertIn('repeat: "does not repeat - runs once" -> "every day, '

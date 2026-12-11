@@ -18,10 +18,8 @@ the user works does not change its wording every time it is read.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -317,17 +315,6 @@ def centre(members: Sequence[str], vectors: Dict[str, List[float]]
 
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
-
-
-def _as_json(text: str) -> Dict[str, Any]:
-    text = text or ""
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
-    raw = fenced.group(1) if fenced else text[text.find("{"):text.rfind("}") + 1]
-    try:
-        out = json.loads(raw) if raw else {}
-    except ValueError:
-        return {}
-    return out if isinstance(out, dict) else {}
 
 
 def parts(members: Sequence[str], vectors: Dict[str, List[float]],

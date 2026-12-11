@@ -59,6 +59,7 @@ from ...common.languages import in_english
 # words the protocol is offered in (TOOL_PROTOCOL below) are this client's own.
 from .local_tools import as_written, describe_tools, leading_tool_call, tool_results
 from .local_tools import TOOL_PROTOCOL as SHARED_TOOL_PROTOCOL
+from . import claude_login_override as login_override
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +73,26 @@ log = logging.getLogger(__name__)
 def _limit_reached(lowered: str) -> bool:
     return (("session limit" in lowered or "weekly limit" in lowered
              or "limit reached" in lowered or "hit your limit" in lowered)
-            or ("limit" in lowered and "resets" in lowered))
+            or ("limit" in lowered and "resets" in lowered)
+            # "You're out of extra usage · resets 5:50pm (Asia/Calcutta)" - a window too, with its reset.
+            or "out of extra usage" in lowered)
+
+
+#: NO SUBSCRIPTION, AS THE CLIENT SAYS IT (the user, 2026-11-22: "token不够的时候和没有subscription处理的情况应该分开"): its
+#: own sentences as people have met them - "Claude Max or Pro is required to connect to Claude Code", "Your account
+#: does not have access to Claude Code. Please run /login.", "Your organization does not have access to Claude", "This
+#: organization has been disabled", "Credit balance is too low". Read after the limits (a limit's sentence may offer an
+#: upgrade) and before the sign-in (one of them asks for /login too).
+_PLAN_WORDS = ("pro or max", "max or pro", "requires a claude pro", "requires a claude max", "subscription required",
+               "requires a subscription", "no active subscription", "upgrade your plan", "does not have access",
+               "doesn't have access", "organization has been disabled", "credit balance is too low",
+               "credit balance too low", "not included in your plan")
+_NO_SUBSCRIPTION = re.compile(r"\b(?:requires?|need|needs|without)\b[^.]{0,40}\bsubscription\b"
+                              r"|\bsubscription\b[^.]{0,30}\b(?:required|expired|inactive|not active|has ended|cancel)")
+
+
+def _plan_missing(lowered: str) -> bool:
+    return any(words in lowered for words in _PLAN_WORDS) or bool(_NO_SUBSCRIPTION.search(lowered))
 
 
 def _resets_at(detail: str) -> Optional[str]:
@@ -183,6 +203,17 @@ MOST_WORKING_SECONDS = 3 * 3600.0
 #: What a tool of the agent's may take, as the client is told (ms): it is
 #: run - and may wait for the user - by the agent, which ends it itself.
 MCP_TOOL_TIMEOUT_MS = 24 * 3600 * 1000
+#: AND NEVER GIVEN UP FOR SAYING NOTHING MEANWHILE (the user, 2026-12-10: "关掉 5 分钟上限"): the client has a second limit,
+#: five minutes for a tool with no word of progress (its CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT; 0: none) - one waiting for the
+#: user's click says nothing. Measured: given up at 300 s as it comes, its answer taken at 420 s with this.
+MCP_TOOL_IDLE_MS = 0
+
+
+def tool_waits() -> Dict[str, str]:
+    """What the client is told of how long a tool of the agent's may take."""
+    return {"MCP_TOOL_TIMEOUT": str(MCP_TOOL_TIMEOUT_MS), "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(MCP_TOOL_IDLE_MS)}
+
+
 STATUS_TIMEOUT_SECONDS = 20.0
 #: How long the tool's sign-in state is trusted. Asking it costs a process
 #: launch, and the interfaces that read provider state refresh on a timer:
@@ -323,6 +354,154 @@ NATIVE_READ_NOTE = (
     "change - a file written, code run - is done with the tools you were given."
 )
 
+#: LEAN WITH THE AGENT'S OWN TOOLS (the user, 2026-11-24: "你测试一下2，是不是不影响质量，只减少token消耗"): the kinds of call
+#: whose tools are all the agent's, served over its server, with none of the client's own - no web, no reading of its
+#: own - measured to answer as well with the app's instructions alone (`_command`). Only the kinds measured: the
+#: chat's learning while quiet (agent/chat_digest.py TASK) - 4 of its recorded calls replayed both ways, 6 pairs: the
+#: same lessons and memories within what either way varies from run to run, its memory tools used the same, ~10.5k
+#: tokens less a model turn. Not the Connections round nor the project picture: both search and read pages with the
+#: client's own WebSearch and WebFetch, which the lean command takes away; never work or the chat.
+#: MORE, MEASURED AT SCALE (the user, 2026-11-25: "你能不能做比较大规模的测试呢"): on a read-only copy of the real data,
+#: each call made both ways through the real code and tools, a blind judge given both answers and what each run
+#: looked up, and the full way run twice for the noise between two runs of the same way -
+#:   lessons_general (30): lean judged better 7, worse 5, the same 18; sound 27 of 30 against 24; 12% cheaper;
+#:   lessons_notifications (30): better 6, worse 4, the same 20; sound 27 against 25; 8% cheaper;
+#:   the work step (15 inputs): better 9, worse 4, the same 2; sound 15 of 15 against 10; 15% cheaper.
+#: NOT agenda_build (30): lean looked things up far less (0.5 against 3.1 a call) and was judged worse 23 times of 30,
+#: sound 8 of 30 against 24.
+#: THE WORK MONITOR (the user, 2026-11-29: "永久lean吧"), after its live A/B of 2026-11-25..28 (agent/work/runner.py
+#: MONITOR_ON): ~40% cheaper a look, half the tokens, faster, its one reminder sound.
+#: THE MAIN CHAT IN ITS OWN WORDS, WITH ONLY THE CLIENT'S TOOLS IT MAY USE (the user, 2026-12-02: "这个肯定要删掉";
+#: "换成只用 app 自己的 ... 好的"): Claude Code's instructions are for writing code; of its own tools it is let use
+#: reading (NATIVE_READ) and the web (BUILTIN_WEB) - the only ones any call has ever used - the rest were sent each
+#: time and refused when called. The user's own settings, plugins and hooks still load ("要不你继续加载吧").
+OWN_WORDS_TASKS = frozenset({"agent_instruction"})
+
+LEAN_WITH_ITS_TOOLS = frozenset({"chat_digest", "lessons_general", "lessons_notifications", "work_step",
+                                 "work_monitor",
+                                 # THE SCREEN WORKER (agent/screen_worker.py; the user, 2026-12-02: "屏幕模式用精简调用
+                                 # ... 可以的"): the screen's tools and its own words alone
+                                 "screen_steps"})
+
+#: THE PROMPT CACHE'S LIFETIME, BY THE KIND OF CALL (the user, 2026-11-24: "那你Notifications 改成1 hour cache吧"): Claude
+#: Code's own setting (CLAUDE_CODE_PROMPT_CACHE_TTL, "5m" or "1h", from 2.1.242) set for the call alone. CORRECTED
+#: the same day: Claude Code on the subscription ALREADY writes the hour's cache (every write billed 2x - measured on
+#: 3,292 of 3,293 Play calls and every heartbeat call), so "1h" here changed nothing; what would save is shorter or
+#: none, per kind - left empty until the user chooses (each kind: "5m", or OFF for no cache - DISABLE_PROMPT_CACHING).
+#: Any kind not here: Claude Code's default.
+#: THE HEARTBEAT'S, CHOSEN (the user, 2026-11-24: "可以的") - the last 7 days, in base-priced tokens, an hour / five
+#: minutes / none: the state step 24.8 / 21.4 / 18.1 (none: its prompt is new each time, nothing of it read again);
+#: the notification step 17.3 / 10.9 / 11.4, the people step 10.7 / 6.9 / 8.1, the state heartbeat 3.9 / 2.6 / 8.4
+#: (five minutes: what they read again comes within minutes, at less than an hour's write).
+CACHE_OFF = "off"
+#: NO DEFAULT OF OUR OWN - CLAUDE CODE'S HOUR STANDS for any kind not chosen below. (Five minutes for every call was
+#: asked the same day, "make 5 minutes the default for every call", on an estimate that took a call's reads to be its
+#: own turns; measured again by when each kind's calls come: the chat's turns are minutes apart and read the whole
+#: conversation back from the hour's cache - 2.9 -> ~11.2 million base-priced tokens in 7 days at five minutes - and so
+#: the work sessions', connections' and project pictures'. Undone before it ran; the user told.)
+CACHE_TTL_DEFAULT = ""
+#: The state step back to five minutes (the user, 2026-11-24: "可以的"): the notification step now asks with the
+#: round's own system prompt, seconds after it (heartbeat.py), and reads it back from the state step's write.
+CACHE_TTL_BY_TASK: Dict[str, str] = {"heartbeat:step_state": "5m", "heartbeat:step_notify": "5m",
+                                     "heartbeat:step_people": "5m", "state_heartbeat": "5m",
+                                     # the judgment system's look: its calls come in bursts seconds apart (Haiku)
+                                     "judgment_look": "5m"}
+#: PLAY'S, CHOSEN (the user, 2026-11-24: "1-5都做吧"), by its calls as recorded - each replayed through the cache, five
+#: minutes / an hour / none, in the app's dollars: a room's design and its look (every cause: ":new", ":annex" ...)
+#: and the great ground's survey come a minute apart, their system prompt read again - five minutes;
+#: the calls made once, each its own large message never read again (a growth, a keepsake's three, ...) - none: a
+#: write costs more than reading it plain; the picture's search (play_world_find, its turns minutes apart) - an hour.
+#: The calls that search (mood, muse, great_survey, events, keepsake_find - really searching since 2026-11-24,
+#: playfind.web_invoke) read their prefix again turn by turn, seconds apart: five minutes (measured: a keepsake's
+#: paintings, 2 searches and 2 pages - 29.8k read, 17.8k written at five minutes). Measured on the 12 hours of lean
+#: calls of 2026-11-23/24: Play's input $13.80 -> $10.07 with these alone, $7.87 with one system prompt for a design
+#: and its look, the room library in it, the sizes and scenes told with each call.
+PLAY_CACHE_TTL: Dict[str, str] = {
+    "play_world_find": "1h",
+    **{task: CACHE_OFF for task in (
+        "play_world_grow", "play_world_conceive", "play_world_keepsake_conceive", "play_world_keepsake_paint",
+        "play_world_keepsake_pixels", "play_world_keepsake_look", "play_world_piece", "play_world_piece_look",
+        "play_world_great_plan", "play_world_transport", "play_world_aesthetics", "play_world_crossing",
+        "play_world_make", "play_world_translate", "play_world_look", "play_world_themes", "play_world_tree",
+        "play_world_pick", "co_play")},
+    # five minutes, said - no longer the default (CACHE_TTL_DEFAULT); the land's look (2026-11-24, in place of the
+    # feeling's two calls) searches its field's weather, turn by turn
+    **{task: "5m" for task in ("play_world_room", "play_world_room_look", "play_world_great_survey", "play_world_land_check",
+                               "play_world_muse", "play_world_events", "play_world_keepsake_find")}}
+CACHE_TTL_BY_TASK.update(PLAY_CACHE_TTL)
+#: EACH KIND AT ITS CHEAPEST, BY THE REPLAY OF EVERY CALL SINCE v4-LIGHT (the user, 2026-11-27: "每个地方的cache都是最省钱的
+#: 吗 ... 改成light版本以来所有数据都重放" - "你其它cache可以按现在的改"): 2,678 calls of 2026-11-25..27 replayed through the
+#: cache from what each was counted (its turns, its prefix's fingerprints - models/cache_check.py - and where its first
+#: turn read from, how long before), at five minutes, an hour and none; checked first against the bill as it was
+#: ($182.20 replayed, $181.53 counted). Changed where it saves $0.10 or more on 5 calls or more: those made once, their
+#: write never read - none (an hour's write is twice the input); those read again within minutes - five minutes; a
+#: room's design and its look, read again 5-60 minutes on - an hour. Together $19.91 of $182 in 2.7 days. The
+#: heartbeat's three steps (state, notify, people) wait, to change with where the screen's text goes.
+CACHE_TTL_BY_TASK.update({
+    **{task: CACHE_OFF for task in (
+        "play_day_summary", "play_milestones", "heartbeat_notify_review", "notify_model", "heartbeat_notify_revise",
+        "heartbeat_trigger", "check a reminder is still so", "hang activity on its matters",
+        "state_heartbeat", "heartbeat:same_notification", "brief the user", "work_draft", "todo_check")},
+    **{task: "5m" for task in ("work_session_reviewer", "chat_digest")},
+    # THE CHAT (agent_instruction) AND WHAT FOLLOWS ITS ANSWER (chat_after_answer) LEFT AT CLAUDE CODE'S OWN HOUR (the
+    # user, 2026-11-27: "改回一小时"): the replay had them at five minutes, but those days the application was started
+    # again and again - each start a new live session, its conversation written whole - so the hour was never seen to
+    # read; in use, messages 5-30 minutes apart read the conversation back from the hour's cache (2026-11-24: five
+    # minutes cost the chat about four times as much).
+    **{task: "1h" for task in ("play_world_room:new", "play_world_room_look:new")},
+    # THE HEARTBEAT'S THREE STEPS, NONE (the user, 2026-11-27: "再一起改"): with the record moved from their shared system
+    # prompt into each step's own message (heartbeat.py RECORD_OPENS), nothing of one is read by another - by the
+    # replay, all three none $30.48 against $31.92 at five minutes in 2.7 days.
+    **{task: CACHE_OFF for task in ("heartbeat:step_state", "heartbeat:step_notify", "heartbeat:step_people")},
+    # THE WORK'S CALLS, FIVE MINUTES (the user, 2026-12-02: "可以"): left at Claude Code's own hour, their writes were 62%
+    # of the work's $43.7 in two days (2026-12-01/02, by the calls as recorded) - an hour's write is twice the input,
+    # five minutes' a quarter more - and the hour was never read: each run, and each resume hours later, writes its
+    # prefix again (~100k); within one its turns come seconds apart. About $11 of the $43.7. The urgent reviewer had
+    # been missed beside the ordinary one (five minutes since 2026-11-27).
+    **{task: "5m" for task in ("work_session", "work_session_urgent", "work_session_urgent_reviewer",
+                               "work_monitor", "work_step")},
+    # THE CHAT, FIVE MINUTES TOO (the user, 2026-12-02: "那你改成5min吧"): replayed over 2026-12-01/02 (17 calls), $8.65
+    # at five minutes against $11.49 at the hour - its messages came hours apart, or its session was begun again; once
+    # only (13.6 minutes) the hour was read. Its follow-up (chat_after_answer) left at the hour.
+    "agent_instruction": "5m",
+    # THE WAITING CHECK, FIVE MINUTES (the user, 2026-12-02: "好的"): it opens records it asks for (`expand`) and is asked
+    # again, seconds later, with its whole first message before them - 11 of its 18 looks in 2026-12-01/02, that message
+    # paid twice (up to 300k characters, $0.59 each). Read back, about $1.10 of its $4.19 saved.
+    "hanging_check": "5m"})
+
+
+def cache_setting_of(env: Any) -> str:
+    """THE CACHE'S LIFETIME A CALL WAS RUN WITH (the user, 2026-11-24: "所有prompt调用在debugger模式运行的情况下都记录cache
+    cost, 真实cost, 是否hit cache之类"): "off" (DISABLE_PROMPT_CACHING), "5m" / "1h" (CLAUDE_CODE_PROMPT_CACHE_TTL), or
+    "default" - Claude Code's own. From the environment the client was given, so the user's own setting counts too."""
+    try:
+        if str(env.get("DISABLE_PROMPT_CACHING") or "").strip() not in ("", "0"):
+            return CACHE_OFF
+        return str(env.get("CLAUDE_CODE_PROMPT_CACHE_TTL") or "").strip() or "default"
+    except Exception:                              # pragma: no cover - a record, never the call
+        return ""
+
+
+def _envelope_details(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """What the envelope says of the call besides its four counts (ModelUsage.details): the cache's write by its
+    lifetime (`usage.cache_creation` - ephemeral_5m / ephemeral_1h), its turns, how long it took. Read by the
+    Debugger's cache record only; nothing said, nothing kept. The lifetime asked defaults to the process's own
+    environment (a ready process's call, a live session's turn) - a one-time call says its own (`_invoke`)."""
+    details: Dict[str, Any] = {"cache_setting": cache_setting_of(os.environ)}
+    try:
+        usage = payload.get("usage") or {}
+        split = usage.get("cache_creation") if isinstance(usage, dict) else None
+        if isinstance(split, dict):
+            details["cache_5m"] = int(split.get("ephemeral_5m_input_tokens") or 0)
+            details["cache_1h"] = int(split.get("ephemeral_1h_input_tokens") or 0)
+        for key, name in (("num_turns", "turns"), ("duration_ms", "duration_ms"),
+                          ("duration_api_ms", "duration_api_ms")):
+            if payload.get(key) is not None:
+                details[name] = int(float(payload.get(key) or 0))
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return details
+
 
 #: The most pictures sent with one call, the latest: a document's pages too.
 MOST_PICTURES = 24
@@ -385,14 +564,15 @@ def _system_to_file(command: List[str]) -> "tuple[str, Optional[Path]]":
     command then names the file (--append-system-prompt-file). The prompt,
     and the file to remove once the call is over; none when there is none."""
     import tempfile
-    if "--append-system-prompt" not in command:
+    flag = next((one for one in ("--append-system-prompt", "--system-prompt") if one in command), "")
+    if not flag:
         return "", None
-    at = command.index("--append-system-prompt")
+    at = command.index(flag)
     system = command[at + 1]
     handle, name = tempfile.mkstemp(prefix="pa-system-", suffix=".txt")
     with os.fdopen(handle, "w", encoding="utf-8") as written:
         written.write(system)
-    command[at:at + 2] = ["--append-system-prompt-file", name]
+    command[at:at + 2] = [flag + "-file", name]
     return system, Path(name)
 
 
@@ -446,6 +626,10 @@ class ClaudeCodeProvider(ModelProvider):
         #: and what it was; one asking by aliases at a time.
         self._version_seen: tuple = (0.0, None, "")
         self._asking = threading.Lock()
+        #: WHAT TAKES ITS LOGIN OVER (claude_login_override.py; the user, 2026-11-24: "要加"): what was found by name,
+        #: and when - and, once a call was refused for it, the words said of it and what was found then.
+        self._overrides_seen: tuple = (0.0, [], None)
+        self._login_refused: Optional[tuple] = None
 
     # -- availability -------------------------------------------------------
     def executable(self) -> Optional[str]:
@@ -479,6 +663,8 @@ class ClaudeCodeProvider(ModelProvider):
         self._said = {}
         self._fresh = True
         self._version_seen = (0.0, None, "")
+        self._overrides_seen = (0.0, [], None)
+        self._login_refused = None
         log.info("%s: what was kept of it let go - looked for and asked again",
                  self.display_name)
 
@@ -756,6 +942,76 @@ class ClaudeCodeProvider(ModelProvider):
             return {UNREACHABLE: reason}
         return parsed if isinstance(parsed, dict) else {}
 
+    # -- what takes its login over --------------------------------------------
+    # A KEY SET ELSEWHERE, SAID AS ITSELF (the user, 2026-11-24: "要加"): a key or token in the environment or in a
+    # settings file's "env" block takes precedence over the browser's sign-in, and when it is stale every call is
+    # refused as "Not logged in" while the status still says loggedIn - signing in again changes nothing. Found by
+    # name only (claude_login_override.py): no value is read out, logged, kept or shown, and no file of the user's is
+    # changed - the fix is theirs.
+    def login_overrides(self, force: bool = False) -> List[Dict[str, Any]]:
+        """What takes the place of its browser login, by name (claude_login_override.login_overrides) - looked at
+        at most once a minute, as the sign-in is."""
+        status = getattr(self, "_status_cache", None) or {}
+        key = (bool(status.get("loggedIn")), str(status.get("authMethod") or ""), str(self.workspace or ""))
+        at, found, seen = getattr(self, "_overrides_seen", (0.0, [], None))
+        if not force and at and seen == key and time.time() - at < STATUS_CACHE_SECONDS:
+            return found
+        try:
+            found = login_override.login_overrides(status, workdir=self.workspace)
+        except Exception:                                   # pragma: no cover - never a reason to fail a call
+            log.debug("what takes %s's login over could not be looked at", self.display_name, exc_info=True)
+            found = []
+        self._overrides_seen = (time.time(), found, key)
+        if found and self._changed("login override", login_override.log_line(found)):
+            log.info("%s: set in place of its Claude login, by name: %s", self.display_name,
+                     login_override.log_line(found))
+        return found
+
+    @staticmethod
+    def _overrides_signature(found: List[Dict[str, Any]]) -> tuple:
+        return tuple(sorted((str(one.get("where")), str(one.get("name"))) for one in found
+                            if one.get("kind") != login_override.CONTEXT))
+
+    def _user_settings_path(self) -> str:
+        status = getattr(self, "_status_cache", None) or {}
+        return str(login_override.settings_files(status, managed=[])[0][0])
+
+    def _login_refusal(self) -> str:
+        """The words said when a call was refused for what takes its login over - for as long as that is found still
+        (removed, or "Check again" pressed - `forget` - and it is let go)."""
+        kept = getattr(self, "_login_refused", None)
+        if not kept:
+            return ""
+        message, signature = kept
+        if self._overrides_signature(self.login_overrides()) != signature:
+            self._login_refused = None
+            (getattr(self, "_said", None) or {}).pop("login refused", None)
+            log.info("%s: what took its login over is not found any more", self.display_name)
+            return ""
+        return message
+
+    def _explained(self, exc: ModelInvocationError) -> ModelInvocationError:
+        """A sign-in refusal that a key set elsewhere explains, said as that: where, which name, how to remove it - in
+        place of "Not logged in", which sent the user to sign in again for nothing. Any other failure as it was."""
+        verdict = getattr(exc, "availability", None)
+        if verdict is None or verdict.state not in (AvailabilityState.AUTHENTICATION_REQUIRED,
+                                                    AvailabilityState.CREDENTIAL_INVALID):
+            return exc
+        found = self.login_overrides(force=True)
+        message = login_override.refused_message(
+            found, precedence=login_override.PRECEDENCE in str(verdict.reason or "").lower(),
+            settings_path=self._user_settings_path())
+        if not message:
+            return exc                                      # nothing found: said as ever
+        if self._changed("login refused", message):
+            log.warning("%s: %s", self.display_name, message)   # names and paths only, as the message
+        self._login_refused = (message, self._overrides_signature(found))
+        explained = ModelInvocationError(message, replace(
+            verdict, state=AvailabilityState.CREDENTIAL_INVALID, reason=message,
+            failure_class=FailureClass.USER_ACTION_REQUIRED))
+        explained.__dict__.update({k: v for k, v in exc.__dict__.items() if k != "availability"})
+        return explained
+
     def list_models(self) -> List[ModelDescriptor]:
         # The ones the client named by an alias first: they are the newest.
         known = {one.id for one in MODELS}
@@ -786,11 +1042,14 @@ class ClaudeCodeProvider(ModelProvider):
             # Which client is signed in matters: two clients on one machine can
             # be signed in to different accounts, and the bill follows this one.
             name = CLIENTS.get(client, {}).get("display_name", "the chosen client")
+            # Signed in, by its own word - but its calls refused for a key set elsewhere: that said, not "signed in"
+            # (the user, 2026-11-24: "要加"). Still AUTHENTICATED: signing in again would change nothing.
+            refused = self._login_refusal()
             return AuthStatus(
                 CredentialState.AUTHENTICATED, AuthMethod.NONE, account=account,
-                detail=f"signed in to {name}"
-                       + (f" ({plan})" if plan else "")
-                       + "; this application stores no credential for it",
+                detail=refused or (f"signed in to {name}"
+                                   + (f" ({plan})" if plan else "")
+                                   + "; this application stores no credential for it"),
             )
         unreachable = status.get(UNREACHABLE)
         if unreachable:
@@ -837,6 +1096,13 @@ class ClaudeCodeProvider(ModelProvider):
             return ModelAvailability(
                 available=False, state=AvailabilityState.AUTHENTICATION_REQUIRED,
                 reason=self.SIGN_IN,
+                checked_at=now, failure_class=FailureClass.USER_ACTION_REQUIRED)
+        # A KEY SET ELSEWHERE, NOT ACCEPTED (claude_login_override.py; the user, 2026-11-24): said till it is removed
+        # or "Check again" is pressed - not tried again and again behind a "signed in".
+        refused = self._login_refusal()
+        if refused:
+            return ModelAvailability(
+                available=False, state=AvailabilityState.CREDENTIAL_INVALID, reason=refused,
                 checked_at=now, failure_class=FailureClass.USER_ACTION_REQUIRED)
         return ModelAvailability(available=True, state=AvailabilityState.AVAILABLE,
                                  authentication_valid=True, checked_at=now,
@@ -971,7 +1237,25 @@ class ClaudeCodeProvider(ModelProvider):
         if allowed:
             command += ["--allowedTools", *allowed]
         system = self._system(request, native=bridge is not None)
-        if system:
+        # LEAN WHEN NONE OF ITS OWN TOOLS ARE WANTED (the user, 2026-11-22: "每次调用模型都要经过 Claude Code 命令行，光启动就
+        # 要几秒 ... 这个才是问题呀"): measured, a one-word answer took 5.9-7.6 s with the client's own instructions and
+        # tools (~28k tokens sent each time) and 2.7-3.5 s without - the model itself 0.6-0.7 s either way. A call that
+        # uses no tool of the client's (no agent tools through it, no web of its own, no reading of its own) gets only
+        # the app's instructions in place of the client's, no tools, none of the user's settings, plugins or hooks.
+        lean = bridge is None and not request.builtin_web and request.native_read is None
+        # And a call of a kind measured to answer as well so (LEAN_WITH_ITS_TOOLS, 2026-11-24) whose tools are the
+        # agent's alone, over its server: they stay - "--tools=" takes away only the client's own.
+        lean = lean or (bridge is not None and request.task in LEAN_WITH_ITS_TOOLS and not request.builtin_web
+                        and request.native_read is None and not request.unconfined and not request.live)
+        if lean:
+            # "--flag=" for an empty value: an empty argument can be lost on its way through a launcher script.
+            command += ["--tools=", "--setting-sources=", "--disable-slash-commands",
+                        "--system-prompt", system or "Answer what is asked."]
+        elif request.task in OWN_WORDS_TASKS and not request.unconfined:
+            own = [*(NATIVE_READ if request.native_read is not None else ()),
+                   *(BUILTIN_WEB if request.builtin_web else ())]
+            command += [f"--tools={','.join(own)}", "--system-prompt", system or "Answer what is asked."]
+        elif system:
             command += ["--append-system-prompt", system]
         return command
 
@@ -1017,11 +1301,33 @@ class ClaudeCodeProvider(ModelProvider):
         return command
 
     def invoke(self, request: ModelRequest, model: str) -> ModelResponse:
+        # Every way a call is made - one-time, a process kept ready, the live session - refused for a key set
+        # elsewhere is said as that (`_explained`; the user, 2026-11-24: "要加"); one that answers lets it go.
+        try:
+            response = self._answer(request, model)
+        except ModelInvocationError as exc:
+            explained = self._explained(exc)
+            if explained is exc:
+                raise
+            raise explained from exc
+        if getattr(self, "_login_refused", None):
+            self._login_refused = None
+            (getattr(self, "_said", None) or {}).pop("login refused", None)    # a later refusal logged again
+            log.info("%s answers again: what took its login over is accepted now", self.display_name)
+        return response
+
+    def _answer(self, request: ModelRequest, model: str) -> ModelResponse:
         cli = self.executable()
         if not cli:
             verdict = self.check_availability(model)
             raise ModelInvocationError(verdict.reason or "Claude Code is unavailable",
                                        verdict)
+        # ONE LIVE SESSION FOR THE CONVERSATION (models/providers/claude_live.py; the user, 2026-11-22): its own system
+        # text - without what changes from turn to turn, which goes with the message - and its tools served for as long
+        # as it lives. Only with tools run by the agent (its server's), never without the sandbox.
+        live = bool(request.live) and callable(request.tool_runner) and not request.unconfined
+        if live and request.live.get("system"):
+            request = replace(request, system=request.live["system"])
         # Its own reading only where the places it is denied fit on the
         # command line (Windows ends one at 32,767 characters): past that it
         # is not offered - never offered with a place left out.
@@ -1049,6 +1355,22 @@ class ClaudeCodeProvider(ModelProvider):
         if request.native_read is not None:
             request = replace(request, system="\n\n".join(
                 one for one in (request.system, NATIVE_READ_NOTE) if one))
+        if live:
+            from .claude_live import pool_of
+            return pool_of(self).turn(self, request, model, cli, web)
+        # A PROCESS KEPT READY FOR IT (models/providers/claude_warm.py; the user, 2026-11-24: "为什么这个也花了10秒" -
+        # "都做"): a call that asks for one by its kind (metadata "warm", the quick voice's) and is lean - no tools, no
+        # web or reading of the client's own, the sandbox kept - is answered by the process started for it beforehand
+        # with the very command of this one; none ready, or any trouble before its answer, and the call is made as ever.
+        warm = str((request.metadata or {}).get("warm") or "") if isinstance(request.metadata, dict) else ""
+        if warm and self._lean_call(request, web):
+            from .claude_warm import pool_of as warm_pool
+            pool = warm_pool(self)
+            try:
+                answered = pool.turn(self, request, model, cli, warm)
+                return answered if answered is not None else self._invoke(request, model, cli, None)
+            finally:
+                pool.again(warm)                    # the next made ready once this call is over, either way
         # A server for the call when it has tools to serve - or its own web
         # tools to check: without it, no hook could ask.
         if (request.tools or web) and callable(request.tool_runner):
@@ -1058,6 +1380,23 @@ class ClaudeCodeProvider(ModelProvider):
                             checks=_unconfined_checks(request)) as bridge:
                 return self._invoke(request, model, cli, bridge)
         return self._invoke(request, model, cli, None)
+
+    @staticmethod
+    def _lean_call(request: ModelRequest, web: bool = False) -> bool:
+        """A call with nothing of the client's own or the agent's tools - the lean command (`_command`): what a process
+        kept ready may answer (claude_warm.py)."""
+        return (not request.tools and not web and not request.builtin_web and request.native_read is None
+                and not request.unconfined and not request.live)
+
+    def prepare(self, request: ModelRequest, model: str) -> bool:
+        """A PROCESS MADE READY for calls like `request` (ModelManager.prepare; claude_warm.py) - only for a lean call
+        that asks for one by its kind (metadata "warm"). True when one is ready or being started."""
+        warm = str((request.metadata or {}).get("warm") or "") if isinstance(request.metadata, dict) else ""
+        cli = self.executable()
+        if not warm or not cli or not self._lean_call(request):
+            return False
+        from .claude_warm import pool_of as warm_pool
+        return warm_pool(self).prepare(self, request, model, cli, warm)
 
     def _invoke(self, request: ModelRequest, model: str, cli: str,
                 bridge: Any) -> ModelResponse:
@@ -1091,7 +1430,16 @@ class ClaudeCodeProvider(ModelProvider):
         # and a tool of the agent's not cut off by the client: the agent
         # runs it, may wait for the user in it, and ends it itself.
         env["ENABLE_TOOL_SEARCH"] = "false"
-        env["MCP_TOOL_TIMEOUT"] = str(MCP_TOOL_TIMEOUT_MS)
+        env.update(tool_waits())
+        task = str(request.task or "")
+        # By its kind - "play_world_room:new" as "play_world_room" (a cause after the colon) - its own first.
+        ttl = CACHE_TTL_BY_TASK.get(task) or CACHE_TTL_BY_TASK.get(task.split(":", 1)[0] if not
+                                                                    task.startswith("heartbeat:") else task)
+        if ttl == CACHE_OFF:
+            env["DISABLE_PROMPT_CACHING"] = "1"                # nothing of this call kept (CACHE_TTL_BY_TASK)
+        elif ttl or CACHE_TTL_DEFAULT:
+            # Its kind's own lifetime (CACHE_TTL_BY_TASK); any other, Claude Code's own (CACHE_TTL_DEFAULT: none set).
+            env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = ttl or CACHE_TTL_DEFAULT
         try:
             completed = children.run(
                 command,
@@ -1153,6 +1501,22 @@ class ClaudeCodeProvider(ModelProvider):
             raise ModelInvocationError(message, ModelAvailability(
                 available=False, state=AvailabilityState.UNKNOWN_ERROR,
                 reason=message, failure_class=FailureClass.UNKNOWN))
+        response = self._from_payload(completed, payload, request, model, bridge)
+        # The lifetime this call was run with, as its own environment said (the Debugger's cache record, 2026-11-24).
+        response.usage.details["cache_setting"] = cache_setting_of(env)
+        response.usage.details["per_turn"] = stream.turns()
+        response.usage.details["client_tools"] = stream.client_tools()
+        response.usage.details["client_calls"] = stream.client_calls()
+        response.usage.details["agent_tools"] = stream.agent_tools()
+        # Sent lean (its own words and tools left out, `_command`) or not - the cache check says which.
+        response.usage.details["lean"] = "--tools=" in command
+        log.debug("claude code answered in %.0f ms", (time.perf_counter() - started) * 1000)
+        return response
+
+    def _from_payload(self, completed: subprocess.CompletedProcess, payload: Dict[str, Any],
+                      request: ModelRequest, model: str, bridge: Any) -> ModelResponse:
+        """The client's envelope read as the answer - a one-time call's and a ready process's alike
+        (claude_warm.py): an error said as one, else the words, what was used, who answered."""
         if payload.get("is_error"):
             verdict = self._translate(completed, payload)
             if self._changed("call", verdict.reason or "failed"):
@@ -1178,7 +1542,6 @@ class ClaudeCodeProvider(ModelProvider):
             estimated_cost=(self._usage.estimated_cost or 0.0)
             + float(payload.get("total_cost_usd") or 0.0),
         )
-        log.debug("claude code answered in %.0f ms", (time.perf_counter() - started) * 1000)
         return ModelResponse(
             text="" if tool_calls else text,
             tool_calls=tool_calls,
@@ -1229,7 +1592,7 @@ class ClaudeCodeProvider(ModelProvider):
                           output_tokens=output_tokens,
                           cached_input_tokens=cached,
                           cache_written_tokens=written,
-                          cost_usd=cost)
+                          cost_usd=cost, details=_envelope_details(payload))
 
     @staticmethod
     def _answered_by(payload: Dict[str, Any]) -> str:
@@ -1296,10 +1659,9 @@ class ClaudeCodeProvider(ModelProvider):
                          "invalid api key", "unauthorized", "authenticat",
                          "oauth", "session expired", "sign in again",
                          "log in again", '"loggedin": false')
-        if any(phrase in lowered for phrase in needs_sign_in):
-            state = AvailabilityState.AUTHENTICATION_REQUIRED
-            failure = FailureClass.USER_ACTION_REQUIRED
-        elif ("rate" in lowered and "limit" in lowered) or _limit_reached(lowered):
+        # NOT ENOUGH TOKENS IS NOT "NO MODEL" (the user, 2026-11-22: "token不够的时候和没有subscription处理的情况应该分开"):
+        # a window used up first - it waits, and is never the user's to fix; then no subscription; then a sign-in.
+        if ("rate" in lowered and "limit" in lowered) or _limit_reached(lowered):
             # "You've hit your session limit · resets 11:50pm
             # (Europe/Lisbon)" - which says "limit" without saying "rate",
             # and was therefore an unknown error: the one class of failure
@@ -1307,12 +1669,32 @@ class ClaudeCodeProvider(ModelProvider):
             # what to do about. It waits, and it says how long for.
             state = AvailabilityState.RATE_LIMITED
             failure = FailureClass.TEMPORARY
-        elif "usage limit" in lowered or "quota" in lowered:
-            state = AvailabilityState.QUOTA_EXHAUSTED
+            from .. import usage_budget
+            usage_budget.seen_limit_hit(detail)      # closed till it resets; the room learned (models/usage_budget.py)
+        elif _plan_missing(lowered):
+            state = AvailabilityState.SUBSCRIPTION_REQUIRED
             failure = FailureClass.USER_ACTION_REQUIRED
+        elif any(phrase in lowered for phrase in needs_sign_in):
+            state = AvailabilityState.AUTHENTICATION_REQUIRED
+            failure = FailureClass.USER_ACTION_REQUIRED
+        elif "usage limit" in lowered or "quota" in lowered:
+            # A window used up, its reset not said ("Your usage limit has been reached"): it waits all the same - it
+            # was filed as the user's to fix, and every part of the agent said "the model is unavailable".
+            state = AvailabilityState.RATE_LIMITED
+            failure = FailureClass.TEMPORARY
+            from .. import usage_budget
+            usage_budget.seen_limit_hit(detail)
         else:
             state = AvailabilityState.UNKNOWN_ERROR
             failure = FailureClass.UNKNOWN
+        # ITS WARNING THAT ANOTHER SOURCE WINS kept with a sign-in refusal (the user, 2026-11-24: "要加"): "... is set
+        # and takes precedence over your claude.ai login" comes before "Not logged in", on either stream - read after
+        # the class is settled, so it changes nothing of that; ClaudeCodeProvider._explained says what it means.
+        if state is AvailabilityState.AUTHENTICATION_REQUIRED and login_override.PRECEDENCE not in lowered:
+            warned = next((line.strip() for line in ((completed.stderr or "") + "\n" + printed).splitlines()
+                           if login_override.PRECEDENCE in line.lower()), "")
+            if warned:
+                detail = f"{detail[:150]} ({warned[:140]})"
         return ModelAvailability(
             available=False, state=state,
             reason=detail or f"{CLI_NAME} exited with code {completed.returncode}",
@@ -1334,6 +1716,12 @@ class ClaudeCodeProvider(ModelProvider):
             "stores_no_credential": True,
             "signed_in_as": status.get("email"),
             "subscription": status.get("subscriptionType"),
+            # WHAT TAKES ITS LOGIN OVER, BY NAME (the user, 2026-11-24: "要加"): shown quietly in Settings while its
+            # calls work (a key chosen on purpose, a relay); refused, its own words are the status's (`_explained`).
+            "login_overrides": [{"where": one["where"], "name": one["name"], "kind": one["kind"]}
+                                for one in self.login_overrides()],
+            "login_override_note": ("" if self._login_refusal()
+                                    else login_override.info_message(self.login_overrides())),
             "note": "Answers come from Claude Code on this machine, using its own "
                     "sign-in and billed to its account. It is run with no tools, so "
                     "it cannot read or write anything on your behalf.",
@@ -1346,6 +1734,18 @@ def _result_of(stdout: Optional[str]) -> Any:
     client answering with one JSON object, that object. ValueError when
     there is neither."""
     text = (stdout or "").strip()
+    # THE CLIENT'S OWN WORD ON THE PLAN'S WINDOWS (its rate_limit_event), told to the room kept (models/usage_budget.py).
+    if '"rate_limit_event"' in text:
+        from .. import usage_budget
+        for line in text.splitlines():
+            if '"rate_limit_event"' not in line:
+                continue
+            try:
+                event = json.loads(line.strip())
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+                usage_budget.seen_rate_limit(dict(event.get("rate_limit_info") or {}))
     for line in reversed(text.splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -1372,6 +1772,12 @@ class _Stream:
         self.working = 0.0
         self.mark = time.monotonic()
         self.usage: Dict[str, Dict[str, int]] = {}
+        #: Each tool the model asked for, by its use's id: the agent's (over its server, "mcp__...") or the client's
+        #: own (Read, Glob, Grep, Bash ...) - the Debugger's cache check counts the client's (call_cache.py).
+        self.tool_uses: Dict[str, str] = {}
+        #: THE CLIENT'S OWN CALLS, WHOLE (the user, 2026-11-28: "这个能加上吗 ... 可以的，这个记录下来"): by its use's id, its
+        #: name, what it was given and the start of what came back - kept with the agent's own tools' (`client_calls`).
+        self.client_uses: Dict[str, Dict[str, Any]] = {}
         self.text = ""
 
     def _said(self, line: str) -> None:
@@ -1399,7 +1805,11 @@ class _Stream:
             self._said(line)
         if self.request.unconfined and '"tool_result"' in line:
             self._refusals(line)
-        if '"usage"' not in line or not callable(self.request.on_usage):
+        if '"tool_result"' in line and self.client_uses:
+            self._client_results(line)
+        # Each turn's usage kept whether or not anyone waits for it - the Debugger's cache check reads it per turn
+        # (models/call_cache.py, the user, 2026-11-25: "所有有model call的地方都检查").
+        if '"usage"' not in line:
             return
         try:
             event = json.loads(line)
@@ -1408,11 +1818,21 @@ class _Stream:
         message = event.get("message") if isinstance(event, dict) else None
         if event.get("type") != "assistant" or not isinstance(message, dict):
             return
+        for block in message.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                ident = str(block.get("id") or len(self.tool_uses))
+                name = str(block.get("name") or "")
+                self.tool_uses[ident] = name
+                if name and not name.startswith("mcp__"):
+                    given = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    self.client_uses[ident] = {"name": name, "input": given, "result": ""}
         usage = message.get("usage") or {}
         self.usage[str(message.get("id") or len(self.usage))] = {
             key: int(usage.get(key) or 0) for key in
             ("input_tokens", "output_tokens", "cache_read_input_tokens",
              "cache_creation_input_tokens")}
+        if not callable(self.request.on_usage):
+            return
         total = {key: sum(one[key] for one in self.usage.values())
                  for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                              "cache_creation_input_tokens")}
@@ -1423,6 +1843,47 @@ class _Stream:
                 cache_written_tokens=total["cache_creation_input_tokens"]))
         except Exception:                    # pragma: no cover - the caller's count
             log.debug("could not report a call's usage so far", exc_info=True)
+
+    def turns(self) -> List[Dict[str, int]]:
+        """EACH TURN'S CACHE, in order: new input, read from the cache, written to it, put out."""
+        return [{"input": one["input_tokens"], "read": one["cache_read_input_tokens"],
+                 "written": one["cache_creation_input_tokens"], "output": one["output_tokens"]}
+                for one in self.usage.values()]
+
+    def client_tools(self) -> Dict[str, int]:
+        """THE CLIENT'S OWN TOOLS THE MODEL USED (not the agent's, which come over its server as "mcp__..."), by name."""
+        out: Dict[str, int] = {}
+        for name in self.tool_uses.values():
+            if name and not name.startswith("mcp__"):
+                out[name] = out.get(name, 0) + 1
+        return out
+
+    def _client_results(self, line: str) -> None:
+        """What came back to each of the client's own calls - its start (a file's first lines, the paths a Glob found)."""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return
+        message = event.get("message") if isinstance(event, dict) else None
+        if not isinstance(message, dict) or event.get("type") != "user":
+            return
+        for part in message.get("content") or []:
+            if not isinstance(part, dict) or part.get("type") != "tool_result":
+                continue
+            one = self.client_uses.get(str(part.get("tool_use_id") or ""))
+            if one is None:
+                continue
+            content = part.get("content")
+            text = content if isinstance(content, str) else " ".join(
+                str(piece.get("text") or "") for piece in content or [] if isinstance(piece, dict))
+            one["result"] = ("(refused) " if part.get("is_error") else "") + " ".join(str(text).split())[:600]
+
+    def client_calls(self) -> List[Dict[str, Any]]:
+        """THE CLIENT'S OWN CALLS, IN ORDER: [{name, input, result}] - for the agent's record of what it did."""
+        return [dict(one) for one in self.client_uses.values()]
+
+    def agent_tools(self) -> int:
+        return sum(1 for name in self.tool_uses.values() if name.startswith("mcp__"))
 
     def _refusals(self, line: str) -> None:
         """WITHOUT THE SANDBOX: each of its own tools refused for want of

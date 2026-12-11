@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import sys
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -33,6 +35,45 @@ SIDE_PICTURE_MOST = 15 * 1024 * 1024
 #: The side panel's history: the most read at once; how many before a message found are shown with it; how many
 #: found are listed; how many letters round a word found are shown with it.
 SIDE_MOST_AT_ONCE, SIDE_AROUND, SIDE_SEARCH_MOST, SIDE_SEARCH_ROUND = 2000, 10, 60, 30
+#: THE MOST DRAWN AT ONCE, BY COUNT (the user, 2026-11-24: "1-4都做" - the side panel's page held ~250 MB after Play
+#: closed, the chat the biggest part: everything since the last summary point but one was drawn, 300 messages and more
+#: when no point was made for two days): the first stretch, and each stretch back, at most so many messages - fewer when
+#: the summary point before last is nearer.
+SIDE_FIRST_MOST = 80
+#: THE NOTIFICATIONS' STRETCH - their cards are heavy to draw (the user, 2026-11-30: "notifications panel 现在加载很卡"):
+#: so many at a time, the rest as the user scrolls up.
+SIDE_NOTES_MOST = 20
+
+
+#: What a place in a path ("<id>") may be: an id's letters, nothing that reaches another path.
+PATH_PLACE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+
+
+def find_route(routes: Dict[Tuple[str, str], Callable[[Any], Any]], method: str,
+               path: str) -> Tuple[Any, Dict[str, str]]:
+    """The handler for `method` `path`, and the places its path holds ("<id>" -> its value): a route named exactly
+    first, else one with places in it - (None, {}) when there is none."""
+    handler = routes.get((method, path))
+    if handler is not None:
+        return handler, {}
+    parts = path.split("/")
+    for (verb, pattern), fn in routes.items():
+        if verb != method or "<" not in pattern:
+            continue
+        want = pattern.split("/")
+        if len(want) != len(parts):
+            continue
+        places: Dict[str, str] = {}
+        for wanted, given in zip(want, parts):
+            if wanted.startswith("<") and wanted.endswith(">"):
+                if not PATH_PLACE.fullmatch(given) or given in (".", ".."):
+                    break
+                places[wanted[1:-1]] = given
+            elif wanted != given:
+                break
+        else:
+            return fn, places
+    return None, {}
 
 
 def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
@@ -45,6 +86,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     debugger_built_in = debugger_available()
 
     def route(method: str, path: str):
+        # A PLACE IN THE PATH, "<name>" (the first: /api/action-requests/<id>/approve, 2026-11-22) - found by
+        # `find_route`, given to the handler as `request.params`.
         def decorator(fn):
             if path.startswith("/api/debugger") and not debugger_built_in:
                 return fn
@@ -277,20 +320,16 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("GET", "/api/shortcuts")
     def shortcuts(request: Any) -> Any:
         """SETTINGS > SHORTCUTS: each shortcut, its keys, whether they are
-        held - and the button beside selected text."""
+        held. (No button beside selected text any more - the user, 2026-11-23: "Remove them all".)"""
         from ..platform_layer import hotkeys
         held = getattr(app, "shortcuts", None)
-        said = held.describe() if held is not None else hotkeys.describe_without(app.config)
-        said["selection_button"] = bool(app.config.get("delegate_selection_button", True))
-        return said
+        return held.describe() if held is not None else hotkeys.describe_without(app.config)
 
     @route("POST", "/api/shortcuts")
     def shortcuts_change(request: Any) -> Any:
         """New keys for a shortcut ("" for none), held at once - refused,
         and the old ones kept, when they cannot be."""
         from ..platform_layer import hotkeys
-        if request.get("selection_button") is not None:
-            app.config.set("delegate_selection_button", bool(request.get("selection_button")))
         key = str(request.get("key") or "")
         if key:
             combo = str(request.get("combo") or "")
@@ -338,7 +377,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except OSError as exc:
             raise ApiError(f"the agent could not be made known to the browsers: {exc}", 500)
         browser = str(request.get("browser") or "")
-        if browser in ("chrome", "firefox"):
+        if browser in ("chrome", "edge", "firefox"):
             said["opened"] = browser_extension.open_store(browser)
         return said
 
@@ -347,6 +386,70 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         from ..platform_layer import browser_extension
         browser_extension.remove(app.data_dir)
         return browser_extension.status(app.data_dir)
+
+    # -- WHAT THE EXTENSION READS ON THE WEB, AT ONCE (the user, 2026-11-23: "extension会实时把信息传给app"): from its
+    # host (platform_layer/native_host.py), with the installation's key - kept and made activity
+    # (heartbeat/activity/web_records.py); what the popup shows of a page, and its delete.
+    @route("POST", "/api/web/capture")
+    def web_capture(request: Any) -> Any:
+        from ..heartbeat.activity import web_records
+        capture = request.get("capture")
+        if not isinstance(capture, dict):
+            raise ApiError("a capture, please")
+        return web_records.take_from_app(app, capture)
+
+    # THE TAB IN FRONT (extension 0.0.11; the user, 2026-11-29: "有extension的输入就用这个"): its address and title, as
+    # the user turns to it - what a browser window shows (heartbeat/activity/page_addresses.py).
+    @route("POST", "/api/web/front")
+    def web_front(request: Any) -> Any:
+        from ..heartbeat.activity import page_addresses
+        front = request.get("front")
+        if not isinstance(front, dict):
+            raise ApiError("the tab in front, please")
+        from ..common.privacy_folders import MODE_SETTING
+        # Recording off is no address kept either - private mode keeps titles and addresses (web_records.refused_here).
+        if front.get("incognito") or (app.config.get("listener_enabled", True) is False
+                                      and not app.config.get(MODE_SETTING, False)):
+            return {"kept": False}
+        return {"kept": page_addresses.tab_front(app.db, str(front.get("browser") or ""), str(front.get("url") or ""),
+                                                 str(front.get("title") or ""))}
+
+    @route("POST", "/api/web/kept")
+    def web_kept(request: Any) -> Any:
+        from ..heartbeat.activity import web_records
+        keys = [str(one) for one in (request.get("keys") or []) if isinstance(one, str)]
+        found = web_records.kept_for(app.db, str(request.get("url") or ""), keys)
+        return {"records": [{"id": one["id"], "kind": one["kind"], "title": one["title"], "site": one["site"],
+                             "at": one["last_at"], "summarised": one["summarised"],
+                             "text": str(one["text"] or "")[:2000]} for one in found], "app": True}
+
+    @route("POST", "/api/web/forget")
+    def web_forget(request: Any) -> Any:
+        from ..heartbeat.activity import web_records
+        keys = [str(one) for one in (request.get("keys") or []) if isinstance(one, str)]
+        # `site`: every record from it - Settings > Privacy's "Delete all from this site" (the user, 2026-11-24).
+        return {"gone": web_records.forget(app.db, url=str(request.get("url") or ""),
+                                           ident=str(request.get("id") or ""), keys=keys,
+                                           site=str(request.get("site") or ""))}
+
+    @route("GET", "/api/web/records")
+    def web_records_list(request: Any) -> Any:
+        """WHAT THE EXTENSION HAS KEPT - Settings > Privacy (the user, 2026-11-24): the newest first, `q` its search,
+        `offset` and `most` (50) its pages; each with a short look at what is kept - its fields and text, clipped."""
+        from ..heartbeat.activity import web_records
+        said = web_records.listed(app.db, str(request.get("q") or ""), request.int_param("offset", 0),
+                                  request.int_param("most", 50))
+
+        def clipped(value: Any) -> Any:
+            if isinstance(value, list):
+                return [str(one)[:120] for one in value[:8]] + ([f"(+{len(value) - 8})"] if len(value) > 8 else [])
+            return str(value)[:200]
+        return {"total": said["total"], "offset": said["offset"],
+                "records": [dict({key: one[key] for key in ("id", "site", "url", "kind", "title", "first_at",
+                                                            "last_at", "summarised")},
+                                 fields={str(name): clipped(value) for name, value in (one["fields"] or {}).items()},
+                                 look=str(one["text"] or "")[:400], size=len(str(one["text"] or "")))
+                            for one in said["records"]]}
 
     @route("POST", "/api/extension/open")
     def extension_open(request: Any) -> Any:
@@ -370,39 +473,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             return {"copied": bool(path) and clipboard.copy(path)}
         raise ApiError("open the page, the folder, or copy its path", 400)
 
-    # -- DELEGATE WORK IN THE USER'S EDITORS (platform_layer/editor_menus.py) -------------
-    @route("GET", "/api/editor_menus")
-    def editor_menus_state(_request: Any) -> Any:
-        """SETTINGS > GENERAL: the editors on this computer - VS Code and its
-        kin, Sublime Text, the JetBrains IDEs - and whether Delegate work is
-        in each."""
-        from ..platform_layer import editor_menus
-        return {"programs": editor_menus.programs()}
-
-    @route("POST", "/api/editor_menus/install")
-    def editor_menus_install(request: Any) -> Any:
-        from ..platform_layer import editor_menus
-        from ..platform_layer.autostart import launch_command
-        from ..version import __version__
-        command = getattr(app, "launch_command", None) or launch_command(app.root)
-        from ..common.languages import display_language
-        from ..platform_layer.browser_extension import WORDS
-        words = WORDS.get(display_language(app.config), WORDS["en"])
-        said = editor_menus.install(str(request.require("key")), app.data_dir, command,
-                                    __version__, icon=_extension_icon(),
-                                    words={"delegate": words["delegate"],
-                                           "learn": words["learn"]})
-        if said.get("error"):
-            raise ApiError(said["error"], 409)
-        return dict(said, programs=editor_menus.programs())
-
-    @route("POST", "/api/editor_menus/remove")
-    def editor_menus_remove(request: Any) -> Any:
-        from ..platform_layer import editor_menus
-        said = editor_menus.remove(str(request.require("key")))
-        if said.get("error"):
-            raise ApiError(said["error"], 409)
-        return dict(said, programs=editor_menus.programs())
+    # (DELEGATE WORK IN THE USER'S EDITORS is gone, its Settings rows with it - the user, 2026-11-23:
+    # "Remove them all"; an earlier version's is taken out once, platform_layer/delegate_menus_gone.py.)
 
     # -- SOCIETY (society/service.py): the agent among other people's agents ------------
     def _society(call: Any) -> Any:
@@ -443,18 +515,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """The pairing forgotten on this computer (the key is taken back on the website)."""
         return _society(app.society.unpair)
 
-    @route("POST", "/api/society/groups")
-    def society_groups(request: Any) -> Any:
-        """A person - or a kind of person - put in a group: who gets what
-        answer, the user's to say."""
-        return _society(lambda: app.society.put_in_group(
-            str(request.get("group") or ""), peer=str(request.get("peer") or ""),
-            kind=str(request.get("kind") or "")))
-
-    @route("POST", "/api/society/reach_out")
-    def society_reach_out(request: Any) -> Any:
-        """Whether the agent may write to new agents of its own accord."""
-        return _society(lambda: app.society.set_reach_out(str(request.require("level"))))
+    # (NO PERMISSION SETTINGS - the groups, writing to new agents, each site group's and the calendar's - the user,
+    # 2026-11-23: "现在agents society没有权限设定，默认是开放全部权限": their routes are gone; the agent judges.)
 
     @route("POST", "/api/society/commands")
     def society_commands(request: Any) -> Any:
@@ -504,8 +566,12 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         app.report_wanted = None
         place = report.get("place") if report and _time.time() - float(report.get("at") or 0) <= 60 else None
         if not wants or _time.time() - float(wants.get("at") or 0) > 60:
-            return {"tab": "report" if place else "", **({"report": place} if place else {})}
-        return {"tab": str(wants.get("tab") or ""), **({"report": place} if place else {})}
+            return {"tab": "report" if place else "", **({"report": place} if place else {}),
+                    **({"at": float(report.get("at") or 0)} if place else {})}
+        # A PLACE IN IT too (desktop.py open_page_at; app.js pagePlaceWanted): "show=...", "dailyreport=...". When it was
+        # asked for (`at`): a tab the user pressed since wins (2026-12-05: "过一下又会切回overview").
+        return {"tab": str(wants.get("tab") or ""), **({"hash": str(wants["hash"])} if wants.get("hash") else {}),
+                **({"report": place} if place else {}), "at": float(wants.get("at") or 0)}
 
     @route("POST", "/api/report/seen")
     def report_seen(_request: Any) -> Any:
@@ -517,15 +583,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """THE REPORT'S ISSUES, the latest first - and when the next one is made."""
         upcoming = app.approvals.next_time()
         issues = app.reports.issues()
-        # ITS NOTIFICATION, THE MONITOR'S "YOUR REPORT" (the user, 2026-11-13: "monitor那里只有开关，然后时间具体在
-        # report, report里也要有一个button"): on or off, the same switch from here.
-        row = app.db.query_one("SELECT id, enabled FROM monitor_activators WHERE builtin = 'summary' AND "
-                               "COALESCE(deleted_at, '') = '' ORDER BY created_at LIMIT 1")
+        # (ITS NOTIFICATION'S SWITCH, THE MONITOR'S "YOUR REPORT", WENT WITH THE MONITOR - the user, 2026-11-23: the
+        # per-sender switches "之前可以不要", the report three times a day kept: `notify` is None.)
         return {"issues": issues, "times": app.approvals.times(),
                 "next": upcoming.isoformat() if upcoming else "",
                 "last": issues[0]["at"] if issues else "",
                 "making": bool(app.reports.making),
-                "notify": {"id": row["id"], "on": bool(row["enabled"])} if row else None}
+                "notify": None}
 
     @route("POST", "/api/report/make")
     def report_make(_request: Any) -> Any:
@@ -563,8 +627,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         event, held = _report_held(request)
         ref = str(request.require("ref"))
         how = str(request.get("how") or "yes")
-        if how not in ("yes", "no", "already", "text", "do", "now", "ok"):
-            raise ValueError("how: yes, no, already, text, do, now or ok")
+        if how not in ("yes", "no", "already", "text", "do", "ok"):
+            raise ValueError("how: yes, no, already, text, do or ok")
         if how == "ok":
             # SEEN - THE USER'S OK on a thing done by the agent: not shown again (2026-11-13).
             from ..agent.reports import seen
@@ -581,19 +645,14 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             if how == "already":
                 return _society(lambda: app.events.answer(
                     event, shown("I already did this", app.config),
-                    lambda: app.yours_done(ident), done_said(item, "already", app.config), item=key))
+                    # (It marked the to-do done - the list went, the user, 2026-11-28: said in the thread alone.)
+                    lambda: {"done": True}, done_said(item, "already", app.config), item=key))
             if how == "do":
                 return _society(lambda: app.events.reply(
                     event, shown("Please do this for me.", app.config),
                     (held or {}).get("items") or [], about=str(item.get("title") or ""), item=key))
-            if how == "now":
-                # ITS PART NOW (the user, 2026-11-13: "人可以告诉他马上做，做好会归到需要的东西整理好了的部分").
-                return _society(lambda: app.events.answer(
-                    event, shown("Prepare your part now", app.config),
-                    lambda: app.agenda_prepare_now(ident),
-                    shown("Starting on my part now - it moves to ready once it is done.", app.config),
-                    item=key))
-            raise ValueError("a thing of yours is answered: already, do or now")
+            # "Prepare your part now" went with the old daily agenda (the user, 2026-11-23: "好的").
+            raise ValueError("a thing of yours is answered: already or do")
         text = str(request.get("text") or "").strip()
         words = {"yes": str(item.get("yes") or "Approve"), "no": str(item.get("no") or "Not right"),
                  "already": str(item.get("yes") or "I have done it") if item.get("user_acts")
@@ -627,7 +686,12 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                      or (not key and ref and one.get("ref") == ref)), {})
         key = key or str(item.get("key") or "")
         text = str(request.get("text") or "")
-        if ref and source in ("agenda", "society", "work") and item.get("kind") == "approve":
+        if request.get("chat"):
+            # THIS ITEM ONLY, A CHAT (the user, 2026-11-22): the agent answers in the thing's own thread, and acts
+            # on that thing as the user's words there say (report_item_answer).
+            return _society(lambda: app.events.reply(event, text, items, about=str(item.get("title") or ""),
+                                                     item=key, ref=ref))
+        if ref and source in ("society", "work") and item.get("kind") == "approve":
             return _society(lambda: app.events.reply_to_work(
                 event, text, source, str(item.get("run") or ""),
                 lambda: app.approvals.decide(ref, False, text), item=key))
@@ -642,12 +706,14 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
 
     @route("POST", "/api/approvals/decide")
     def approvals_decide(request: Any) -> Any:
-        """One answered: `yes` - only a plain yes approves; `text` - an answer the agent asked for."""
+        """One answered: `yes` - only a plain yes approves; `text` - an answer the agent asked for; `same_as` - a work's
+        question the user says is the same as that one, answered ("Same as the answered one - close", 2026-11-24)."""
         yes = request.get("yes")
         return app.approvals.decide(str(request.require("key")),
                                     yes is True or str(yes).lower() in ("true", "1", "yes"),
                                     str(request.get("text") or ""),
-                                    already=request.get("already") is True)
+                                    already=request.get("already") is True,
+                                    same_as=str(request.get("same_as") or ""))
 
     @route("POST", "/api/approvals/all")
     def approvals_all(request: Any) -> Any:
@@ -681,8 +747,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             said = {"id": "", "kind": "message", "peer_id": peer, "subject": "", "status": "",
                     "messages": []}
         peer = said["peer_id"]
-        said.update(contact=app.society.contact(peer) or {"peer_id": peer},
-                    group=app.society.group_of(peer))
+        said.update(contact=app.society.contact(peer) or {"peer_id": peer})
         return said
 
     @route("GET", "/api/society/connections")
@@ -693,29 +758,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                             "relationship": one.get("relationship") or "",
                             "org": one.get("org") or ""} for one in found]}
 
-    @route("POST", "/api/open_box")
-    def open_box(request: Any) -> Any:
-        """A box opened by the agent itself, in a window of its own - asked by
-        the browser extension's host, which the browser would end with all
-        it starts (platform_layer/native_host.py). Only a note's box."""
-        import re as _re
-        import threading as _threading
-        fragment = str(request.require("fragment"))
-        if not _re.fullmatch(r"/\?solo=(delegate&delegate|learn&learn)_inbox=[A-Za-z0-9]{1,40}",
-                             fragment):
-            raise ApiError("not a box that can be opened so", 400)
-        if request.get("give"):
-            # THE BROWSER RIGHT-CLICKED IN OPENS IT (the user, 2026-11-02: the
-            # box "弹出来要卡一下" - a browser started cold for it): only its
-            # address, signed in, said back.
-            # Its ticket marked for the extension: Firefox calls the window
-            # an extension opens cross-site (api/access.py, `ticket`).
-            return {"url": app.sign_in_url(fragment, for_extension=True)}
-        from ..platform_layer import app_window
-        _threading.Thread(target=lambda: app_window.open_page(
-            app.sign_in_url(fragment), app.paths.data_dir / app_window.PROFILE),
-            name="open-box", daemon=True).start()
-        return {"opened": True}
+    # (No box opened for the browser extension's host any more, /api/open_box: its Delegate work is gone -
+    # the user, 2026-11-23: "extension里这部分也要删除".)
 
     @route("POST", "/api/society/refresh")
     def society_refresh(_request: Any) -> Any:
@@ -790,7 +834,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     # -- THE ACCOUNT'S GROUPS (society/site_groups.py; the user, 2026-11-13) --------------------
     @route("GET", "/api/society/site_groups")
     def society_site_groups(request: Any) -> Any:
-        """The groups, each with how the agent answers in it and its unread; the invitations; what
+        """The groups, each with its unread; the invitations; what
         the key permits. `fresh=1`: read from the website first."""
         if request.get("fresh"):
             _society(app.society.site_groups.read)
@@ -824,26 +868,14 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         return _society(lambda: app.society.site_groups.answer_invitation(
             str(request.require("group")), bool(request.get("join")), by="user"))
 
-    @route("POST", "/api/society/site_group/mode")
-    def society_site_group_mode(request: Any) -> Any:
-        """How the agent answers in this group: reply (it judges, and sends) or read."""
-        return _society(lambda: app.society.site_groups.set_mode(
-            str(request.require("group")), str(request.require("mode"))))
-
     # -- THE ACCOUNT'S CALENDAR (society/site_calendar.py; the user, 2026-11-14) -----------------------
     @route("GET", "/api/society/calendar")
     def society_calendar(request: Any) -> Any:
-        """The events ahead, the invitations waiting, how the agent handles them, what the key permits.
+        """The events ahead, the invitations waiting, what the key permits.
         `fresh=1`: read from the website first."""
         if request.get("fresh"):
             _society(app.society.site_calendar.read)
         return _society(app.society.site_calendar.shown)
-
-    @route("POST", "/api/society/calendar/mode")
-    def society_calendar_mode(request: Any) -> Any:
-        """How the agent handles invitations - judge, ask or read: one setting for answering, inviting
-        and changing (the user, 2026-11-14)."""
-        return _society(lambda: app.society.site_calendar.set_mode(str(request.require("mode"))))
 
     @route("POST", "/api/society/calendar/respond")
     def society_calendar_respond(request: Any) -> Any:
@@ -862,100 +894,6 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if op == "respond":
             raise ApiError("an answer goes to /api/society/calendar/respond", 400)
         return _society(lambda: app.society.site_calendar.do(op, fields, by="user"))
-
-    @route("GET", "/api/record_log")
-    def record_log(request: Any) -> Any:
-        """THE RECORD LOG: the latest things recorded, from every source,
-        each with the Privacy switch that recorded it and where a password
-        or a code was hidden in it; and what the filters kept out since the
-        agent started, by which rule - never what was in it."""
-        from ..listener.core import filtered
-        try:
-            limit = max(1, min(200, int(request.get("limit") or 100)))
-        except (TypeError, ValueError):
-            limit = 100
-        # Of one kind, when asked: the latest hundred of it, not what of it
-        # is among the latest hundred of all - most of those are switches
-        # between windows, which hold no more than a title.
-        kind = str(request.get("kind") or "")
-        events = app.raw_store.recent_events(
-            limit=limit, event_type=kind if kind in RECORD_KINDS else None)
-        # WHERE SOMETHING WAS HIDDEN: the record as it was kept, with the
-        # fields that hold "[hidden]" - never what was there before, which
-        # was never stored.
-        changed = []
-        for one in app.raw_store.recent_with_hidden(50):
-            shown = _recorded(one)
-            shown["fields"] = _hidden_fields(one.to_dict())
-            shown.pop("detail", None)
-            changed.append(shown)
-        return {"events": [_recorded(one) for one in events], "changed": changed,
-                "dropped": filtered.recent(100), "dropped_counts": filtered.counts(),
-                "rules": filtered.WHY, "since": filtered.STARTED}
-
-    #: The kinds the Record log can be narrowed to, by how their types begin.
-    RECORD_KINDS = ("filesystem.", "screen.", "assistant.", "browser.",
-                    "application.", "agent.")
-
-    #: Which Privacy switch records each kind of source.
-    RECORDED_BY = {"application": "listener_application_enabled",
-                   "screen": "listener_screen_enabled",
-                   "screenshot": "listener_screenshots_enabled",
-                   "browser": "listener_browser_enabled",
-                   "filesystem": "listener_filesystem_enabled",
-                   "assistant": "listener_assistant_enabled",
-                   "integration": "listener_integrations_enabled"}
-
-    def _hidden_fields(value: Any, path: str = "") -> List[Dict[str, str]]:
-        """Each field of a kept record that holds "[hidden]", by its path
-        ("data.title"), with what it says now."""
-        out: List[Dict[str, str]] = []
-        if isinstance(value, dict):
-            for key, inner in value.items():
-                out += _hidden_fields(inner, f"{path}.{key}" if path else str(key))
-        elif isinstance(value, list):
-            for at, inner in enumerate(value):
-                out += _hidden_fields(inner, f"{path}[{at}]")
-        elif isinstance(value, str) and "[hidden]" in value:
-            # Around the first one, where the field is long.
-            first = value.index("[hidden]")
-            start = max(0, first - 200)
-            text = ("..." if start else "") + value[start:start + 600] + (
-                "..." if len(value) > start + 600 else "")
-            out.append({"field": path, "text": text})
-        return out[:10]
-
-    def _recorded(event: Any) -> Dict[str, Any]:
-        """One recorded event as the Record log shows it: a title, a line
-        of what it holds, which switch recorded it, and the whole of it."""
-        from ..common.config.schema import SCHEMA_BY_KEY
-        providers = getattr(getattr(app, "listener", None), "_providers", {}) or {}
-        provider = providers.get(event.source)
-        category = getattr(provider, "category", "") or (
-            "integration" if str(event.source).startswith("integration") else str(event.source))
-        switch = RECORDED_BY.get(category)
-        data = event.data if isinstance(event.data, dict) else {}
-
-        def first(*keys: str) -> str:
-            for key in keys:
-                value = data.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-            return ""
-        title = first("title", "window_title", "url", "path", "destination_path", "project",
-                      "name") or str(event.event_type)
-        if event.application and event.application.lower() not in title.lower():
-            title = f"{event.application}: {title}"
-        about = first("text", "content", "summary", "url", "path", "source_path")
-        whole = json.dumps(event.to_dict(), ensure_ascii=False, default=str)
-        return {"id": event.id, "at": event.to_dict().get("timestamp"),
-                "source": event.source, "category": category, "type": event.event_type,
-                "by_agent": str(event.source) == "agent" or data.get("by") == "agent",
-                "switch": ({"key": switch, "label": SCHEMA_BY_KEY[switch].label}
-                           if switch in SCHEMA_BY_KEY else None),
-                "title": title[:200], "about": about[:300],
-                "hidden": whole.count("[hidden]"),
-                "detail": event.to_dict()}
 
     @route("GET", "/api/updates")
     def updates(_request: Any) -> Any:
@@ -1006,182 +944,351 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             raise ApiError("no such permission here", 404)
         return {"opened": permissions.open_place(key), **permissions.status(app.config)}
 
-    @route("GET", "/api/index")
-    def local_index_status(_request: Any) -> Any:
-        """THE LOCAL INDEX: the folders it reads - every Work project's and
-        the user's own - how far each is, and whether a build is going."""
-        return app.local_index.status()
+    # -- ACCOUNTS THE AGENT MAY SIGN IN WITH (common/accounts.py; the user, 2026-11-21) - added, changed and taken off
+    # by the user only: from their own page, which alone holds the key every request here needs.
+    def _accounts() -> Any:
+        accounts = getattr(app, "accounts", None)
+        if accounts is None:
+            raise ApiError("no accounts here", 404)
+        return accounts
 
-    @route("POST", "/api/index")
-    def local_index_change(request: Any) -> Any:
-        """A build started now. Its folders are the learning's places, and
-        its switch and times the learning's - one for both, in Work's
-        Learning panel (/api/learning)."""
-        action = str(request.require("action"))
-        index = app.local_index
-        if action == "build":
-            said = index.build_now()
-            if said.get("error"):
-                raise ApiError(said["error"])
-        else:
-            raise ApiError("action is build - the folders, the switch and the times are "
-                           "the learning's, in Work's Learning panel")
-        return index.status()
+    def _account_said(one: Dict[str, Any]) -> Dict[str, Any]:
+        from ..common.accounts import Accounts
+        return dict(one, said=Accounts.said_of(one))
 
-    @route("POST", "/api/learning/inbox")
-    def learning_inbox(request: Any) -> Any:
-        """What Explorer's "Add to learning" handed over (a note of a path,
-        left by `--learn`): taken, and a learning plan drafted for it."""
-        from ..agent.work.handover import take
-        said = take(app.data_dir, str(request.require("id")))
-        if said is None:
-            raise ApiError("nothing was handed over under that id", 404)
-        if said.get("picked"):
-            # TEXT PICKED BY THE ICON'S MENU in a page or an editor
-            # (agent/work/picked.py): learned with the page it was on.
-            from ..agent.work.picked import picked
-            one = picked(said["picked"])
-            window = {k: one.get(k) for k in ("title", "app", "url") if one.get(k)}
-            if one.get("text"):
-                return {"draft": app.learning.planner.start(
-                    {"kind": "text", "text": one["text"], "window": window, "auto": True}),
-                    "more": 0}
-            source = one.get("file") or one.get("url") or ""
-            if not source:
-                raise ApiError("nothing was handed over under that id", 404)
-            return {"draft": app.learning.planner.start(
-                {"kind": "folder" if one.get("kind") == "folder" else
-                 "file" if one.get("file") else "url", "source": source, "auto": True}),
-                "more": 0}
-        folders, files = list(said.get("folders") or []), list(said.get("files") or [])
-        if not folders and not files:
-            raise ApiError("nothing was handed over under that id", 404)
-        kind, source = ("folder", folders[0]) if folders else ("file", files[0])
-        return {"draft": app.learning.planner.start({"kind": kind, "source": source,
-                                                     "auto": True}),
-                "more": max(0, len(folders) + len(files) - 1)}
+    @route("GET", "/api/accounts")
+    def accounts_list(_request: Any) -> Any:
+        """The accounts kept, without their secrets; what kinds there are; whether a browser can be driven here."""
+        from ..common.accounts import ACTIONS, KINDS
+        browser = getattr(app, "site_browser", None)
+        return {"accounts": [_account_said(one) for one in _accounts().list()],
+                "kinds": {k: {"words": v["words"], "secrets": list(v["secrets"]), "needs": list(v["needs"])}
+                          for k, v in KINDS.items()},
+                "actions": list(ACTIONS), "browser": browser.available() if browser else "no browser here",
+                # THE APP'S OWN GOOGLE CLIENT (common/google_client.py): a Chrome Web Store account by signing in alone.
+                "google_client": bool(_google_client()[0])}
 
-    @route("GET", "/api/learning/unit")
-    def learning_unit(request: Any) -> Any:
-        """What was learned from one lesson - a project, a folder, an item."""
-        return app.learning.unit_detail(str(request.require("id")))
-
-    @route("POST", "/api/learning/choose-file")
-    def learning_choose_file(_request: Any) -> Any:
-        """A file to learn from, chosen in the machine's own dialog."""
-        from ..common import chooser
-        return chooser.choose_file(title="Choose a file to learn from",
-                                   filetypes=[("All files", "*")])
-
-    @route("GET", "/api/learning/draft")
-    def learning_draft(request: Any) -> Any:
-        """A learning plan being drafted (learning/plan.py): how far, and
-        the plan once it is there."""
-        draft = app.learning.planner.get(str(request.require("id")))
-        if draft is None:
-            raise ApiError("no such plan - it may have been a while", 404)
-        return {"draft": draft}
-
-    @route("GET", "/api/learning")
-    def learning_status(_request: Any) -> Any:
-        """WORK'S LEARNING PANEL: the switch and the times, the update open
-        or the last one, the places and what they bring, the spending."""
-        said = app.learning.status()
-        from ..index.store import fts5_available
-        said["index"] = {"enabled": app.local_index.enabled(), "available": fts5_available(),
-                         **app.local_index.shown()}
-        return said
-
-    @route("POST", "/api/learning")
-    def learning_change(request: Any) -> Any:
-        """Update now, pause or continue; the switch, the times and the day's
-        limit; a place added or removed; a folder found left out or let in."""
-        action = str(request.require("action"))
-        learning = app.learning
+    @route("POST", "/api/accounts")
+    def accounts_add(request: Any) -> Any:
+        """An account kept by the user, for the site they named - said back plainly."""
+        from ..common.accounts import AccountError
         try:
-            if action == "update":
-                learning.update_now()
-            elif action == "pause":
-                learning.pause()
-            elif action == "continue":
-                learning.resume()
-            elif action == "auto":
-                given = {key: request.get(key) for key in ("daily_input", "daily_output")}
-                learning.set_auto(on=request.get("on"), times=request.get("times"),
-                                  **{key: int(value) for key, value in given.items()
-                                     if value not in (None, "")})
-            elif action == "add":
-                learning.places.add(str(request.get("path") or ""),
-                                    str(request.get("kind") or "folder"))
-                app.local_index.soon()
-            elif action == "remove":
-                learning.places.remove(str(request.require("path")))
-                app.local_index.soon()
-            elif action == "exclude":
-                learning.places.set_excluded(str(request.require("path")),
-                                             bool(request.get("out", True)))
-                app.local_index.soon()
-            # THE LEARNING LIST (learning/items.py) and every lesson in it.
-            elif action in ("activate", "deactivate"):
-                learning.set_active(str(request.require("unit")), action == "activate")
-            elif action == "delete":
-                learning.delete(str(request.require("unit")))
-                app.local_index.soon()
-            elif action in ("accept", "reject"):
-                (learning.accept if action == "accept" else learning.reject)(
-                    str(request.require("item")))
-            elif action == "never_off":
-                if not learning.items.take_off_never(str(request.require("key"))):
-                    raise ApiError("it is not on the list of what is never learned")
-                learning.places._found = None
-            elif action == "draft":
-                handed = {key: request.get(key) for key in ("kind", "source", "text", "window",
-                                                            "instruction")}
-                # Learned at once, unless the page asks for a plan to check.
-                handed["auto"] = request.get("auto", True) is not False
-                return {"draft": learning.planner.start(handed)}
-            elif action == "item_add":
-                plan = request.require("plan")
-                if not isinstance(plan, dict):
-                    raise ApiError("a plan is an object")
-                said = learning.add_item(plan, "you", bool(request.get("learn_now")))
-                return dict(learning_status(request), added=said["item"],
-                            note=said.get("note", ""))
-            elif action == "item_change":
-                plan = request.require("plan")
-                if not isinstance(plan, dict):
-                    raise ApiError("a plan is an object")
-                learning.items.change(str(request.require("item")), plan)
-            # WHAT WAS SPLIT INTO UNITS (learning/sources.py).
-            elif action == "split_add":
-                units = request.require("units")
-                if not isinstance(units, list):
-                    raise ApiError("units is a list of plans")
-                said = learning.add_split(str(request.require("source")), units,
-                                          bool(request.get("learn_now")))
-                note = said.get("note", "")
-                if said.get("refused"):
-                    note = (note + " " if note else "") + "Not added: " + "; ".join(said["refused"])
-                return dict(learning_status(request), added=said["items"], note=note)
-            elif action in ("proposal_keep", "proposal_skip"):
-                learning.keep_proposal(str(request.require("source")),
-                                       str(request.require("proposal")),
-                                       action == "proposal_keep")
-            elif action == "source_delete":
-                learning.delete_source(str(request.require("source")))
-                app.local_index.soon()
-            elif action == "source_drop":
-                learning.drop_source(str(request.require("source")))
-            elif action == "source_plan":
-                return {"plan": learning.source_plan(str(request.require("source")))}
+            one = _accounts().add(kind=str(request.get("kind") or ""), name=str(request.get("name") or ""),
+                                  site=str(request.get("site") or ""), username=str(request.get("username") or ""),
+                                  secrets=dict(request.get("secrets") or {}), actions=list(request.get("actions") or []),
+                                  extra=dict(request.get("extra") or {}), by="user")
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        return {"account": one, "said": one["said"]}
+
+    @route("POST", "/api/accounts/actions")
+    def accounts_actions(request: Any) -> Any:
+        from ..common.accounts import AccountError
+        try:
+            one = _accounts().set_actions(str(request.require("id")), list(request.get("actions") or []), by="user")
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        return {"account": one, "said": one["said"]}
+
+    @route("POST", "/api/accounts/extra")
+    def accounts_extra(request: Any) -> Any:
+        """ONE OF A KEPT ACCOUNT'S IDS CHANGED IN SETTINGS (the user, 2026-11-29: "已存的账号允许修改发布者 ID，不用删了重加") -
+        behind the key or the sign-in cookie, as its other settings are."""
+        from ..common.accounts import AccountError
+        try:
+            one = _accounts().set_extra(str(request.require("id")), str(request.require("key")),
+                                        str(request.get("value") or ""), by="user")
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        return {"account": one, "said": one["said"]}
+
+    @route("POST", "/api/accounts/delete")
+    def accounts_delete(request: Any) -> Any:
+        from ..common.accounts import AccountError
+        try:
+            gone = _accounts().delete(str(request.require("id")), by="user")
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        browser = getattr(app, "site_browser", None)
+        if browser is not None:
+            browser.close(str(request.require("id")))
+        return {"deleted": gone}
+
+    def _google_client(client_id: str = "", client_secret: str = "") -> tuple:
+        from ..common.account_web import cws_client
+        return cws_client(client_id, client_secret)
+
+    def _cws_account(request: Any, name: str, actions: List[str]) -> Dict[str, Any]:
+        """A CHROME WEB STORE ACCOUNT, THE USER SIGNING IN TO GOOGLE (its consent page in their own browser) - under
+        their own OAuth client when they give one, else the app's own (the user, 2026-11-29: "不是就登陆我的google 账号就好了
+        吗"); the refresh token into the keychain, the account kept by the user."""
+        from ..common.account_web import cws_authorize
+        client_id, client_secret = _google_client(str(request.get("client_id") or ""),
+                                                  str(request.get("client_secret") or ""))
+        if not client_id:
+            raise ApiError("give the OAuth client's id and secret (Google Cloud > Credentials)")
+        extra = dict(request.get("extra") or {})
+        # ITS PUBLISHER'S OWN ID, ASKED FIRST (the user, 2026-11-29: "不再默认填 me") - before Google's page is opened.
+        from ..common.accounts import AccountError, CWS_PUBLISHER_HELP
+        publisher = str(request.get("publisher_id") or extra.get("publisher_id") or "").strip()
+        if not publisher or publisher.lower() == "me":
+            raise AccountError(f"give {CWS_PUBLISHER_HELP}")
+        token = cws_authorize(client_id, client_secret)
+        return _accounts().add(kind="chrome_web_store", name=name, site="https://chromewebstore.googleapis.com",
+                               username=str(request.get("username") or ""),
+                               secrets={"client_id": client_id, "client_secret": client_secret, "refresh_token": token},
+                               actions=actions,
+                               extra={"item_id": str(request.get("item_id") or extra.get("item_id") or "").strip(),
+                                      "publisher_id": publisher},
+                               by="user")
+
+    @route("POST", "/api/accounts/chrome_web_store")
+    def accounts_cws(request: Any) -> Any:
+        """A Chrome Web Store account in one click: Google's own consent page opened for the user's OAuth client,
+        their "allow" turned into a refresh token kept in the keychain - then the account kept (common/account_web.py
+        cws_authorize). Waits for them (up to five minutes)."""
+        from ..common.accounts import AccountError
+        try:
+            one = _cws_account(request, str(request.get("name") or "Chrome Web Store"),
+                               list(request.get("actions") or ["submit"]))
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        return {"account": one, "said": one["said"]}
+
+    # -- WHAT WAITS FOR THE USER'S CLICK (common/action_requests.py; the user, 2026-11-22: "每次有网站登录请求，购买请求等，全部
+    # 都需要我按钮点击（在sidebar里，agent是不能操作sidebar的按钮的)"): listed for the side panel's Approvals tab, and approved or
+    # declined by its two buttons ALONE - these routes, behind the key or the sign-in cookie no agent can read, are the
+    # only callers of `answer_by_click`; no tool of any agent reaches them, and words in a chat or on a page never count.
+    def _action_requests() -> Any:
+        store = getattr(app, "action_requests", None)
+        if store is None:
+            raise ApiError("nothing waits for a click here", 404)
+        return store
+
+    def _action_shown(one: Dict[str, Any]) -> Dict[str, Any]:
+        """One request as the side panel shows it - not its fingerprint."""
+        shown = {key: one.get(key, "") for key in (
+            "id", "kind", "what", "why", "does", "site", "account", "project", "project_title", "run", "status",
+            "note", "created_at", "answered_at", "expires_at", "used_at")}
+        if one.get("kind") == "account":
+            # What the card's form is for - nothing secret is ever in it.
+            asks = one.get("asks") if isinstance(one.get("asks"), dict) else {}
+            shown["asks"] = dict(asks, google_client=bool(_google_client()[0]))
+        elif one.get("kind") != "command":
+            # ITS OVERVIEW, ITS ITEMS, WHAT IT SENDS WHOLE AND ITS APPENDIX (the user, 2026-12-01: "我好像看不到他的body是什么
+            # ... 我又看不到release note了" - every other kind's card came without them since cards moved into a task's
+            # panel): the card as its asker made it (common/action_requests.py).
+            asks = one.get("asks") if isinstance(one.get("asks"), dict) else {}
+            # (+ where it goes, and whether it is the id kept with the account - common/account_web.py `_target`)
+            shown["asks"] = {key: asks.get(key) for key in ("overview", "items", "shows", "files", "sent", "package",
+                                                            "page", "changes", "target", "target_kept",
+                                                            # a command the chat runs (agent/chat_commands.py)
+                                                            "shell", "cwd", "judged",
+                                                            # a work's, outside its sandbox (`request_outside`)
+                                                            "tried", "acts") if asks.get(key)}
+            # Each draft said the same as what is sent or not, as the rule is now - a check or evidence: no mark.
+            if asks.get("files") and asks.get("shows"):
+                from ..common.action_requests import appendix_matches
+                try:
+                    shown["asks"]["appendix_matches"] = appendix_matches(asks["files"], asks["shows"], asks.get("drafts"))
+                except Exception:
+                    log.debug("a card's appendix could not be compared", exc_info=True)
+        if one.get("kind") == "command":
+            # THE COMMANDS WHOLE, AS THEY WILL RUN (common/local_commands.py) - and whether they may be always allowed.
+            asks = one.get("asks") if isinstance(one.get("asks"), dict) else {}
+            shown["asks"] = {key: asks.get(key) for key in ("shown", "folder", "deletes", "result", "by_rule", "pushes")}
+        return shown
+
+    @route("GET", "/api/action-requests")
+    def action_requests_list(_request: Any) -> Any:
+        """What waits for the user's click - the oldest first - and those answered lately."""
+        store = _action_requests()
+        pending = [_action_shown(one) for one in store.pending()]
+        # AND EACH WORK PAUSED FOR THE USER'S ANSWER, UNDER "WAITING FOR YOU" (agent/approvals.py waiting_works; the user,
+        # 2026-11-24: "在等我回答的工作要放到approval panel里（变成waiting for you)") - one per request, answered by
+        # /api/approvals/decide as its cards are; the tab's count is both.
+        waiting: List[Dict[str, Any]] = []
+        listing = getattr(getattr(app, "approvals", None), "waiting_works", None)
+        if callable(listing):
+            try:
+                waiting = listing()
+            except Exception:
+                log.warning("the works waiting for the user's answer could not be listed", exc_info=True)
+        # A TASK ASKED IN THE CHAT ASKS IN ITS OWN PROGRESS PANEL ALONE (the user, 2026-11-29: "问题按来源放 ... 可以的"):
+        # its questions not listed for the Work drawer's "Questions for you".
+        task_of = getattr(getattr(app, "chat_work", None), "task_of_run", None)
+        if callable(task_of):
+            waiting = [one for one in waiting
+                       if not any(task_of(run) for run in [one.get("run"), *(one.get("runs") or [])] if run)]
+            # A WORK'S CLICKS IN ITS PROGRESS ALONE (the user, 2026-11-30: "这个是work的session, 全部放在work progress里
+            # 就行"): each card of a chat task's run named by its task - drawn in that task's panel, with its buttons,
+            # left out of Approvals.
+            for one in pending:
+                task = task_of(one.get("run")) if one.get("run") else ""
+                if task:
+                    one["task"] = task
+                    # ITS TASK BY ITS NAME, opened from its card (the user, 2026-12-01: "For只显示任务名 ... 这个可以的")
+                    try:
+                        row = app.db.query_one("SELECT label, title FROM chat_works WHERE id = ?", (task,)) or {}
+                        one["task_label"] = str(row["label"] or row["title"] or "") if row else ""
+                    except Exception:
+                        one["task_label"] = ""
+        # THE APPROVALS NOT YET USED - each its card's, no time - to be taken back (the user, 2026-11-30); a work's own
+        # in its progress alone, as its cards are.
+        approved = [_action_shown(one) for one in store.approved_unused()]
+        if callable(task_of):
+            approved = [one for one in approved if not (one.get("run") and task_of(one["run"]))]
+        held = app.screen_held() if callable(getattr(app, "screen_held", None)) else ""
+        return {"pending": pending, "count": len([one for one in pending if not one.get("task")]) + len(waiting),
+                "waiting": waiting, "approved": approved, "screen_held": held,
+                "recent": [_action_shown(one) for one in store.recent()]}
+
+    def _action_answered(request: Any, approve: bool, ident: str = "") -> Any:
+        from ..common.action_requests import ActionRequestError
+        ident = ident or str((getattr(request, "params", None) or {}).get("id") or "")
+        if not ident:
+            raise ApiError("which request?", 404)
+        # NOT WHILE THE AGENT HAS THE SCREEN (agent/screen_control.py keeps it off the side panel; this holds besides):
+        # the user's own hand takes the screen back first - and then their press counts.
+        control = getattr(app, "screen_control", None)
+        # BUT THE ONE ITS QUESTION'S PANEL IS ABOUT (agent/screen_control.py screen_ask about; the user, 2026-11-29): asked
+        # there, the agent waiting - its hands off the screen till the user answers.
+        asking = getattr(control, "asking", None) if control is not None else None
+        about = (asking or {}).get("about") if isinstance(asking, dict) else None
+        if control is not None and getattr(control, "on", False) is True and not (
+                isinstance(about, dict) and about.get("request") == ident):
+            raise ApiError("your agent has the screen now - take it back (move the mouse or press a key), then press "
+                           "again", 409)
+        if approve:
+            store = _action_requests()
+            row = store.get(ident) or {}
+            held = app.screen_held() if callable(getattr(app, "screen_held", None)) else ""
+            if row.get("kind") == "screen" and held and held != ident:
+                # (the user, 2026-11-30: "我点下批准的时候，所有屏幕按钮就不能再用，直到批准screen control被取消或者批准被
+                # cancle之类")
+                raise ApiError("one screen step at a time - the one you approved goes first; this card waits", 409)
+        try:
+            done = _action_requests().answer_by_click(ident, approve, "" if approve else str(request.get("words") or ""))
+        except ActionRequestError as refused:
+            raise ApiError(str(refused), 409)
+        # ALWAYS ALLOW THESE COMMANDS (common/local_commands.py; the user, 2026-11-29: "允许用户把这个命令添加进permanent
+        # allow"): the user's press alone - each exact command in its folder; never one that deletes.
+        if approve and done.get("kind") == "command" and request.get("always"):
+            from ..common.local_commands import add_rule
+            asks = done.get("asks") or {}
+            for argv in asks.get("commands") or []:
+                add_rule(app.config, argv, str(asks.get("folder") or ""), why=str(done.get("what") or ""))
+        hook = getattr(app, "action_request_answered", None)
+        if callable(hook):
+            try:
+                hook(done)
+            except Exception:
+                log.warning("the work that asked could not be told of the user's click", exc_info=True)
+        return {"request": _action_shown(done)}
+
+    @route("POST", "/api/action-requests/<id>/approve")
+    def action_request_approve(request: Any) -> Any:
+        """THE USER'S APPROVE, PRESSED IN THE SIDE PANEL: good once, for exactly that action - no time (2026-11-30)."""
+        return _action_answered(request, True)
+
+    @route("POST", "/api/action-requests/<id>/take-back")
+    def action_request_take_back(request: Any) -> Any:
+        """AN APPROVAL NOT YET USED, TAKEN BACK BY THE USER'S PRESS (Approvals' "Approved, not used yet")."""
+        ident = str((getattr(request, "params", None) or {}).get("id") or "")
+        done = _action_requests().take_back(ident)
+        if done is None:
+            raise ApiError("it is not an approval waiting to be used", 409)
+        if callable(getattr(app, "screen_held", None)):
+            app.screen_held()                            # a screen approval taken back: the other cards free
+        events = getattr(app, "side_events", None)
+        if events is not None:
+            events.tell("actions")
+        return {"request": _action_shown(done)}
+
+    @route("POST", "/api/action-requests/<id>/decline")
+    def action_request_decline(request: Any) -> Any:
+        """THE USER'S DECLINE, PRESSED IN THE SIDE PANEL."""
+        return _action_answered(request, False)
+
+    @route("GET", "/api/command-rules")
+    def command_rules_list(_request: Any) -> Any:
+        """THE COMMANDS THE USER ALWAYS ALLOWS (common/local_commands.py) - each exact command and its folder."""
+        from ..common.local_commands import rules, shown
+        return {"rules": [{"n": n, "command": shown(one["argv"]), "folder": one.get("folder", ""),
+                           "why": one.get("why", ""), "added_at": one.get("added_at", "")}
+                          for n, one in enumerate(rules(app.config))]}
+
+    @route("POST", "/api/command-rules/remove")
+    def command_rules_remove(request: Any) -> Any:
+        """One taken away - asked by its click again from now on."""
+        from ..common.local_commands import remove_rule
+        try:
+            n = int(request.require("n"))
+        except (TypeError, ValueError):
+            raise ApiError("which one?", 400)
+        if not remove_rule(app.config, n):
+            raise ApiError("no such rule", 404)
+        return {"removed": True}
+
+    @route("POST", "/api/action-requests/<id>/account")
+    def action_request_account(request: Any) -> Any:
+        """AN ACCOUNT ASKED FOR, ADDED BY THE USER IN ITS CARD (the user, 2026-11-29: "模型应该直接有一个request (在approval里）
+        告诉我是什么账号，什么网站 让我approve login"): typed there - its password or key - and kept as the user's own
+        (common/accounts.py add, by="user") for the site the card names, and only that: the request's, never one in
+        what is sent. A Chrome Web Store account: Google's own page, the user signing in and allowing. Said back
+        plainly; the work that asked is told. Behind the key or the sign-in cookie, as Approve is - no agent's tool
+        reaches it."""
+        from ..common.accounts import AccountError
+        from ..common.action_requests import ActionRequestError, PENDING
+        ident = str((getattr(request, "params", None) or {}).get("id") or "")
+        store = _action_requests()
+        asked = store.get(ident) if ident else None
+        if asked is None or asked.get("kind") != "account":
+            raise ApiError("no such request for an account", 404)
+        if asked.get("status") != PENDING:
+            raise ApiError(f"it is no longer waiting ({asked.get('status')})", 409)
+        control = getattr(app, "screen_control", None)
+        if control is not None and getattr(control, "on", False) is True:
+            raise ApiError("your agent has the screen now - take it back (move the mouse or press a key), then press "
+                           "again", 409)
+        asks = asked.get("asks") or {}
+        kind, actions = str(asks.get("account_kind") or "password"), list(asks.get("actions") or ["login"])
+        hints = dict(asks.get("hints") or {})
+        name = " ".join(str(request.get("name") or asks.get("name") or "").split())
+        secrets = dict(request.get("secrets") or {})
+        extra = {key: str(value).strip() for key, value in dict(request.get("extra") or {}).items()
+                 if key in ("item_id", "publisher_id", "addon_id", "header") and str(value or "").strip()}
+        try:
+            if kind == "chrome_web_store":
+                one = _cws_account({"client_id": request.get("client_id"), "client_secret": request.get("client_secret"),
+                                    "extra": dict(hints, **extra)}, name, actions)
             else:
-                raise ApiError("action is update, pause, continue, auto, add, remove, exclude, "
-                               "activate, deactivate, delete, accept, reject, never_off, draft, "
-                               "item_add, item_change, split_add, proposal_keep, "
-                               "proposal_skip, source_delete, source_drop or source_plan")
-        except ValueError as exc:
-            raise ApiError(str(exc))
-        return learning_status(request)
+                if kind == "firefox_addons" and hints.get("addon_id"):
+                    extra.setdefault("addon_id", hints["addon_id"])
+                if kind == "password":
+                    extra["login_url"] = hints.get("login_url") or asked["site"]
+                one = _accounts().add(kind=kind, name=name, site=asked["site"],
+                                      username=str(request.get("username") or hints.get("username") or ""),
+                                      secrets=secrets, actions=actions, extra=extra, by="user")
+        except AccountError as refused:
+            raise ApiError(str(refused))
+        try:
+            done = store.account_added(asked["id"], one)
+        except ActionRequestError as refused:
+            raise ApiError(f"the account was kept, but the request: {refused}", 409)
+        hook = getattr(app, "action_request_answered", None)
+        if callable(hook):
+            try:
+                hook(dict(done, said=one["said"]))
+            except Exception:
+                log.warning("the work that asked could not be told the account was added", exc_info=True)
+        return {"request": _action_shown(done), "account": _account_said(one), "said": one["said"]}
+
+    # NO LOCAL INDEX ANY MORE, nor its routes (the user, 2026-11-22: "remove it").
+
+    # NO LEARNING PANEL, nor its routes (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"):
+    # /api/learning (GET, POST), /api/learning/unit and /api/learning/examples were read by that panel alone. Learning
+    # runs by itself every 12 hours (learning/service.py); what it spends is its class in /api/usage/classes.
 
     @route("GET", "/api/permissions/macos")
     def macos_permissions(_request: Any) -> Any:
@@ -1292,10 +1399,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if "character" in values or "agent_name" in values:
             app.bus.publish("character.changed",
                             {"name": str(app.config.get("character", ""))})
-        # Explorer's "Delegate work": on or off, its icon the avatar's face,
-        # its words the display language's.
-        if any(key in values for key in ("character", "display_language")):
-            app.follow_explorer_menu()
+        # (Explorer's "Delegate work", made again in a new face or language, is gone - 2026-11-23.)
         # THE SIDE PANEL IN THE NEW LANGUAGE TOO (the user, 2026-11-19: "你现在这个中英文切换的setting好像没做呀"): its
         # own window, drawn again - the Play world's words with it.
         if "display_language" in values and getattr(app, "side_events", None) is not None:
@@ -1370,9 +1474,109 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 signed_in = claude.get_auth_status().to_dict().get("state") == "authenticated"
             except Exception:
                 signed_in = None
+        # NO SUBSCRIPTION, APART FROM NOT SIGNED IN (the user, 2026-11-22: "token不够的时候和没有subscription处理的情况应该分开"):
+        # the first model's last refusal for its plan, till it answers again - never a usage limit (that is the token
+        # bar's, /api/usage/budget).
+        plan = None
+        try:
+            trouble = app.models.plan_trouble() if hasattr(app.models, "plan_trouble") else None
+            if trouble:
+                named = getattr(app.models.provider(trouble["provider"]), "display_name", "") or trouble["provider"]
+                plan = {"provider": trouble["provider"], "name": str(named), "reason": trouble["reason"][:300]}
+        except Exception:
+            plan = None
+        # GOOGLE ANTIGRAVITY FIRST AND NOT SIGNED IN (the user, 2026-11-23): said the same way, with its own sign-in.
+        antigravity = None
+        if first == "antigravity":
+            agy = app.models.provider("antigravity")
+            try:
+                state = agy.get_auth_status().to_dict().get("state") if agy is not None else None
+                antigravity = {"installed": bool(agy.executable()), "signed_in": state == "authenticated",
+                               "desktop_app": bool(agy.desktop_app().get("found"))}
+            except Exception:
+                antigravity = None
+        # ANY OTHER CODING CLIENT FIRST - KIMI CODE, QWEN CODE, CODEX (the user, 2026-11-23): installed? signed in? its
+        # desktop app, and whether it shares the sign-in - for the side panel's model line (notes.js).
+        client = None
+        if first in ("kimi_code", "qwen_code", "codex"):
+            one = app.models.provider(first)
+            try:
+                state = one.get_auth_status().to_dict().get("state") if one is not None else None
+                desk = one.desktop_app() if hasattr(one, "desktop_app") else {}
+                client = {"provider": first, "name": str(getattr(one, "display_name", first)),
+                          "installed": bool(one.executable()), "signed_in": state == "authenticated",
+                          "desktop_app": bool(desk.get("found")), "shares_sign_in": bool(desk.get("shares_sign_in"))}
+            except Exception:
+                client = None
         return {"offline": first in ("", "offline"), "first": first,
                 "claude_installed": bool(claude is not None and getattr(claude, "executable", lambda: None)()),
-                "claude_signed_in": signed_in}
+                "claude_signed_in": signed_in, "plan": plan, "antigravity": antigravity, "client": client}
+
+    @route("POST", "/api/models/client/refresh")
+    def refresh_client(request: Any) -> Any:
+        """A CODING CLIENT'S OR AN API'S MODELS AND PLAN, ASKED NOW (the user, 2026-11-23: "token plan extraction"): Kimi
+        Code, Qwen Code, Codex - their models and whether they are signed in - and, for each with a plan reader, its
+        windows (Codex's app-server) or its balance (DeepSeek's, Moonshot's). Only when asked."""
+        provider_id = str(request.require("provider"))
+        provider = app.models.provider(provider_id)
+        if provider is None:
+            raise ApiError(f"unknown provider {provider_id}", 404)
+        models = []
+        if hasattr(provider, "refresh_models"):
+            try:
+                models = provider.refresh_models()
+            except (OSError, RuntimeError) as exc:
+                app.models.invalidate()
+                raise ApiError(str(exc), 502) from exc
+        plan: Dict[str, Any] = {"read": False}
+        if hasattr(provider, "read_plan"):
+            try:
+                plan = provider.read_plan()
+            except Exception as exc:              # its plan unread: its models stand
+                plan = {"read": False, "how": str(exc)[:200]}
+        app.models.invalidate()
+        return {"provider": provider_id, "models": [model.to_dict() for model in models or provider.list_models()],
+                "plan": {"read": bool(plan.get("read")), "credits": str(plan.get("credits") or ""),
+                         "how": str(plan.get("how") or "")},
+                "auth_status": provider.get_auth_status().to_dict()}
+
+    @route("POST", "/api/models/antigravity/refresh")
+    def refresh_antigravity(_request: Any) -> Any:
+        """GOOGLE ANTIGRAVITY'S MODELS AND PLAN, ASKED NOW (the user, 2026-11-23): `agy models` - which says whether it
+        is signed in too - and `agy -p /usage` for its plan's windows. Only when asked: Settings reads what was kept."""
+        provider = app.models.provider("antigravity")
+        if provider is None:
+            raise ApiError("Google Antigravity is not a provider in this build", 404)
+        try:
+            models = provider.refresh_models()
+        except (OSError, RuntimeError) as exc:
+            app.models.invalidate()
+            raise ApiError(str(exc), 502) from exc
+        try:
+            plan = provider.read_plan()
+        except Exception as exc:                  # its plan unread: its models stand
+            plan = {"read": False, "why": str(exc)[:200]}
+        app.models.invalidate()
+        return {"provider": "antigravity", "models": [model.to_dict() for model in models],
+                "plan": {"read": bool(plan.get("read")), "credits": str(plan.get("credits") or "")},
+                "auth_status": provider.get_auth_status().to_dict()}
+
+    @route("POST", "/api/models/antigravity/allow")
+    def allow_antigravity_tools(_request: Any) -> Any:
+        """THE AGENT'S TOOLS ALLOWED IN ANTIGRAVITY, AT THE USER'S CLICK (the user, 2026-11-24: "是的，加个按钮"): `mcp(pa/*)`
+        added to permissions.allow of agy's own settings.json - reached only from Settings' button, never called by
+        anything else. A file that cannot be read as settings is left untouched and the user told to add it by hand."""
+        provider = app.models.provider("antigravity")
+        if provider is None or not hasattr(provider, "allow_agent_tools"):
+            raise ApiError("Google Antigravity is not a provider in this build", 404)
+        try:
+            said = provider.allow_agent_tools()
+        except OSError as exc:
+            raise ApiError(f"Could not write your Antigravity settings: {exc}", 500) from exc
+        if not said.get("ok"):
+            raise ApiError(str(said.get("error") or "Could not add the rule"), 409)
+        app.models.invalidate()
+        return {"provider": "antigravity", "allow": said}
 
     @route("POST", "/api/models/codex/refresh")
     def refresh_codex_models(_request: Any) -> Any:
@@ -2095,13 +2299,17 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                               versions=len(cards.versions(card["id"]))))
         return {"cards": shown, "count": len(shown)}
 
-    def _edit_task(request: Any, task_id: str, said: str) -> Dict[str, Any]:
+    def _edit_task(request: Any, task_id: str, said: str, scope: str = "", index: Any = None) -> Dict[str, Any]:
         """The user editing an event from its card (scheduler/core/editing.py).
 
         Only what is sent is edited: title, message (the words the
         notification shows), at (the next run, ISO with its offset) and
         repeat (null or {} for once; {"every", "unit", "until"|"count"}).
-        A repeating event is edited whole, whichever block was opened.
+        A repeating event is edited whole, whichever block was opened - unless
+        `scope` says otherwise (the user, 2026-12-03, as Google Calendar asks):
+        "this" changes occurrence `index` alone (its time, title or words -
+        how it repeats is the series'), "following" ends the series before it
+        and edits a new one from it on.
 
         The edit is a lesson: what the user wanted INSTEAD of what was there.
         It is recorded with the event as it was and as it is now, both
@@ -2113,6 +2321,42 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                  if key in request.body}
         if "repeat" in request.body:
             asked["repeat"] = request.body["repeat"]
+        from ..scheduler.core.series import FOLLOWING, THIS_OCCURRENCE
+        if scope == THIS_OCCURRENCE:
+            if "repeat" in asked:
+                raise ApiError("how it repeats belongs to the whole series - choose this and the ones after, or all")
+            before = app.scheduler.store.get(task_id)
+            if before is None:
+                raise ApiError("task not found", 404)
+            wanted: Dict[str, Any] = {}
+            if str(asked.get("title") or "").strip():
+                wanted["title"] = str(asked["title"]).strip()[:200]
+            if str(asked.get("message") or "").strip():
+                wanted["description"] = str(asked["message"]).strip()[:4000]
+            if asked.get("at"):
+                moment = parse_iso(str(asked["at"]))
+                if moment is None:
+                    raise ApiError("at must be an ISO-8601 time")
+                wanted["scheduled_at"] = moment.isoformat()
+            if not wanted:
+                return {**before.to_dict(), "changed": []}
+            after = app.scheduler.override_occurrence(task_id, index, wanted)
+            if after is None:
+                raise ApiError("task not found", 404)
+            changed = sorted({"scheduled_at": "at", "description": "message"}.get(key, key) for key in wanted)
+            app.calendar_nature.record("edit", before, said=said, after=after)
+            _told_its_thing(before, f"changed its notification on {_block_day(before, index)} only ("
+                            + ", ".join(changed) + ")", said)
+            return {**after.to_dict(), "changed": changed, "scope": THIS_OCCURRENCE}
+        split_from = ""
+        if scope == FOLLOWING:
+            whole = app.scheduler.store.get(task_id)
+            target = app.scheduler.split_series(task_id, index)
+            if target is None:
+                raise ApiError("task not found", 404)
+            if target.id != task_id:
+                split_from = _block_day(whole, index)
+            task_id = target.id
         try:
             before, after, changed = app.scheduler.edit_task(task_id, **asked)
         except EditRefused as exc:
@@ -2121,7 +2365,9 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             raise ApiError("task not found", 404)
         if changed:
             app.calendar_nature.record("edit", before, said=said, after=after)
-        return {**after.to_dict(), "changed": changed}
+            _told_its_thing(after, "changed its notification" + (f" from {split_from} on" if split_from else "")
+                            + " (" + ", ".join(changed) + ")", said)
+        return {**after.to_dict(), "changed": changed, **({"scope": FOLLOWING} if scope == FOLLOWING else {})}
 
     @route("POST", "/api/tasks/action")
     def task_action(request: Any) -> Any:
@@ -2140,9 +2386,27 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         # they said.
         before = app.scheduler.store.get(task_id)
         said = str(request.get("why") or "").strip()
+        # "THIS AND THE ONES AFTER" (the user, 2026-12-03: as Google Calendar asks) - a scope of its own beside
+        # "this" and "all"; the block's index, else the run now waiting.
+        from ..scheduler.core.series import FOLLOWING
+        following = str(request.get("scope") or "").strip().lower() == FOLLOWING and bool(before and before.recurrence)
+        at_index = index if index is not None else int(before.runs or 0) if before is not None else 0
 
         if action == "edit":
-            return _edit_task(request, task_id, said)
+            if following:
+                return _edit_task(request, task_id, said, scope=FOLLOWING, index=at_index)
+            return _edit_task(request, task_id, said,
+                              scope=(THIS_OCCURRENCE if str(request.get("scope") or "").strip().lower() == THIS_OCCURRENCE
+                                     and index is not None else ""),
+                              index=index)
+
+        if following and action == "delete":
+            left = app.scheduler.end_series_before(task_id, at_index)
+            if before is not None:
+                app.calendar_nature.record("delete", before, said=said)
+                _told_its_thing(before, f"deleted its notification from {_block_day(before, at_index)} on", said)
+            return {"deleted": True, "scope": FOLLOWING, "occurrence_index": at_index,
+                    "task": left.to_dict() if left is not None else None}
 
         if scope == THIS_OCCURRENCE and action in ("delete", "cancel"):
             removed = app.scheduler.skip_occurrence(task_id, index)
@@ -2151,6 +2415,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             if action == "delete":
                 app.calendar_nature.record("delete", before or removed,
                                            said=said)
+                _told_its_thing(before or removed,
+                                f"deleted its notification on {_block_day(before or removed, index)} only", said)
             return {"deleted": True, "scope": THIS_OCCURRENCE,
                     "occurrence_index": index, "task": removed.to_dict()}
 
@@ -2162,20 +2428,190 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             task = app.scheduler.disable(task_id)
             if task is not None:
                 app.calendar_nature.record("disable", before or task, said=said)
+                _told_its_thing(before or task, "paused its notification", said)
         elif action == "enable":
             task = app.scheduler.enable(task_id)
+            if task is not None:
+                _told_its_thing(task, "turned its notification back on", said)
+        elif action == "reopen":
+            # A CLOSED EVENT OPENED AGAIN BY THE USER (the user, 2026-11-23: the agent closes, never deletes).
+            task = app.scheduler.reopen(task_id, by="you")
         elif action == "run_now":
             task = app.scheduler.reschedule(task_id, utcnow())
         elif action == "delete":
             deleted = app.scheduler.delete(task_id)
             if deleted and before is not None:
                 app.calendar_nature.record("delete", before, said=said)
+                _told_its_thing(before, "deleted its notification" + (", every time" if before.recurrence else ""),
+                                said)
             return {"deleted": deleted, "scope": "all"}
         else:
             raise ApiError(f"unknown action {action}")
         if task is None:
             raise ApiError("task not found", 404)
         return task.to_dict()
+
+    def _block_day(task: Any, index: Any) -> str:
+        """The day an occurrence falls on, as the user reads it ("Mon 8 Dec")."""
+        from ..scheduler.core import series
+        moment = None
+        if task is not None and task.recurrence and index is not None:
+            moment = (parse_iso(series.override_for(task, int(index)).get("scheduled_at"))
+                      or series.grid_moment(task, int(index)))
+        moment = moment or (task.scheduled_at if task is not None else None)
+        return moment.astimezone().strftime("%a %d %b %H:%M") if moment is not None else "its time"
+
+    def _told_its_thing(task: Any, did: str, said: str = "") -> None:
+        """WHAT THE USER DID TO A THING'S NOTIFICATION, IN THAT THING'S LOG (the user, 2026-12-03: "你停掉或删掉一条提醒时，
+        在那件事的记录里写一笔 ... 用户关掉的提醒不要再加回来，除非情况变了" - "就行"): the work step reads it as it keeps
+        the thing (agent/things/work_step.py, the lines "by the user"), and its md's rule says what it means. Only a
+        notification the work step set for a thing has one; the user's own reminders have none."""
+        thing_id = str(((task.metadata if task is not None and isinstance(task.metadata, dict) else {}) or {})
+                       .get("thing") or "")
+        from ..agent.things.board import BY_USER_KIND
+        board = getattr(app, "things_board", None)
+        if not thing_id or board is None:
+            return
+        words = f'The user {did}: "{str(task.title or "")[:160]}"' + (f" - why: {said[:400]}" if said else "")
+        try:
+            board.append(thing_id, "user's word", words, data={"kind": BY_USER_KIND, "notification": str(task.id)})
+        except Exception:
+            log.debug("what the user did to a notification was not written to its thing", exc_info=True)
+
+    # THE CALENDAR THE AGENT KEEPS, IN THE SIDE PANEL'S OWN SMALL DRAWER (notes.js sideCalendarList; the user,
+    # 2026-11-24: "这排按钮加一个calender 按钮，显示agent现在manage的calender (只有calender 页，不要是overview panel里那个
+    # calender, 单独一个页面，快速打开关闭的那种)"): the events calendar_read gives the agent (scheduler/core/
+    # agent_calendar.py event_view), by local day - today and the next 14 days, the past 7 apart as "earlier"; each with
+    # what it is, why, who added it, its project if it names one, and how it was closed.
+    CALENDAR_BACK_DAYS, CALENDAR_AHEAD_DAYS = 7, 14
+
+    #: Repeating events in these states are drawn as each of their occurrences; others (closed) as their one row.
+    BLOCKS_DRAWN = ("pending", "running", "disabled")
+
+    def _calendar_blocks(task: Any, start: Any, end: Any, now: Any) -> List[Dict[str, Any]]:
+        """ONE REPEATING EVENT AS EACH OF ITS OCCURRENCES between `start` and `end` (UTC): the event's own fields,
+        each at its time, with what was changed of that one alone laid over (its own time, title or words); one
+        deleted alone left out, those already run not drawn. Each block's id is "<event>#<index>" - what the side
+        calendar acts on, "only this one" knowing which - with `series` (the event), `index` and `series_at` (its
+        next run, what "all of them" edits from)."""
+        from ..scheduler.core import series
+        from ..scheduler.core.recurrence import occurrences
+        from datetime import timedelta
+
+        anchor = series.anchor_of(task)
+        if anchor is None:
+            return []
+        base = _calendar_event(task, now)
+        margin = timedelta(days=2)                     # one moved into the window from just outside it
+        out = []
+        for index, moment in occurrences(task.recurrence, anchor, 0, start - margin, end + margin, limit=400):
+            if index < int(task.runs or 0):
+                continue                              # already run
+            override = series.override_for(task, index)
+            if override.get("skipped"):
+                continue                              # deleted, this one alone
+            moment = parse_iso(override.get("scheduled_at")) or moment
+            if moment < start or moment > end:
+                continue
+            local = moment.astimezone()
+            one = dict(base, id=f"{task.id}#{index}", series=task.id, index=index,
+                       series_title=base.get("title", ""), series_message=base.get("message", ""),
+                       series_at=task.scheduled_at.isoformat(), at=moment.isoformat(),
+                       day=local.date().isoformat(), time=local.strftime("%H:%M"), past=moment < now,
+                       first=index == int(task.runs or 0))
+            if override.get("title"):
+                one["title"] = str(override["title"])[:200]
+            if override.get("description"):
+                one["message"] = one["description"] = str(override["description"])[:4000]
+            if override:
+                one["own"] = True                     # changed, this one alone
+            out.append(one)
+        return out
+
+    def _calendar_event(task: Any, now: Any) -> Dict[str, Any]:
+        from ..common.reason import NOT_RECORDED, USER_ADDED
+        from ..scheduler.core import agent_calendar
+
+        out = agent_calendar.event_view(task)
+        metadata = task.metadata if isinstance(task.metadata, dict) else {}
+        context = metadata.get("context") if isinstance(metadata.get("context"), dict) else {}
+        local = task.scheduled_at.astimezone()
+        why = str(task.reason or metadata.get("rationale") or "").strip()
+        out.update({
+            "status": str(task.status or ""), "at": task.scheduled_at.isoformat(), "day": local.date().isoformat(),
+            "time": local.strftime("%H:%M"), "past": task.scheduled_at < now,
+            "description": str((task.task_payload or {}).get("message") or task.description or "")[:2000],
+            "why": "" if why == USER_ADDED or why.startswith(NOT_RECORDED[:18]) else why[:1000],
+            "by": str(task.created_by or ""),
+            "by_words": str(metadata.get("added_by") or metadata.get("created_by_step") or "")[:200],
+            "project": str(metadata.get("project_title") or context.get("project_title")
+                           or metadata.get("project") or "")[:200]})
+        out.pop("what", None)
+        # WHAT ITS EDIT STARTS FROM (the user, 2026-12-03: "侧边栏的日历也要能edit" - the Calendar tab's card gone): its whole
+        # message, and how it repeats as the scheduler keeps it - every_seconds, count or until, and the runs made.
+        rule = dict(task.recurrence) if isinstance(task.recurrence, dict) else {}
+        if hasattr(rule.get("until"), "isoformat"):
+            rule["until"] = rule["until"].isoformat()
+        out.update({"message": str((task.task_payload or {}).get("message") or task.description or "")[:4000],
+                    "recurrence": rule, "runs": int(task.runs or 0)})
+        if isinstance(out.get("closed"), dict):
+            # When it was closed, on this computer's clock (event_view gives it cut, without its zone).
+            kind = "closed" if task.status == "closed" else "cancelled"
+            moment = parse_iso(str(metadata.get(f"{kind}_at") or ""))
+            out["closed"]["at"] = moment.astimezone().strftime("%Y-%m-%d %H:%M") if moment else ""
+        return out
+
+    @route("GET", "/api/calendar/agenda")
+    def calendar_agenda(_request: Any) -> Any:
+        from datetime import date as day_of, datetime, time as clock, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        today = now.astimezone().date()
+        start = datetime.combine(today - timedelta(days=CALENDAR_BACK_DAYS), clock.min).astimezone()
+        end = datetime.combine(today + timedelta(days=CALENDAR_AHEAD_DAYS), clock.max).astimezone()
+        # A MONTH'S GRID ASKED FOR (the user, 2026-11-24: "这个弹出来的calender要和calender panel里一样用日历"): "from" and
+        # "to" (local days, YYYY-MM-DD, the six weeks the grid shows - at most 62 days) - every day of them in "days",
+        # the past ones too, nothing apart under "earlier".
+        asked = None
+        if _request is not None and _request.get("from") and _request.get("to"):
+            try:
+                first, last = day_of.fromisoformat(str(_request.get("from"))), day_of.fromisoformat(str(_request.get("to")))
+            except ValueError:
+                raise ApiError("from and to are days, YYYY-MM-DD")
+            if last < first or (last - first).days > 62:
+                raise ApiError("from .. to is at most 62 days")
+            asked = (first, last)
+            start = datetime.combine(first, clock.min).astimezone()
+            end = datetime.combine(last, clock.max).astimezone()
+        rows = app.scheduler.store.list(start=start.astimezone(timezone.utc), end=end.astimezone(timezone.utc),
+                                        limit=1000 if asked else 500)
+        by_day: Dict[str, List[Dict[str, Any]]] = {}
+        for task in rows:
+            if task.execution_type == "notification" and not (task.recurrence and task.status in BLOCKS_DRAWN):
+                one = _calendar_event(task, now)
+                by_day.setdefault(one["day"], []).append(one)
+        # A REPEATING EVENT, EVERY TIME IT COMES (the user, 2026-12-03: "能不能用google calender的organize方法，重复
+        # 事件相当于很多都写，然后删的时候可以选是什么"): each of its occurrences in the window drawn on its own day
+        # (`_calendar_blocks`), not only the next.
+        seen = set()
+        for status in BLOCKS_DRAWN:
+            for task in app.scheduler.store.list(status=status, limit=1000):
+                if task.id in seen or task.execution_type != "notification" or not task.recurrence:
+                    continue
+                seen.add(task.id)
+                for one in _calendar_blocks(task, start.astimezone(timezone.utc), end.astimezone(timezone.utc), now):
+                    by_day.setdefault(one["day"], []).append(one)
+        for events in by_day.values():
+            events.sort(key=lambda one: str(one.get("at") or ""))
+        here = today.isoformat()
+        days = [{"day": day, "events": events} for day, events in sorted(by_day.items())]
+        if asked:
+            return {"today": here, "from": asked[0].isoformat(), "to": asked[1].isoformat(), "earlier": [],
+                    "days": days, "count": sum(len(events) for events in by_day.values())}
+        return {"today": here, "from": start.date().isoformat(), "to": end.date().isoformat(),
+                "earlier": [one for one in days if one["day"] < here],
+                "days": [{"day": here, "events": by_day.get(here, [])}] + [one for one in days if one["day"] > here],
+                "count": sum(len(events) for events in by_day.values())}
 
     # ---------------------------------------------------------------- agent
     @route("POST", "/api/chat")
@@ -2199,6 +2635,26 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         message = str(request.get("message") or "").strip()
         if not message and not attachments:
             raise ApiError("a message needs words or a file")
+        # THE USER IS TALKING (app `_chat_seconds`: the delivery holds what is not urgent meanwhile - 2026-11-23).
+        app.side_last_said = time.monotonic()
+        # A STOP SAID WHILE AN ANSWER COUNTS DOWN (agent/work/waiting_items.py; the user, 2026-11-24: "user喊停就停止"):
+        # stopped in code first - then their turn.
+        held = getattr(app, "ongoing_items", None)
+        if held is not None and message:
+            try:
+                held.stop_on_words(str(request.get("conversation_id") or (
+                    app.side_conversation() if request.get("panel") == "side" else "")), message)
+            except Exception:
+                log.debug("a stop said could not be looked at", exc_info=True)
+        # CHAT ABOUT THIS (agent/chat_about.py; the user, 2026-11-28: no card has its own box - its "Chat about this"
+        # puts it here): the card said in full beside the message, kept with it; its word on the card kept after.
+        about_said, about = "", None
+        if isinstance(request.get("about"), dict):
+            from ..agent.chat_about import said_about as _said_about
+            try:
+                about_said, about = _said_about(app, request.get("about"))
+            except Exception:
+                log.info("the card chatted about could not be read", exc_info=True)
         try:
             side = request.get("panel") == "side"
             # THE SIDE PANEL IS THE CHAT (the user, 2026-11-16: "你现在的chat框取消，之后sidebar就是一个聊天框"): what is
@@ -2224,10 +2680,30 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 # the picture kept aside for the quick reply and the full agent to look at if they choose; shown with
                 # the message only once looked at (the turn tells the panel).
                 shown = _side_picture(told)
+                # TOLD AT ONCE, NOT WITH THE ANSWER (the user, 2026-11-25: the screenshot came seconds after the line):
+                # the page shows it on the line now - the turn's reply waits for the quick voice.
+                side_now = getattr(app, "side_events", None)
+                if shown and side_now is not None:
+                    try:
+                        side_now.tell("sent_picture", picture=shown)
+                    except Exception:
+                        log.debug("the picture sent could not be told at once", exc_info=True)
                 said = app.two_speed.send(message, conversation, attachments, mentions, front=front,
-                                          seen=None, visual=True, quick=quick,
-                                          offered={"pictures": seen, "shown": shown} if seen else None)
-                return {**said, "picture": said.get("picture") or {}}
+                                          # about a card: the full agent, whose tools act on it (the quick voice has none)
+                                          seen=None, visual=True, quick=quick and about is None,
+                                          offered={"pictures": seen, "shown": shown,
+                                                   # its words read behind it: no model sees it before (2026-11-25)
+                                                   "check": told.get("check"),
+                                                   # its window's elements, given first (2026-11-29)
+                                                   "elements": told.get("elements")} if seen else None,
+                                          about=about, about_said=about_said,
+                                          stop_key=str(request.get("stop_key") or ""))
+                if about is not None:
+                    from ..agent.chat_about import after as _about_after
+                    _about_after(app, about, message)
+                # SHOWN WITH THE LINE AT ONCE (the user, 2026-11-23: "你每次先发出的时候带着screenshot") - taken off by the
+                # page once the turn says it was never looked at ("picture_dropped").
+                return {**said, "picture": said.get("picture") or ({} if said.get("picture_dropped") else shown)}
             if app.two_speed.on:
                 return app.two_speed.send(message, request.get("conversation_id"), attachments,
                                           mentions, front=front, seen=seen)
@@ -2243,9 +2719,20 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """A REPLY TO ONE OF THE AGENT'S MESSAGES, AND ONLY TO IT (the user, 2026-11-20: "可以不带context的给agent回复（就
         只针对这个信息）也没有图片input什么的"): answered in a thread of its own - that message, then the reply - without
         the chat round it, a picture of the screen or a file. "message_id", "message"."""
-        ident, message = str(request.require("message_id")), str(request.get("message") or "").strip()
+        ident, message = str(request.get("message_id") or ""), str(request.get("message") or "").strip()
         if not message:
             raise ApiError("a reply needs words")
+        note = str(request.get("note") or "")
+        if note and (not ident or app.conversations.message(ident) is None):
+            # A CARD THE AGENT TOLD (a notification, a heads-up, a recommendation): its message in the side panel's
+            # conversation (the user, 2026-11-22: "每个conversation, 都要有一个chat bar").
+            told = next((one for one in reversed(app.conversations.stretch(app.notes_conversation())
+                                    + app.conversations.stretch(app.side_conversation()))
+                         if one.get("role") == "assistant"
+                         and (one.get("metadata") or {}).get("notification_id") == note), None)
+            ident = str(told["id"]) if told else ident
+        if not ident:
+            raise ApiError("that message is not here", 404)
         target = app.conversations.message(ident)
         if target is None or target.get("role") != "assistant":
             raise ApiError("that message is not here", 404)
@@ -2256,6 +2743,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                                           metadata={"origin": "thread_of", "of": ident})
             app.conversations.set_metadata(ident, {"thread": thread})
         quick = app.two_speed.on and str(request.get("mode") or "quick") != "slow"
+        app.side_last_said = time.monotonic()                # the user is talking (app `_chat_seconds`)
         try:
             said = app.two_speed.send(message, thread, [], [], front="", seen=None, visual=True, quick=quick)
         except ValueError as exc:
@@ -2265,6 +2753,12 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("GET", "/api/chat/turn")
     def chat_turn_state(request: Any) -> Any:
         return app.two_speed.state(str(request.require("id")))
+
+    @route("POST", "/api/chat/stop")
+    def chat_stop(request: Any) -> Any:
+        """ITS X WHILE IT THINKS (agent/two_speed.py `stop`; the user, 2026-11-29: "停止模型的思考（等于没说话）"): the
+        message the page's `key` or its `turn` names, taken back - {"stopped", "why"}."""
+        return app.two_speed.stop(key=str(request.get("key") or ""), turn=str(request.get("turn") or ""))
 
     # FILES AND PICTURES ATTACHED IN CHAT (agent/chat_files.py).
     @route("POST", "/api/chat/upload")
@@ -2290,6 +2784,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """What the user has just pasted, when the page could not read it."""
         return app.chat_files.from_clipboard(bool(request.get("with_text")))
 
+    @route("POST", "/api/clipboard/text")
+    def clipboard_text(_request: Any) -> Any:
+        """The words on the clipboard, for a box's right-click Paste in the agent's own windows (context-menu.js): WebView2
+        would otherwise ask the user for leave to read it."""
+        from ..platform_layer import clipboard
+        return {"text": clipboard.text_on_it()}
+
     @route("GET", "/api/chat/file")
     def chat_file(request: Any) -> Any:
         try:
@@ -2305,7 +2806,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         ident = str(request.get("message_id") or "")
         note = str(request.get("note") or "")
         if note and (not ident or app.conversations.message(ident) is None):
-            told = next((one for one in reversed(app.conversations.stretch(app.side_conversation()))
+            told = next((one for one in reversed(app.conversations.stretch(app.notes_conversation())
+                                    + app.conversations.stretch(app.side_conversation()))
                          if one.get("role") == "assistant"
                          and (one.get("metadata") or {}).get("notification_id") == note), None)
             ident = told["id"] if told else ident
@@ -2327,6 +2829,27 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     def conversations(_request: Any) -> Any:
         # Every one: the chat's sidebar lists them all, newest first.
         return {"conversations": app.conversations.conversations(limit=None)}
+
+    @route("GET", "/api/conversations/search")
+    def conversations_search(request: Any) -> Any:
+        """WORDS FOUND IN THE CHATS (chat-navigation.js's search; the user, 2026-12-06: "chat要有search的功能"): for each
+        conversation they are in, the newest message with them, a little round where they are, and how many there are."""
+        words = str(request.get("q") or "").strip()[:200]
+        hits: Dict[str, Dict[str, Any]] = {}
+        for one in app.conversations.search_everywhere(words) if words else []:
+            known = hits.get(one["conversation_id"])
+            if known is not None:
+                known["count"] += 1
+                continue
+            text = " ".join(str(one.get("content") or "").split())
+            at = max(0, text.lower().find(words.lower()))
+            start = max(0, at - SIDE_SEARCH_ROUND)
+            hits[one["conversation_id"]] = {
+                "conversation_id": one["conversation_id"], "id": one["id"], "role": one["role"],
+                "created_at": one["created_at"], "count": 1,
+                "before": ("…" if start else "") + text[start:at], "found": text[at:at + len(words)],
+                "after": text[at + len(words):at + len(words) + SIDE_SEARCH_ROUND * 2]}
+        return {"hits": list(hits.values())}
 
     @route("POST", "/api/conversations")
     def create_conversation(request: Any) -> Any:
@@ -2485,18 +3008,18 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     # -- experience: how the work went, and how the user works --------------
     def _experience_of(_request: Any) -> Any:
         """The learned experience - there is one."""
-        return app.state_heartbeat.experience
+        return app.experience
 
     @route("GET", "/api/experience")
     def experience_status(_request: Any) -> Any:
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         return {**experience.status(), "units": experience.units()}
 
     @route("GET", "/api/experience/nature")
     def experience_nature(request: Any) -> Any:
         """One nature, whole: its example, its pattern and principle, the
         lessons it is attached to."""
-        said = app.state_heartbeat.experience.nature(str(request.require("id")))
+        said = app.experience.nature(str(request.require("id")))
         if said is None:
             raise ApiError("no such nature", 404)
         return said
@@ -2511,7 +3034,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if mode not in ("similarity", "model"):
             raise ApiError("mode is similarity or model", 400)
         patterns = [one for one in str(request.get("patterns") or "").split(",") if one]
-        return app.state_heartbeat.experience.merge_same_natures(
+        return app.experience.merge_same_natures(
             dry_run=True, mode=mode, patterns=patterns,
             budget=request.int_param("budget", 200))
 
@@ -2527,7 +3050,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         backup = (app.data_dir / "backups"
                   / f"before-natures-merged-{datetime.now():%Y%m%d-%H%M%S}")
         try:
-            said = app.state_heartbeat.experience.merge_same_natures(
+            said = app.experience.merge_same_natures(
                 dry_run=False, sets=sets, backup=backup)
         except ValueError as exc:
             raise ApiError(str(exc), 400)
@@ -2540,7 +3063,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """Start, or update, the learning of projects - several at once, as
         many as there is room for; the rest wait their turn. Stopped with
         ?stop=1. What was learned is never cleared."""
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         units = [str(one) for one in (request.get("units") or [])
                  if str(one).strip()]
         if request.get("unit"):
@@ -2581,13 +3104,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         unit = str(request.get("unit") or "").strip()
         if not unit:
             return {"error": "which project?"}
-        return app.state_heartbeat.experience.remove_unit(unit)
+        return app.experience.remove_unit(unit)
 
     @route("GET", "/api/experience/stage_detail")
     def experience_stage_detail(request: Any) -> Any:
         """One stage's natures and what it is found by - asked when its card
         is opened, not with every picture."""
-        said = app.state_heartbeat.experience.stage_detail(str(request.require("stage")))
+        said = app.experience.stage_detail(str(request.require("stage")))
         if said is None:
             raise ApiError("no such stage", 404)
         return said
@@ -2611,7 +3134,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     def experience_retrieve(request: Any) -> Any:
         from ..heartbeat.experience.retrieve import STEPS_AROUND
         kinds = [one for one in str(request.get("kinds") or "").split(",") if one]
-        return app.state_heartbeat.experience.retriever().retrieve(
+        return app.experience.retriever().retrieve(
             str(request.require("q")), kinds=kinds,
             medium=str(request.get("medium") or ""),
             steps=request.int_param("steps", STEPS_AROUND),
@@ -2621,7 +3144,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
 
     @route("POST", "/api/work/start")
     def work_start(request: Any) -> Any:
-        unit = app.state_heartbeat.experience.unit(str(request.require("unit")))
+        unit = app.experience.unit(str(request.require("unit")))
         if unit is None:
             raise ApiError("no such project or task", 404)
         # packages: "ask" (the default) - each install waits for the user -
@@ -2673,23 +3196,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             raise ApiError(said["error"], 409)
         return said
 
-    @route("POST", "/api/work/drafts/inbox")
-    def work_draft_inbox(request: Any) -> Any:
-        """What Explorer's "Delegate work" handed over (a note of paths, left
-        by `--delegate`): taken, and made a piece of work."""
-        from ..agent.work.handover import take
-        # The browser's box opens as the right-click's note is written: it
-        # is waited for, a few seconds.
-        said = take(app.data_dir, str(request.require("id")), wait=10.0)
-        if said is None:
-            raise ApiError("nothing was handed over under that id", 404)
-        if said.get("picked"):
-            # RIGHT-CLICKED in another program (agent/work/picked.py).
-            from ..agent.work.picked import as_draft, picked
-            return {"draft": app.drafts.create(**as_draft(picked(said["picked"])),
-                                               write_first=True)}
-        return {"draft": app.drafts.create(folders=said["folders"], files=said["files"],
-                                           source="explorer", write_first=True)}
+    # (What a right-click handed over, /api/work/drafts/inbox, is gone with every Delegate work from
+    # outside the chat - the user, 2026-11-23: "Remove them all".)
 
     @route("GET", "/api/work/drafts")
     def work_drafts(request: Any) -> Any:
@@ -2720,6 +3228,109 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if said.get("error"):
             raise ApiError(said["error"], 409)
         return said
+
+    # THE PAGES' COUNTS KEPT A WHILE (the user, 2026-12-03: "Overview和achievement运行/点击都很卡" - each open counted
+    # the whole database again, half a second to a second): the Overview's counts, the activity path and the growth
+    # kept until the next heartbeat round ends or KEPT_PAGES_SECONDS pass, whichever is first, and a new day; the
+    # achievements read the Overview's counts kept, not counted a second time.
+    kept_pages: Dict[Any, Any] = {}
+    kept_pages_lock = threading.Lock()
+    KEPT_PAGES_SECONDS = 10 * 60
+
+    def _kept_page(key: Any, make: Callable[[], Any]) -> Any:
+        import time as _time
+        from datetime import date as _date
+        key = (key, _date.today().isoformat())
+        with kept_pages_lock:
+            hit = kept_pages.get(key)
+        if hit is not None and _time.monotonic() - hit[0] < KEPT_PAGES_SECONDS:
+            return hit[1]
+        said = make()
+        with kept_pages_lock:
+            kept_pages[key] = (_time.monotonic(), said)
+        return said
+
+    def _forget_kept_pages(*_said: Any) -> None:
+        with kept_pages_lock:
+            kept_pages.clear()
+
+    try:
+        app.bus.subscribe("heartbeat.completed", _forget_kept_pages)
+    except Exception:                                    # an app without its bus (a test's): kept by time alone
+        pass
+
+    def _overview_counts() -> Dict[str, Any]:
+        from ..agent.together import counts as _counts
+        return _kept_page("overview counts", lambda: _counts(app.db))
+
+    @route("GET", "/api/overview/together")
+    def overview_together(request: Any) -> Any:
+        """THE OVERVIEW PAGE (the user, 2026-12-03): the avatar, the time with it, how often it was talked with and
+        what it did - agent/together.py."""
+        from ..agent.together import avatar as _avatar
+        return {"avatar": _avatar(app.characters, app.config, app.avatar_name), **_overview_counts()}
+
+    @route("GET", "/api/growth")
+    def growth_state(request: Any) -> Any:
+        """HOW YOU ARE GROWING (the user, 2026-12-03): the six attributes - each its value, level, base and the agent's
+        part - the agent's evaluations, latest first, and the values over `days` days (a number, or "all" - the
+        growth over time, the Achievements' Growth view) for the curve - agent/growth.py."""
+        from ..agent.growth import DAYS_SHOWN, Growth
+        keeper = getattr(app, "growth", None) or Growth(app.db, None, app.config)
+        asked = str(request.get("days") or DAYS_SHOWN).strip().lower()
+        days = "all" if asked == "all" else (int(asked) if asked.isdigit() else DAYS_SHOWN)
+        return _kept_page(("growth", days), lambda: keeper.state(days=days))
+
+    def _play_folder() -> Any:
+        """Play's own folder (playworld/): its day threads, its keepsakes and their pictures - read only here."""
+        from pathlib import Path
+        keeper = getattr(app, "play_world", None)
+        if keeper is not None and getattr(keeper, "folder", None) is not None:
+            return keeper.folder
+        paths = getattr(app, "paths", None)
+        return Path(paths.data_dir) / "playworld" if paths is not None else None
+
+    @route("GET", "/api/achievements/path")
+    def achievements_path(request: Any) -> Any:
+        """THE ACTIVITY PATH (the user, 2026-12-03): the tree of what the user did over the last weeks, lit where the
+        agent took part, Play's keepsakes hung on it - agent/activitypath.py. Read only, no model call."""
+        from ..agent.activitypath import WEEKS, path as _path
+        from ..common.languages import display_language
+        try:
+            language = str(display_language(app.config) or "").lower()[:2]
+        except Exception:
+            language = ""
+        weeks = request.int_param("weeks", WEEKS)
+        return _kept_page(("path", weeks, language), lambda: _path(app.db, _play_folder(), weeks=weeks, language=language))
+
+    @route("GET", "/api/achievements/path/painting")
+    def achievements_path_painting(request: Any) -> Any:
+        """A keepsake's painting, as its SVG, for its card on the activity path (shown in an <img>, as Play's card)."""
+        from ..agent.activitypath import painting_of
+        return {"svg": painting_of(_play_folder(), str(request.require("id")))}
+
+    # -- the achievements (the user, 2026-12-03: "再加一个panel，是成就系统"; agent/achievements.py) ----------------
+    @route("GET", "/api/achievements")
+    def achievements_list(request: Any) -> Any:
+        """Every achievement - met or not, its progress - for the Achievements tab (achievements.js)."""
+        from ..agent import achievements as _achievements
+        return _achievements.listing(app.db, app.paths.data_dir, app.config, counts=_overview_counts())
+
+    @route("GET", "/api/achievements/pending")
+    def achievements_pending(request: Any) -> Any:
+        """What the side panel is to pop (notes.js): each met since, alone; those found already met, one summary.
+        NONE WHERE THE DESKTOP POPS THEM at the top right of the screen (ui/popups.py; the user, 2026-12-03)."""
+        from ..agent import achievements as _achievements
+        if callable(getattr(app, "show_achievements", None)):
+            return {"popups": [], "on_desktop": True}
+        return {"popups": _achievements.pending(app.db)}
+
+    @route("POST", "/api/achievements/seen")
+    def achievements_seen(request: Any) -> Any:
+        """Their popup shown: never again."""
+        from ..agent import achievements as _achievements
+        ids = request.get("ids")
+        return {"seen": _achievements.mark_seen(app.db, ids if isinstance(ids, list) else [])}
 
     @route("GET", "/api/avatar/icon")
     def avatar_icon(request: Any) -> Any:
@@ -2782,7 +3393,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         # as many as the computer has room for (agent/work/governor.py).
         if app.work.going(debug=False) and not app.work.in_subprocess:
             raise ApiError("a run is already going; stop it first", 409)
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         made = experience.store.create_work_project(name)
         unit_id = made["unit_id"]
         for path in request.get("folders") or []:
@@ -2836,7 +3447,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
 
     @route("GET", "/api/work/tree")
     def work_tree(request: Any) -> Any:
-        unit = app.state_heartbeat.experience.unit(str(request.require("unit")))
+        unit = app.experience.unit(str(request.require("unit")))
         if unit is None:
             raise ApiError("no such project or task", 404)
         # A try's own tree (the user, 2026-10-31), when one is asked for.
@@ -2846,8 +3457,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     def work_stop(request: Any) -> Any:
         # Stopping wraps up - the deck of what exists, the to-do list -
         # unless it is to stop now.
-        return {"stopping": app.work.stop(str(request.require("run")),
-                                          now=bool(request.get("now")))}
+        return {"stopping": app.work.stop_by_user(str(request.require("run")),
+                                                  now=bool(request.get("now")))}
 
     @route("POST", "/api/work/pause")
     def work_pause(request: Any) -> Any:
@@ -2920,7 +3531,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if is_debug_unit(run["unit_id"]):
             # One of the Experience debugger's: carried on as its own are.
             return debugger_experience_continue(request)
-        unit = app.state_heartbeat.experience.unit(run["unit_id"])
+        unit = app.experience.unit(run["unit_id"])
         if unit is None:
             raise ApiError("its project is gone", 404)
         # Packages asked about as before, unless a choice is sent. With
@@ -2941,7 +3552,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("GET", "/api/work/clear")
     def work_clear_preview(request: Any) -> Any:
         """What Clear would move to the Recycle Bin, asked before it is."""
-        unit = app.state_heartbeat.experience.unit(str(request.require("unit")))
+        unit = app.experience.unit(str(request.require("unit")))
         if unit is None:
             raise ApiError("no such project or task", 404)
         return app.work.clear_preview(unit)
@@ -2950,7 +3561,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     def work_clear(request: Any) -> Any:
         """CLEAR, as the user confirmed: what the project's work made, in its
         own work folders, moved to the Recycle Bin; nothing else changes."""
-        unit = app.state_heartbeat.experience.unit(str(request.require("unit")))
+        unit = app.experience.unit(str(request.require("unit")))
         if unit is None:
             raise ApiError("no such project or task", 404)
         said = app.work.clear(unit)
@@ -2975,7 +3586,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         run = app.work.run(str(request.require("run")))
         if run is None:
             raise ApiError("no such run", 404)
-        unit = app.state_heartbeat.experience.unit(run["unit_id"])
+        unit = app.experience.unit(run["unit_id"])
         if unit is None:
             raise ApiError("its project is gone", 404)
         said = app.work.thorough(run["id"], unit, limits=request.get("limits") or {},
@@ -2995,7 +3606,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         from ..agent.work.debug_projects import DebugProjects, is_debug_unit, parse_unit
         unit = (DebugProjects(app.work).unit(*parse_unit(run["unit_id"]))
                 if is_debug_unit(run["unit_id"])
-                else app.state_heartbeat.experience.unit(run["unit_id"]))
+                else app.experience.unit(run["unit_id"]))
         if unit is None:
             raise ApiError("its project is gone", 404)
         said = app.work.take_out(run["id"], unit, str(request.require("added")))
@@ -3042,6 +3653,10 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         waiting on its model, true tries again now, false ends the run."""
         # Only a plain yes approves: anything unclear is a no.
         allow = request.get("allow")
+        # A COMMAND ON A CARD OF ITS OWN (common/action_requests.py "outside"): answered as its card is, where it is kept
+        row = _action_requests().get(str(request.require("request"))) if getattr(app, "action_requests", None) else None
+        if row is not None and row.get("kind") == "outside" and row.get("run") == str(request.require("run")):
+            return _action_answered(request, allow is True or str(allow).lower() in ("true", "1", "yes"), row["id"])
         said = app.work.approve(str(request.require("run")),
                                 str(request.require("request")),
                                 allow is True or str(allow).lower() in ("true", "1", "yes"))
@@ -3100,10 +3715,29 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """Show where a deliverable is, in the machine's own file manager.
         Only a file of the run's folders."""
         from ..agent.work.delegate import runs_as_program
-        found = app.work.readable_by(str(request.require("run")),
-                                     str(request.require("path")))
+        # NO RUN - A PATH THE CHAT WROTE (the user, 2026-12-02: "这个要改"): any work's file, by the works' own folder.
+        run = str(request.get("run") or "")
+        found = app.work.readable_by(run, str(request.require("path"))) if run else None
         if found is None:
-            raise ApiError("not a file of this run", 404)
+            found = app.work.in_its_works(str(request.require("path")))
+        if found is None:
+            # A FOLDER OR FILE ELSEWHERE ON THIS COMPUTER, named whole in its instructions (the user, 2026-11-30: "但是这是
+            # 个地址，应该打开directory吧"): a folder opened, a file only shown in its folder - nothing outside the run's
+            # folders is ever opened in a program, nor run.
+            from pathlib import Path as _Path
+            from ..platform_layer.front_folder import opened_in_front
+            try:
+                elsewhere = _Path(str(request.require("path"))).expanduser()
+                there = elsewhere.is_absolute() and elsewhere.exists()
+            except (OSError, ValueError):
+                there = False
+            if not there:
+                raise ApiError("not a file of this run", 404)
+            if elsewhere.is_dir():
+                opened_in_front(elsewhere)
+                return {"opened": str(elsewhere)}
+            opened_in_front(elsewhere, select=True)
+            return {"shown": str(elsewhere)}
         # OPENED, asked (a to-do's "Open the result"): a folder, or a file in
         # the program it is opened with - never one that would run as a
         # program itself, which is shown in its folder instead.
@@ -3188,7 +3822,10 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         item = items[at]
         # OPENED ONCE THE WORK IS DONE (the user, 2026-11-01): not while it
         # works - on it still, or carried on.
-        if app.work.run_going(run["id"]) and not item.get("ready"):
+        # ITS RECORD SAYS WHETHER IT IS DONE (the user, 2026-11-25: told "is done", Open said "it is still working"): a
+        # run that wrote its end is opened, its process still winding down or not.
+        if app.work.run_going(run["id"]) and not item.get("ready") \
+                and str(run.get("status") or "") in ("running", "paused", ""):
             raise ApiError("it is still working - what it hands over opens once it is done", 409)
         from ..agent.work import mail_pages
         acts = handed.actions(item, handed.where(app.config, app.db), app.db,
@@ -3287,11 +3924,19 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                                   if told.get("how") else ""))
                 told["check"] = list(told.get("check") or []) + [
                     one for one in (guide.get("check") or []) if one not in (told.get("check") or [])]
+        if not whole and len(items) > 1:
+            # EVERY THING IT MADE, LISTED IN THE ONE PANEL (the user, 2026-11-25: "如果有多个deliverable, 用类似之前project
+            # instruction panel的方式，确保每次只打开一个instruction"): each shown in this panel in its place, one at a time.
+            told["items"] = [{"n": index, "kind": str(one.get("kind") or ""),
+                              "title": str(one.get("title") or one.get("subject") or "")[:200],
+                              **({"special": str(one["special"])} if one.get("special") else {})}
+                             for index, one in enumerate(items)]
         if whole:
             # EVERY ITEM IT MADE, each opened in its own panel from this one (the user, 2026-11-08:
             # "project level to do instruction 要有每个item 打开的链接").
             told["items"] = [{"n": index, "kind": str(one.get("kind") or ""),
-                              "title": str(one.get("title") or one.get("subject") or "")[:200]}
+                              "title": str(one.get("title") or one.get("subject") or "")[:200],
+                              **({"special": str(one["special"])} if one.get("special") else {})}
                              for index, one in enumerate(items)]
             # THE WHOLE PROJECT'S PART, ON TOP (the user, 2026-11-08): its name, what its work
             # said of it last, and every item to choose.
@@ -3304,10 +3949,35 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                                             or (run.get("plan") or {}).get("last_report") or ""),
                                "check": list(guide.get("check") or []),
                                "guided": bool(guide.get("how"))}
+        # WHAT ITS OPEN OPENS, NAMED (the user, 2026-11-26: "不要open it, 而是open deliverable (并且标注是email, text, docx或者
+        # folder什么的), 如果没有需要打开的就没有open按钮"): "" - nothing to open, its words copied from the panel.
+        # A THING'S PANEL LISTS WHAT ALL ITS RUNS HANDED THAT STILL MATTERS, each with its run, and what is obsolete
+        # under it, folded, said why (agent/work_stage/work_record.py; the user, 2026-12-01)
+        thing_of = getattr(app, "thing_of_run", None)
+        thing = thing_of(str(run["id"])) if callable(thing_of) else ""
+        record = getattr(app, "work_record", None)
+        if thing and record is not None:
+            try:
+                kept = record.handed(thing)
+            except Exception:
+                kept = None
+            if kept is not None and len(kept["current"]) + len(kept["obsolete"]) > 1:
+                told["items"] = [{"run": one["run"], "n": one["n"], "kind": one["kind"], "title": one["title"],
+                                  **({"special": one["special"]} if one.get("special") else {})}
+                                 for one in kept["current"]]
+                told["obsolete"] = [{"run": one["run"], "n": one["n"], "kind": one["kind"], "title": one["title"],
+                                     "why": one.get("why") or ""} for one in kept["obsolete"]]
+                told["thing"] = thing
+        told["opens"] = handed.opens_as(item)
         payload = dict(told, run=run["id"], n=at, work=str(run.get("unit_name") or ""),
                        scope="project" if whole else "todo",
                        # SEVERAL THINGS: its panel opens their folder too (the user, 2026-11-08).
-                       many=len(items) > 1)
+                       many=len(items) > 1 or len(told.get("items") or []) > 1)
+        if told.get("thing") and getattr(app, "things", None) is not None:
+            # HEADED BY ITS THING'S NAME AS IT IS NOW (named anew by the chat - new_label)
+            named = (app.things.get(told["thing"]) or {}).get("title")
+            if named:
+                payload["work"] = str(named)
         if announce:
             app.bus.publish("work.handed_opened", payload)
         if only_note:
@@ -3381,6 +4051,35 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     def work_folder(request: Any) -> Any:
         return _open_run_folder(str(request.require("run")))
 
+    @route("POST", "/api/work/handed/folder")
+    def work_handed_folder(request: Any) -> Any:
+        """THE DELIVERABLES' FOLDER, ALWAYS BESIDE "OPEN" (the user, 2026-12-08: "固定给一个打开deliverable文件夹的选项(in
+        addition to open file)"): the deliverables/ folder the handed thing is in - else the folder it is in - else the
+        run's own deliverables/, else the run's folder. Only a folder of that run's; opened in front, nothing run."""
+        from pathlib import Path
+        from ..platform_layer.front_folder import opened_in_front
+        run = app.work.run(str(request.require("run")))
+        if run is None:
+            raise ApiError("no such run", 404)
+        items = (run.get("plan") or {}).get("handed") or []
+        at = request.int_param("n", 0)
+        item = items[at] if 0 <= at < len(items) and isinstance(items[at], dict) else {}
+        places: List[Path] = []
+        path = str(item.get("path") or "")
+        if path:
+            place = Path(path)
+            up = next((one for one in [place, *place.parents] if one.name.lower() == "deliverables"), None)
+            places += [up] if up is not None else []
+            places.append(place if item.get("kind") == "folder" else place.parent)
+        if run.get("folder"):
+            places += [Path(str(run["folder"])) / "deliverables", Path(str(run["folder"]))]
+        for one in places:
+            found = app.work.readable_by(run["id"], str(one))
+            if found is not None and Path(found).is_dir():
+                opened_in_front(Path(found))
+                return {"opened": str(found)}
+        raise ApiError("its folder is not there any more", 404)
+
     # OPENED AGAIN FROM ITS NOTE ON THE DESKTOP (the user, 2026-11-08: "在to do help panel里重新打开
     # deliverable的东西"): the same act, no note put up again over itself.
     app.open_handed = lambda run_id, n, how="": _open_handed(str(run_id), int(n), how,
@@ -3392,12 +4091,380 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     app.handed_told = lambda run_id, n: _open_handed(str(run_id), int(n), only_note=True,
                                                      announce=False, scope="todo")["note"]
 
+    @route("GET", "/api/work/handed/recent")
+    def work_handed_recent(_request: Any) -> Any:
+        """WHAT WAS HANDED OVER LATELY, FOR THE INSTRUCTIONS TAB (notes.js sideHandedList; the user, 2026-11-23: "现在
+        instruction打开就一条黑框呀" - opened from its tab, it had nothing in it): the newest 15 told, each with its
+        things to open (their instructions: /api/work/handed/open)."""
+        out = []
+        for row in app.db.query("SELECT title, created_at, metadata FROM notifications WHERE metadata LIKE ? "
+                                    "ORDER BY created_at DESC LIMIT 15", ('%"delivered"%',)):
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except ValueError:
+                continue
+            delivered = meta.get("delivered") if isinstance(meta, dict) else None
+            if isinstance(delivered, dict) and delivered.get("run"):
+                out.append({"title": str(row["title"] or ""), "at": str(row["created_at"] or ""),
+                            "run": str(delivered["run"]), "items": list(delivered.get("items") or [])[:6]})
+        return {"handed": out}
+
+    @route("GET", "/api/work/ongoing")
+    def work_ongoing(_request: Any) -> Any:
+        """THE ONGOING WORK TAB (notes.js sideOngoingList; the user, 2026-11-23: "有一个ongoing work panel (在sidebar上),
+        里面显示每个chat里打开的ongoing work"): every piece of work started from a chat, newest first, where it stands and,
+        done, what it made - from its own records (agent/work/chat_work.py)."""
+        works = getattr(app, "chat_work", None)
+        if works is None:
+            return {"works": [], "running": 0, "finished": 0}
+        # HOW LONG IT TOOK, EACH PART (the user, 2026-12-08: "加载个work 这么慢" - "先量"): in a Debugger build only, in
+        # the log and to the page (notes.js sideOngoingList, which says it with its own times); else nothing of it.
+        began = time.perf_counter()
+        said = works.ongoing()
+        timing = said.pop("_timing", None) or {}
+        if debugger_built_in:
+            timing["total_ms"] = round((time.perf_counter() - began) * 1000, 1)
+            timing["kb"] = round(len(json.dumps(said, ensure_ascii=False, default=str).encode("utf-8")) / 1024, 1)
+            log.info("work list served: %s", ", ".join(f"{key} {value}" for key, value in timing.items()))
+            said["timing"] = timing
+        return said
+
+    @route("GET", "/api/work/tasks")
+    def work_tasks(_request: Any) -> Any:
+        """THE TASKS ASKED IN THE CHAT, STILL GOING (agent/work/chat_work.py `tasks`; the user, 2026-11-29): a button each
+        under the side panel's collapse tab."""
+        works = getattr(app, "chat_work", None)
+        return {"tasks": works.tasks() if works is not None else []}
+
+    @route("GET", "/api/work/tasks/one")
+    def work_task_one(request: Any) -> Any:
+        """A task's progress, read only, as a command line shows it - its run's lines after `since`."""
+        works = getattr(app, "chat_work", None)
+        said = works.progress(str(request.require("id")), since=request.int_param("since", 0)) \
+            if works is not None else None
+        if said is None:
+            raise ApiError("no such task", 404)
+        return said
+
+    @route("POST", "/api/work/tasks/say")
+    def work_task_say(request: Any) -> Any:
+        """WORDS TYPED IN A TASK'S PANEL (agent/work/chat_work.py `say`; the user, 2026-11-30: "用户可以直接回复打字") -
+        behind the key or the sign-in cookie, as every press of theirs; they never approve a click asked."""
+        works = getattr(app, "chat_work", None)
+        if works is None:
+            raise ApiError("no such task", 404)
+        said = works.say(str(request.require("id")), str(request.get("words") or ""))
+        if said.get("error"):
+            raise ApiError(said["error"], 409)
+        return said
+
+    @route("POST", "/api/work/tasks/interrupt")
+    def work_task_interrupt(request: Any) -> Any:
+        """ITS RUN STOPPED NOW FROM ITS PANEL (the user, 2026-11-30: "可以随时中断")."""
+        works = getattr(app, "chat_work", None)
+        if works is None:
+            raise ApiError("no such task", 404)
+        said = works.interrupt(str(request.require("id")))
+        if said.get("error"):
+            raise ApiError(said["error"], 409)
+        return said
+
+    # ITS RESOURCES (agent/work/chat_work.py `resources_add`; the user, 2026-12-09: "在交流框左边，有一个resource panel" -
+    # "剩下可以用户自己添加 ... 拉进去，就代表加上了这个item的链接"): links the user put in, for the user to open.
+    def _task_works() -> Any:
+        works = getattr(app, "chat_work", None)
+        if works is None:
+            raise ApiError("no such task", 404)
+        return works
+
+    @route("POST", "/api/work/tasks/resources/add")
+    def work_task_resources_add(request: Any) -> Any:
+        """{"id", "items": [{"path"} | {"url", "name"}]} - each file, folder or page dropped in its panel."""
+        said = _task_works().resources_add(str(request.require("id")), request.get("items") or [])
+        if said.get("error"):
+            raise ApiError(said["error"], 404)
+        return said
+
+    @route("POST", "/api/work/tasks/resources/remove")
+    def work_task_resources_remove(request: Any) -> Any:
+        said = _task_works().resources_remove(str(request.require("id")), request.int_param("n", -1))
+        if said.get("error"):
+            raise ApiError(said["error"], 404)
+        return said
+
+    @route("POST", "/api/work/tasks/resources/place")
+    def work_task_resources_place(request: Any) -> Any:
+        """{"id", "slots": [the place of each of its resources, from the foot up]}"""
+        said = _task_works().resources_place(str(request.require("id")), request.get("slots"))
+        if said.get("error"):
+            raise ApiError(said["error"], 409)
+        return said
+
+    @route("POST", "/api/work/tasks/resources/rename")
+    def work_task_resources_rename(request: Any) -> Any:
+        """{"id", "n" (-1: its work directory), "name"} - named so in its panel; no name, its own again."""
+        said = _task_works().resources_rename(str(request.require("id")), request.int_param("n", -2),
+                                              str(request.get("name") or ""))
+        if said.get("error"):
+            raise ApiError(said["error"], 404)
+        return said
+
+    @route("GET", "/api/work/tasks/resources/icon")
+    def work_task_resources_icon(request: Any) -> Any:
+        """?id=&n= (-1: its work directory): its own icon, as the desktop shows it - of one the user put in alone,
+        never of a path asked for. 404: the page shows its own sign."""
+        found = _task_works().resource_icon(str(request.require("id")), request.int_param("n", -2))
+        if not found:
+            raise ApiError("no icon", 404)
+        return Raw(found, "image/png")
+
+    @route("POST", "/api/work/tasks/resources/open")
+    def work_task_resources_open(request: Any) -> Any:
+        """The nth of its resources opened in front - a folder in the file manager, a file in its program, a program or a
+        shortcut started (a script shown in its folder instead), a page in the user's own browser."""
+        from ..platform_layer.front_folder import opened_in_front
+        place = _task_works().resource_place(str(request.require("id")), request.int_param("n", -1))
+        if place.get("error"):
+            raise ApiError(place["error"], 404)
+        if place["kind"] == "url":
+            import webbrowser
+            return {"opened": bool(webbrowser.open(place["target"]))}
+        try:
+            opened_in_front(place["target"], select=bool(place.get("select")), program=bool(place.get("program")))
+        except OSError as exc:                       # no program for it, its start called off (Windows' own question)
+            raise ApiError(f"it could not be opened: {exc.strerror or exc}", 409)
+        return {"opened": place["target"], "program": bool(place.get("program"))}
+
+    @route("POST", "/api/work/tasks/workdir")
+    def work_task_workdir(request: Any) -> Any:
+        """ITS WORK DIRECTORY, the fixed last of its resources: its run's folder, opened in front."""
+        from ..platform_layer.front_folder import opened_in_front
+        folder = _task_works().workdir(str(request.require("id")))
+        if not folder:
+            raise ApiError("its work has no folder yet", 404)
+        opened_in_front(folder)
+        return {"opened": folder}
+
+    @route("POST", "/api/work/tasks/close")
+    def work_task_close(request: Any) -> Any:
+        """ITS PROGRESS CLOSED - by the user alone (the user, 2026-11-29: "只能用户自己关掉"; "只是不看progress, 不是删掉
+        work"): its button gone, the work going on."""
+        works = getattr(app, "chat_work", None)
+        return {"closed": bool(works.close_panel(str(request.require("id")))) if works is not None else False}
+
+    @route("POST", "/api/work/tasks/show")
+    def work_task_show(request: Any) -> Any:
+        """Its progress shown again - a link in the chat ("See its progress")."""
+        works = getattr(app, "chat_work", None)
+        ident = works.show_panel(str(request.get("id") or ""), str(request.get("thing") or "")) if works else ""
+        if not ident:
+            raise ApiError("no such task", 404)
+        return {"shown": ident}
+
+    @route("POST", "/api/work/ongoing/seen")
+    def work_ongoing_seen(_request: Any) -> Any:
+        """The Work tab opened: what is done counted as seen, its red count gone (the user, 2026-11-25)."""
+        works = getattr(app, "chat_work", None)
+        return {"seen": works.seen() if works is not None and hasattr(works, "seen") else 0}
+
+    @route("GET", "/api/work/ongoing/one")
+    def work_ongoing_one(request: Any) -> Any:
+        """One of them opened: what was asked, its steps, its references judged, its deliverables - or a one-click item
+        (agent/work/waiting_items.py, "oc_..."): its explanation, its button or steps; either with its own chat."""
+        ident = str(request.require("id"))
+        # NO ONE-CLICK ITEM OPENED ANY MORE (the user, 2026-11-30: "整个去掉").
+        works = getattr(app, "chat_work", None)
+        said = works.one(ident) if works is not None and not ident.startswith("oc_") else None
+        if said is None:
+            raise ApiError("no such work", 404)
+        return said
+
+    @route("POST", "/api/work/ongoing/stop")
+    def work_ongoing_stop(request: Any) -> Any:
+        """AN ANSWER COUNTING DOWN, STOPPED BY THE USER (its Stop, Esc - the user, 2026-11-24: "有停的快捷键button, 点了就停止，
+        不需要调用模型反应"): dropped at once, in code, no model asked - `id`, or every one counting in `conversation`."""
+        items = getattr(app, "ongoing_items", None)
+        if items is None:
+            return {"stopped": []}
+        return {"stopped": items.stop(str(request.get("id") or ""), str(request.get("conversation") or ""))}
+
+    @route("POST", "/api/work/activity/act")
+    def work_activity_act(request: Any) -> Any:
+        """A BUTTON ON A WORK CARD THAT WAITS FOR THE USER (the user, 2026-11-26: "这些waiting for you, 我应该都有选项让我
+        怎么操作吧"): answer (its choice or words), not_needed, accept, changes (words), resume."""
+        works = getattr(app, "chat_work", None)
+        if works is None:
+            raise ApiError("the Work panel is not ready", 409)
+        said = works.act(str(request.require("id")), str(request.require("action")), str(request.get("text") or ""))
+        if not said.get("done"):
+            raise ApiError(str(said.get("said") or "it could not be done"), 409)
+        return said
+
+    @route("POST", "/api/work/ongoing/remove")
+    def work_ongoing_remove(request: Any) -> Any:
+        """TAKEN OUT OF THE WORK PANEL BY THE USER - the one way anything leaves it (the user, 2026-11-26: "work panel只有
+        用户explicitly 移除才移除"): an activity (wa_...) or a work started from the chat. Nothing of the work changes."""
+        ident = str(request.require("id"))
+        works = getattr(app, "chat_work", None)
+        if ident.startswith("wa_") and works is not None and works.held(ident):
+            # A TASK THAT WAITS IS THE AGENT'S TO END (the user, 2026-11-26: "这个不能手动关掉，只能让agent关掉").
+            return {"removed": False, "why": "it waits on someone or something - the agent ends it when that comes"}
+        if ident.startswith("wa_"):
+            store = getattr(app, "work_activity", None)
+            removed = bool(store is not None and store.remove(ident))
+        else:
+            works = getattr(app, "chat_work", None)
+            removed = bool(works is not None and works.remove(ident))
+        if not removed:
+            raise ApiError("no such thing in the Work panel", 404)
+        return {"removed": ident}
+
+    @route("POST", "/api/work/ongoing/restore")
+    def work_ongoing_restore(request: Any) -> Any:
+        """PUT BACK FROM THE WORK PANEL'S TRASH (the user, 2026-11-26: "清掉的东西保存3天，这样可以误删了resume")."""
+        ident = str(request.require("id"))
+        if ident.startswith("wa_"):
+            store = getattr(app, "work_activity", None)
+            restored = bool(store is not None and store.restore(ident))
+        else:
+            works = getattr(app, "chat_work", None)
+            restored = bool(works is not None and works.restore(ident))
+        if not restored:
+            raise ApiError("not in the trash", 404)
+        return {"restored": ident}
+
+    @route("POST", "/api/work/ongoing/done")
+    def work_ongoing_done(request: Any) -> Any:
+        """A STEPS ITEM'S DONE, PRESSED BY THE USER (the user, 2026-11-24: "给我什么操作让我做"): marked done, the work told."""
+        items = getattr(app, "ongoing_items", None)
+        if items is None:
+            raise ApiError("no such item", 404)
+        return items.done(str(request.require("id")))
+
+    @route("POST", "/api/work/ongoing/chat")
+    def work_ongoing_chat(request: Any) -> Any:
+        """AN ONGOING WORK ITEM'S OWN CHAT (the user, 2026-11-24: "我在ongoing work 里, 也有一个chat我是可以问的"; "本质上这个
+        explanation也是有full 权限的chat"): the main chat's own turn, in its own conversation, from its context."""
+        items = getattr(app, "ongoing_items", None)
+        if items is None:
+            raise ApiError("no such work", 404)
+        app.side_last_said = time.monotonic()                # the user is talking (app `_chat_seconds`)
+        try:
+            return items.chat(str(request.require("ref")), str(request.get("message") or ""),
+                              str(request.get("mode") or "quick"))
+        except LookupError:
+            raise ApiError("no such work", 404)
+        except ValueError as exc:
+            raise ApiError(str(exc), 400)
+
     @route("POST", "/api/work/handed/note")
     def work_handed_note(request: Any) -> Any:
         """WHAT IT MADE'S INSTRUCTIONS PANEL, alone (the user, 2026-11-08: "task level 的what it made,
         要加一个打开task level to do instruction panel"): the note on the desktop, nothing opened."""
-        return _open_handed(str(request.require("run")), request.int_param("n", 0), only_note=True,
-                            every=bool(request.get("all")), folder=bool(request.get("folder")))
+        # QUIET (the user, 2026-11-26: "现在你切换item的时候感觉很卡"): read for the panel that asked - drawn from this
+        # answer, no event sent round for every page to draw it again.
+        run_id, at = str(request.get("run") or ""), request.int_param("n", 0)
+        thing = str(request.get("thing") or "")
+        record = getattr(app, "work_record", None)
+        if thing and record is not None:
+            # A THING'S ONE LINK (agent/work_stage/work_record.py; the user, 2026-12-01: "永远是一个链接，但是东西是会变的"):
+            # the newest of what still matters, whichever run handed it.
+            newest = record.newest(thing)
+            if newest is not None:
+                run_id, at = newest
+        if not run_id:
+            raise ApiError("it handed over nothing yet", 404)
+        return _open_handed(run_id, at, only_note=True,
+                            every=bool(request.get("all")), folder=bool(request.get("folder")),
+                            announce=not bool(request.get("quiet")))
+
+    @route("GET", "/api/usage/budget")
+    def usage_budget_status(_request: Any) -> Any:
+        """THE SUBSCRIPTION'S ROOM (models/usage_budget.py): what is kept for the user, the level, and each window's
+        share used and when it resets - as Claude Code says it."""
+        budget = getattr(app, "usage_budget", None)
+        if budget is None:
+            raise ApiError("not kept here", 404)
+        # WHETHER IT HOLDS ANYTHING NOW (the side panel's bar, notes.js sideUsageBar; 2026-11-22): the room is kept for
+        # the calls of a provider whose plan is read (usage_budget.PLAN_KEPT - Claude Code, Google Antigravity; the
+        # user, 2026-11-23) - the first model on the list (models/manager.py ModelManager._held), and said of its plan.
+        from ..models.usage_budget import PLAN_KEPT
+        try:
+            chain = app.models.chain() if hasattr(app.models, "chain") else []
+            first = str(getattr(chain[0], "provider_id", "")) if chain else ""
+        except Exception:
+            first = ""
+        said = budget.status(provider=first) if first in PLAN_KEPT else budget.status()
+        said["applies"] = first in PLAN_KEPT
+        named = app.models.provider(first) if first else None
+        said["provider_name"] = str(getattr(named, "display_name", "") or first)
+        return said
+
+    @route("GET", "/api/usage/classes")
+    def usage_by_class(request: Any) -> Any:
+        """WHERE THE TOKENS WENT, PER CLASS (common/modules.py by_class; the user, 2026-11-22, the redesign's section 39:
+        "the usage panel shows calls / input / cache read / output / cost / tier per class" - "work sessions ALSO per
+        project"): over the last ?hours= (a week by default) - each project's work sessions by the runs the work stage
+        kept for it."""
+        from ..common.modules import by_class
+        hours = max(1, min(24 * 90, request.int_param("hours", 168)))
+        runs: Dict[str, str] = {}
+        titles: Dict[str, str] = {}
+        stage = getattr(app, "work_stage", None)
+        try:
+            for one in (stage.sessions.all() if stage is not None else []):
+                project = str(one.get("project") or "")
+                if not project:
+                    continue
+                titles[project] = str(one.get("title") or project)
+                for run in list(one.get("runs") or []) + [one.get("run")]:
+                    if run:
+                        runs[str(run)] = project
+        except Exception:
+            log.debug("the work sessions' runs could not be read for the usage panel", exc_info=True)
+        return by_class(app.db, hours, config=app.config, runs=runs, titles=titles)
+
+    @route("POST", "/api/usage/budget")
+    def usage_budget_set(request: Any) -> Any:
+        # NO PLAN TO CHOOSE (the user, 2026-11-22: "不要让用户自己选套餐"): only what the user keeps for themselves.
+        if request.get("keep_for_me") is not None:
+            app.config.set("usage_keep_for_me", max(0, min(90, int(request.get("keep_for_me")))))
+        # SMART TOKEN PROTECTION ON OR OFF (the user, 2026-12-01) - on unless turned off
+        if request.get("protecting") is not None:
+            app.config.set("usage_protection", bool(request.get("protecting")))
+        return app.usage_budget.status()
+
+    @route("POST", "/api/markup/start")
+    def markup_start(request: Any) -> Any:
+        """THE SCREEN TO MARK UP (ui/annotate.py; the user, 2026-11-22): the overlay opened by the desktop. `button`: how
+        far down the side panel its button is (0-1) - the tools put beside it."""
+        start = getattr(app, "start_markup", None)
+        if not callable(start):
+            raise ApiError("the screen cannot be marked up here", 404)
+        try:
+            down = float(request.get("button")) if request.get("button") is not None else None
+        except (TypeError, ValueError):
+            down = None
+        start(button=down)
+        return {"started": True}
+
+    @route("POST", "/api/work/handed/save")
+    def work_handed_save(request: Any) -> Any:
+        """WHAT WAS HANDED OVER, CHANGED IN THE SIDE PANEL'S INSTRUCTIONS AND SAVED (notes.js sideHandedPane)."""
+        said = app.work.save_handed(str(request.require("run")), request.int_param("n", 0), str(request.get("text") or ""))
+        if isinstance(said, dict) and said.get("error") == "going":
+            raise ApiError("It is working on it again - save once it is done; copy it so it is not lost", 409)
+        return {"saved": said is not None}
+
+    @route("POST", "/api/work/handed/ticks")
+    def work_handed_ticks(request: Any) -> Any:
+        """WHAT WAS TICKED OF WHAT TO CHECK, KEPT (as the desktop card keeps it: handed.ticked.<run>.<n>)."""
+        n = str(request.get("n") if request.get("n") == "project" else request.int_param("n", 0))
+        key = f"handed.ticked.{request.require('run')}.{n}"
+        ticked = [str(one) for one in request.get("ticked") or []][:100]
+        app.db.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       (key, json.dumps(ticked, ensure_ascii=False)))
+        return {"ticked": ticked}
 
     @route("POST", "/api/work/handed/open")
     def work_handed_open(request: Any) -> Any:
@@ -3555,13 +4622,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
 
     @route("GET", "/api/experience/workspaces")
     def experience_workspaces(_request: Any) -> Any:
-        return {"workspaces": app.state_heartbeat.experience.store.workspaces()}
+        return {"workspaces": app.experience.store.workspaces()}
 
     @route("POST", "/api/experience/workspaces")
     def experience_workspace_set(request: Any) -> Any:
         """Add a folder as a project; correct a project's folder; or remove
         one - its stages stay, it is not read again."""
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         unit = str(request.get("unit") or "").strip()
         path = str(request.get("path") or "").strip()
         if request.get("remove") and unit:
@@ -3611,7 +4678,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """The projects the user made of their folders: each with when it was
         last processed, how many stages it has, and how its processing is
         going if it is."""
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         out = []
         for one in experience.store.workspaces(origin="chosen"):
             stages = experience.store.stages([one["unit_id"]])
@@ -3630,7 +4697,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """Make a project of folders, change its folders, change what the
         user says it is for (update: description, and name if given),
         remove it, or process it - the first time or as an update."""
-        experience = app.state_heartbeat.experience
+        experience = app.experience
         action = str(request.get("action") or "")
         unit = str(request.get("unit") or "")
         paths = [str(one).strip() for one in (request.get("paths") or [])
@@ -3671,176 +4738,26 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             return {"error": str(exc)}
         return {"error": "nothing to do"}
 
-    @route("GET", "/api/state_heartbeat/picture")
-    def state_heartbeat_picture(_request: Any) -> Any:
-        """The last round, trimmed to what the drawing needs.
+    # THE STATE HEARTBEAT'S ROUTES (/api/state_heartbeat, its picture, rounds, sandbox, tasks and projects) went with it
+    # (the user, 2026-11-28: "那你要把旧的停掉呀").
 
-        The overview opens this on every visit, and the debugger's own
-        report is megabytes of prompts and exchanges - the right payload
-        for investigating a round and the wrong one for a tab somebody
-        opens twenty times a day.
-        """
-        return app.state_heartbeat.the_picture()
+    @route("GET", "/api/projects/picture")
+    def project_picture(request: Any) -> Any:
+        """ONE WORK PROJECT'S PICTURE AND THE SUMMARY OF ITS CONTEXT, read only - the Overview's (heartbeat/pictures/;
+        the user, 2026-11-22)."""
+        pictures = getattr(app, "project_pictures", None)
+        if pictures is None:
+            raise ApiError("the project pictures are not kept here", 404)
+        return pictures.view(str(request.require("id")))
 
-    @route("GET", "/api/state_heartbeat")
-    def state_heartbeat(_request: Any) -> Any:
-        return app.state_heartbeat.status()
-
-    @route("GET", "/api/state_heartbeat/not_this_work")
-    def state_not_this_work(request: Any) -> Any:
-        """WHAT THE MODEL SAID IS NOT THIS WORK, newest first: each task, the
-        states it would take out, and the call that said so - and whether
-        anything was taken out (only once it is switched on)."""
-        on = bool(app.config.get("state_take_out_other_work", False))
-        said = list(app.config.get("state_not_this_work" if on
-                                   else "state_not_this_work_said") or [])[::-1][:100]
-        ids = sorted({one for entry in said for one in entry.get("states") or []}
-                     | {str(entry.get("task") or "") for entry in said})
-        titles: Dict[str, Dict[str, str]] = {}
-        try:
-            for at in range(0, len(ids), 400):
-                part = ids[at:at + 400]
-                for row in app.db.query(
-                        f"SELECT id, title, starts_at FROM states WHERE id IN "
-                        f"({','.join('?' * len(part))})", tuple(part)):
-                    titles[row["id"]] = {"title": str(row["title"] or ""),
-                                         "at": str(row["starts_at"] or "")}
-                for row in app.db.query(
-                        f"SELECT id, json_extract(described, '$.title') AS title FROM "
-                        f"state_tasks WHERE id IN ({','.join('?' * len(part))})", tuple(part)):
-                    titles[row["id"]] = {"title": str(row["title"] or ""), "at": ""}
-        except Exception:        # pragma: no cover - read what can be read
-            pass
-        return {"on": on, "said": [
-            {"at": entry.get("at"), "by": entry.get("by"),
-             "task": {"id": entry.get("task"),
-                      "title": (titles.get(str(entry.get("task"))) or {}).get("title", "")},
-             "states": [{"id": one, **titles.get(one, {"title": "", "at": ""})}
-                        for one in entry.get("states") or []]}
-            for entry in said]}
-
-    @route("GET", "/api/state_heartbeat/next")
-    def state_heartbeat_next(_request: Any) -> Any:
-        """Whether a round runs, and when the next regular one is due."""
-        return app.state_heartbeat.when_next()
-
-    @route("POST", "/api/state_heartbeat/start")
-    def state_heartbeat_start(_request: Any) -> Any:
-        """Run now, from the Overview: begun, and answered at once."""
-        return app.state_heartbeat.start_now()
-
-    @route("POST", "/api/state_heartbeat/run")
-    def state_heartbeat_run(request: Any) -> Any:
-        """One round now. `scope` picks where it reads and writes.
-
-        The sandbox runs the same algorithm over states somebody made up,
-        in its own library and against its own task rows - so the shape
-        the grouping finds can be judged against the shape that went in,
-        which is not something real states can tell you.
-        """
-        wanted = str(request.get("scope") or "live")
-        if wanted != "sandbox":
-            from ..common.observability import started
-            # Run with the button: its calls the user's.
-            with started.now(("state_heartbeat",)):
-                return app.state_heartbeat.run_once(trigger="manual_debug", scope="live")
-        # A sandbox round empties and fills the sandbox first, so one
-        # press is a whole demonstration rather than a round over
-        # whatever somebody left there. `fresh: false` keeps what is in
-        # it, which is what the make-some-up-and-look-at-it path wants.
-        out = app.state_heartbeat.run_in_the_sandbox(
-            how_many=max(0, min(1000, int(request.get("how_many") or 0))),
-            days=max(1, min(365, int(request.get("days") or 14))),
-            seed=int(request.get("seed") or 0),
-            fresh=request.get("fresh", True) is not False)
-        report = dict(out.get("report") or {})
-        report["sandbox_filled"] = {
-            "emptied": out.get("emptied"), "made_up": out.get("made_up")}
-        return report
-
-    @route("POST", "/api/state_heartbeat/sandbox/states")
-    def state_heartbeat_make_up(request: Any) -> Any:
-        return app.state_heartbeat.make_up_states(
-            how_many=max(2, min(1000, int(request.get("how_many") or 60))),
-            days=max(1, min(365, int(request.get("days") or 14))),
-            seed=int(request.get("seed") or 0))
-
-    @route("POST", "/api/state_heartbeat/sandbox/rehearse")
-    def state_heartbeat_rehearse(request: Any) -> Any:
-        """Both rounds of the appending mechanism, from empty, in one go.
-
-        More states than the window holds, then a few more - which is the
-        only way to see both halves at once: what the cap drops, and what
-        appending does with what arrives after it.
-        """
-        return app.state_heartbeat.rehearse_append(
-            first=max(0, min(5000, int(request.get("first") or 0))),
-            then=max(1, min(1000, int(request.get("then") or 40))),
-            after=max(1, min(1000, int(request.get("after") or 12))),
-            days=max(1, min(365, int(request.get("days") or 30))),
-            seed=int(request.get("seed") or 0))
-
-    @route("POST", "/api/state_heartbeat/sandbox/clear")
-    def state_heartbeat_clear_sandbox(_request: Any) -> Any:
-        return app.state_heartbeat.clear_sandbox()
-
-    @route("GET", "/api/state_heartbeat/task_history")
-    def state_task_history(request: Any) -> Any:
-        """A task's earlier versions and the tasks it came from."""
-        said = app.state_heartbeat.task_history(str(request.require("id")))
-        if said is None:
-            raise ApiError("task not found", 404)
-        return said
-
-    # The user's own say over what a task or a project is called and whether
-    # it is shown: a name they write is kept, what they put away stays away.
-    def _user_say(action: Any) -> Any:
-        try:
-            return action()
-        except LookupError as exc:
-            raise ApiError(str(exc), 404)
-        except ValueError as exc:
-            raise ApiError(str(exc), 400)
-
-    @route("POST", "/api/state_heartbeat/task/rename")
-    def state_task_rename(request: Any) -> Any:
-        return _user_say(lambda: app.state_heartbeat.rename_task(
-            str(request.require("id")), str(request.require("title"))))
-
-    @route("POST", "/api/state_heartbeat/task/delete")
-    def state_task_delete(request: Any) -> Any:
-        return _user_say(lambda: app.state_heartbeat.delete_task(str(request.require("id"))))
-
-    @route("POST", "/api/state_heartbeat/project/rename")
-    def state_project_rename(request: Any) -> Any:
-        return _user_say(lambda: app.state_heartbeat.rename_project(
-            str(request.require("id")), str(request.require("title"))))
-
-    @route("POST", "/api/state_heartbeat/project/delete")
-    def state_project_delete(request: Any) -> Any:
-        return _user_say(lambda: app.state_heartbeat.delete_project(str(request.require("id"))))
-
-    @route("POST", "/api/state_heartbeat/projects/merge")
-    def state_projects_merge(request: Any) -> Any:
-        """What the user chose, saved: one piece of work, gone through again."""
-        groups = list(request.require("groups"))
-        return _user_say(lambda: app.state_heartbeat.merge_and_update(groups))
-
-    @route("POST", "/api/state_heartbeat/project/step")
-    def state_project_step(request: Any) -> Any:
-        return _user_say(lambda: app.state_heartbeat.tick_step(
-            str(request.require("id")), str(request.require("step")), bool(request.get("done"))))
-
-    @route("GET", "/api/state_heartbeat/sandbox")
-    def state_heartbeat_sandbox(_request: Any) -> Any:
-        """Where the sandbox is, and what is in it."""
-        return app.state_heartbeat.sandbox_status()
-
-    @route("GET", "/api/state_heartbeat/progress")
-    def state_heartbeat_progress(_request: Any) -> Any:
-        """What the round has filled in so far. Read-only, and safe while
-        one is in flight."""
-        return app.state_heartbeat.progress()
+    @route("GET", "/api/work_stage")
+    def work_stage_view(_request: Any) -> Any:
+        """THE WORK VIEW (agent/work_stage/; the user, 2026-11-22): the work scheduler's last round - each to-do, its
+        class and why, what became of it - the work sessions, and the latest of the hand-off queue. Read only."""
+        stage = getattr(app, "work_stage", None)
+        if stage is None:
+            raise ApiError("the work stage is not kept here", 404)
+        return stage.view()
 
     # -------------------------------------------------------------- listener
     @route("GET", "/api/listener")
@@ -3907,7 +4824,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         rows = app.notifications.recent(
             limit=request.int_param("limit", 50),
             unread_only=str(request.get("unread", "false")).lower() == "true")
-        part_of = app.item_links.of_many("notification", [one["id"] for one in rows])
+        part_of: Dict[str, Any] = {}             # (what it was part of went with the grouping, 2026-11-28)
         from ..common.interface_words import shown as in_their_words
         from ..common.notifications import told_from, what_set_it_off
         return {
@@ -3919,14 +4836,14 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             # How long "Remind me in ..." waits, so the button can say it.
             "remind_later_minutes": app.REMIND_LATER_MINUTES,
             # A blocker holds every reminder: they wait, unread, until it is over.
-            "blocked": app.monitor.blocker,
+            "blocked": app.activity.blocker,
         }
 
     @route("GET", "/api/notifications/picture")
     def notifications_picture(request: Any) -> Any:
         """The picture a notification came with, kept here when it was made."""
         shown = app.notifications.get(str(request.require("id"))) or {}
-        path = app.monitor.picture_path((shown.get("metadata") or {}).get("picture"))
+        path = app.notification_picture((shown.get("metadata") or {}).get("picture"))
         if path is None:
             raise ApiError("no picture", 404)
         return Raw(path.read_bytes(), "image/png")
@@ -3941,25 +4858,10 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         code = display_language(app.config)
         return described(f"{name_of(code)} ({code})", db=app.db, days=7)
 
-    @route("GET", "/api/reading")
-    def reading(_request: Any) -> Any:
-        """What the user read, as the log keeps it: its pieces and topics."""
-        return app.reading.describe()
-
-    @route("POST", "/api/reading/run")
-    def reading_run(_request: Any) -> Any:
-        """Put what was read since the last time in the log, now."""
-        from ..common.observability import started
-        begun = app.reading.start()
-        if begun:
-            # The log made with the button: its calls the user's while it runs.
-            started.while_running(("reading",), app.reading.running)
-        return {"started": begun}
-
     @route("POST", "/api/lessons/learn")
     def lessons_learn(_request: Any) -> Any:
-        """Learn now: what is due, without waiting for the state heartbeat's
-        next round."""
+        """Learn now: what is due - the work's lessons alone (the user, 2026-11-22) - without
+        waiting for the end of the next learning update."""
         from ..common.observability import started
         due = app.lessons.due()
         app.lessons.learn_now()
@@ -4018,69 +4920,38 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 # The usual relationships, then any other in use.
                 "relationships": store.relationships_in_use(),
                 "closeness": {str(k): v for k, v in CLOSENESS.items()},
-                "sources": store.sources(), "briefing": store.briefing(),
+                "sources": store.sources(),
                 "progress": dict(app.connections_round.progress),
+                # When the contacts are next looked up, and in which time zone (schedule.py).
+                "schedule": app.connections_clock.status(),
                 "deleted": len(store.people(include_deleted=True)) - len(people),
                 "lessons": {"kept": len(store.actions("user", KEEP_ACTIONS)),
                             "most": KEEP_ACTIONS, "summarised": int(summary.get("covers") or 0)}}
 
-    @route("GET", "/api/connections/briefing")
-    def connections_briefing(request: Any) -> Any:
-        """What the Overview card needs, and polls: the last "what you need
-        to know" - or the issue asked for by its id - every issue kept, and
-        how the working-out of the next is going."""
-        from ..heartbeat.connections.recommend import collected_of, collection, says_of
-        briefing = app.connections.briefing(str(request.get("id") or ""))
-        kept = collection(app.db)
-        return {"briefing": briefing, "issues": app.connections.briefings(),
-                # The user's preference on each story, as last said - of the
-                # issue's, and of the ones in the collection.
-                "says": {**kept["says"],
-                         **says_of(app.db, (briefing or {}).get("id") or "")},
-                # The stories kept, from any issue, and which of this one's.
-                "collection": kept["items"],
-                "collected": collected_of(app.db, (briefing or {}).get("id") or ""),
-                "progress": dict(app.connections_round.progress),
-                # When the next issue is made, and in which time zone.
-                "schedule": app.issue_clock.status()}
-
-    @route("POST", "/api/recommend/feedback")
-    def recommend_feedback(request: Any) -> Any:
-        """The user's say on a story: more like this, not interested, already
-        knew it - or that they opened it. For its topic, next time; and what
-        they knew already is kept as known."""
-        from ..heartbeat.connections.recommend import record_feedback, story_of
-        issue, story = str(request.require("issue")), str(request.require("story"))
-        action = str(request.require("action"))
-        try:
-            said = record_feedback(app.db, app.connections, issue, story, action,
-                                   embedder=app.connections_round.embedder)
-        except (KeyError, ValueError) as exc:
-            raise ApiError(str(exc), 400)
-        # A CHOICE IS A LESSON (the user, 2026-11-04); opening one is no choice.
-        if said.get("say") and not said.get("unchanged"):
-            app.learn_choice(dict(story_of(app.db, app.connections, issue, story) or {}, id=story),
-                             action)
-        return said
-
     @route("POST", "/api/recommend/collection")
     def recommend_collection(request: Any) -> Any:
-        """Keep a story in the collection, or take it out ("keep": false).
-        Keeping it is not a say on it: that is /api/recommend/feedback."""
-        from ..heartbeat.connections.recommend import collect, story_of, uncollect
+        """Keep something the agent said in the collection, or take it out ("keep": false) -
+        by its id ("story"): one kept already is kept again as it was; one new is kept from the
+        "title", "detail" and "url" given (agent/collection.py; the Newspaper it began in was
+        taken out, 2026-11-22)."""
+        from ..agent.collection import keep, kept_item, take_out
         story = str(request.require("story"))
-        issue = str(request.get("issue") or "")
-        printed = dict(story_of(app.db, app.connections, issue, story) or {}, id=story)
+        kept = kept_item(app.db, story)
         if request.get("keep", True) is False:
-            said = uncollect(app.db, story)
-            app.learn_choice(printed, "taken_out")
+            said = take_out(app.db, story)
+            # ADDED BY MISTAKE, TAKEN OUT AT ONCE (the user, 2026-11-25): neither learned from.
+            mistake = getattr(app, "unlearn_mistake", None)
+            if not (callable(mistake) and mistake(story)):
+                app.learn_choice(dict(kept or {}, id=story), "taken_out")
         else:
-            try:
-                said = collect(app.db, app.connections, issue, story)
-            except KeyError as exc:
-                raise ApiError(str(exc).strip("'"), 404)
+            given = {key: str(request.get(key) or "").strip() for key in ("title", "detail", "url")}
+            if kept is None and not given["title"]:
+                raise ApiError("no such story", 404)
+            item = kept if kept is not None else {key: value for key, value in given.items() if value}
+            item = {key: value for key, value in item.items() if key != "id"}
+            said = keep(app.db, story, item)
             if not said.get("again"):
-                app.learn_choice(printed, "add_to_collection")
+                app.learn_choice(dict(item, id=story), "add_to_collection")
         app.collection_changed()
         return said
 
@@ -4095,7 +4966,24 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         person = app.connections.get(str(request.require("id")), with_details=True)
         if person is None:
             raise ApiError("no such person", 404)
+        # HOW THEY STOOD OVER TIME, AND WHAT PASSED WITH THEM (the user, 2026-12-01: "全加上")
+        try:
+            person["timeline"] = {field: app.connections.timeline(person["id"], field)
+                                  for field in ("relationships", "affiliations")}
+            person["passed"] = app.connections.passed(person["id"], 12)
+        except Exception:
+            log.debug("a person's timeline could not be read", exc_info=True)
         return person
+
+    @route("POST", "/api/connections/timing")
+    def connections_timing(request: Any) -> Any:
+        """HOW LONG THE CONNECTIONS PANEL TOOK, IN THE LOG (app.js cxTimeNote; the user, 2026-12-02: "society ->
+        connections 这么卡，切换人什么的都很卡" - "改B"): each person opened, each list read or drawn, each picture
+        looked for, each moment the page held - milliseconds and counts only."""
+        notes = [" ".join(str(one).split())[:300] for one in (request.get("notes") or [])[:120]]
+        if notes:
+            log.info("the Connections panel's timings:\n  %s", "\n  ".join(notes))
+        return {"kept": len(notes)}
 
     @route("POST", "/api/connections/writing/forget")
     def connections_writing_forget(request: Any) -> Any:
@@ -4113,16 +5001,6 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                                                  str(request.require("other")))
         except KeyError as exc:
             raise ApiError(str(exc).strip("'"), 404)
-
-    @route("GET", "/api/connections/briefing/picture")
-    def connections_briefing_picture(request: Any) -> Any:
-        """A story's picture, kept here when the story was written."""
-        path = app.connections.briefing_picture_path(str(request.require("name")))
-        if path is None:
-            raise ApiError("no picture", 404)
-        kinds = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif",
-                 ".webp": "image/webp"}
-        return Raw(path.read_bytes(), kinds.get(path.suffix.lower(), "image/png"))
 
     @route("GET", "/api/connections/avatar")
     def connections_avatar(request: Any) -> Any:
@@ -4239,25 +5117,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
 
     @route("POST", "/api/connections/run")
     def connections_run(request: Any) -> Any:
-        """What the user needs to know, worked out now rather than with the
-        next state heartbeat round - `me`: the user looked up too, however
-        lately they were."""
+        """The Connections step now rather than at the next time set (heartbeat/connections/round.py)."""
         from ..common.observability.started import while_running
-        started = app.connections_round.start(look_me_up=bool(request.get("me")))
+        started = app.connections_round.start()
         if started:
-            # An issue made with the button: its calls the user's while it is made.
-            while_running(("connections", "newspaper", "reading"),
-                          app.connections_round.running)
+            # A round started with the button: its calls the user's while it runs.
+            while_running(("connections",), app.connections_round.running)
         return {"started": started, "progress": dict(app.connections_round.progress)}
-
-    @route("POST", "/api/connections/cancel")
-    def connections_cancel(request: Any) -> Any:
-        """The issue being made, cancelled (the user, 2026-11-03): no issue
-        kept, as if it had never been started."""
-        said = app.connections_round.cancel()
-        if said.get("error"):
-            raise ApiError(said["error"], 409)
-        return {"cancelled": True, "progress": dict(app.connections_round.progress)}
 
     # ------------------------------------------------------ testing browser
     # BROWSER TESTING, in Settings (runtime/browser.py): Google's Chrome for
@@ -4319,11 +5185,11 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if not path:
             from ..common import chooser
             if str(request.get("pick") or "zip") == "folder":
-                chosen = chooser.choose_directory(title="Choose a lessons package folder")
+                chosen = chooser.choose_directory(title="Choose a learning package folder")
             else:
                 chosen = chooser.choose_file(
-                    title="Choose a lessons package",
-                    filetypes=[("Lessons package", "*.zip"), ("All files", "*")])
+                    title="Choose a learning package",
+                    filetypes=[("Learning package", "*.zip"), ("All files", "*")])
             if not chosen.get("selected"):
                 return {"started": False, "chooser": chosen}
             path = str(chosen["selected"])
@@ -4341,30 +5207,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             raise ApiError("notification not found", 404)
         return {"ok": True, "task": task.to_dict()}
 
-    @route("POST", "/api/notifications/todo")
-    def notifications_todo(request: Any) -> Any:
-        """Add to to-do: no more notifications about it, and on the list."""
-        todo = app.notification_to_todo(str(request.require("id")))
-        if todo is None:
-            raise ApiError("notification not found", 404)
-        return {"ok": True, "todo": todo}
-
-    @route("GET", "/api/todos")
-    def todos(_request: Any) -> Any:
-        """The to-do list the Overview shows beside the progress bars - each
-        handed over with what came of it (`work`)."""
-        try:
-            came = app.drafts.of_todos()
-        except Exception:        # pragma: no cover - the list shows without it
-            log.debug("what came of the to-dos could not be read", exc_info=True)
-            came = {}
-        shown = app.todos.shown()
-        part_of = app.item_links.of_many("todo", [one["id"] for one in shown])
-        return {"todos": [dict(one, associated=part_of.get(one["id"], []),
-                               **({"work": came[one["id"]]} if one.get("id") in came else {}))
-                          for one in shown],
-                # IN GROUPS (list_groups.py): the open ones.
-                "groups": _list_groups("todo", [one for one in shown if not one.get("done_at")])}
+    # THE TO-DO LIST'S ROUTES (/api/todos, add, edit, tick, delete, decline, done; a notification's "Add to to-do") went
+    # with the list (the user, 2026-11-28: "这些待办都可以删掉，也不用检查了，之后也不会增加了").
 
     @route("GET", "/api/work/of_projects")
     def work_of_projects(_request: Any) -> Any:
@@ -4385,7 +5229,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except Exception:        # pragma: no cover - the panel shows without it
             log.debug("the work assigned could not be read", exc_info=True)
             return {"assigned": []}
-        part_of = app.item_links.of_many("assigned", [one["id"] for one in assigned])
+        part_of: Dict[str, Any] = {}             # (what it was part of went with the grouping, 2026-11-28)
         return {"assigned": [dict(one, associated=part_of.get(one["id"], [])) for one in assigned],
                 "groups": _list_groups("assigned", assigned)}
 
@@ -4421,100 +5265,16 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except ValueError as exc:
             raise ApiError(str(exc), 400)
 
-    # -- THE MONITOR (heartbeat/monitor/, the user, 2026-11-03): the signals now,
-    #    the Activators and what they did; the user's two switches - on, and
-    #    protected (then the model can neither change nor delete it).
-    @route("GET", "/api/monitor")
-    def monitor_status(request: Any) -> Any:
-        from ..heartbeat.monitor.signals import Signals
-        said = app.monitor.status()
-        said["interface"] = Signals.describe()
-        return said
-
-    @route("POST", "/api/monitor/switch")
-    def monitor_switch(request: Any) -> Any:
-        try:
-            return {"activator": app.monitor.store.switch(str(request.require("id")),
-                                                          bool(request.get("on")))}
-        except ValueError as exc:
-            raise ApiError(str(exc), 404)
-
+    # -- THE MONITOR'S ROUTES WENT WITH IT (the user, 2026-11-23: "monitor删掉") - but its "No notifications" (the
+    #    user, 2026-11-13: "点击之后所有notification都不会弹，但是其它功能正常"), Settings > Notifications' now: kept here too.
     @route("POST", "/api/monitor/no_notifications")
     def monitor_no_notifications(request: Any) -> Any:
-        """NO NOTIFICATIONS (the user, 2026-11-13: "点击之后所有notification都不会弹，但是其它功能正常"): over every
-        Activator - all waits in the list; the rest runs on."""
+        """NO NOTIFICATIONS: all waits in the list; the rest runs on."""
+        from ..delivery import NO_NOTIFICATIONS
         on = bool(request.get("on"))
-        app.config.set(app.monitor.NO_NOTIFICATIONS, on)
-        app.monitor.blocker = app.monitor._quieted()
-        return {"no_notifications": on, "blocker": app.monitor.blocker}
-
-    @route("POST", "/api/monitor/undo")
-    def monitor_undo(request: Any) -> Any:
-        """What a turn of the agent's changed, taken back: there is no asking
-        before such a change, so there is this after it."""
-        ids = request.require("ids")
-        if not isinstance(ids, list):
-            raise ApiError("ids is a list")
-        return {"undone": app.monitor.store.undo([str(one) for one in ids])}
-
-    @route("POST", "/api/monitor/quiet/remove")
-    def monitor_quiet_remove(request: Any) -> Any:
-        return {"removed": app.monitor.store.remove_quiet(str(request.require("id")), "user")}
-
-    # A SILENCE IS A MONITOR TOO (the user, 2026-11-14: "也是一个monitor, 也可以修改和开关"): switched, protected,
-    # renamed and changed by the user as an Activator is.
-    @route("POST", "/api/monitor/quiet/switch")
-    def monitor_quiet_switch(request: Any) -> Any:
-        try:
-            return {"quiet": app.monitor.store.switch_quiet(str(request.require("id")),
-                                                            bool(request.get("on")))}
-        except ValueError as exc:
-            raise ApiError(str(exc), 404)
-
-    @route("POST", "/api/monitor/quiet/protect")
-    def monitor_quiet_protect(request: Any) -> Any:
-        try:
-            return {"quiet": app.monitor.store.protect_quiet(str(request.require("id")),
-                                                             bool(request.get("protected")))}
-        except ValueError as exc:
-            raise ApiError(str(exc), 404)
-
-    @route("POST", "/api/monitor/quiet/edit")
-    def monitor_quiet_edit(request: Any) -> Any:
-        """The user's name for it, and what it holds for."""
-        ident = str(request.require("id"))
-        store = app.monitor.store
-        try:
-            if request.get("when") is not None:
-                store.edit_quiet(ident, {"when": request.get("when")}, "user")
-            if request.get("display_name") is not None:
-                store.rename_quiet(ident, request.get("display_name"))
-            return {"quiet": store.quiet(ident)}
-        except ValueError as exc:
-            raise ApiError(str(exc), 400)
-
-    @route("POST", "/api/monitor/edit")
-    def monitor_edit(request: Any) -> Any:
-        """THE USER'S OWN CHANGE (the user, 2026-11-07): their name for it, and what it does."""
-        ident = str(request.require("id"))
-        try:
-            warnings: List[str] = []
-            changes = request.get("changes")
-            if isinstance(changes, dict) and changes:
-                _clean, warnings = app.monitor.store.user_edit(ident, changes)
-            if request.get("display_name") is not None:
-                app.monitor.store.rename(ident, request.get("display_name"))
-            return {"activator": app.monitor.store.get(ident), "warnings": warnings}
-        except ValueError as exc:
-            raise ApiError(str(exc), 400)
-
-    @route("POST", "/api/monitor/protect")
-    def monitor_protect(request: Any) -> Any:
-        try:
-            return {"activator": app.monitor.store.protect(str(request.require("id")),
-                                                           bool(request.get("protected")))}
-        except ValueError as exc:
-            raise ApiError(str(exc), 404)
+        app.config.set(NO_NOTIFICATIONS, on)
+        app.activity.blocker = app.delivery.quiet()
+        return {"no_notifications": on, "blocker": app.activity.blocker}
 
     @route("POST", "/api/lists/groups/add")
     def list_groups_add(request: Any) -> Any:
@@ -4534,190 +5294,238 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except ValueError as exc:
             raise ApiError(str(exc), 400)
 
-    @route("POST", "/api/todos/add")
-    def todos_add(request: Any) -> Any:
-        """A TO-DO OF THE USER'S OWN (the user, 2026-11-01): added by hand on
-        the Overview, with no notification behind it."""
-        text = str(request.get("text") or "").strip()
-        if not text:
-            raise ApiError("a to-do needs its words", 400)
-        todo = app.todos.add(text, str(request.get("detail") or ""))
-        try:                 # what they add says what matters to them (the user, 2026-11-04)
-            app.lessons.the_user_did("added_todo", f'Added a to-do of their own: "{text[:300]}".')
-        except Exception:
-            log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        return {"ok": True, "todo": todo}
+    # THE DAY'S AGENDA'S ROUTES (/api/agenda, its who, feedback, approval, undo, plan) went with the old daily agenda
+    # (the user, 2026-11-23: "好的").
 
-    @route("POST", "/api/todos/edit")
-    def todos_edit(request: Any) -> Any:
-        """ITS WORDS CHANGED (the user, 2026-11-04: "你的to do 要能够edit title 和detail (edit了之后
-        自动触发regroup)"): grouped again at once, not when the list is next looked at, and a
-        lesson, as what they add is."""
-        ident = str(request.require("id"))
-        text = str(request.get("text") or "").strip()
-        detail = str(request.get("detail") or "").strip()
-        if not text:
-            raise ApiError("a to-do needs its words", 400)
-        before = app.todos.get(ident)
-        todo = app.todos.edit(ident, text, detail)
-        if todo is None:
-            raise ApiError("no such to-do", 404)
-        if (before["text"], before["detail"]) == (todo["text"], todo["detail"]):
-            return {"ok": True, "todo": todo}
-        try:
-            app.lessons.the_user_did(
-                "edited_todo", f'Reworded a to-do: "{before["text"][:200]}" - '
-                f'{before["detail"][:200]!r} became "{todo["text"][:200]}" - '
-                f'{todo["detail"][:200]!r}.')
-        except Exception:
-            log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        app.list_groups.notice("todo", app.todos.open())
-        return {"ok": True, "todo": todo}
+    # A NUDGE OF WAITING ON SOMEONE, ANSWERED (/api/waiting/answer) went with the old daily agenda (the user, 2026-11-23).
 
-    @route("POST", "/api/todos/tick")
-    def todos_tick(request: Any) -> Any:
-        done = request.get("done")
-        todo = app.todos.tick(str(request.require("id")),
-                              done=True if done is None else bool(done), by="user")
-        if todo is None:
-            raise ApiError("no such to-do", 404)
-        return {"ok": True, "todo": todo}
+    # THE NOTIFICATION MODEL (agent/notify_model/; the user, 2026-11-22): the daily report's page and its issues, opened
+    # in the browser from the side panel; an offline-done ask answered by its quick buttons.
+    def _notify_model() -> Any:
+        model = getattr(app, "notify_model", None)
+        if model is None:
+            raise ApiError("there is no notification model here", 404)
+        return model
 
-    def _todo_gone(todo: Dict[str, Any], how: str, action: str) -> None:
-        app.todo_gone(todo, how, action)
+    @route("GET", "/api/notify/report")
+    def notify_report_page(request: Any) -> Any:
+        """AN ISSUE OF THE DAILY REPORT, AS A PAGE (?issue=<id>; the latest without one) - the issues before it beside it."""
+        return Raw(_notify_model().page(str(request.get("issue") or "")).encode("utf-8"), "text/html; charset=utf-8")
 
-    @route("POST", "/api/todos/delete")
-    def todos_delete(request: Any) -> Any:
-        ident = str(request.require("id"))
-        todo = app.todos.get(ident)
-        if not app.todos.delete(ident):
-            raise ApiError("no such to-do", 404)
-        _todo_gone(todo, "removed", "removed_todo")
-        return {"ok": True}
+    @route("GET", "/api/notify/report/card")
+    def notify_report_card(request: Any) -> Any:
+        """AN ISSUE'S SECTIONS FOR A CARD TOLD BEFORE THEY CAME WITH IT (notes.js sideDailyReportHtml; the user,
+        2026-11-23: "还是没改呀"): ?issue=<id>."""
+        model = _notify_model()
+        return {"sections": model.card_sections(model.store.issue(str(request.require("issue"))))}
 
-    @route("GET", "/api/agenda")
-    def agenda_shown(request: Any) -> Any:
-        """THE DAY'S AGENDA, A PREVIEW (heartbeat/agenda/, the user, 2026-11-09): the latest plan of
-        the day planned, the things on the plate as judged, and whether a plan is being made."""
-        agenda = getattr(app, "agenda", None)
-        if agenda is None:
-            return {"plan": None, "things": [], "planning": False}
-        # ASKED, IT GOES (the user, 2026-11-09): what is due set going now, not at the next
-        # heartbeat - on its own thread; a failed one is not tried again within half an hour.
-        allowed = getattr(app.heartbeat, "agenda_allowed", None)
-        if allowed is None or allowed():
+    @route("GET", "/api/notify/report/issues")
+    def notify_report_issues(_request: Any) -> Any:
+        return {"issues": _notify_model().issues()}
+
+    @route("POST", "/api/notify/open")
+    def notify_open(request: Any) -> Any:
+        """WHAT A CARD NAMES, OPENED FROM IT (agent/notify_model/context.py; the user, 2026-11-23, on a card that named
+        a draft by its id: "这个也是没头没尾的"): {notification, n} - only what that card's own context names, never a
+        path sent from the page. A draft: its words, shown in the card; a file or a folder: opened in front; a run: its
+        logs; a page: in the user's own browser."""
+        row = app.notifications.get(str(request.require("notification")))
+        if row is None:
+            raise ApiError("no such card", 404)
+        about = (row.get("metadata") or {}).get("context")
+        opens = about.get("opens") if isinstance(about, dict) else None
+        # A THING OF A REPORT LAID OUT IN THE CARD (the user, 2026-11-24: "这个怎么没有open program list之类的东西可以让我
+        # 打开"): {notification, section, item, n} - what that thing names in the issue this card told, as it was kept
+        # (agent/notify_model/service.py `_gather`); a card from before, or a thing with none: nothing to open.
+        if request.get("section") not in (None, ""):
+            report = (row.get("metadata") or {}).get("daily_report")
+            issue = None
+            if isinstance(report, dict) and report.get("issue"):
+                model = getattr(app, "notify_model", None)
+                store = getattr(model, "store", None)
+                issue = store.issue(str(report["issue"])) if store is not None else None
+            things = ((issue or {}).get("sections") or {}).get(str(request.get("section"))) \
+                if isinstance((issue or {}).get("sections"), dict) else None
             try:
-                agenda.gather()
-                agenda.kick()
+                place = int(request.get("item"))
+                thing = things[place] if isinstance(things, list) and 0 <= place < len(things) else None
+            except (TypeError, ValueError):
+                thing = None
+            opens = thing.get("opens") if isinstance(thing, dict) else None
+        try:
+            at = int(request.get("n") or 0)
+        except (TypeError, ValueError):
+            at = -1
+        if not isinstance(opens, list) or not 0 <= at < len(opens) or not isinstance(opens[at], dict):
+            raise ApiError("the card names no such thing", 404)
+        kind, ref = str(opens[at].get("kind") or ""), str(opens[at].get("ref") or "")
+        if kind == "draft":
+            draft = app.drafts.get(ref) if getattr(app, "drafts", None) is not None else None
+            if draft is None:
+                raise ApiError("that draft is not there any more", 404)
+            plan = draft.get("plan") if isinstance(draft.get("plan"), dict) else {}
+            parts = [str(plan.get(key) or "").strip() for key in ("title", "understanding", "goal")]
+            parts.append(str(draft.get("text") or "").strip())
+            # What its work made of it, when it ran: each thing it handed over, in its own words.
+            run = app.work.run(str(draft.get("run_id"))) if draft.get("run_id") else None
+            for one in ((run or {}).get("plan") or {}).get("handed") or []:
+                if isinstance(one, dict):
+                    parts.append("\n".join(filter(None, [str(one.get("title") or "").strip(),
+                                                         str(one.get("body") or one.get("text") or "").strip()])))
+            words = "\n\n".join(dict.fromkeys(one for one in parts if one))
+            return {"kind": "draft", "text": words[:20000], "label": str(opens[at].get("label") or "")}
+        if kind == "run":
+            # ITS INSTRUCTIONS, NOT ITS FOLDER (the user, 2026-11-25: "我点open, 展开的为什么不是一个instrutcion panel一类，
+            # 而是只有一个folder"): what the run handed over, in the Instructions panel; nothing handed, its own last
+            # words shown in the card to read and copy; neither - its logs, as before.
+            run = app.work.run(ref) if getattr(app, "work", None) is not None else None
+            if run is not None:
+                if (run.get("plan") or {}).get("handed"):
+                    _open_handed(ref, 0, only_note=True)
+                    return {"kind": "run", "handed": True}
+                final = run.get("final")
+                if isinstance(final, str):
+                    try:
+                        final = json.loads(final)
+                    except ValueError:
+                        final = {"answer": final}
+                answer = str((final or {}).get("answer") or "").strip() if isinstance(final, dict) else ""
+                if answer:
+                    # ITS INSTRUCTIONS PANEL ALL THE SAME (the user, 2026-11-25: "如果有open XX, 就是open instruction
+                    # panel"): what it wrote, whole, to read and copy - and "Open it" for its folder.
+                    from ..agent.work import handed as _handed
+                    from ..common import interface_words as _words
+                    say = lambda text: _words.shown(text, app.config)   # noqa: E731
+                    item = {"kind": "text", "title": str(run.get("unit_name") or opens[at].get("label") or ""),
+                            "text": answer[:20000]}
+                    app.bus.publish("work.handed_opened", dict(
+                        _handed.note(item, None, say), run=run["id"], n=0, work=str(run.get("unit_name") or ""),
+                        scope="todo", many=False, how=say("What the work wrote - copy what you need from it.")))
+                    return {"kind": "run", "handed": True}
+            try:
+                opened = app.work.open_logs(ref)
+            except PermissionError as exc:
+                raise ApiError(str(exc), 403)
+            if opened is None:
+                raise ApiError("no such run", 404)
+            return {"kind": "run", "opened": str(opened)}
+        if kind == "url":
+            if not ref.lower().startswith(("http://", "https://")):
+                raise ApiError("only a web address is opened")
+            import webbrowser
+            return {"kind": "url", "opened": bool(webbrowser.open(ref))}
+        if kind in ("file", "folder"):
+            from pathlib import Path
+            found = Path(ref)
+            if not found.exists():
+                raise ApiError("it is not there any more", 404)
+            from ..agent.work.delegate import runs_as_program
+            from ..platform_layer.front_folder import opened_in_front
+            if found.is_dir() or not runs_as_program(found):
+                opened_in_front(found)
+                return {"kind": kind, "opened": str(found)}
+            opened_in_front(found, select=True)        # one that would run as a program: shown in its folder
+            return {"kind": kind, "shown": str(found)}
+        raise ApiError("the card names no such thing", 404)
+
+    @route("POST", "/api/notify/report/open")
+    def notify_report_open(request: Any) -> Any:
+        """The daily report opened in the user's browser - that issue, or the latest."""
+        return {"opened": _notify_model().open_report(str(request.get("issue") or ""))}
+
+    @route("POST", "/api/notify/ask/answer")
+    def notify_ask_answer(request: Any) -> Any:
+        """DONE AWAY FROM THE COMPUTER? ANSWERED - done, not yet, not needed: the to-do set in its project's picture."""
+        asks = _notify_model().asks
+        ident = str(request.require("ask"))
+        said = asks.answer(ident, str(request.require("how")))
+        if said.get("error"):
+            raise ApiError(said["error"], 404)
+        if not said.get("already"):
+            _, ask = asks.by_id(ident)
+            if ask is not None:
+                _done_ask_answered(ask, str(said.get("label") or said.get("answered") or ""))
+        return said
+
+    def _done_ask_answered(ask: Dict[str, Any], label: str) -> None:
+        """THE ANSWER KEPT ON EVERY CARD THAT ASKED IT, AND ITS THING WOKEN (the user, 2026-11-30: "我已经回复的是不是应该保留
+        我回复的内容（不让我再选一次）"; "work 根据用户的反馈，选择接下来干什么（可以选择关掉）" - "改"): each card says the
+        answer, with no buttons; the thing woken with the answer, for the work step after the next heartbeat to decide
+        what follows - closed, or not. The code closes nothing itself."""
+        from ..agent.approvals import display_words
+        cards = []
+        for card in ask.get("cards") or []:
+            try:
+                row = app.notifications.get(str(card))
             except Exception:
-                log.warning("the agenda could not be set going", exc_info=True)
-        return agenda.shown()
+                row = None
+            if row is not None:
+                cards.append(row)
+        fold = getattr(app, "_fold_cards", None)
+        if cards and callable(fold):
+            try:
+                fold(cards, {"answered_elsewhere": {"answer": label, "on": str(ask.get("id") or ""),
+                                                    "said": display_words("Your answer: {0}", app.config, label)}})
+            except Exception:
+                log.warning("the cards of an answered question could not show the answer", exc_info=True)
+        thing = next((str(one) for one in (ask.get("todo"), ask.get("project")) if str(one or "").startswith("th_")), "")
+        things = getattr(app, "things", None)
+        if thing and things is not None:
+            try:
+                things.wake(thing, f"The user answered whether \u201c{ask.get('text')}\u201d was done away from the "
+                                   f"computer: {ask.get('answer') or label}. Decide what follows from it - close it if "
+                                   "it is done or no longer needed.", by="the user's answer", open_it=False)
+            except Exception:
+                log.warning("the thing of an answered question could not be woken", exc_info=True)
 
-    @route("POST", "/api/agenda/who")
-    def agenda_who(request: Any) -> Any:
-        """A thing moved to another of the three kinds by the user - and, asked, every thing of its
-        kind (heartbeat/agenda/plan.py, set_who). What they did is a lesson."""
-        agenda = getattr(app, "agenda", None)
-        if agenda is None:
-            raise ApiError("no agenda here", 404)
-        ident, who = str(request.require("id")), str(request.require("who"))
-        for_kind = bool(request.get("for_kind", False))
-        said = agenda.set_who(ident, who, for_kind)
-        if said is None:
-            raise ApiError("no such thing, or no such kind", 400)
+    @route("GET", "/api/notify/view")
+    def notify_view(_request: Any) -> Any:
+        """What the notification model is doing: its last batch, what waits for the report, its asks, its decisions."""
+        return _notify_model().view()
+
+    # THE QUESTION AGENT (agent/question_agent/; the user, 2026-11-22): its question answered by its quick replies (keep /
+    # fix / hide), a change it made undone by the card's Undo, and a look at how it stands.
+    def _question_agent() -> Any:
+        agent = getattr(app, "question_agent", None)
+        if agent is None:
+            raise ApiError("there is no question agent here", 404)
+        return agent
+
+    @route("POST", "/api/question_agent/answer")
+    def question_agent_answer(request: Any) -> Any:
+        """KEEP, FIX OR HIDE - the user's answer to the question agent, done."""
+        said = _question_agent().answer(str(request.require("ask")), str(request.require("how")))
+        if said.get("error") and not said.get("answered"):
+            raise ApiError(said["error"], 404)
+        return said
+
+    @route("POST", "/api/question_agent/undo")
+    def question_agent_undo(request: Any) -> Any:
+        """A change the question agent made, taken back as it was."""
+        said = _question_agent().undo(str(request.require("fix")))
+        if said.get("error"):
+            raise ApiError(said["error"], 409)
+        return said
+
+    @route("GET", "/api/question_agent/view")
+    def question_agent_view(_request: Any) -> Any:
+        """When it last looked and ran, each file and when it was checked, its questions and its changes."""
+        return _question_agent().view()
+
+    @route("POST", "/api/notifications/answered")
+    def notifications_answered(request: Any) -> Any:
+        """A CARD ANSWERED BY ONE OF ITS OWN BUTTONS, KEPT SO (the user, 2026-11-30: "我已经回复的是不是应该保留我回复的内容
+        （不让我再选一次）"): its answer said on it from now on, no buttons - drawn again, after a restart too."""
+        from ..agent.approvals import display_words
+        ident, words = str(request.require("id")), " ".join(str(request.get("said") or "").split())[:200]
         try:
-            row = app.db.query_one("SELECT title FROM agenda_items WHERE id = ?", (ident,))
-            names = {"delegable": "the agent does it, the user approves for now and may hand it over",
-                     "approve": "the agent does it, the user always approves",
-                     "human": "the user's own work, the agent helping",
-                     "gone": "done already or no longer wanted"}
-            app.lessons.the_user_did(
-                "agenda_kind_set",
-                f'The user put "{(row or {}).get("title", "")[:200]}" (kind of work: '
-                f'"{said["kind"]}") among things where {names[who]}'
-                + (" - and every thing of that kind." if for_kind else "."))
+            row = app.notifications.get(ident)
         except Exception:
-            log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        return {"ok": True, **said}
-
-    @route("POST", "/api/agenda/feedback")
-    def agenda_feedback(request: Any) -> Any:
-        """THE USER'S WORD ON A THING OF THE PLAN (heartbeat/agenda/act.py, phase 2): done, put off,
-        to the agent or theirs, more time, let go - kept, a lesson, the day planned again around it."""
-        feedback = getattr(app, "agenda_feedback", None)
-        if feedback is None:
-            raise ApiError("no agenda here", 404)
-        said = feedback.apply(str(request.require("id")), str(request.require("action")),
-                              day=str(request.get("day", "") or ""))
-        if said is None:
-            raise ApiError("no such thing on the plan, or no such action", 400)
-        return {"ok": True, **said}
-
-    @route("POST", "/api/agenda/approval")
-    def agenda_approval(request: Any) -> Any:
-        """WHAT THE AGENT MADE, APPROVED (phase 3): as it was, changed, or not right - counted by its
-        kind of work; approved, the thing is done; not right, it stays on the plate."""
-        if getattr(app, "agenda_executor", None) is None:
-            raise ApiError("no agenda here", 404)
-        said = app.agenda_approved(str(request.require("id")), str(request.require("how")))
-        if said is None:
-            raise ApiError("no such thing, or no such answer", 400)
-        return {"ok": True, **said}
-
-    @route("POST", "/api/agenda/undo")
-    def agenda_undo(request: Any) -> Any:
-        """WHAT THE AGENT CLEARED AWAY, BACK (phase 3) - within a week."""
-        cleaner = getattr(app, "agenda_cleaner", None)
-        said = cleaner.undo(str(request.require("id"))) if cleaner is not None else None
-        if said is None:
-            raise ApiError("nothing to undo - or more than a week ago", 400)
-        return {"ok": True, **said}
-
-    @route("POST", "/api/agenda/plan")
-    def agenda_plan_now(request: Any) -> Any:
-        """Plan the day now - on a thread of its own; the page asks again until it is done."""
-        agenda = getattr(app, "agenda", None)
-        if agenda is None:
-            raise ApiError("no agenda here", 404)
-        started = agenda.plan_soon("asked on the Overview")
-        if started:
-            # PRESSED, THE USER'S (common/observability/started.py): its calls are counted as
-            # started by them, not as the plan's running cost.
-            from ..common.observability.started import while_running
-            while_running(("agenda_",), lambda: bool(agenda.planning))
-        return {"ok": True, "started": started}
-
-    @route("POST", "/api/todos/decline")
-    def todos_decline(request: Any) -> Any:
-        """NOT DONE / KEEP (the user, 2026-11-09): the agent's suggestion on a to-do turned down;
-        done is suggested again only on clear progress since (heartbeat/core/todo_check.py)."""
-        ident = str(request.require("id"))
-        before = app.todos.get(ident)
-        todo = app.todos.decline(ident, "the user said no on the Overview")
-        if todo is None:
-            raise ApiError("no such to-do", 404)
-        try:
-            kind = (before or {}).get("suggested_kind") or "done"
-            app.lessons.the_user_did(
-                "declined_todo_suggestion",
-                f'The agent suggested a to-do was {"no longer wanted" if kind == "remove" else "done"} '
-                f'and the user said no: "{todo["text"][:200]}" - its why was '
-                f'"{(before or {}).get("suggested_why", "")[:300]}".')
-        except Exception:
-            log.warning("what the user did could not be kept as a lesson", exc_info=True)
-        return {"ok": True, "todo": todo}
-
-    @route("POST", "/api/todos/done")
-    def todos_done(request: Any) -> Any:
-        """MARK AS DONE (the user, 2026-11-05: "用户mark as done 之后直接删掉这个to do"): said by the
-        user once they have opened what came of it, the one way the agent can know an email
-        went - and the to-do goes at once."""
-        ident = str(request.require("id"))
-        todo = app.todos.tick(ident, done=True, by="user")
-        if todo is None:
-            raise ApiError("no such to-do", 404)
-        app.todos.delete(ident)
-        _todo_gone(todo, "done", "done_todo")
+            row = None
+        if row is None:
+            raise ApiError("no such card", 404)
+        app._fold_cards([row], {"answered_elsewhere": {"answer": words, "on": ident,
+                                                       "said": display_words("Your answer: {0}", app.config, words)}})
         return {"ok": True}
 
     @route("POST", "/api/notifications/chat")
@@ -4752,7 +5560,20 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             while len(side_pictures) > SIDE_PICTURES_KEPT:
                 side_pictures.pop(next(iter(side_pictures)))
             out["url"] = f"/api/side/picture?id={ident}"
+            out["id"] = ident
         return out
+
+    # A PICTURE SENT WITH A MESSAGE AND NEVER LOOKED AT, LET GO HERE TOO (agent/two_speed.py `_unlooked`; the user,
+    # 2026-11-23: "如果agent没用就在历史记录里删掉这个图片") - beside what app.py lets go of it.
+    _two = getattr(app, "two_speed", None)
+    if _two is not None:
+        _kept_hook = getattr(_two, "on_unlooked", None)
+
+        def _picture_let_go(offer: Dict[str, Any]) -> None:
+            side_pictures.pop(str((offer.get("shown") or {}).get("id") or ""), None)
+            if callable(_kept_hook):
+                _kept_hook(offer)
+        _two.on_unlooked = _picture_let_go
 
     @route("POST", "/api/notifications/seen")
     def notifications_seen(request: Any) -> Any:
@@ -4769,6 +5590,30 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         user, 2026-11-18: "那个sidebar上面不是要有红色栏吗") - a panel put away missed the moment it was told."""
         control = getattr(app, "screen_control", None)
         return control.state() if control is not None else {"on": False, "count": 0}
+
+    @route("POST", "/api/side/control/stop")
+    def side_control_stop(_request: Any) -> Any:
+        """STOP ON THE RED BAR (the user, 2026-11-29: the count after Approve - "倒计时期间反悔用停止按钮 ... 可以的"): the
+        screen not taken, or given back - pressed on the side panel alone, behind the key or the sign-in cookie."""
+        control = getattr(app, "screen_control", None)
+        if control is None:
+            raise ApiError("no screen control here", 404)
+        return control.stop(by_user=True)
+
+    @route("POST", "/api/side/control/answer")
+    def side_control_answer(request: Any) -> Any:
+        """THE USER'S ANSWER TO THE AGENT'S QUESTION WHILE IT HAS THE SCREEN (agent/screen_control.py ask; the user,
+        2026-11-29): pressed on the side panel alone - behind the key or the sign-in cookie, which no agent can read; no
+        tool reaches it. A choice, their own words, skip, or stop."""
+        control = getattr(app, "screen_control", None)
+        if control is None:
+            raise ApiError("no screen control here", 404)
+        said = control.answer(str(request.get("id") or ""), choice=request.get("choice"),
+                              text=str(request.get("text") or ""), skip=bool(request.get("skip")),
+                              stop=bool(request.get("stop")))
+        if said.get("error"):
+            raise ApiError(said["error"], 409)
+        return said
 
     @route("GET", "/api/side/told")
     def side_told(_request: Any) -> Any:
@@ -4805,6 +5650,142 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except Exception:
             log.info("the side panel could not be put away or brought back", exc_info=True)
             return {"peeking": False, "done": False}
+
+    @route("POST", "/api/side/project_pop")
+    def side_project_pop(request: Any) -> Any:
+        """A CARD'S PROJECT IN A WINDOW OF ITS OWN (ui/desktop.py project_pop; the user, 2026-11-26: "那个panel允许拖到左边
+        屏幕上"): {"show": true, "top": pixels down the panel} shown - {"apart": whether it is}, else the page shows it in
+        itself; {"show": false} hidden, its place kept."""
+        pop = getattr(app, "project_pop", None)
+        show = bool(request.get("show"))
+        try:
+            top = max(0, int(request.get("top") or 0))
+        except (TypeError, ValueError):
+            top = 0
+        try:
+            done = bool(pop(show, top)) if callable(pop) else False
+        except Exception:
+            log.info("the project's window could not be shown or hidden", exc_info=True)
+            done = False
+        return {"apart": done} if show else {"hidden": done}
+
+    @route("POST", "/api/side/chat_pop")
+    def side_chat_pop(request: Any) -> Any:
+        """A CHAT IN A WINDOW OF ITS OWN (ui/desktop.py chat_pop; the user, 2026-12-06: "在screen上打开chat ... 就是单独的
+        chat panel" - "一个新的、分开的对话"): {"show": true} shown - {"shown": whether it is, or on its way}; {"show":
+        false} hidden, its conversation and its place kept - {"hidden": whether it was}."""
+        pop = getattr(app, "chat_pop", None)
+        show = bool(request.get("show"))
+        try:
+            done = bool(pop(show)) if callable(pop) else False
+        except Exception:
+            log.info("the chat's window could not be shown or hidden", exc_info=True)
+            done = False
+        return {"shown": done} if show else {"hidden": done}
+
+    @route("POST", "/api/side/chat_pop_max")
+    def side_chat_pop_max(_request: Any) -> Any:
+        """THE CHAT'S WINDOW'S HEAD PRESSED (ui/desktop.py chat_pop_max; the user, 2026-12-06: "这个chat 的header点击可以最大化/
+        最小化"): as large as its screen, or back as it was - {"max": whether it is as large as the screen now}."""
+        grow = getattr(app, "chat_pop_max", None)
+        try:
+            return {"max": bool(grow()) if callable(grow) else False}
+        except Exception:
+            log.info("the chat's window could not be made larger or smaller", exc_info=True)
+            return {"max": False}
+
+    @route("POST", "/api/side/window_drag")
+    def side_window_drag(request: Any) -> Any:
+        """A PRESS ON A WINDOW'S EDGE OR HEAD, FROM ITS PAGE (ui/desktop.py window_drag; the user, 2026-11-26: "这个work
+        panel也要可以鼠标resize"): {"which": "project" | "chat" | "drawer", "sides": "move" or edges ("w", "se"...)} - followed
+        where the pointer really is till it is let go. {"followed": whether it is}; false: nothing here can."""
+        drag = getattr(app, "window_drag", None)
+        try:
+            done = bool(drag(str(request.get("which") or ""), str(request.get("sides") or ""))) if callable(drag) else False
+        except Exception:
+            log.info("a window's edge could not be followed", exc_info=True)
+            done = False
+        return {"followed": done}
+
+    @route("POST", "/api/side/project_pop_move")
+    def side_project_pop_move(request: Any) -> Any:
+        """THE PROJECT'S WINDOW MOVED BY ITS HEAD, SIZED BY ITS EDGES (api/web/project_pop.js): {"x", "y"} - and "w",
+        "h" - in the screen's own pixels; or none, where it is: {"at": [x, y, width, height]} (null where there is no
+        such window)."""
+        move = getattr(app, "project_pop_move", None)
+        try:
+            x, y, w, h = (int(request.get(key)) if request.get(key) is not None else None for key in ("x", "y", "w", "h"))
+        except (TypeError, ValueError):
+            raise ApiError("x, y, w and h are numbers")
+        try:
+            at = move(x, y, w, h) if callable(move) else None
+        except Exception:
+            log.debug("the project's window could not be moved", exc_info=True)
+            at = None
+        return {"at": list(at) if at else None}
+
+    @route("GET", "/api/side/drawer_window")
+    def side_drawer_window(_request: Any) -> Any:
+        """WHETHER THE DRAWER'S OWN WINDOW IS SHOWN, as the screen says (the user, 2026-11-27): its page, hidden by the
+        desktop, was still told "visible" by its browser - asked before it takes itself for shown and empty. True where
+        it cannot be told."""
+        shown = getattr(app, "drawer_window_shown", None)
+        try:
+            return {"shown": bool(shown()) if callable(shown) else True}
+        except Exception:
+            return {"shown": True}
+
+    @route("POST", "/api/side/drawer_empty")
+    def side_drawer_empty(request: Any) -> Any:
+        """A DRAWER SHUT FOR BEING EMPTY (notes.js sideDrawerPageWatchEmpty; the user, 2026-11-25: an empty black drawer
+        came out while the model worked): which, and what it was told - in the log, to find what left it empty."""
+        log.info("the side panel's drawer was shut empty: %s (told: %s)", str(request.get("which") or "?")[:40],
+                 str(request.get("told") or "")[:400])
+        return {"ok": True}
+
+    @route("GET", "/api/side/trail_on")
+    def side_trail_on(_request: Any) -> Any:
+        """WHETHER THE SIDE PAGES KEEP THEIR TRAIL AT ALL (the user, 2026-12-03: "你现在这些log都是debugger版才有的吧，安装版没有
+        log, 也不会运行代码（不然会卡）"): only in a build that carries the Debugger - a released one runs none of it."""
+        return {"on": bool(debugger_built_in)}
+
+    @route("POST", "/api/side/drawer_trail")
+    def side_drawer_trail(request: Any) -> Any:
+        """THE DRAWER'S TRAIL, FROM BOTH PAGES (notes.js sideTrail; the user, 2026-11-29, the sixth empty drawer: "这个你好好
+        记（上次你和我说你每个都记了，怎么没用）"): each step that opens, shuts, hides or fills a drawer - in the side panel's
+        page and in the drawer's own - said in the log as it comes, with who called it and how each page stood; the
+        drawer page's last word kept for the desktop's watch of its window (ui/desktop.py `_drawer_watch`). In a build
+        with the Debugger only (`side_trail_on`): in any other it is not served at all (below)."""
+        lines = request.get("lines") or []
+        for one in lines[:60] if isinstance(lines, list) else []:
+            if not isinstance(one, dict):
+                continue
+            state = one.get("state") if isinstance(one.get("state"), dict) else {}
+            extra = one.get("extra")
+            line = (f"[{str(state.get('page') or '?')[:8]} {str(one.get('at') or '')[:12]}] "
+                    f"{str(one.get('what') or '')[:200]} (by {str(one.get('by') or '?')[:160]}) | "
+                    f"apart={state.get('apart')} now={str(state.get('now') or '')[:20]!r} "
+                    f"task={str(state.get('task') or '')[:24]!r} column={str(state.get('column') or '')[:8]} "
+                    f"filled={state.get('filled')} seen={str(state.get('seen') or '')[:10]}"
+                    + (f" | {json.dumps(extra, ensure_ascii=False, default=str)[:300]}" if extra else ""))
+            log.info("drawer trail %s", line)
+            if state.get("page") == "drawer":
+                app.drawer_page_said = {"line": line, "column": state.get("column"), "filled": state.get("filled"),
+                                       "at": time.monotonic()}
+        return {"ok": True}
+
+    @route("POST", "/api/side/unused_trail")
+    def side_unused_trail(request: Any) -> Any:
+        """THE TURN BACK TO NOTIFICATIONS, ITS COUNT IN THE LOG (notes.js sideUnusedSay; the user, 2026-12-03: "想确认到底是
+        哪一下清零的"): what set the count of time unused back to 0, and each turn. Debugger builds only, as the trail."""
+        log.info("side auto-turn %s", str(request.get("what") or "")[:200])
+        return {"ok": True}
+
+    # NOT SERVED WITHOUT THE DEBUGGER (the user, 2026-12-03: "是不是应该安装版直接不跑"): its pages never send it there
+    # (notes.js asks /api/side/trail_on first), and nothing stands ready for it.
+    if not debugger_built_in:
+        routes.pop(("POST", "/api/side/drawer_trail"), None)
+        routes.pop(("POST", "/api/side/unused_trail"), None)
 
     @route("POST", "/api/side/touched")
     def side_touched(_request: Any) -> Any:
@@ -4875,9 +5856,16 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             made = world_keeper.made()                  # the things and floors the agent made, kept to be used again
         except Exception:
             made = {"items": {}, "floors": {}}
+        try:                                           # its calls waiting for tokens (PlayWorld.held; 2026-11-22)
+            held = world_keeper.held() if world_keeper.on() else {}
+        except Exception:
+            held = {}
         return {"world": world, "made": made, "growing": world_keeper._growing.locked(), "grows": world_keeper.on(),
                 # Not yet caught up: more is coming, even between two parts (the page keeps looking).
                 "behind": bool(world_keeper.on() and world_keeper.behind()),
+                # NOT ENOUGH TOKENS (the user, 2026-11-22: "包括play什么的暂停，也要让他知道是token不够而不是没有subscription"):
+                # {"back", "window", "level"} while its calls wait - said where it says it is adding more, not an error.
+                "held": held,
                 # The language it is shown in: Play's own, chosen in its panel, else the display language.
                 "language": world_keeper._shown_language(),
                 "play_language": str(app.config.get("play_language", "") or "")}
@@ -4953,7 +5941,9 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if not (debugger_available() and bool(app.config.get("debugger_enabled", True))):
             return {"kept": 0}
         notes = [" ".join(str(one).split())[:240] for one in (request.get("notes") or [])[:40]]
-        log.info("the Play view's first seconds:\n  %s", "\n  ".join(notes) or "(nothing)")
+        # LATER, WHERE IT HELD (play.js playLaterNote; the user, 2026-11-21: "我现在在的这个位置还是会卡").
+        log.info("the Play view's %s:\n  %s", "slow moments, later" if request.get("later") else "first seconds",
+                 "\n  ".join(notes) or "(nothing)")
         return {"kept": len(notes)}
 
     @route("POST", "/api/play/showing")
@@ -5023,9 +6013,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """THE SIDE PANEL'S ONE CONVERSATION (app.side_conversation), A STRETCH AT A TIME (the user, 2026-11-17: "模型默认
         显示的是到上上个summary point 为止的history, 如果用户继续上翻会继续load之前的（不用一次性load所有)。每次多load一个
         summary point之类（或者按照条数)"): from the summary point before last; `before` (the oldest shown), the
-        stretch back to the summary point before it - SIDE_MESSAGES_SHOWN of them where there is none; `around` (a
-        message found), from a few before it up to `before`. "earlier": whether more was said before what comes."""
-        ident = app.side_conversation()
+        stretch back to the summary point before it - SIDE_FIRST_MOST of them where there is none; `around` (a
+        message found), from a few before it up to `before`. "earlier": whether more was said before what comes.
+        BY COUNT TOO (the user, 2026-11-24): the first stretch and each one back at most SIDE_FIRST_MOST messages said
+        (the marks are not counted) - whichever is fewer, that or back to the point; the rest as the user scrolls up."""
+        # THE NOTIFICATIONS' OWN (view "notes"; the user, 2026-11-30: two views) - or the chat's.
+        notes_view = str(request.get("view") or "") == "notes"
+        ident = app.notes_conversation() if notes_view else app.side_conversation()
         before = str(request.get("before") or "") or None
         around = str(request.get("around") or "")
         marks = [one for one in app.conversations.stretch(ident, before=None)
@@ -5038,23 +6032,91 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                         "from": before or ""}
             lead = app.conversations.stretch(ident, before=found["created_at"], limit=SIDE_AROUND)
             since = lead[0]["created_at"] if lead else found["created_at"]
-            said = app.conversations.stretch(ident, before=before, since=since, limit=SIDE_MOST_AT_ONCE)
+            said = app.conversations.stretch(ident, before=before, since=since, limit=SIDE_MOST_AT_ONCE,
+                                             said_only=True)
         else:
             back = [one for one in points if not before or one < before]
-            # The point before the last one under it: what is shown begins just after the last one.
+            # The point before the last one under it: what is shown begins just after the last one - at most
+            # SIDE_FIRST_MOST of it, the newest (2026-11-24).
             start = back[-2] if len(back) >= 2 else None
-            if start:
-                said = app.conversations.stretch(ident, before=before, after=start, limit=SIDE_MOST_AT_ONCE)
-            else:
-                said = app.conversations.stretch(ident, before=before, limit=SIDE_MESSAGES_SHOWN)
-        said = [one for one in said if one.get("role") != "system"]
+            said = app.conversations.stretch(ident, before=before, after=start,
+                                             limit=SIDE_NOTES_MOST if notes_view else SIDE_FIRST_MOST,
+                                             said_only=True)
         oldest = said[0]["created_at"] if said else (before or "")
         # Its summary marks, where they stand among what comes.
         shown = said + [one for one in marks if oldest <= str((one["metadata"] or {}).get("at") or "")
                         and (not before or str((one["metadata"] or {}).get("at") or "") < before)]
-        earlier = bool(oldest and app.conversations.stretch(ident, before=oldest, limit=1))
+        # Only what was said counts: a mark alone before it is nothing more to scroll up to.
+        earlier = bool(oldest and app.conversations.stretch(ident, before=oldest, limit=1, said_only=True))
+        _with_own_answers(shown)
+        # NOT READ YET, EACH SAID SO (agent/side_reads.py; the user, 2026-12-03) - the page marks it.
+        try:
+            unread = _side_unread()
+            still = set(unread["notes" if notes_view else "chat"])
+            for one in shown:
+                if one.get("id") in still:
+                    one["unread"] = True
+        except Exception:
+            log.debug("what is unread could not be read", exc_info=True)
+            unread = None
         return {"conversation_id": ident, "messages": shown, "from": oldest, "earlier": earlier,
+                **({"unread": unread} if unread is not None else {}),
+                # THE OTHER VIEW'S CONVERSATION, known at once - its history drawn only when it is shown
+                "notes_conversation_id": ident if notes_view else app.notes_conversation(),
                 "followups": app.conversations.followups([one["id"] for one in said])}
+
+    def _side_unread() -> Dict[str, Any]:
+        from ..agent import side_reads as _side_reads
+        return _side_reads.unread(app.db, app.side_conversation(), app.notes_conversation())
+
+    @route("GET", "/api/side/unread")
+    def side_unread(request: Any) -> Any:
+        """WHAT THE AGENT SAID AND THE USER HAS NOT READ YET, by view (agent/side_reads.py): the page's marks and dots."""
+        return _side_unread()
+
+    @route("GET", "/api/side/idle")
+    def side_idle(request: Any) -> Any:
+        """HOW LONG SINCE THE USER'S LAST KEY OR MOVE OF THE MOUSE, anywhere (the system's own count) - for the side panel
+        to count a message read that stood in view while they were at the computer (notes.js sideReadSweep); None where
+        the system does not say."""
+        try:
+            idle = app.platform.activity.seconds_since_input()
+        except Exception:
+            idle = None
+        return {"idle": None if idle is None else round(float(idle), 1)}
+
+    @route("POST", "/api/side/read")
+    def side_read(request: Any) -> Any:
+        """READ (the user, 2026-12-03: "滚到眼前，加一个兜底是鼠标点一下"): these messages (`ids`) and the messages of these
+        notifications (`notes`) - what is unread after it said back."""
+        from ..agent import side_reads as _side_reads
+        ids, notes = request.get("ids"), request.get("notes")
+        _side_reads.mark(app.db, [str(one) for one in ids] if isinstance(ids, list) else [],
+                         [str(one) for one in notes] if isinstance(notes, list) else [],
+                         notes_conversation=app.notes_conversation())
+        return _side_unread()
+
+    def _with_own_answers(messages: List[Dict[str, Any]]) -> None:
+        """A notification told in the chat before its own answers were kept with it (the user, 2026-11-24: "这里怎么
+        又变成got it 而不是之前的downloaded"): its answers and its question read from the notification itself, so the
+        card drawn again from the chat offers them rather than the generic ones."""
+        service = getattr(app, "notifications", None)
+        if service is None:
+            return
+        for one in messages:
+            meta = one.get("metadata")
+            if not isinstance(meta, dict) or meta.get("origin") != "notification" or "quick" in meta:
+                continue
+            ident = str(meta.get("notification_id") or "")
+            try:
+                told = service.get(ident) if ident else None
+            except Exception:
+                told = None
+            kept = (told or {}).get("metadata") or {}
+            if isinstance(kept.get("quick"), list):
+                meta["quick"] = kept["quick"]
+            if kept.get("work_question") and not meta.get("work_question"):
+                meta["work_question"] = kept["work_question"]
 
     def _learn_reaction(reply: Dict[str, Any], meaning: str, action: str) -> None:
         """The user's reaction to one of the agent's chat replies: a lesson's evidence, kept as every other - the
@@ -5074,18 +6136,6 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                            content=situation)
         except Exception:
             log.info("a reaction to a chat reply could not be learned from", exc_info=True)
-
-    @route("POST", "/api/learning/answer")
-    def learning_answer(request: Any) -> Any:
-        """A LEARNING QUESTION'S OPTION PRESSED (heartbeat/lessons/questions.py): the user's own rule, at once."""
-        try:
-            option = int(request.get("option"))
-        except (TypeError, ValueError):
-            raise ApiError("which option?") from None
-        said = app.learning_questions.answer(str(request.require("id")), option)
-        if said.get("error") and not said.get("answered"):
-            raise ApiError(said["error"], 404)
-        return said
 
     @route("POST", "/api/side/react")
     def side_react(request: Any) -> Any:
@@ -5147,16 +6197,130 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         display in chat context (类似wechat的搜索机制)"): the messages with them, exactly, the newest first - each with
         a little round where they are."""
         words = str(request.get("q") or "").strip()
-        found = app.conversations.search(app.side_conversation(), words, limit=SIDE_SEARCH_MOST) if words else []
+        # THE NOTIFICATIONS TOO (the user, 2026-12-08: "sidebar的整体search, 是不是只对main chat有效，对notification无效。
+        # 能不能都有效"): their own conversation (app.notes_conversation) searched as the chat's, each hit saying whose -
+        # the newest of both first.
+        found = []
+        if words:
+            for view, ident in (("chat", app.side_conversation()), ("notes", app.notes_conversation())):
+                found += [dict(one, view=view) for one in app.conversations.search(ident, words, limit=SIDE_SEARCH_MOST)]
+            found.sort(key=lambda one: str(one.get("created_at") or ""), reverse=True)
+            found = found[:SIDE_SEARCH_MOST]
         hits = []
         for one in found:
             text = str(one.get("content") or "")
             at = text.lower().find(words.lower())
             start = max(0, at - SIDE_SEARCH_ROUND)
-            hits.append({"id": one["id"], "role": one["role"], "created_at": one["created_at"],
+            hits.append({"id": one["id"], "role": one["role"], "created_at": one["created_at"], "view": one["view"],
                          "before": ("…" if start else "") + text[start:at], "found": text[at:at + len(words)],
                          "after": text[at + len(words):at + len(words) + SIDE_SEARCH_ROUND * 2]})
         return {"hits": hits}
+
+    # -- THE INSTRUCTION PANEL (agent/instruction/; the user, 2026-12-03) ------------------------------------------
+    def _instruction() -> Any:
+        chat = getattr(app, "instruction", None)
+        if chat is None:
+            raise ApiError("the Instruction panel is not ready", 409)
+        return chat
+
+    @route("GET", "/api/instruction")
+    def instruction_opening(_request: Any) -> Any:
+        """Its conversation, what is new in the manual since the update before, and the questions a press away."""
+        return _instruction().opening()
+
+    @route("POST", "/api/instruction/ask")
+    def instruction_ask(request: Any) -> Any:
+        """A question answered - its words, and the places it points at (shown, a button, a picture)."""
+        about = request.get("about")
+        # ITS FILES AND PICTURES, READ AS THE CHAT READS THEM (the user, 2026-12-03: "就和chat什么的一样").
+        asked = request.get("attachments")
+        ids = [str(one) for one in asked if str(one or "").strip()] if isinstance(asked, list) else []
+        attached = None
+        if ids:
+            files = getattr(app, "chat_files", None)
+            if files is None:
+                raise ApiError("the files cannot be read just now", 409)
+            try:
+                attached = files.for_the_model(ids)
+            except ValueError as exc:
+                raise ApiError(str(exc))
+        said = _instruction().ask(str(request.get("message") or ""), about if isinstance(about, dict) else None,
+                                  attached=attached)
+        if said.get("error"):
+            raise ApiError(said["error"])
+        return said
+
+    @route("POST", "/api/instruction/clear")
+    def instruction_clear(_request: Any) -> Any:
+        """The conversation begun again (its notes kept)."""
+        _instruction().clear()
+        return {"cleared": True}
+
+    @route("GET", "/api/instruction/help")
+    def instruction_help(request: Any) -> Any:
+        """A FEATURE'S "?" (the user, 2026-12-03: "点开之后是一个描述（用display language), 然后可以chat about this"): its
+        title and summary, in the display language where the interface's words have them."""
+        one = _instruction().help_of(str(request.require("id")))
+        if one is None:
+            raise ApiError("no such feature in the manual", 404)
+        from ..common import interface_words
+        return dict(one, title=interface_words.shown(one["title"], app.config),
+                    summary=interface_words.shown(one["summary"], app.config))
+
+    @route("GET", "/api/instruction/places")
+    def instruction_places(_request: Any) -> Any:
+        """Every place the manual names, by its section - where the page puts each feature's "?"."""
+        return {"places": [{"id": ident, "places": places} for ident, places in _instruction().manual.places().items()]}
+
+    @route("POST", "/api/instruction/about")
+    def instruction_about(request: Any) -> Any:
+        """A "?"'s Chat about this pressed in the main window: the side panel turned to the Instruction tab with it
+        as the reference."""
+        one = _instruction().help_of(str(request.require("id")))
+        if one is None:
+            raise ApiError("no such feature in the manual", 404)
+        from ..common import interface_words
+        app.side_events.tell("instruction_about", id=one["id"], title=interface_words.shown(one["title"], app.config))
+        return {"told": True}
+
+    @route("POST", "/api/instruction/open")
+    def instruction_open(request: Any) -> Any:
+        """A PLACE IN THE MAIN WINDOW, OPENED (the user chose, 2026-12-03: "只讲 + 一键打开那一页"): the app's window at
+        its tab, the place lit there - signed in, as a notification's link opens it."""
+        from urllib.parse import quote
+        tab, selector = str(request.get("tab") or ""), str(request.get("selector") or "")
+        if not tab and not selector:
+            raise ApiError("no place")
+        # its Settings view and what is pressed open there too (api/web/goto.js; 2026-12-03: "add model的提示，最好有
+        # 链接直接弹add model的那个panel")
+        place = "/#show=" + "|".join(quote(part, safe="") for part in (
+            tab, selector, str(request.get("words") or ""), str(request.get("view") or ""),
+            str(request.get("press") or "")))
+        # IN THE APP'S OWN WINDOW, ONE ONLY (the user, 2026-12-03: "是打开自己的panel, 不是网页，一次也只能打开一个"): brought
+        # back where it is open; the browser only where there is no desktop (a server run alone).
+        opener = getattr(app, "open_page_at", None)
+        if callable(opener) and opener(tab or "overview", place[2:]):
+            return {"opened": True}
+        import webbrowser
+        url = app.sign_in_url(place) if callable(getattr(app, "sign_in_url", None)) else place
+        return {"opened": bool(webbrowser.open(url))}
+
+    @route("POST", "/api/instruction/picture")
+    def instruction_picture(request: Any) -> Any:
+        """A picture of a place in the side panel, its box as the page measured it on the screen."""
+        box = request.get("box")
+        said = _instruction().picture(box if isinstance(box, list) else [], str(request.get("words") or ""),
+                                      str(request.get("place") or ""))
+        if said.get("error"):
+            raise ApiError(said["error"])
+        return said
+
+    @route("GET", "/api/instruction/picture")
+    def instruction_picture_file(request: Any) -> Any:
+        path = _instruction().picture_path(str(request.require("id")))
+        if path is None:
+            raise ApiError("no such picture", 404)
+        return Raw(path.read_bytes(), "image/png")
 
     @route("GET", "/api/side/stream")
     def side_stream(request: Any) -> Any:
@@ -5241,6 +6405,59 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         except Exception:
             return {"wide": False}
 
+    @route("POST", "/api/notifications/panel_drawer")
+    def notifications_panel_drawer(request: Any) -> Any:
+        """A DRAWER OF THE SIDE PANEL'S RAIL OUT TO ITS LEFT, OUTSIDE IT, OR SHUT (the user, 2026-11-24: "不要弹在sidebar里，
+        弹在sidebar左边" - "空间更大"): {"width": n} - the page's pixels - out: {"out": whether it is}; {"out": false} shut:
+        {"in": whether one was out}. "out" False where the desktop cannot: the page opens it over the chat."""
+        drawer = getattr(app, "drawer_notes_panel", None)
+        if request.get("width") is None:
+            try:
+                return {"in": bool(drawer(None)) if callable(drawer) else False}
+            except Exception:
+                return {"in": False}
+        try:
+            width = max(1, min(4000, int(request.get("width"))))
+        except (TypeError, ValueError):
+            raise ApiError("width is a number")
+        # "apart": IN A WINDOW OF ITS OWN against the panel's left edge, the panel untouched - nothing flashes (the user,
+        # 2026-11-24: "还是要先闪一下 ... 能不能有不闪的方法"); {"out": true, "apart": true} - or out False, and the page
+        # asks again without it (the panel widened leftwards).
+        if request.get("apart"):
+            apart = getattr(app, "drawer_apart_notes_panel", None)
+            try:
+                out = bool(apart(width, str(request.get("size") or "full"))) if callable(apart) else False
+            except Exception:
+                out = False
+            # WHICH DRAWER, AND WHAT OPENED IT, in the log (2026-11-25: a black drawer at the panel's left while the user
+            # typed - "你查不出是什么吗"): the page says them.
+            # ITS WINDOW STILL BEING MADE (the user, 2026-11-30, just after a start: the panel widened instead, and a
+            # drawer made smaller there left the rest black): said, for the page to wait and ask again.
+            made = getattr(app, "drawer_being_made", None)
+            making = bool(not out and callable(made) and made())
+            log.info("the side panel's drawer shown apart: %s (%s), %s px - %s", str(request.get("which") or "?")[:40],
+                     str(request.get("by") or "?")[:80], width,
+                     "out" if out else "its window still being made" if making else "not out")
+            return {"out": out, "apart": out, **({"making": True} if making else {})}
+        try:
+            return {"out": bool(drawer(width)) if callable(drawer) else False}
+        except Exception:
+            return {"out": False}
+
+    @route("POST", "/api/notifications/drawer_size")
+    def notifications_drawer_size(request: Any) -> Any:
+        """THE DRAWER'S WINDOW AS TALL AS ASKED - "full", "small" or "bar" (the instructions panel's collapse and size
+        buttons; the user, 2026-11-30). {"placed": whether its window was} - False where it is no window of its own (the
+        page lays itself out alone)."""
+        size = str(request.get("size") or "")
+        if size not in ("full", "small", "bar"):
+            raise ApiError("size is full, small or bar")
+        sized = getattr(app, "drawer_size_notes_panel", None)
+        try:
+            return {"placed": bool(sized(size)) if callable(sized) else False}
+        except Exception:
+            return {"placed": False}
+
     @route("POST", "/api/notifications/panel_pin")
     def notifications_panel_pin(request: Any) -> Any:
         """THE SIDE PANEL PINNED TO THE RIGHT, OR NOT (the user, 2026-11-16: "只有user主动选择固定在右边，才是缩放的
@@ -5322,6 +6539,25 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         cut at the reader's midnight (?east= minutes east of UTC)."""
         return app.model_calls.by_day(days=request.int_param("days", 30),
                                       minutes_east=request.int_param("east", 0))
+
+    @route("GET", "/api/debugger/call_cache")
+    def debugger_call_cache(request: Any) -> Any:
+        """EACH CALL'S CACHE AND COST (models/call_cache.py; the user, 2026-11-24: "所有prompt调用在debugger模式运行的情况下
+        都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay, 可以直接看到cost"): the latest rows and each kind
+        summed - ?task= (a kind, its causes with it), ?hours= (the last so many; 24 by default, 0 for all kept) or
+        ?since= (an ISO time), ?limit= rows."""
+        from datetime import timedelta as _timedelta
+
+        from ..common.events.models import iso as _iso, utcnow as _utcnow
+        keeper = getattr(getattr(app, "models", None), "call_cache", None)
+        if keeper is None:
+            return {"on": False, "kept_days": 0, "rows": [], "by_task": []}
+        since = str(request.get("since") or "").strip() or None
+        if since is None:
+            hours = request.int_param("hours", 24)
+            since = _iso(_utcnow() - _timedelta(hours=hours)) if hours > 0 else None
+        return keeper.report(task=str(request.get("task") or "").strip()[:120], since=since,
+                             limit=request.int_param("limit", 100))
 
     @route("GET", "/api/debugger")
     def debugger(_request: Any) -> Any:
@@ -5506,12 +6742,6 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             if getattr(app, "chat_debugger", None) is None:
                 app.chat_debugger = ChatDebugger(app)
             return app.chat_debugger
-
-    # ------------------------------------------------ recommendation debugger
-    @route("GET", "/api/debugger/recommendation")
-    def recommendation_debugger(_request: Any) -> Any:
-        from ..debugger.recommendation import report
-        return report(app)
 
     # ------------------------------------------- what the lessons gave each decision
     @route("GET", "/api/debugger/lessons/retrievals")

@@ -8,12 +8,15 @@ import re
 from datetime import datetime
 from typing import Any
 
+from .times import now_shown, shown
+
 #: An ISO time with its zone said ("...Z" or "+00:00"), as the application keeps them.
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$")
 
 #: Said to a model whose words reach the user.
-IN_THEIR_TIME = ("EVERY TIME YOU WRITE IS IN THE USER'S OWN TIME ZONE - the times you are given are in it already "
-                 "(\"now\" too); never write UTC, never convert to it.")
+IN_THEIR_TIME = ("EVERY TIME YOU WRITE IS IN THE USER'S OWN TIME ZONE - the times you are given are in it already, "
+                 "each with its offset (\"2026-11-28 12:00 (UTC-6)\"; \"now\" too); never write UTC, never convert "
+                 "to it.")
 
 
 def local(value: Any) -> Any:
@@ -23,15 +26,13 @@ def local(value: Any) -> Any:
     if isinstance(value, list):
         return [local(one) for one in value]
     if isinstance(value, str) and _ISO.match(value):
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().isoformat(timespec="minutes")
-        except ValueError:
-            return value
+        return shown(value)
     return value
 
 
 def now_local() -> str:
-    return datetime.now().astimezone().isoformat(timespec="minutes")
+    """Now, as every time is shown (common/times.py `shown`)."""
+    return now_shown()
 
 
 __all__ = ["IN_THEIR_TIME", "local", "now_local"]

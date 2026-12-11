@@ -105,6 +105,11 @@ class _Reviews(_TwoAgents):
         return super().invoke(request, role)
 
 
+#: THE THOROUGH WAY IS SWITCHED OFF (runner.THOROUGH_OPEN, the user, 2026-10-31): these count one full review, as
+#: before c7c4982 made one more at the end; skipped until it is open again (the user, 2026-11-28).
+OFF_WITH_THOROUGH = "the thorough way is switched off; its full reviews counted as before the final one (c7c4982)"
+
+
 class TheFullReviewTests(_RunsBase):
 
     def _at_once_counted(self):
@@ -119,6 +124,7 @@ class TheFullReviewTests(_RunsBase):
         self.addCleanup(patcher.stop)
         return asked
 
+    @unittest.skip(OFF_WITH_THOROUGH)
     def test_few_cards_still_one_call(self) -> None:
         asked = self._at_once_counted()
         models = _Reviews()
@@ -130,6 +136,7 @@ class TheFullReviewTests(_RunsBase):
         self.assertNotIn("OTHER CHECKS RUN BESIDE YOU", full[0])
         self.assertEqual(asked, [], "nothing side by side in it")
 
+    @unittest.skip(OFF_WITH_THOROUGH)
     def test_many_cards_each_at_once_then_the_conclusion_with_their_answers(self) -> None:
         from personalized_agent.agent.work import runner as runner_module
         asked = self._at_once_counted()

@@ -76,7 +76,7 @@ class _LiveBase(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         made = experience.store.create_work_project("Write notes")
         self.unit = experience.unit(made["unit_id"])
         from personalized_agent.api.routes import build_routes
@@ -293,7 +293,7 @@ class TheLiveEndpointTests(_LiveBase):
         for one in events:
             self.assertTrue({"seq", "at", "who", "kind", "text"} <= set(one), one)
         kinds = {(e["who"], e["kind"]) for e in events}
-        for expected in (("you", "start"), ("worker", "turn"), ("reviewer", "turn"),
+        for expected in (("run", "start"), ("worker", "turn"), ("reviewer", "turn"),
                          ("worker", "tool"), ("reviewer", "verdict"), ("run", "gate"),
                          ("run", "milestone"), ("run", "version"), ("run", "end")):
             self.assertIn(expected, kinds)
@@ -409,7 +409,7 @@ class TheApplicationClosedTests(_LiveBase):
 
         def build():
             return WorkRuns(self.app.db, self.app.policy, _TwoAgents(),
-                            self.app.state_heartbeat.experience, platform=self.app.platform)
+                            self.app.experience, platform=self.app.platform)
 
         def status():
             return self.app.db.query("SELECT status FROM work_runs WHERE id = 'run_going'")[0]["status"]
@@ -421,7 +421,7 @@ class TheApplicationClosedTests(_LiveBase):
             build()
         self.assertEqual(status(), INTERRUPTED, "the application started again settles it")
 
-    def test_a_paused_run_is_interrupted_and_continues_from_its_last_milestone(self) -> None:
+    def test_a_paused_run_is_interrupted_and_continues_in_place(self) -> None:
         from personalized_agent.agent.work.runner import INTERRUPTED, WorkRuns
         models = _Gated()
         said, run = self._paused_at_the_tool(models)
@@ -431,7 +431,7 @@ class TheApplicationClosedTests(_LiveBase):
         self.assertEqual(self.app.db.query("SELECT status FROM work_runs WHERE id = ?",
                                            (said["run"],))[0]["status"], "paused")
         again = WorkRuns(self.app.db, self.app.policy, _TwoAgents(),
-                         self.app.state_heartbeat.experience, platform=self.app.platform)
+                         self.app.experience, platform=self.app.platform)
         # Not the final checks' test (test_final_checks), as support.py's.
         again.final_checks = False
         row = again.runs(self.unit["id"])[0]
@@ -442,9 +442,9 @@ class TheApplicationClosedTests(_LiveBase):
                                             "label": "Contract: notes.md says hello"})
         live = again.live(said["run"], 0)
         self.assertEqual(live["state"], "interrupted")
-        self.assertEqual(live["resumes_from"]["version"], "v1")
+        self.assertIsNone(live["resumes_from"], "nothing goes back (the user, 2026-11-30)")
         self.assertTrue(any(e["kind"] == "pause" for e in live["events"]))
-        # Something written after the milestone: put back as it was then.
+        # Something written after the milestone: kept - it goes on in place.
         late = Path(said["folder"]) / "after-the-milestone.txt"
         late.write_text("made after v1")
         logs = next((Path(said["folder"]) / "run_logs").glob(f"*_{said['run']}"))
@@ -452,11 +452,8 @@ class TheApplicationClosedTests(_LiveBase):
         continued = again.continue_run(said["run"], self.unit,
                                        {"calls": 0, "minutes": 0, "tokens": 0})
         self.assertNotIn("error", continued, continued)
-        self.assertEqual(continued["from_milestone"], "v1")
-        self.assertEqual(continued["rolled_back"]["version"], "v1")
-        self.assertFalse(late.exists())
-        # The rollback leaves the logs as they were - written after v1, and
-        # still every word of them there.
+        self.assertNotIn("rolled_back", continued)
+        self.assertTrue(late.exists(), "nothing undone")
         self.assertTrue((logs / "transcript-001.txt").read_text(encoding="utf-8")
                         .startswith(transcript))
         self.assertTrue((logs.parent / "README.txt").is_file())
@@ -473,8 +470,9 @@ class NoRecordOfStagesIsReadTests(_LiveBase):
     """THE LEARNING STARTED AGAIN (2026-10-21, learning/): a run no longer
     reads the record of stages its project was learned into - not at its
     start, nor as learning goes on beside it - and neither agent searches
-    or opens past stages. The reviewer has what was learned in their place
-    (open_case, open_reason); the work agent has none of it."""
+    or opens past stages. Nor what the learning read (the user, 2026-11-24:
+    "reviewer和builder都不需要其它learning的lesson"): no finder, and neither
+    agent has open_case or open_reason."""
 
     def test_none_read_none_searched_and_no_stage_tools(self) -> None:
         from unittest import mock
@@ -489,9 +487,9 @@ class NoRecordOfStagesIsReadTests(_LiveBase):
             self.assertIsNone(run.retriever)
             self.assertIsNone(run.lessons)
             self.assertFalse(run.lessons_kept)
-            self.assertIsNotNone(run.finder, "the full way's reviewer asks what was learned")
+            self.assertIsNone(run.finder, "what the learning read is given to no run (2026-11-24)")
             # Learned meanwhile: still not read.
-            experience = self.app.state_heartbeat.experience
+            experience = self.app.experience
             unit = dict(experience.full_unit(self.unit["id"]) or {"id": self.unit["id"]})
             unit["tasks"] = [*(unit.get("tasks") or []),
                              SimpleNamespace(id="task_learned_later", members=[], described={})]
@@ -505,13 +503,20 @@ class NoRecordOfStagesIsReadTests(_LiveBase):
             for name in ("search_stages", "open_stage"):
                 self.assertNotIn(name, builder)
                 self.assertNotIn(name, reviewer)
-            # The user's records, the work agent's to search; their files,
-            # both agents'.
-            self.assertIn("search_records", builder)
-            self.assertIn("search_files", builder)
-            self.assertIn("search_files", reviewer)
-            # What was learned: the reviewer's alone.
-            self.assertTrue({"open_case", "open_reason"} <= reviewer)
+            # The user's records, the work agent's to search; their files
+            # searched directly - no local index, no search_files (the user,
+            # 2026-11-22: "remove it") - and the agent told where things are.
+            # (search_records went into search_context, the one search of the record - 2026-11-28, f0e90e6)
+            self.assertIn("search_context", builder)
+            self.assertNotIn("search_records", builder)
+            self.assertNotIn("search_files", builder)
+            self.assertNotIn("search_files", reviewer)
+            self.assertTrue({"find_in_files", "find_files"} <= builder)
+            system = run._system()
+            self.assertIn(runner_module.WHERE_THINGS_ARE, system)
+            self.assertNotIn("{where_things_are}", system)
+            # What was learned: neither's (2026-11-24).
+            self.assertFalse({"open_case", "open_reason"} & reviewer)
             self.assertFalse({"open_case", "open_reason"} & builder)
         finally:
             models.go.set()
@@ -845,7 +850,8 @@ class ARunWaitingOnItsModelOnThePageTests(unittest.TestCase):
         self.assertEqual(out["badges"], ["waiting for you: the model", ""])
         self.assertIn("resets at 23:50", out["badgeTitle"])
         # On the tabs: one of yours waits, one of the debugger's.
-        self.assertEqual(sorted(out["tabs"]), ["overview:1 waiting", "xdebug:1 waiting"])
+        # The debugger's on its tab; the user's own had the Overview's, gone since v4-light (2026-11-25).
+        self.assertEqual(sorted(out["tabs"]), ["xdebug:1 waiting"])
         self.assertIn("Claude Code: usage limit reached", out["card"])
         self.assertIn("You have hit your session limit", out["card"])
         self.assertIn("Resets at", out["card"])

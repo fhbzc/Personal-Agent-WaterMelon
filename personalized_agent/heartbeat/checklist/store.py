@@ -29,22 +29,7 @@ from typing import Any, Dict, List
 #: everything downstream reads the state calendar.
 STATE_INSTRUCTIONS = """Write what is going on as states on the calendar.
 
-A review reads a few minutes of activity, so the period a state can be
-given is the window in front of it. Something longer-lived is either the
-same situation seen again, written for this window as this window saw it,
-or a habit rather than a situation - and a habit belongs in the step after
-this one.
-
-This is the user's state, not yours. What you intend to do is not their
-situation, and a calendar of your own intentions described back to them as
-their state is a calendar about the wrong person.
-
 A state is shown, never executed: the scheduler is what runs things.
-
-What is already on the calendar is not shown to you. This window is the
-evidence and the calendar is what earlier runs made of earlier windows;
-reading those first is how a review confirms last hour's conclusions
-instead of looking at this hour's activity.
 
 Every state says where it came from: what the user told you, or what you
 inferred from their activity."""
@@ -78,23 +63,12 @@ STEPS: List[ChecklistItem] = [
     # Step 2 was who the user is - paused, and its place given to the people
     # around them (heartbeat/connections/people.py): the user's decision.
     ChecklistItem("step_people", 1,
-                  "Find the people in this activity: who they are to the user, "
-                  "and what they are doing.",
-                  "From the same activity as step one and the states it has "
-                  "just written: each person who appears, matched to the "
-                  "contacts already known, with what they are doing - dated, "
-                  "resting on the activity - and the user's own changes to "
-                  "their contacts followed. Written to the Connections panel."),
+                  "Keep the contacts from the people in the states: who they are "
+                  "and how they stand to the user."),
     # Who the user is was step 2 - taken out (the user, 2026-11-10): learned from their lessons.
     ChecklistItem("step_notify", 2,
                   "Determine which notifications need to be added and which "
-                  "need to be disabled.",
-                  "Read from the same activity as step one, the states it has "
-                  "just written, and every active notification from now on. "
-                  "One added goes on the calendar and pops up when its time "
-                  "comes; one disabled stays on the calendar, closed with the "
-                  "reason, and never interrupts. Nothing already there is "
-                  "added again."),
+                  "need to be disabled."),
 ]
 
 #: Kept for the code that reads step text.

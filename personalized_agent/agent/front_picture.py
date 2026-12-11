@@ -47,11 +47,6 @@ WAIT_FOR_A_MESSAGE = 12.0
 #: THE CHAT'S, NOT READ (the user, 2026-11-08: "chat的这个可以跳过。不需要识别"): taken and kept, no
 #: words read and no password looked for - what a chat message waits for it then.
 WAIT_UNREAD = 4.0
-#: SHOWN AT ONCE, BEFORE ITS WORDS ARE READ (the user, 2026-11-08: "你等识别，你可以先把图片截图发上来。
-#: 而且你在chat里的截图可以不是原图，可以是一个压缩后的低分辨率图"): a copy this large at most, kept in
-#: memory only; how long a message waits for the grab itself.
-PREVIEW_SIDE = 1280
-PREVIEW_WAIT = 2.0
 
 
 def _small(image: Any) -> Any:
@@ -111,11 +106,7 @@ class FrontPictures:
         #: GIVEN WITH A MESSAGE ALREADY: the next message takes the screen again (the user,
         #: 2026-11-08: "在chat里问第二句话的时候，就没有input screen了").
         self.used = False
-        #: The screen as just taken, small - for the chat to show before its words are read
-        #: (`preview`); never a window that is never read. Why the last one did not go, in words.
-        self._grabbed = threading.Event()
-        self._grabbed.set()
-        self._preview: Any = None
+        #: Why the last one did not go, in words.
         self.why = ""
 
     def _on(self) -> bool:
@@ -138,10 +129,8 @@ class FrontPictures:
         self._shot = {}
         self._ever_taken = True
         self.used = False
-        self._preview, self.why = None, ""
-        self._grabbed = threading.Event()
+        self.why = ""
         if not self._on():
-            self._grabbed.set()
             return
         # NONE AT ALL, NOT ONE PAINTED OVER (the user, 2026-11-12: "隐私文件打开就整屏不截 ... private
         # mode打开也是不截图"), and the chat says why ("加个注释").
@@ -149,7 +138,6 @@ class FrontPictures:
         held = why_no_picture(self.config)
         if held:
             self.why = held
-            self._grabbed.set()
             return
         if callable(getattr(self.activity, "user_screen_image", None)) \
                 and self.config.get("front_picture_whole_screen", True):
@@ -170,7 +158,6 @@ class FrontPictures:
             log.debug("the screen could not be taken", exc_info=True)
             image = None
         if image is None:
-            self._grabbed.set()
             return
         self._done = done = threading.Event()
         threading.Thread(target=self._keep, args=(image, done), name="front-picture",
@@ -186,7 +173,6 @@ class FrontPictures:
             log.debug("the screen could not be taken", exc_info=True)
             image = None
         if image is None:
-            self._grabbed.set()
             done.set()
             return
         self._keep(image, done)
@@ -199,7 +185,6 @@ class FrontPictures:
             log.debug("the window could not be taken", exc_info=True)
             image = None
         if image is None:
-            self._grabbed.set()
             done.set()
             return
         self._keep(image, done)
@@ -210,34 +195,20 @@ class FrontPictures:
             if self._excluded(said):
                 self.why = "the window in front is one never read"
             else:
-                try:
-                    small = image.convert("RGB")
-                    small.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
-                    self._preview = small
-                except Exception:                # shown once it is kept, then
-                    log.debug("the screen's small copy could not be made", exc_info=True)
-                self._grabbed.set()
                 self._shot = self._kept_of(image, said)
                 if not self._shot:
                     self.why = "something like a password was on it"
         except Exception:
             log.info("the screen's picture could not be kept", exc_info=True)
         finally:
-            self._grabbed.set()
             done.set()
 
-    def preview(self, wait: float = PREVIEW_WAIT) -> Any:
-        """The screen as just taken, small, before its words are read - None if there is none
-        (switched off, a window never read in front, not taken in time)."""
-        self._grabbed.wait(wait)
-        return self._preview
-
-    def again_for_a_message(self) -> None:
+    def again_for_a_message(self, words: Optional[bool] = None) -> None:
         """For a message after the first, the screen taken again now - AND FOR THE FIRST, WHEN NOTHING WAS TAKEN FOR IT (the
         user, 2026-11-17: "chat还是没有发图好像" - the side panel presses nothing first, as the bubble's keys did: the first
         message after each start went with no picture at all)."""
         if self.used or not getattr(self, "_ever_taken", False):
-            self.take(words=getattr(self, "_reading", True))
+            self.take(words=getattr(self, "_reading", True) if words is None else bool(words))
 
     def _words_of(self, image: Any) -> str:
         if self.read_words is not None:
@@ -284,10 +255,14 @@ class FrontPictures:
             except OSError:
                 log.debug("an old picture of the screen could not be let go of", exc_info=True)
 
-    def for_a_message(self, title: str = "", wait: float = WAIT_FOR_A_MESSAGE) -> Dict[str, Any]:
+    def for_a_message(self, title: str = "", wait: float = WAIT_FOR_A_MESSAGE,
+                      words: Optional[bool] = None) -> Dict[str, Any]:
         """The picture to go with a message: the one taken on the press for the first; for each
-        after it, the screen taken again now - the same screen being the same picture."""
-        self.again_for_a_message()
+        after it, the screen taken again now - the same screen being the same picture.
+        `words`: False for the chat's - never read (the user, 2026-11-08: "chat的这个可以跳过。不需要识别"), however the
+        panel was opened (2026-11-25: the panel opened from its edge, not the chat's press, read the whole screen's words
+        first - five seconds and more before the picture went with the message); None: as the last press said."""
+        self.again_for_a_message(words)
         if not getattr(self, "_reading", True) and wait == WAIT_FOR_A_MESSAGE:
             wait = WAIT_UNREAD                   # nothing read: it is ready at once
         shot = self.latest(title=title, wait=wait)
@@ -296,9 +271,66 @@ class FrontPictures:
         self.used = True
         return shot
 
+    def checked_later(self, shot: Dict[str, Any]) -> Callable[..., Dict[str, Any]]:
+        """SHOWN FIRST, READ AFTER (the user, 2026-11-25: "你可以做OCR, 先把照片显示出来再OCR呗"): the chat's picture goes to
+        the user's own bubble at once, untouched by reading; its words are read and looked through for a password or a
+        code meanwhile, here - and a model is given it only once that is done (agent/two_speed.py `_cleared`). The
+        answer, waited for up to `seconds`: {"held": bool, "why": str, "words": str} - held when a password or a code
+        is in it, or it could not be read in time. Read once, however often asked."""
+        path = str(shot.get("path") or "")
+        if not path or not self.config.get("listener_hide_credentials", True):
+            return lambda seconds=0.0: {"held": False, "why": "", "words": str(shot.get("words") or "")}
+        result: Dict[str, Any] = {}
+        done = threading.Event()
+
+        def read() -> None:
+            try:
+                from PIL import Image
+                with Image.open(path) as found:
+                    words = self._words_of(found.convert("RGB"))
+                held = self._held_back(words)
+                result.update(held=held, words="" if held else words,
+                              why="a password or a code was on the screen" if held else "")
+            except Exception:
+                log.info("the chat's picture could not be read", exc_info=True)
+                result.update(held=False, words="", why="")
+            finally:
+                done.set()
+        threading.Thread(target=read, name="front-picture-read", daemon=True).start()
+
+        def wait(seconds: float = WAIT_FOR_A_MESSAGE) -> Dict[str, Any]:
+            if not done.wait(max(0.0, float(seconds))):
+                return {"held": True, "why": "it could not be checked in time", "words": ""}
+            return dict(result)
+        return wait
+
+    #: THE SCREEN AS THE USER MARKED IT UP (ui/annotate.py; the user, 2026-11-22: "模型能在读屏幕的时候看到标注的内容"): the
+    #: picture the agent is given for the screen this long after, while the same window is in front.
+    MARKED_KEEP_SECONDS = 600
+
+    def mark_up(self, path: str, title: str, said: str) -> None:
+        import time as _time
+        self.marked = {"path": str(path), "title": str(title or ""), "words": said, "at": _time.time()}
+
     def latest(self, title: str = "", wait: float = WAIT_SECONDS) -> Dict[str, Any]:
         """The picture of the last press: {"path", "words", "title"} - {} when
         there is none, it is not ready, or `title` says the user has moved on."""
+        import time as _time
+        # WHILE THE SCREEN IS BEING MARKED UP: the picture with the marks on it, as they are now (ui/annotate.py).
+        marking = getattr(self, "marking", None)
+        if callable(marking):
+            try:
+                live = marking()
+            except Exception:
+                live = None
+            if live:
+                return {"path": live[0], "title": title,
+                        "words": "[THE USER IS MARKING UP THIS SCREEN for you: " + str(live[1] or "") + "]"}
+        marked = getattr(self, "marked", None) or {}
+        if marked and _time.time() - float(marked.get("at") or 0) < self.MARKED_KEEP_SECONDS \
+                and (not title or not marked.get("title") or marked["title"] == title):
+            return {"path": marked["path"], "title": marked.get("title") or title,
+                    "words": "[THE USER MARKED UP THIS SCREEN for you: " + str(marked.get("words") or "") + "]"}
         if not self._done.wait(wait):
             return {}
         shot = dict(self._shot)

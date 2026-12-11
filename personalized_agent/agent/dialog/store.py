@@ -62,10 +62,14 @@ class ConversationStore:
             self.db.execute("UPDATE messages SET content = ? WHERE id = ?", (content, message_id))
 
     def stretch(self, conversation_id: str, before: Optional[str] = None, after: Optional[str] = None,
-                since: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+                since: Optional[str] = None, limit: Optional[int] = None,
+                said_only: bool = False) -> List[Dict[str, Any]]:
         """Messages said before `before`, after `after` (or from `since` on), in order - the last `limit` of them
-        (all with None): the side panel's history, read a stretch at a time."""
+        (all with None): the side panel's history, read a stretch at a time. `said_only`: none of the marks kept in
+        it (role "system") - `limit` then counts only what was said."""
         where, args = ["conversation_id = ?"], [conversation_id]
+        if said_only:
+            where.append("role != 'system'")
         if before:
             where.append("created_at < ?")
             args.append(before)
@@ -96,6 +100,25 @@ class ConversationStore:
             row["metadata"] = json_load(row.get("metadata"))
         return rows
 
+    def search_everywhere(self, words: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """THE CHATS SEARCHED (the chat's list, chat-navigation.js; the user, 2026-12-06: "chat要有search的功能"): the
+        messages of every conversation said in which `words` are, exactly (letters of any case) - the newest first."""
+        words = str(words or "").strip()
+        if not words:
+            return []
+        return self.db.query(
+            "SELECT id, conversation_id, role, content, created_at FROM messages WHERE role IN ('user', 'assistant') "
+            "AND instr(lower(content), lower(?)) > 0 ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (words, int(limit)))
+
+    def withdraw(self, message_id: str) -> bool:
+        """A MESSAGE THE USER TOOK BACK WHILE IT WAS BEING ANSWERED (agent/two_speed.py `stop`): out of the conversation,
+        as if never said - with the follow-ups asked about it and the heartbeat's copies of it. Whether it was there."""
+        with self.db.write() as conn:
+            conn.execute("DELETE FROM chat_followups WHERE message_id = ?", (message_id,))
+            conn.execute("DELETE FROM state_materials WHERE event_id = ?", (message_id,))
+            return bool(conn.execute("DELETE FROM messages WHERE id = ?", (message_id,)).rowcount)
+
     def set_metadata(self, message_id: str, more: Dict[str, Any]) -> None:
         """More kept with a message - `more` merged over what it has (agent/chat_pictures.py: its picture)."""
         if not message_id:
@@ -119,18 +142,6 @@ class ConversationStore:
             "ORDER BY created_at, rowid LIMIT ?",
             (conversation_id, -1 if limit is None else int(limit)),
         )
-        for row in rows:
-            row["metadata"] = json_load(row.get("metadata"))
-        return rows
-
-    def recent_messages(self, conversation_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        """The last `limit` messages, in the order they were said."""
-        rows = self.db.query(
-            "SELECT * FROM messages WHERE conversation_id = ? "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (conversation_id, max(0, int(limit))),
-        )
-        rows.reverse()
         for row in rows:
             row["metadata"] = json_load(row.get("metadata"))
         return rows

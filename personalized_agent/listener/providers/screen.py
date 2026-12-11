@@ -33,7 +33,6 @@ import collections
 import hashlib
 import copy
 import logging
-import os
 import re
 import threading
 import time
@@ -41,9 +40,12 @@ import types
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...common.events.models import ListenerEvent, new_id, parse_iso
+from ...common import web_covered
+from ...common.titles import same_title
 from ...platform_layer import get_platform
+from ...platform_layer.base import attention_clock
 from ...platform_layer.window_text import is_wechat_application
-from ...version import names_the_agent
+from ...version import names_the_agent, own_process
 from ..core.provider import ListenerProvider, NotOnThisMachine, PluginManifest
 from ..core.manager import STOPPING_GRACE_SECONDS
 from . import fast_reading
@@ -57,12 +59,116 @@ log = logging.getLogger(__name__)
 #: the moment its title changes (PR #6, the user, 2026-11-03: "可以采纳").
 TERMINAL_PROGRAMS = ("terminal", "powershell", "pwsh", "cmd", "conhost", "wezterm",
                      "alacritty", "iterm", "konsole", "mintty")
+#: Browsers: a new title is a new page, and a new page is written at once (below).
+BROWSER_PROGRAMS = ("chrome", "firefox", "msedge.exe", "microsoft edge", "brave", "opera",
+                    "vivaldi", "safari", "chromium", "arc")
+
+
+def is_a_browser(application: str) -> bool:
+    program = str(application or "").lower()
+    return "webview" not in program and any(name in program for name in BROWSER_PROGRAMS)
+
+
 #: A program drawing a spinner or a star before a title is saying it is busy. The
 #: assistant redraws it every second while it works, which is not a new title.
 _LEADING_MARK = re.compile(r"^[^\w\u4e00-\u9fff]+")
 #: At most this many extra readings a minute: a title that will not keep still is not
 #: worth a core.
 MOST_EXTRA_READINGS_A_MINUTE = 12
+#: What is in view, kept with a reading whose whole page is kept apart - at most so much (a page's view: ~2,800).
+MOST_IN_VIEW = 12000
+
+
+#: ONLY WHAT CHANGED, TO THE SENTENCE (the user, 2026-12-02: "只留变化", no cap). What is new is found line by
+#: line; a long line - a page's paragraph, a browser document read as one run - is compared in its sentences, so
+#: one sentence changed in it is one sentence kept, not the whole of it again. A line shorter than this is one piece.
+SEGMENT_FROM = 200
+_SENTENCE_ENDS = re.compile(r"(?<=[.!?;])\s+|(?<=[\u3002\uff01\uff1f\uff1b])\s*")
+_CLAUSE_ENDS = re.compile(r"(?<=[,:])\s+|(?<=[\uff0c\u3001\uff1a])\s*")
+#: AND A PIECE STILL LONG, AT ITS GAPS (the user, 2026-12-04: "没标点的长行切得更细 ... 做"): a page read as one run with
+#: no sentence marks - a video page's bar, its player, its title and its list in one line - is parted where two or more
+#: spaces stand between its parts, so a player's clock changing in it is that part alone, not the whole run again.
+_GAPS = re.compile(r"\s{2,}")
+#: A PIECE THAT ONLY TICKED (the user, 2026-12-04: "只有数字，其它得一模一样才算不变" - "可以的"): its digits aside, the same
+#: as a piece the window showed in its last reading and shows no longer - a player's "00:41" now "00:46", "25人正在看"
+#: now "27人正在看". Gone from where it was is what tells a clock from a new message: "3点开会" then "5点开会" in a chat
+#: are both still on the screen, and the second is new. IN A BROWSER ONLY (2026-12-04: "only web pages"): a number
+#: changed in place in a sheet or a document is the user's own work, and every value of it is kept.
+_DIGITS = re.compile(r"\d+")
+#: NOT AN ONLINE SHEET OR DOCUMENT, THOUGH IN A BROWSER (the user, 2026-12-04: "这个可以的" - "可以让 agent 把这些在线文档的网址
+#: 或标题排除在这条规则之外"): a window whose title names one of these editors keeps every value changed in it.
+ONLINE_EDITORS = re.compile(
+    r"Google (Sheets|Docs|Slides|表格|文档|幻灯片)|腾讯文档|Tencent Docs|飞书|Feishu|Lark|钉钉文档|石墨文档|Shimo|金山文档|WPS"
+    r"|Notion|Airtable|Overleaf|Confluence|Quip|Coda|Smartsheet|Zoho (Sheet|Writer)|Excel( for the web| Online)?\b"
+    r"|Word( for the web| Online)\b|PowerPoint( for the web| Online)\b|OneDrive|SharePoint|Office 365|Microsoft 365"
+    r"|iCloud (Numbers|Pages)|Dropbox Paper", re.I)
+
+
+def _ticks_here(reading: Any) -> bool:
+    """A window where only digits changed is taken for ticking: a browser's, not an online sheet's or document's."""
+    return is_a_browser(getattr(reading, "application", "")) and not ONLINE_EDITORS.search(str(getattr(reading, "title", "") or ""))
+
+
+def _digits_aside(piece: str) -> str:
+    return _DIGITS.sub("#", piece)
+#: Where pieces of one line were left out (seen before), the line says so.
+LEFT_OUT = "\u2026"
+#: NO REGULAR CUT (the user, 2026-12-02: "上限字数截断...统一删掉"): what is in view and new is kept whole; this is
+#: only a safety bound against a runaway window, far above a sitting's text (`listener_screen_max_chars`).
+SAFETY_BOUND = 40000
+
+
+def segments(line: str) -> List[str]:
+    """A line in the pieces it is compared in: itself when short, else its sentences, and a sentence that is
+    still long in its clauses (SEGMENT_FROM)."""
+    line = line.strip()
+    if len(line) < SEGMENT_FROM:
+        return [line] if line else []
+    out: List[str] = []
+    for sentence in _SENTENCE_ENDS.split(line):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        parts = ([one.strip() for one in _CLAUSE_ENDS.split(sentence) if one.strip()]
+                 if len(sentence) > 2 * SEGMENT_FROM else [sentence])
+        for part in parts:
+            if len(part) > SEGMENT_FROM:
+                out.extend(one.strip() for one in _GAPS.split(part) if one.strip())
+            else:
+                out.append(part)
+    return out or [line]
+
+
+def pieces_of(text: str, worth: int) -> List[Tuple[int, int, int, str]]:
+    """Every piece of a reading: (its line, its place in the line, how many the line has, the piece)."""
+    out = []
+    lines = [line.strip() for line in (text or "").splitlines()]
+    for number, line in enumerate(one for one in lines if len(one) >= worth):
+        parts = segments(line)
+        out.extend((number, place, len(parts), part) for place, part in enumerate(parts))
+    return out
+
+
+def put_together(kept: List[Tuple[int, int, int, str]]) -> str:
+    """The pieces kept, back in their lines: next to each other as they were, LEFT_OUT where some between
+    them, before or after them, were left out."""
+    lines: List[str] = []
+    words: List[str] = []
+    line, last, of = None, -1, 0
+    for number, place, count, part in kept:
+        if number != line:
+            if line is not None:
+                lines.append(" ".join(words) + (f" {LEFT_OUT}" if last < of - 1 else ""))
+            words, line, last, of = [], number, -1, count
+            if place > 0:
+                words.append(LEFT_OUT)
+        elif place > last + 1:
+            words.append(LEFT_OUT)
+        words.append(part)
+        last = place
+    if line is not None:
+        lines.append(" ".join(words) + (f" {LEFT_OUT}" if last < of - 1 else ""))
+    return "\n".join(lines)
 
 
 def a_new_title_in_a_terminal(before: Optional[Tuple[str, str]], application: str,
@@ -150,17 +256,26 @@ class ScreenProvider(ListenerProvider):
         #: readings taken in one at a time.
         self._later: Any = None
         self._taking = threading.RLock()
-        self._seen: "collections.OrderedDict[int, Tuple[float, set]]" = \
+        self._seen: "collections.OrderedDict[int, Tuple[float, set, set]]" = \
             collections.OrderedDict()
         #: What has been read in the window in front and not yet reported:
         #: (handle, application, title, [lines], first seen at).
         self._gathering: Optional[dict] = None
+        #: The page (window, and a browser's title) whose first reading was last written at once.
+        self._first_told: Optional[tuple] = None
         self._readings = 0
         self._recorded = 0
         self._gathered = 0
         self._unchanged = 0
         self._skipped = 0
         self._ourselves = 0
+        #: EACH SLOW READING, AND WHAT IT COST (the user, 2026-12-02: Society > Connections "很卡，好几秒的那种" - "改B":
+        #: measured first; the agent's own panel was read four to six seconds at a time - no longer read since; then
+        #: "可以加" for every other window): a reading slower than SLOW_READ_SAID_MS said in the log - the program's name,
+        #: how long, how many elements, how it was read, never a word of what it showed - at most once in
+        #: SLOW_READ_SAID_EVERY seconds, the slow ones since counted in.
+        self._slow_reads: List[Tuple[Any, ...]] = []
+        self._slow_said_at = 0.0
         self._milliseconds = 0.0
         #: Per application: each line it has shown, and the different pages
         #: (window and title) it was shown on - see `_furniture`.
@@ -322,15 +437,16 @@ class ScreenProvider(ListenerProvider):
     def settings_changed(self) -> None:
         self._wake.set()
 
+    #: EVERY 5 SECONDS, NOT A SETTING (the user, 2026-12-02: "默认值改成5秒。不要作为用户设置（删掉这个），就写死"): what
+    #: is in view is what is kept, so a page scrolled past between two looks is a page not kept. A reading takes
+    #: 0.1-0.3 s (median, 2026-11-25..12-02), and only what is new of it is kept.
+    READ_EVERY_SECONDS = 5.0
+
     def _interval(self) -> float:
         if self._was_fast:
             return self._pace.interval(self._typing, time.monotonic())
-        try:
-            asked = float(self.config.get("listener_screen_interval_seconds", 5.0))
-        except (TypeError, ValueError):
-            asked = 5.0
-        # Other windows keep their configured interval and their sittings.
-        return max(2.0, asked)
+        # Other windows keep this interval and their sittings.
+        return self.READ_EVERY_SECONDS
 
     def _recent_keyboard_input(self) -> bool:
         if (not self.config.get('listener_enabled', True)
@@ -367,7 +483,9 @@ class ScreenProvider(ListenerProvider):
         self._milliseconds += reading.milliseconds
         if self._is_the_agent_itself(reading):
             self._ourselves += 1
+            self._slow_read_said(reading, "the agent's own window")
             return
+        self._slow_read_said(reading, reading.application or "")
         if self._excluded(reading.application, reading.title):
             self._skipped += 1
             return
@@ -427,9 +545,33 @@ class ScreenProvider(ListenerProvider):
             # How much of this window was text - the screenshot provider's
             # measure of what reading it missed.
             from .screenshot import note_text
-            note_text(reading.application or "", reading.title or "", sum(
-                len(line.strip()) for line in (reading.text or "").splitlines()
-                if len(line.strip()) >= self.WORTH_A_LINE))
+            said = sum(len(line.strip()) for line in (reading.text or "").splitlines()
+                       if len(line.strip()) >= self.WORTH_A_LINE)
+            if getattr(reading, "how", "") in ("extension", "video"):
+                # NOT READ HERE, READ BY THE EXTENSION (the user, 2026-12-04: "扩展认领的页面，把扩展报来的'屏幕上显示的
+                # 内容'的字数当成这页的字数" - "这个就行"): its count of what is in view, not the nothing read here - a
+                # page full of words is not photographed for having none.
+                counted = web_covered.characters(reading.title or "")
+                said = counted if counted is not None else said
+            note_text(reading.application or "", reading.title or "", said)
+            from ...heartbeat.activity.coding_terminal import assistant_in_terminal, without_commands_and_typing
+            assistant = assistant_in_terminal(reading.application or "", reading.title or "", reading.text or "")
+            if assistant:
+                from ...common import assistant_records
+                if assistant_records.fresh(assistant):
+                    # A CODING ASSISTANT'S TERMINAL, ITS RECORD WRITTEN (common/assistant_records.py; the user,
+                    # 2026-12-04: "只记窗口标题，内容全从记录来"): what was said there comes whole from the record.
+                    self._unchanged += 1
+                    self._report_if_it_is_time(reading)
+                    return
+                # Its record not written lately: read, without its commands' previews and what is typed unsent.
+                reading.text = without_commands_and_typing(reading.text or "")
+            if is_a_browser(reading.application) and web_covered.covers(reading.title):
+                # A PAGE THE EXTENSION READS IN VIEW (common/web_covered.py; the user, 2026-12-02): its words come
+                # from there - its window here is when it was in front, and its title.
+                self._unchanged += 1
+                self._report_if_it_is_time(reading)
+                return
             fresh = self._without_the_furniture(reading, self._what_is_new(reading))
             if not fresh:
                 self._unchanged += 1
@@ -443,8 +585,26 @@ class ScreenProvider(ListenerProvider):
                 # Short chat visits cannot wait for the ordinary three-minute
                 # buffer. Deduplication still happens before immediate emission.
                 self.flush_what_is_gathered()
+            elif self._a_new_page(reading):
+                # THE FIRST READING OF A NEW PAGE, written at once (the user, 2026-11-24: a video's
+                # page reached the minute's look only after the three-minute hold, so it was judged
+                # on its title alone - "可以的"). What is read on it after is gathered as before.
+                self.flush_what_is_gathered()
             else:
                 self._report_if_it_is_time(reading)
+
+    def _page_of(self, reading: Any) -> tuple:
+        """A page: the window, and in a browser its title too (a new tab or a new page)."""
+        if is_a_browser(reading.application):
+            return (reading.handle, _LEADING_MARK.sub("", str(reading.title or "")).strip())
+        return (reading.handle,)
+
+    def _a_new_page(self, reading: Any) -> bool:
+        page = self._page_of(reading)
+        if page == self._first_told:
+            return False
+        self._first_told = page
+        return True
 
     # -- WeChat's words, later (deferred_ocr.py) ------------------------------
     def _waiting_room(self) -> Any:
@@ -497,7 +657,12 @@ class ScreenProvider(ListenerProvider):
                                                              held["title"])
                              or fast_reading.is_conversation(self.config, reading.application,
                                                              reading.title)))
-        if held is not None and (held["handle"] != reading.handle or chat_changed):
+        # A NEW PAGE IN A BROWSER ends the sitting too, so that page's first reading is written at
+        # once (`_a_new_page`; the user, 2026-11-24) rather than gathered under the page before.
+        page_changed = (held is not None and is_a_browser(reading.application)
+                        and not same_title(held["title"], reading.title))
+        if held is not None and (held["handle"] != reading.handle or chat_changed
+                                 or page_changed):
             self._report(held)
             held = None
         if held is None:
@@ -512,6 +677,16 @@ class ScreenProvider(ListenerProvider):
             held['capture_scope'] = getattr(reading, 'capture_scope', '')
             self._gathering = held
         held["lines"].append(fresh)
+        # THE WHOLE OF WHAT THE WINDOW HELD, its latest reading (the user, 2026-11-29: "屏幕文字源头改成存全文、只在交给模型时
+        # 截断"; "要改存整页全文"): the sitting's own text stays what was new, cut to its end; the whole page goes with it
+        # once it is longer than that cut, kept apart (common/long_text.py, by data_manage/storage/raw_store.py) for
+        # what reads it in parts.
+        # Read in view (platform_layer/window_text.py; 2026-12-02), the whole document comes with it.
+        held["whole"] = str(getattr(reading, "whole", "") or reading.text or "")
+        # WHAT IS IN VIEW NOW, its latest reading (the user, 2026-12-03: "是屏幕在显示的部分，不是从头开始"): what a
+        # model given the screen is shown first - the whole page is long, the user is at one part of it.
+        # Only a reading in view has one apart from its whole (`whole` set).
+        held["in_view"] = str(reading.text or "") if getattr(reading, "whole", "") else ""
         held["readings"] += 1
         held["milliseconds"] += reading.milliseconds
         # A chat's title changes separate conversations (above). Other
@@ -546,6 +721,10 @@ class ScreenProvider(ListenerProvider):
         body = self._trimmed("\n".join(held["lines"]))
         if not body.strip():
             return
+        whole = str(held.get("whole") or "")
+        whole = whole if len(whole) > len(body) else ""
+        in_view = str(held.get("in_view") or "")[:MOST_IN_VIEW]
+        in_view = in_view if whole and in_view.strip() and in_view.strip() != body.strip() else ""
         self._recorded += 1
         self.emit(ListenerEvent(
             event_type="screen.text",
@@ -564,6 +743,8 @@ class ScreenProvider(ListenerProvider):
                 "how": held["how"],
                 "milliseconds": round(held["milliseconds"], 1),
                 "capture_scope": held.get('capture_scope', ''),
+                **({"full_text": whole} if whole else {}),
+                **({"in_view": in_view} if in_view else {}),
             },
             metadata={"platform": getattr(self.platform, "name", "")},
         ))
@@ -576,6 +757,10 @@ class ScreenProvider(ListenerProvider):
         read = getattr(activity, "text_in_front", None)
         if read is None:
             return None
+        if getattr(activity, "reads_what_is_in_view", False):
+            # WHAT IS IN VIEW, not the whole document from its top (platform_layer/window_text.py;
+            # the user, 2026-12-02).
+            return read(visible=True)
         return read()
 
     def _allowed_front(self, front: Any) -> bool:
@@ -598,7 +783,8 @@ class ScreenProvider(ListenerProvider):
         anybody's day.
         """
         activity = getattr(self.platform, "activity", None)
-        ask = getattr(activity, "seconds_since_input", None)
+        # A video playing in front is somebody watching it (base.seconds_since_attention).
+        ask = attention_clock(activity)
         if ask is None:
             return True
         try:
@@ -612,6 +798,58 @@ class ScreenProvider(ListenerProvider):
         except (TypeError, ValueError):
             window = 300.0
         return idle <= window
+
+    SLOW_READ_SAID_MS, SLOW_READ_SAID_EVERY = 500.0, 10.0
+
+    def _slow_read_said(self, reading: Any, program: str) -> None:
+        """A reading slower than SLOW_READ_SAID_MS, in the log: which program, how long, how many elements, how it was
+        read - the slow ones since the last line counted in, each program's longest (never its title or its words)."""
+        took = float(getattr(reading, "milliseconds", 0) or 0)
+        if took >= self.SLOW_READ_SAID_MS:
+            phases = getattr(reading, "phases", None)
+            self._slow_reads.append((took, int(getattr(reading, "elements", 0) or 0),
+                                     str(getattr(reading, "how", "") or "?"), program or "?",
+                                     dict(phases) if isinstance(phases, dict) else {}))
+        now = time.monotonic()
+        if not self._slow_reads or now - self._slow_said_at < self.SLOW_READ_SAID_EVERY:
+            return
+        reads, self._slow_reads, self._slow_said_at = self._slow_reads, [], now
+        longest: Dict[str, Tuple[Any, ...]] = {}
+        for one in reads:
+            if one[0] > longest.get(one[3], (0.0,))[0]:
+                longest[one[3]] = one
+        where = self._where_the_time_went if self._debugger_built() else (lambda _one: "")
+        log.info("slow screen reading: %d read(s) of %d ms or more since the last said, %.1f s in all - %s",
+                 len(reads), self.SLOW_READ_SAID_MS, sum(one[0] for one in reads) / 1000,
+                 "; ".join(f"{name}: {len([r for r in reads if r[3] == name])} read(s), the longest {one[0]:.0f} ms "
+                           f"({one[1]} elements, {one[2]}{where(one)})"
+                           for name, one in sorted(longest.items(), key=lambda kv: -kv[1][0])))
+
+    @staticmethod
+    def _debugger_built() -> bool:
+        from ...build_flags import debugger_available
+        try:
+            return bool(debugger_available())
+        except Exception:
+            return False
+
+    @staticmethod
+    def _where_the_time_went(one: Tuple[Any, ...]) -> str:
+        """WHERE THE LONGEST READING'S TIME WENT, IN A DEBUGGER BUILD ONLY (the user, 2026-12-06: WeChat's Moments
+        stuttered while scrolled, its readings within bounds taking 0.7-1.6 s - "先做3"): its route, then each part's
+        milliseconds (platform_layer/window_text.py `WindowText.phases`) - never a title or a word."""
+        phases = dict(one[4]) if len(one) > 4 and isinstance(one[4], dict) else {}
+        if not phases:
+            return ""
+        route = phases.pop("route", "")
+        asked = phases.pop("texts asked", 0)
+        ranges = phases.pop("ranges in view", None)
+        parts = [f"{part} {float(ms):.0f} ms" for part, ms in phases.items()]
+        if asked:
+            parts.append(f"{int(asked)} texts asked one by one")
+        if ranges is not None:
+            parts.append(f"{int(ranges)} ranges in view")
+        return "; " + ", ".join(([str(route)] if route else []) + parts)
 
     # -- what is worth keeping ---------------------------------------------
     def _is_the_agent_itself(self, reading: Any) -> bool:
@@ -628,7 +866,9 @@ class ScreenProvider(ListenerProvider):
         Its interface in a browser is a tab like any other, and the name in
         the title bar is what there is to go on.
         """
-        if reading.pid and reading.pid == os.getpid():
+        # ITS SIDE PANEL TOO, IN ITS OWN PROCESS (the user, 2026-11-27: "所有侧边栏agent都不会读（也不会记录）" - its
+        # drawer, read back as the screen, was where the chat found a work's card).
+        if own_process(reading.pid):
             return True
         return names_the_agent(reading.application, reading.title)
 
@@ -647,8 +887,8 @@ class ScreenProvider(ListenerProvider):
                 return True
         return False
 
-    def _what_is_new(self, reading: Any) -> str:
-        """The lines that were not there last time this window was read.
+    def _what_is_new(self, reading: Any) -> List[Tuple[int, int, int, str]]:
+        """The pieces (`segments`) that were not there last time this window was read.
 
         Without this the same page read every five seconds is the same
         thousand words written down every five seconds. Measured on one
@@ -656,22 +896,27 @@ class ScreenProvider(ListenerProvider):
         almost all of it is identical from one reading to the next; what
         changed is what happened.
         """
-        lines = [line.strip() for line in (reading.text or "").splitlines()]
-        lines = [line for line in lines if len(line) >= self.WORTH_A_LINE]
-        if not lines:
-            return ""
+        pieces = pieces_of(reading.text, self.WORTH_A_LINE)
+        if not pieces:
+            return []
         now = time.time()
         known = self._seen.get(reading.handle)
         if known is not None and now - known[0] > self.SAME_SITTING_SECONDS:
             known = None
         already = known[1] if known else set()
-        fresh = [line for line in lines if line not in already]
-        remembered = (already | set(lines)) if known else set(lines)
-        self._seen[reading.handle] = (now, remembered)
+        everything = {one[3] for one in pieces}
+        # What ticked: shown last time, gone now, back with only its digits changed (_DIGITS). IN A BROWSER ONLY (the user,
+        # 2026-12-04: "这个规定只对网页消息生效"): in a sheet or a document a number changed in place is the user's work.
+        gone = {_digits_aside(one) for one in (known[2] if known and len(known) > 2 else set()) - everything
+                if _DIGITS.search(one)} if _ticks_here(reading) else set()
+        fresh = [one for one in pieces if one[3] not in already
+                 and not (gone and _DIGITS.search(one[3]) and _digits_aside(one[3]) in gone)]
+        remembered = (already | everything) if known else everything
+        self._seen[reading.handle] = (now, remembered, everything)
         self._seen.move_to_end(reading.handle)
         while len(self._seen) > self.REMEMBERED:
             self._seen.popitem(last=False)
-        return "\n".join(fresh)
+        return fresh
 
     #: On how many different pages of one application a line has to appear
     #: before it is taken for part of the application rather than the page.
@@ -681,7 +926,7 @@ class ScreenProvider(ListenerProvider):
     #: How many pages' recorded lines are remembered, most recent kept.
     PAGES_REMEMBERED = 600
 
-    def _without_the_furniture(self, reading: Any, fresh: str) -> str:
+    def _without_the_furniture(self, reading: Any, fresh: List[Tuple[int, int, int, str]]) -> str:
         """What was new on the page, without what is on every page.
 
         The 4,000 characters kept from a sitting were partly spent on the
@@ -699,8 +944,7 @@ class ScreenProvider(ListenerProvider):
         the same application belongs to the application, and from then on
         it is not spent on.
         """
-        lines = [line.strip() for line in (reading.text or "").splitlines()
-                 if len(line.strip()) >= self.WORTH_A_LINE]
+        lines = [one[3] for one in pieces_of(reading.text, self.WORTH_A_LINE)]
         application = str(reading.application or "")
         page = f"{reading.handle}:{reading.title or ''}"
         shown = self._shown_on.setdefault(application, collections.OrderedDict())
@@ -716,7 +960,7 @@ class ScreenProvider(ListenerProvider):
         while len(shown) > self.FURNITURE_REMEMBERED:
             shown.popitem(last=False)
         if not fresh:
-            return fresh
+            return ""
         # AND NOT WHAT THIS PAGE HAS ALREADY HAD RECORDED. Lines seen in a
         # window are remembered only for one sitting, so coming back to a
         # page later wrote down everything still on it a second time:
@@ -734,8 +978,8 @@ class ScreenProvider(ListenerProvider):
         while len(self._kept_on) > self.PAGES_REMEMBERED:
             self._kept_on.popitem(last=False)
         kept = []
-        for line in fresh.split("\n"):
-            bare = line.strip()
+        for one in fresh:
+            bare = one[3]
             if len(shown.get(bare, ())) >= self.FURNITURE_AFTER:
                 self._furniture_dropped += 1
                 continue
@@ -745,14 +989,14 @@ class ScreenProvider(ListenerProvider):
                 continue
             if bare:
                 recorded.add(mark)
-            kept.append(line)
-        return "\n".join(kept)
+            kept.append(one)
+        return put_together(kept)
 
     def _trimmed(self, body: str) -> str:
         try:
-            most = int(self.config.get("listener_screen_max_chars", 4000))
+            most = int(self.config.get("listener_screen_max_chars", SAFETY_BOUND))
         except (TypeError, ValueError):
-            most = 4000
+            most = SAFETY_BOUND
         most = max(200, most)
         if len(body) <= most:
             return body
@@ -818,7 +1062,6 @@ class ScreenProvider(ListenerProvider):
             required_permissions=["accessibility"],
             configuration_schema={
                 "listener_screen_enabled": "bool",
-                "listener_screen_interval_seconds": "float",
                 "listener_screen_max_chars": "int",
                 "listener_screen_excluded_applications": "multiline",
             },

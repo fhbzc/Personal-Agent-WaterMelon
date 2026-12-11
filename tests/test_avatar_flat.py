@@ -110,17 +110,14 @@ class TheDesktopWearsItTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             desktop = DesktopAgent.__new__(DesktopAgent)
             config = _Config(character="watermelon_flat")
-            desktop.config, desktop._native_avatar, desktop._frames = config, None, {}
-            desktop.size = 128
+            desktop.config = config
             desktop.app = SimpleNamespace(characters=_characters(Path(work)))
-            desktop._wear_on_taskbar = lambda name: None
+            worn = []
+            desktop._wear_on_taskbar = worn.append
             desktop._load_character()
-            self.assertIsInstance(desktop._rig, watermelon_flat.Watermelon)
-            self.assertIs(desktop._rig_art, watermelon_flat, "its eyes from its own middle")
             config["character"] = "watermelon"
             desktop._load_character()
-            self.assertIsInstance(desktop._rig, watermelon.Watermelon)
-            self.assertIs(desktop._rig_art, watermelon)
+            self.assertEqual(worn, ["watermelon_flat", "watermelon"], "the chosen one's face on the taskbar")
 
 
 if __name__ == "__main__":

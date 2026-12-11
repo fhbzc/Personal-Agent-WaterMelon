@@ -75,15 +75,6 @@ class PathValidationTests(unittest.TestCase):
         path = self.runtime.write_text("documents/hello.txt", "hi")
         self.assertEqual(self.runtime.read_text(path), "hi")
 
-    def test_archive_extraction_validates_members(self) -> None:
-        import zipfile
-
-        archive = self.policy.subdir("downloads") / "evil.zip"
-        with zipfile.ZipFile(archive, "w") as zf:
-            zf.writestr("../../evil.txt", "payload")
-        with self.assertRaises(SecurityViolation):
-            self.runtime.extract_archive(archive, self.policy.subdir("generated"))
-
     def test_violations_are_reported_to_observability(self) -> None:
         with self.assertRaises(SecurityViolation):
             self.runtime.write_text(Path(self.agent.dir) / "nope.txt", "x")

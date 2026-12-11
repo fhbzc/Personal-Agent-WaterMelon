@@ -12,7 +12,7 @@ for, on that window alone.
 Both run the NOTIFICATION step (heartbeat step 3) - only it, one model call:
 the window READ WHOLE (not the screen's new lines only - every line it
 shows, and the words in its picture), the notifications already on the
-calendar, what is waiting for a time and the lessons about notifications.
+calendar and what is waiting for a time - no lessons (the user, 2026-11-22).
 What it answers is applied as the heartbeat's own step 3 is.
 
 Matching is a look at the words, no model: on every event, in the
@@ -29,12 +29,9 @@ THERE: with no keyboard or mouse for `AWAY_AFTER` seconds, nothing runs.
 Never the agent's own windows. The listener's exclusions already keep out
 what it is not to read.
 
-THE MONITOR'S TEXT ACTIVATORS ARE ITS RULES NOW (heartbeat/monitor, the
-user, 2026-11-03): `rules` may be a callable giving them as they stand. Each
-matches with where the window is (page, email, chat, terminal), each has its
-own cooldown in a window and its own switch, every one that matches is
-marked - and, settled, does what it says (`act`). The two rules above are
-the Monitor's built-in, protected ones, run as before.
+THE TWO RULES ALONE, BY CALENDAR'S SWITCH: the Monitor's text Activators
+that ran here beside them went with the Monitor (the user, 2026-11-23:
+"monitor删掉"); `rules` may still be a callable giving them as they stand.
 """
 
 from __future__ import annotations
@@ -102,9 +99,17 @@ RULES = [
 ]
 
 
+#: A browser's name at the end of a window's title: " - Google Chrome", " — Mozilla Firefox".
+#: (Kept here from the reading log, taken out with the Newspaper - the user, 2026-11-22.)
+_BROWSER_TAIL = re.compile(
+    r"\s+[-–—]\s+(?:[^-–—]*\s[-–—]\s+)?(?:google chrome|"
+    r"chromium|mozilla firefox|firefox|microsoft\W*edge|brave|opera|safari|vivaldi)\s*$",
+    re.I)
+
+
 def _clean(title: str) -> str:
-    from ..reading.log import clean_title
-    return clean_title(title)
+    """A window's title without its browser's name."""
+    return _BROWSER_TAIL.sub("", " ".join(str(title or "").split())).strip()
 
 
 class Triggers:
@@ -118,7 +123,7 @@ class Triggers:
         self.bus = bus
         self.raw_store = raw_store
         self.config = config
-        #: A list - or a callable giving the rules as they stand (the Monitor's).
+        #: A list - or a callable giving the rules as they stand.
         self._rules = rules if callable(rules) else list(RULES if rules is None else rules)
         #: The window in front, read whole - the platform's own reader.
         self.front = front or _front_window
@@ -144,7 +149,7 @@ class Triggers:
             try:
                 return list(self._rules())
             except Exception:
-                log.warning("the Monitor's rules could not be read", exc_info=True)
+                log.warning("the screen watcher's rules could not be read", exc_info=True)
                 return []
         return self._rules
 
@@ -198,20 +203,7 @@ class Triggers:
             return
         if not (fresh_title or fresh_text):
             return
-        where = ""
         for rule in self.rules:
-            if hasattr(rule, "match"):
-                # An Activator: its own switch, where the window is, and every
-                # one that matches marked.
-                if hasattr(rule, "allowed") and not rule.allowed():
-                    continue
-                if not where:
-                    from ..monitor.engine import where_of
-                    where = where_of(self.config, application, title)
-                if rule.match(fresh_title, fresh_text, where):
-                    self.mark(rule, key, _clean(title) or title, application,
-                              fresh=fresh_text or fresh_title, handle=int(data.get("handle") or 0))
-                continue
             if rule.matches(fresh_title, fresh_text):
                 self.mark(rule, key, _clean(title) or title, application,
                           fresh=fresh_text or fresh_title, handle=int(data.get("handle") or 0))
@@ -252,10 +244,7 @@ class Triggers:
     def mark(self, rule: Rule, key: str, window: str = "", application: str = "",
              now: Optional[float] = None, fresh: str = "", handle: int = 0) -> bool:
         now = time.time() if now is None else now
-        # An Activator has its own cooldown in a window, and its own place.
-        cooldown = float(getattr(rule, "cooldown", COOLDOWN))
-        if hasattr(rule, "cooldown"):
-            key = f"{key}|{rule.name}"
+        cooldown = COOLDOWN
         with self._lock:
             if now - self._looked.get(key, -1e18) < cooldown:
                 return False
@@ -274,10 +263,12 @@ class Triggers:
         from ...common.modules import enabled as module_on
         if self.config is None:
             return True
-        if not bool(self.config.get("triggers_enabled", True)):
+        # OFF UNLESS TURNED ON (the user, 2026-12-08: "直接关掉触发器" - an "invitation" on the screen, the agent's own
+        # analysis in a terminal, made a weekly reminder the work step made again 16 minutes later, from the meeting's
+        # thing: every reminder now comes from a thing's work step alone, agent/things/notices.py).
+        if not bool(self.config.get("triggers_enabled", False)):
             return False
-        # The Monitor's rules have each their own module (Monitor.allowed).
-        return callable(self._rules) or module_on(self.config, "calendar")
+        return module_on(self.config, "calendar")
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -310,9 +301,7 @@ class Triggers:
         said = self.read_window(window, handle)
         if not (said.strip() or fresh.strip()):
             return self._kept({"rule": rule.name, "window": window, "skipped": "nothing to read"})
-        if hasattr(rule, "act"):
-            report = rule.act(window, application, said, fresh)
-        elif rule.action == "notify":
+        if rule.action == "notify":
             report = notify_now(self.heartbeat, rule, window, said, fresh)
         else:                                      # pragma: no cover - a rule of another kind
             report = {"skipped": f"no action {rule.action}"}
@@ -433,17 +422,9 @@ def notify_now(heartbeat: Any, rule: Rule, window: str, text: str,
     step = STEP_PROMPTS["step_notify"]
     scheduled = heartbeat._notifications_ahead(with_checks=True)
     waiting = getattr(heartbeat, "pending", None)
-    keeper = getattr(heartbeat, "calendar_nature", None)
     waiting_lines = waiting.lines() if waiting is not None else []
-    lessons = ""
-    if keeper is not None:
-        try:
-            # The lessons like this window, not all of them (the user, 2026-11-03).
-            lessons = (keeper.relevant_text(f"{window}\n{fresh}", 12,
-                                            rewrite_task="calendar_lessons_query")
-                       if hasattr(keeper, "relevant_text") else keeper.text())
-        except Exception:
-            lessons = ""
+    # NO LESSONS (the user, 2026-11-22: the heartbeat's step 3 judges from what it reads, with no
+    # lessons) - here, its own call on one window, either.
     sections = [
         _now_said(),
         TRIGGER_INTRO.format(why=rule.why),
@@ -456,7 +437,6 @@ def notify_now(heartbeat: Any, rule: Rule, window: str, text: str,
         "duplicate.\n\n" + ("\n".join(scheduled) or "None."),
         f"4. WAITING FOR A TIME, {len(waiting_lines)}\nAgreed, its time not known yet - "
         "each with its id.\n\n" + ("\n".join(waiting_lines) or "None."),
-        "5. LESSONS ABOUT THE USER'S NOTIFICATIONS\n\n" + (lessons or "None learned yet."),
         step["instruction"],
         "Return ONLY this JSON object:\n" + step["returns"],
     ]

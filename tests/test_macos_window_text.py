@@ -91,6 +91,23 @@ class MacReadingTests(unittest.TestCase):
         self.assertEqual(reading.title, "Test chat")
         self.assertEqual(self.reader.status()["ocr_readings"], 1)
 
+    def test_a_shell_of_many_labels_with_an_empty_document_is_read_from_its_picture(self):
+        # Pages (2026-12-02): toolbar and sidebar 63 characters, its document canvas nothing - read by OCR.
+        self.backend.window.application = 'Pages'
+        self.backend.accessible_text.return_value = ("Insert Table Chart Text Shape Media Comment Format Document", 40, False, True)
+        self.backend.content_chars = 0
+        reading = self.reader.read(lambda front: True)
+        self.assertEqual(reading.how, "macos_vision_ocr")
+
+    def test_text_in_a_content_area_is_read_without_a_picture(self):
+        self.backend.window.application = 'TextEdit'
+        body = "A document whose words are in its text area, given whole by Accessibility."
+        self.backend.accessible_text.return_value = (body, 6, False, True)
+        self.backend.content_chars = len(body)
+        reading = self.reader.read(lambda front: True)
+        self.assertEqual(reading.how, "macos_accessibility")
+        self.backend.ocr.assert_not_called()
+
     def test_exclusion_prevents_both_readers_not_just_storage(self):
         self.assertIsNone(self.reader.read(lambda front: False))
         self.backend.accessible_text.assert_not_called()
@@ -223,6 +240,23 @@ class MacAccessibleTreeTests(unittest.TestCase):
         self.assertTrue(complete)
         self.assertFalse(any(e is secret and key == "AXValue" for e, key in asked))
 
+    def test_what_a_scroll_area_has_scrolled_past_is_not_read(self):
+        # Inside the window's frame, but outside the page it is in: scrolled past, not in view (the user, 2026-12-02).
+        native = NativeReader.__new__(NativeReader)
+        above = {"AXRole": "AXStaticText", "AXValue": "Scrolled past above", "at": (0, -200, 400, 20)}
+        shown = {"AXRole": "AXStaticText", "AXValue": "The paragraph in view", "at": (0, 150, 400, 20)}
+        below = {"AXRole": "AXStaticText", "AXValue": "Not yet scrolled to", "at": (0, 520, 400, 20)}
+        page = {"AXRole": "AXScrollArea", "at": (0, 100, 400, 300), "AXChildren": [above, shown, below]}
+        toolbar = {"AXRole": "AXStaticText", "AXValue": "Toolbar label", "at": (0, 10, 400, 20)}
+        tree = {"AXRole": "AXWindow", "at": (0, 0, 400, 600), "AXChildren": [toolbar, page]}
+        native.attr = lambda element, name: element.get(name)
+        native.rect = lambda element: element.get("at")
+        front = FrontWindow("Test", "Test", 1, 1, (0, 0, 400, 600), tree)
+        text = native.accessible_text(front)[0]
+        self.assertEqual(text.splitlines(), ["Toolbar label", "The paragraph in view"])
+        # Only the paragraph is in a content area; the toolbar label is the window's shell.
+        self.assertEqual(native.content_chars, len("The paragraph in view"))
+
 
 class MacScreenPipelineTests(unittest.TestCase):
     def setUp(self):
@@ -329,13 +363,16 @@ class MacScreenPipelineTests(unittest.TestCase):
         self.assertEqual(self.backend.ocr.call_count, 1, 'the same picture is not read again')
         self.assertEqual(len(self.events), 1)
 
-    def test_a_quiet_chat_backs_off_and_a_changed_picture_is_read_at_once(self):
+    def test_a_quiet_chat_backs_off_and_a_changed_picture_is_read_once_it_stands_still(self):
         self._chat_in_front()
         self._at(100)
         self.assertEqual(self._at(111), 3.0, 'unchanged 10 s: still every 3 s')
         self.assertEqual(self._at(131), 5.0, 'unchanged 30 s: every 5 s')
         self.backend.ocr.return_value += '\n这是刚出现的新消息。'
-        self.assertEqual(self._at(133, self._changed_picture(255)), 3.0)
+        # READ ONCE IT STANDS STILL (the user, 2026-12-06: "一起改"): looked at again in a second, read then.
+        self.assertEqual(self._at(133, self._changed_picture(255)), 1.0)
+        self.assertEqual(self.backend.ocr.call_count, 1)
+        self.assertEqual(self._at(134), 3.0)
         self.assertEqual(self.backend.ocr.call_count, 2)
         self.assertEqual(len(self.events), 2)
 
@@ -370,11 +407,11 @@ class MacScreenPipelineTests(unittest.TestCase):
         self.backend.window.title = 'A synthetic report.pdf'
         self.backend.accessible_text.return_value = ('A sufficiently long accessible document from another application.', 3, False, True)
         self._at(100)
-        self.assertEqual(self.provider._interval(), 15)
-        for now in (101, 105, 110):
+        self.assertEqual(self.provider._interval(), 5)     # every 5 seconds, fixed (2026-12-02)
+        for now in (101, 102, 104):
             self._at(now, self._changed_picture(now))
         self.assertEqual(self.backend.accessible_text.call_count, 1, 'a changed picture does not hurry it')
-        self._at(115)
+        self._at(105)
         self.assertEqual(self.backend.accessible_text.call_count, 2)
 
     def test_short_chat_visit_is_stored_before_leaving_without_waiting_for_application_poll(self):
@@ -385,20 +422,21 @@ class MacScreenPipelineTests(unittest.TestCase):
         self.backend.window.title = 'A synthetic report.pdf'
         self.backend.accessible_text.return_value = ('A sufficiently long accessible document from another application.', 3, False, True)
         self._at(100)
-        # A 6-second visit fits entirely between ordinary 15-second reads.
+        # A short visit, between two ordinary reads (every 5 seconds).
         self.backend.window.application, self.backend.window.title = 'WeChat', 'Test chat'
         self.backend.accessible_text.return_value = ('', 4, False, True)
         self._at(105)
         self.assertEqual(len(self.agent.app.db.query("SELECT id FROM raw_events WHERE application='WeChat'")), 1)
         self.backend.ocr.return_value += '\n这是刚刚回复的一条新消息。'
         self._at(106, self._changed_picture(255))
-        stored = self.agent.app.db.query("SELECT data FROM raw_events WHERE application='WeChat' AND event_type='screen.text'")
+        self._at(107)                      # read once it stood still a second (2026-12-06)
+        stored =self.agent.app.db.query("SELECT data FROM raw_events WHERE application='WeChat' AND event_type='screen.text'")
         self.assertEqual(len(stored), 2)
         self.assertIn('刚刚回复', str(stored[-1]))
         self.assertFalse(self.provider.get_status()['gathering_now'])
         self.backend.window.application = 'Preview'
         self._at(111)
-        self.assertEqual(self.provider._interval(), 15)
+        self.assertEqual(self.provider._interval(), 5)
 
     def test_leaving_stops_chat_reads_and_reentering_reads_immediately(self):
         self._chat_in_front()

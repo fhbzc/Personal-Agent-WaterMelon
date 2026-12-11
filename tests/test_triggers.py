@@ -124,6 +124,15 @@ class WatchingTests(unittest.TestCase):
         watch.heard("listener.screen.text", self._event("x", INVITE))
         self.assertEqual(watch._due, {})
 
+    def test_off_unless_turned_on_and_not_started(self) -> None:
+        """2026-12-08: "直接关掉触发器" - every reminder from a thing's work step alone."""
+        from pathlib import Path
+        agent = TemporaryAgent()
+        self.addCleanup(agent.cleanup)
+        self.assertFalse(agent.app.triggers.enabled())
+        source = Path(triggers.__file__).resolve().parents[2] / "app.py"
+        self.assertNotIn('("Triggers", self.triggers.start),', source.read_text(encoding="utf-8"))
+
 
 class _Model:
     """Answers the notification step: the talk, and the waiting one resolved."""
@@ -142,6 +151,7 @@ class TheStepAtOnceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
+        self.app.config.set("triggers_enabled", True)     # off unless turned on (2026-12-08)
 
     def tearDown(self) -> None:
         self.agent.cleanup()
@@ -215,6 +225,7 @@ class WaitingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
+        self.app.config.set("triggers_enabled", True)     # off unless turned on (2026-12-08)
 
     def tearDown(self) -> None:
         self.agent.cleanup()
@@ -249,7 +260,9 @@ class WaitingTests(unittest.TestCase):
     def test_the_heartbeats_notification_step_is_told_what_waits(self) -> None:
         from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
         step = STEP_PROMPTS["step_notify"]
-        self.assertIn("WHAT IS WAITING FOR A TIME", step["instruction"])
+        # Given with what it is shown (its wording since 524f917), and told what to do with it.
+        self.assertIn("and what is WAITING FOR A TIME", step["instruction"])
+        self.assertIn("WAITING FOR A TIME. Something agreed whose time is not known yet", step["instruction"])
         self.assertIn('"pending_resolved"', step["returns"])
 
 

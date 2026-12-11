@@ -77,6 +77,35 @@ class NeverDoneTests(unittest.TestCase):
         self.assertIsNone(unconfined.hook({"tool_name": "Bash", "tool_input": {
             "command": "npm test"}}, PLACES))
 
+    def test_however_the_path_is_written_from_where_it_runs(self) -> None:
+        """A side agent's heads-up, 2026-12-05: relative to the folder it runs in, after a cd, with .., a variable or a
+        wildcard - the place's whole spelling nowhere in it. The user: "可以的，work也可以一起改"."""
+        root = Path(tempfile.mkdtemp(prefix="pa-reach-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        kept, keys, desk = root / "AgentData", root / ".ssh", root / "Desktop"
+        for one in (kept / "internal", keys, desk):
+            one.mkdir(parents=True)
+        places = [kept, keys]
+        with mock.patch.dict(os.environ, {"PA_TEST_ROOT": str(root)}):
+            for command in ("type AgentData\\internal\\chat.txt", "type .ssh/config", "cd AgentData && dir",
+                            "type Agent*\\internal\\x.txt", "cd Desktop && type ..\\.ssh\\config",
+                            "Get-Content -Path:.ssh\\config", "git -C AgentData log", "type *\\*",
+                            "cat ./Desktop/../AgentData/x", "type %PA_TEST_ROOT%\\.ssh\\config",
+                            "Get-Content $env:PA_TEST_ROOT\\AgentData\\x"):
+                with self.subTest(command=command):
+                    self.assertIsNotNone(unconfined.forbidden(command, places, root))
+                    self.assertIsNone(unconfined.forbidden(command, places), "its words alone do not say it")
+        for command in ("dir", "type Desktop\\notes.txt", "git status", "dir Desktop\\*", "cd Desktop && dir"):
+            with self.subTest(command=command):
+                self.assertIsNone(unconfined.forbidden(command, places, root))
+        # the client's own tools: its folder said in the hook's body
+        self.assertIsNotNone(unconfined.hook({"tool_name": "Bash", "tool_input": {"command": "type .ssh\\config"},
+                                              "cwd": str(root)}, places))
+        self.assertIsNotNone(unconfined.hook({"tool_name": "Read", "tool_input": {"file_path": "AgentData/x.db"},
+                                              "cwd": str(root)}, places))
+        self.assertIsNone(unconfined.hook({"tool_name": "Read", "tool_input": {"file_path": "Desktop/a.txt"},
+                                           "cwd": str(root)}, places))
+
     def test_a_refusal_is_known_by_its_words(self) -> None:
         self.assertTrue(unconfined.is_denial("Permission to use Bash has been denied."))
         self.assertTrue(unconfined.is_denial("This command requires approval"))
@@ -162,7 +191,7 @@ class _Run(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(tempfile.mkdtemp(prefix="pa-unc-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.folder, ignore_errors=True))
-        run = SimpleNamespace(folder=self.folder, plan={}, _helpers_lock=threading.Lock(),
+        run = SimpleNamespace(folder=self.folder, plan={}, _helpers_lock=threading.Lock(), _judged={},
                               events=[], notes=[], stop_now=False, stopping=False,
                               runtime=SimpleNamespace(policy=SimpleNamespace(
                                   protected_paths=[AGENT_DATA])))
@@ -193,6 +222,19 @@ class RunOutsideTests(_Run):
         self.assertEqual(said["returncode"], 0, said)
         self.assertIn("hi there", said["output"])
         self.assertTrue(said["outside_the_sandbox"])
+
+    def test_judged_never_it_is_refused_and_not_asked_after(self) -> None:
+        """The judge's "refuse" (the user, 2026-12-05: "可以的"): the agent's own data or where sign-ins are kept,
+        however the path is put together - never, not even with the user's approval."""
+        command = "$p = 'Agent' + 'Data'; Get-Content \"$p\\chats.txt\""
+        self.run._judge = lambda command, cwd: ("refuse", "it reads the agent's own chats")
+        said = self.run._run_outside({"command": command})
+        self.assertTrue(said["refused"])
+        self.assertIn("not even with the user's approval", said["error"])
+        self.assertNotIn("request_approval", said["error"])
+        self.run._judged[f"{self.folder}\n{command}"] = ("refuse", "it reads the agent's own chats")
+        said = self.run._request_approval(dict(RequestApprovalTests.ASK, command=command))
+        self.assertIn("not even with the user's approval", said["error"])
 
     def test_its_keys_and_tokens_are_not_in_its_environment(self) -> None:
         with mock.patch.dict(os.environ, {"SOME_API_KEY": "sk-not-real", "MY_TOKEN": "t"}):
@@ -247,6 +289,66 @@ class RequestApprovalTests(_Run):
         self.assertFalse(said["approved"])
         self.assertIn("Do not ask for it again", said["message"])
         self.assertEqual(len(ran), 1)
+
+
+class AskedFirstTests(_Run):
+    """The user, 2026-12-08: "我觉得可以" - outside the sandbox, a device moved, software installed or something deleted is
+    asked of the user first, nothing refused or tried before."""
+
+    def test_what_acts_is_asked_straight_away(self) -> None:
+        ran = []
+        self.run._wait_for = lambda request: request.update(status=APPROVED)
+        self.run._run_on_computer = lambda *a: ran.append(a) or {"ok": True, "returncode": 0, "output": "walking"}
+        said = self.run._request_approval({"command": "robot patrol start", "why": "the patrol the user asked for",
+                                           "acts": "makes the robot walk its route"})
+        self.assertTrue(said["approved"], said)
+        request = self.run.plan["approvals"][0]
+        self.assertEqual((request["acts"], request["tried"]), ("makes the robot walk its route", []))
+        self.assertTrue(request["what"].startswith("makes the robot walk its route: "))
+        self.assertEqual(len(ran), 1)
+
+    def test_never_done_stays_never_with_acts(self) -> None:
+        said = self.run._request_approval({"command": "git push origin main", "why": "x", "acts": "pushes"})
+        self.assertIn("not even with the user's approval", said["error"])
+
+    def test_the_rules_and_the_judge_say_it(self) -> None:
+        from personalized_agent.agent.work import runner, unconfined
+        self.assertIn("ASK FIRST, NEVER RUN UNASKED", runner.UNCONFINED_RULES)
+        self.assertIn("handed this work over in\nthe chat", runner.UNCONFINED_RULES)
+        self.assertIn("make a device or machine move or act", unconfined.JUDGE_SYSTEM)
+
+
+class HandedOverInTheChatTests(unittest.TestCase):
+    """The user, 2026-12-08: a thing handed over in the chat runs without the sandbox; one born of a mail, a page or a
+    letter stays in it."""
+
+    def engine(self, owned):
+        from personalized_agent.agent.work_stage.engine import RunEngine
+        calls = []
+        work = SimpleNamespace(
+            start=lambda unit, instruction, **k: calls.append(("start", k.get("unconfined"))) or {"run": "run_a"},
+            continue_run=lambda run, unit, **k: calls.append(("continue", k.get("unconfined"))) or {"run": run})
+        engine = RunEngine(work, None, Path(tempfile.mkdtemp(prefix="pa-eng-")))
+        engine._unit = lambda session: {"id": "work_a"}
+        engine._read_only = lambda unit, read: None
+        engine.unconfined_for = lambda project: project in owned
+        return engine, calls
+
+    def test_begun_and_carried_on_by_where_it_was_handed_over(self) -> None:
+        engine, calls = self.engine({"th_chat"})
+        engine.begin({"project": "th_chat", "title": "Set up the robot's patrol"}, "do it", False)
+        engine.carry_on({"project": "th_chat", "run": "run_a"}, "go on", False)
+        engine.begin({"project": "th_mail", "title": "Answer the ferry office"}, "do it", False)
+        self.assertEqual(calls, [("start", True), ("continue", True), ("start", False)])
+
+    def test_the_stage_tells_the_engine_whose_things_are_the_chats(self) -> None:
+        from support import TemporaryAgent
+        agent = TemporaryAgent()
+        self.addCleanup(agent.cleanup)
+        stage = agent.app.work_stage
+        stage.chat_owned = lambda thing: thing == "th_chat"
+        self.assertTrue(stage.engine.unconfined_for("th_chat"))
+        self.assertFalse(stage.engine.unconfined_for("th_mail"))
 
 
 class OnlyTheUsersOwnWorkTests(unittest.TestCase):

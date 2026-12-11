@@ -712,10 +712,10 @@ class ARunIsTwoAgentsTests(unittest.TestCase):
                             for p in prompts))
 
     def test_the_work_agent_is_pointed_to_the_users_past_work(self) -> None:
-        # A past deliverable like this one, where a case says it is: proposed
-        # for the notes by a call of its own, chosen by the reviewer in its
-        # own context, checked, and on the card the work agent reads - with
-        # what to take from it and what not.
+        # A past deliverable like this one, where a case says it is: it WAS
+        # proposed for the notes by a call of its own, chosen by the reviewer
+        # and put on the card the work agent reads. Off since 2026-11-24: the
+        # learned cases are given to no run.
         import json as _json
         import re
         from personalized_agent.learning.store import LearningStore
@@ -759,23 +759,20 @@ class ARunIsTwoAgentsTests(unittest.TestCase):
         models = _Pointing()
         run, _started = self._run(models)
         self.assertEqual(run["status"], "done", run["log"][-6:])
-        self.assertIn("## Greeting", models.chose_from, "shown by its first lines")
-        self.assertNotIn("gone.md", models.chose_from, "a candidate not on disk is not shown")
-        self.assertIn("what it is: Notes from before.", models.shown_to_reviewer)
-        self.assertNotIn("gone.md", models.shown_to_reviewer)
-        line = f"look at: {past / 'README.md'} - Its sections. Not: Its old greeting."
+        # NO MORE (the user, 2026-11-24: "reviewer和builder都不需要其它learning的lesson"): the cases the learning
+        # read propose no past work - no call to propose, none for the reviewer to choose, none on a card.
+        self.assertEqual(models.chose_from, "", "no references proposed from the learned cases")
+        self.assertFalse(hasattr(models, "shown_to_reviewer"))
         builder = [_json.dumps(r.messages, default=str) for r in models.asked
-                   if "You review a work agent" not in r.system
-                   and "THE USER'S PAST WORK AS REFERENCES" not in (r.system or "")
-                   and "DOES EACH OF THESE REASONS" not in r.system]
-        self.assertTrue(any(_json.dumps(line)[1:-1] in one for one in builder))
-        self.assertFalse(any("gone.md" in one for one in builder), "not there: never given")
-        self.assertTrue(any(one.get("what") == "references chosen" for one in run["log"]))
+                   if "You review a work agent" not in r.system]
+        self.assertFalse(any(str(past) in one or _json.dumps(str(past))[1:-1] in one for one in builder))
+        self.assertFalse(any(one.get("what") == "references chosen" for one in run["log"]))
 
     def test_the_work_agent_never_sees_the_users_experience(self) -> None:
         # What was learned of the user's work (learning/): a reason the user
-        # stated, that holds for any work - the reviewer is given it, the
-        # work agent never.
+        # stated, that holds for any work - the work agent is never given it,
+        # and since 2026-11-24 ("reviewer和builder都不需要其它learning的lesson")
+        # the reviewer neither.
         from personalized_agent.learning.store import LearningStore
         store = LearningStore(self.app.db)
         case = store.save_case({"unit_id": "u-past", "title": "Notes written before"})
@@ -793,8 +790,9 @@ class ARunIsTwoAgentsTests(unittest.TestCase):
         import json as _json
         reviewer = [_json.dumps(r.messages, default=str) for r in models.asked
                     if "You review a work agent" in r.system]
-        self.assertTrue(any("ZEBRAQUOKKA" in one for one in reviewer),
-                        "the reviewer should have been given the user's reason")
+        self.assertTrue(reviewer, "the reviewer was asked")
+        self.assertFalse(any("ZEBRAQUOKKA" in one for one in reviewer),
+                         "the reviewer is given no learned reason")
         for prompt in self._work_prompts(models):
             self.assertNotIn("ZEBRAQUOKKA", prompt)
             self.assertNotIn(reason, prompt)
@@ -864,14 +862,16 @@ class ARunIsTwoAgentsTests(unittest.TestCase):
         with self.assertRaises(ApiError):
             routes[("POST", "/api/work/continue")](Request({"run": run["id"]}))
 
-    def test_what_it_did_is_recorded_as_the_agents(self) -> None:
-        self._run(_TwoAgents())
+    def test_what_it_did_is_never_in_the_users_record_of_activity(self) -> None:
+        """The user, 2026-11-27: "这个为什么不能直接用代码保证不读呢" - put there as the agent's, it came back as states
+        and news; what it did is in its own run's log."""
+        run, _started = self._run(_TwoAgents())
         events = [e for e in self.app.raw_store.recent_events(limit=100)
-                  if (e.data or {}).get("by") == "agent"]
-        self.assertTrue(events)
-        self.assertTrue(all(e.source == "agent" for e in events))
-        self.assertTrue(any(str(e.data.get("path", "")).endswith("notes.md")
-                            for e in events))
+                  if (e.data or {}).get("by") == "agent" or e.source == "agent"
+                  or str(e.event_type).startswith("agent.work")]
+        self.assertEqual(events, [])
+        self.assertTrue(any(str(one).endswith("notes.md") for one in (run["plan"].get("changed_files") or [])),
+                        "kept for its own review")
 
     def test_limits_as_given(self) -> None:
         from personalized_agent.agent.work.runner import limits_of
@@ -1006,7 +1006,7 @@ class ANewProjectForTheAgentsTests(unittest.TestCase):
                                           "tokens_out": 0, "calls": 50})
         self.assertEqual([Path(one) for one in self.app.work.folders(unit)],
                          [self.folder.resolve()])
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         listed = {one["id"]: one for one in experience.units()}
         self.assertEqual(listed[unit]["name"], "Notes")
         # Not one of the user's own folder projects, and never read as one.

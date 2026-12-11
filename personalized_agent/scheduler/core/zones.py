@@ -38,6 +38,7 @@ Each is said, so the reason under a notification can say it too.
 from __future__ import annotations
 
 import os
+import re
 import time as _time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -118,11 +119,63 @@ def zone_of(name: Any) -> Optional[Any]:
 
 
 #: What a zone the model writes must be - said to it when one is sent back.
-PLACE_RULE = ('a zone is accepted only as an IANA name of the form Region/City '
+PLACE_RULE = ('a zone is accepted as an IANA name of the form Region/City '
               '(Europe/Paris, America/New_York, America/Los_Angeles, '
-              'Asia/Shanghai), as "UTC", or as "user" for the user\'s own time. '
-              'Refused: a name with no slash (PST, EST, CET, PRC, Japan), a name '
-              'starting with Etc/, an offset (UTC+2) and a city alone (Paris).')
+              'Asia/Shanghai), as "UTC", as "user" for the user\'s own time, or as '
+              'a common city or country or a short name whose place is plain (Paris, '
+              '北京时间, Tokyo, EST, PST). Refused: a short name of more than one place '
+              '(CST, IST, BST, MST - say which), a name starting with Etc/ and an '
+              'offset (UTC+2).')
+
+
+#: WHAT A ZONE IS OFTEN WRITTEN AS, AND THE PLACE IT MEANS (the user, 2026-11-28: "你的代码要能尽可能多的extract多种时区，
+#: 时区不valid要返回让模型改"): a city or a country alone, in English or Chinese, and the short names whose place is
+#: plain - "3pm EST" in July means New York's clock (UTC-04:00 then), not UTC-05:00 all year. Read lowered, with "time"
+#: / "时间" and the like taken off.
+ALIASES = {
+    **dict.fromkeys(("paris", "巴黎", "france", "法国"), "Europe/Paris"),
+    **dict.fromkeys(("london", "伦敦", "uk", "britain", "英国"), "Europe/London"),
+    **dict.fromkeys(("berlin", "柏林", "germany", "德国", "cet", "cest", "central european"), "Europe/Berlin"),
+    **dict.fromkeys(("madrid", "马德里", "spain"), "Europe/Madrid"),
+    **dict.fromkeys(("rome", "罗马", "italy"), "Europe/Rome"),
+    **dict.fromkeys(("amsterdam", "阿姆斯特丹"), "Europe/Amsterdam"),
+    **dict.fromkeys(("zurich", "苏黎世", "switzerland"), "Europe/Zurich"),
+    **dict.fromkeys(("moscow", "莫斯科", "msk"), "Europe/Moscow"),
+    **dict.fromkeys(("new york", "纽约", "boston", "波士顿", "washington", "华盛顿", "est", "edt", "et", "eastern",
+                     "us eastern"), "America/New_York"),
+    **dict.fromkeys(("chicago", "芝加哥", "cdt", "central", "us central"), "America/Chicago"),
+    **dict.fromkeys(("denver", "丹佛", "mdt", "mountain", "us mountain"), "America/Denver"),
+    **dict.fromkeys(("los angeles", "洛杉矶", "san francisco", "旧金山", "seattle", "西雅图", "pst", "pdt", "pt",
+                     "pacific", "us pacific"), "America/Los_Angeles"),
+    **dict.fromkeys(("toronto", "多伦多"), "America/Toronto"),
+    **dict.fromkeys(("vancouver", "温哥华"), "America/Vancouver"),
+    **dict.fromkeys(("beijing", "北京", "shanghai", "上海", "china", "中国", "prc", "bjt", "asia/beijing", "东八区"),
+                    "Asia/Shanghai"),
+    **dict.fromkeys(("hong kong", "香港", "hkt"), "Asia/Hong_Kong"),
+    **dict.fromkeys(("taipei", "台北", "taiwan", "台湾"), "Asia/Taipei"),
+    **dict.fromkeys(("tokyo", "东京", "japan", "日本", "jst"), "Asia/Tokyo"),
+    **dict.fromkeys(("seoul", "首尔", "korea", "韩国", "kst"), "Asia/Seoul"),
+    **dict.fromkeys(("singapore", "新加坡", "sgt"), "Asia/Singapore"),
+    **dict.fromkeys(("india", "印度", "delhi", "新德里", "mumbai", "孟买", "kolkata"), "Asia/Kolkata"),
+    **dict.fromkeys(("dubai", "迪拜"), "Asia/Dubai"),
+    **dict.fromkeys(("sydney", "悉尼", "aest", "aedt"), "Australia/Sydney"),
+    **dict.fromkeys(("melbourne", "墨尔本"), "Australia/Melbourne"),
+    **dict.fromkeys(("gmt", "utc", "z", "zulu", "格林尼治"), "UTC"),
+}
+#: Short names that are more than one place's: refused, the places they may be said, for the model to choose.
+AMBIGUOUS = {
+    "cst": ("America/Chicago (US Central)", "Asia/Shanghai (China)"),
+    "ist": ("Asia/Kolkata (India)", "Europe/Dublin (Ireland)", "Asia/Jerusalem (Israel)"),
+    "bst": ("Europe/London (British Summer)", "Asia/Dhaka (Bangladesh)"),
+    "ast": ("America/Halifax (Atlantic)", "Asia/Riyadh (Arabia)"),
+    "mst": ("America/Denver (US Mountain, with summer time)", "America/Phoenix (Arizona, none)"),
+}
+_SAID_WITH = re.compile(r"(?:\s*(?:standard|daylight|summer)?\s*time|\s*(?:时间|时区|当地时间))$")
+
+
+def _alias_key(text: str) -> str:
+    said = " ".join(text.replace("_", " ").casefold().split())
+    return _SAID_WITH.sub("", said).strip()
 
 
 def place_zone(name: Any) -> str:
@@ -142,6 +195,13 @@ def place_zone(name: Any) -> str:
         return zone_name(text)
     if text.upper() == "UTC":
         return "UTC"
+    # WHAT IT IS OFTEN WRITTEN AS (`ALIASES`): the place it plainly means; one of several places, refused with them.
+    key = _alias_key(text)
+    if key in AMBIGUOUS:
+        raise ValueError(f'"{text}" is more than one place\'s clock - say which: '
+                         + "; ".join(AMBIGUOUS[key]))
+    if key in ALIASES:
+        return "UTC" if ALIASES[key] == "UTC" else zone_name(ALIASES[key])
     if text.lower() == LOCAL:
         raise ValueError(f'"{text}" is not a place - for the user\'s own time '
                          'write "user"')
@@ -169,8 +229,8 @@ def place_zone(name: Any) -> str:
                          'which may not be the clock of the place meant')
             raise ValueError(f'"{text}" is an old short name, not a place{fixed} '
                              '- give the Region/City name of the place meant')
-        raise ValueError(f'"{text}" is not a zone name - an abbreviation, an '
-                         'offset or a city alone is not read')
+        raise ValueError(f'"{text}" is not a zone name nor a place known here - an offset is not '
+                         'read; give the Region/City name of the place meant')
     if not known:
         raise ValueError(f'"{text}" is not a zone the time-zone database knows')
     return zone_name(text)

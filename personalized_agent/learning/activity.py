@@ -241,7 +241,7 @@ class Activity:
     def work_projects(self) -> set:
         if self._work is None:
             from .places import Places
-            self._work = {one["id"] for one in Places.work_projects(self.db)}
+            self._work = {one["id"] for one in Places(None).work_projects(self.db, folders=False)}
         return self._work
 
     def _projects(self) -> Dict[str, Dict[str, Any]]:

@@ -44,10 +44,13 @@ the same guard through its hooks (models/providers/mcp_bridge.py).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Set
+
+log = logging.getLogger(__name__)
 
 #: The longest search sent.
 MOST_QUERY = 300
@@ -84,7 +87,11 @@ def key_like_piece(path: str) -> bool:
     return False
 
 
-URL_IN_TEXT = re.compile(r"""(?i)\bhttps?://[^\s<>"'()\[\]{}]+""")
+#: AN ADDRESS IN A TEXT, ENDED WHERE PROSE GOES ON (the user, 2026-12-05: the chat's every turn failed on
+#: "`https://site.example`\n\n还差一件事：用" - a text made JSON, its line breaks a backslash and an n, an address in
+#: backticks and Chinese after it taken for one host): never through a backslash, a backtick, curly quotes, an
+#: ellipsis, or full-width punctuation (CJK symbols, the full-width forms).
+URL_IN_TEXT = re.compile(r"""(?i)\bhttps?://[^\s<>"'()\[\]{}\\`\u2018-\u201f\u2026\u3000-\u303f\uff00-\uffef]+""")
 #: The words of a text, as they are compared.
 WORDS = re.compile(r"[a-z0-9]+")
 
@@ -229,8 +236,13 @@ class WebGuard:
             else:
                 self.private_words.update(words)
             for found in URL_IN_TEXT.findall(text):
-                key = address_key(found)
-                netloc = urllib.parse.urlsplit(key).netloc
+                # ONE THAT IS NO ADDRESS, PASSED BY - never the whole turn failed for it (2026-12-05)
+                try:
+                    key = address_key(found)
+                    netloc = urllib.parse.urlsplit(key).netloc
+                except ValueError:
+                    log.debug("not an address, passed by: %r", found[:120])
+                    continue
                 if not netloc:
                     continue
                 self.known_addresses.add(key)

@@ -55,8 +55,10 @@ log = logging.getLogger(__name__)
 CONTENT_FIELDS = ("content", "display", "pastedContents", "message", "text",
                   "summary", "toolUseResult")
 
-#: Where a turn is cut when it runs long, unless the setting says otherwise.
-DEFAULT_MAX_CHARS = 4000
+#: A SAFETY BOUND ONLY, not a setting (the user, 2026-12-02: "claude的回复和我的打的话要全读"): a turn is kept whole.
+DEFAULT_MAX_CHARS = 200_000
+#: The tools whose input says a file was changed, and how (heartbeat/activity/coding_terminal.py counts the lines).
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 #: THE AGENT'S OWN WINDOWS NOT HELD UP WHILE TRANSCRIPTS ARE READ (the user,
 #: 2026-11-02: the note beside what was handed over "弹出的速度好像很慢"):
@@ -107,6 +109,9 @@ class AssistantTool:
     display_name: str
     #: Directory holding one subdirectory per project, each with session files.
     sessions_root: Path
+    #: How its store is laid out and written: "claude" (a folder per project, a transcript each session) or
+    #: "codex" (a folder per day, a "rollout" each session, its turns as events).
+    layout: str = "claude"
 
     def available(self) -> bool:
         return self.sessions_root.is_dir()
@@ -116,7 +121,58 @@ def known_tools() -> List[AssistantTool]:
     home = Path.home()
     return [
         AssistantTool("claude_code", "Claude Code", home / ".claude" / "projects"),
+        # CODEX (the user, 2026-12-04: "codex终端也可以用这种吧" - "这两个都行"; "继续做"): what the user said to it and
+        # what it answered, from its own record - sessions/<year>/<month>/<day>/rollout-*.jsonl, or packed as it writes
+        # it (.jsonl.zst, unpacked by zstandard - the user, 2026-12-04: "这个可以加").
+        AssistantTool("codex", "Codex", home / ".codex" / "sessions", layout="codex"),
     ]
+
+
+#: Said once in the log, not every poll.
+_NO_ZSTANDARD_SAID: List[bool] = []
+
+
+def _packed(path: Path) -> bool:
+    """A record Codex keeps packed (rollout-*.jsonl.zst)."""
+    return path.name.endswith(".jsonl.zst")
+
+
+def _unpacked(path: Path) -> Optional[bytes]:
+    """A packed record's whole lines, unpacked - one still being written, what its finished frames hold; None without
+    zstandard or where it cannot be read."""
+    try:
+        import zstandard
+    except ImportError:
+        if not _NO_ZSTANDARD_SAID:
+            _NO_ZSTANDARD_SAID.append(True)
+            log.info("a packed Codex record not read: zstandard is not installed")
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    out = io.BytesIO()
+    try:
+        reader = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw), read_across_frames=True)
+        while True:
+            piece = reader.read(1 << 20)
+            if not piece:
+                break
+            out.write(piece)
+    except zstandard.ZstdError:
+        pass                                 # an unfinished frame at its end: what came before it
+    data = out.getvalue()
+    end = data.rfind(b"\n")
+    return data[:end + 1] if end >= 0 else b""
+
+
+def _sent_by_the_agent(session: str, text: str) -> bool:
+    """Whether a user's line is what this application sent into the session (common/coding_sent.py)."""
+    try:
+        from ...common.coding_sent import was_sent
+        return was_sent(session, text)
+    except Exception:
+        return False
 
 
 def _decode_project(name: str) -> str:
@@ -223,35 +279,39 @@ class AssistantProvider(ListenerProvider):
             self._sources[tool.key] = f"unreadable: {exc}"
             return sessions
         seen = set()
-        for project_dir in project_dirs:
-            for path in project_dir.glob("*.jsonl"):
-                # THE AGENT'S OWN, NOT READ AT ALL. Its model calls are filed
-                # under their session id, which carries the agent's mark, and
-                # every one of them was dropped by `poll` - after it had been
-                # read through. Measured on one machine: 14,700 of 15,100
-                # transcripts and 2.15 of 2.6 GB were the agent's own, parsed
-                # line by line every two minutes to be thrown away - over half
-                # the CPU the whole application used.
-                if is_agent_session(path.stem):
-                    continue
-                try:
-                    # One stat serves both questions - old enough to skip,
-                    # and changed since it was last read - because at two
-                    # thousand files a second stat each is half the cost of
-                    # the whole pass.
-                    info = path.stat()
-                except OSError:
-                    continue
-                if info.st_mtime < cutoff:
-                    continue
-                seen.add(str(path))
-                summary = self._summary_of(path, info)
-                if summary is None:
-                    continue
-                summary["project"] = summary.get("project") or _decode_project(project_dir.name)
-                summary["tool"] = tool.display_name
-                summary["tool_key"] = tool.key
-                sessions.append(summary)
+        if tool.layout == "codex":
+            files = [(path, "") for pattern in ("*/*/*/rollout-*.jsonl", "*/*/*/rollout-*.jsonl.zst")
+                     for path in tool.sessions_root.glob(pattern)]
+        else:
+            files = [(path, project_dir.name) for project_dir in project_dirs for path in project_dir.glob("*.jsonl")]
+        for path, folder in files:
+            # THE AGENT'S OWN, NOT READ AT ALL. Its model calls are filed
+            # under their session id, which carries the agent's mark, and
+            # every one of them was dropped by `poll` - after it had been
+            # read through. Measured on one machine: 14,700 of 15,100
+            # transcripts and 2.15 of 2.6 GB were the agent's own, parsed
+            # line by line every two minutes to be thrown away - over half
+            # the CPU the whole application used.
+            if is_agent_session(path.stem):
+                continue
+            try:
+                # One stat serves both questions - old enough to skip,
+                # and changed since it was last read - because at two
+                # thousand files a second stat each is half the cost of
+                # the whole pass.
+                info = path.stat()
+            except OSError:
+                continue
+            if info.st_mtime < cutoff:
+                continue
+            seen.add(str(path))
+            summary = self._summary_of(path, info)
+            if summary is None:
+                continue
+            summary["project"] = summary.get("project") or _decode_project(folder)
+            summary["tool"] = tool.display_name
+            summary["tool_key"] = tool.key
+            sessions.append(summary)
         # What is no longer there, or no longer recent, is forgotten - so the
         # memory holds this pass's files, and never pushes out one of them
         # to make room for one that has gone.
@@ -334,6 +394,13 @@ class AssistantProvider(ListenerProvider):
             identifier = entry.get("sessionId")
             if isinstance(identifier, str) and identifier:
                 tally["session_id"] = identifier
+            # Codex's: its session's id and folder in its first line, its folder again in each turn's context.
+            payload = entry.get("payload")
+            if isinstance(payload, dict) and entry.get("type") in ("session_meta", "turn_context"):
+                if entry.get("type") == "session_meta" and isinstance(payload.get("id"), str) and payload["id"]:
+                    tally["session_id"] = payload["id"]
+                if tally["project"] is None and isinstance(payload.get("cwd"), str) and payload["cwd"]:
+                    tally["project"] = payload["cwd"]
             # The session records where it was working; the directory
             # name is a lossy encoding of the same thing.
             if tally["project"] is None:
@@ -398,6 +465,14 @@ class AssistantProvider(ListenerProvider):
         the same name, or different bytes where the old end was - is read
         again from the start, which is what was always done.
         """
+        if _packed(path):
+            # A packed record (Codex's) is unpacked whole each time it changed - they are small.
+            data = _unpacked(path)
+            if data is None:
+                return None
+            tally = self._fresh_tally(path)
+            self._fold(self._text(data), tally)
+            return self._as_summary(path, tally)
         try:
             info = path.stat()
         except OSError:
@@ -480,10 +555,7 @@ class AssistantProvider(ListenerProvider):
     # -- the conversation itself (section 18, as amended) -------------------
     def _content_settings(self) -> Dict[str, Any]:
         get = self.config.get if self.config is not None else (lambda *a: None)
-        try:
-            limit = int(get("listener_assistant_max_chars", DEFAULT_MAX_CHARS))
-        except (TypeError, ValueError):
-            limit = DEFAULT_MAX_CHARS
+        limit = DEFAULT_MAX_CHARS
         # Section 18, as amended: the list of assistants is the switch.
         #
         # A separate on/off beside a list of what to record is two controls for
@@ -497,7 +569,7 @@ class AssistantProvider(ListenerProvider):
             "enabled": bool(only_tools),
             "thinking": bool(get("listener_assistant_include_thinking", False)),
             "tools": bool(get("listener_assistant_include_tool_calls", False)),
-            "limit": max(200, min(100000, limit)),
+            "limit": limit,
             "only_tools": only_tools,
             "only_projects": _lines(get("listener_assistant_content_projects", "")),
             "never_projects": _lines(get("listener_assistant_content_exclusions", "")),
@@ -569,8 +641,11 @@ class AssistantProvider(ListenerProvider):
         read once as it grows, not re-read from the beginning on every poll.
         """
         key = str(path)
+        data = _unpacked(path) if _packed(path) else None    # a packed one: its offset counts unpacked bytes
+        if _packed(path) and data is None:
+            return 0
         try:
-            size = path.stat().st_size
+            size = len(data) if data is not None else path.stat().st_size
         except OSError:
             return 0
         start = int(self._offsets.get(key, 0))
@@ -578,15 +653,21 @@ class AssistantProvider(ListenerProvider):
             start = 0
         if start == size:
             return 0
-        try:
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                handle.seek(start)
-                chunk = handle.read()
-                self._offsets[key] = handle.tell()
-        except OSError:
-            return 0
+        if data is not None:
+            chunk = data[start:].decode("utf-8", errors="replace")
+            self._offsets[key] = size
+        else:
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                    handle.seek(start)
+                    chunk = handle.read()
+                    self._offsets[key] = handle.tell()
+            except OSError:
+                return 0
 
         emitted = 0
+        if tool.layout == "codex":
+            return self._codex_turns(chunk, path, tool, options)
         for line in chunk.splitlines():
             line = line.strip()
             if not line:
@@ -598,6 +679,28 @@ class AssistantProvider(ListenerProvider):
             if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
                 continue
             message = entry.get("message") or {}
+            # EACH FILE IT CHANGED, with how many lines (the user, 2026-12-02: "知道是哪个文件, 改了多少行就行"): from the
+            # tool's own input, never its text.
+            if entry.get("type") == "assistant" and isinstance(message.get("content"), list):
+                for block in message["content"]:
+                    if (isinstance(block, dict) and block.get("type") == "tool_use"
+                            and block.get("name") in EDIT_TOOLS):
+                        given = block.get("input") or {}
+                        changed = str(given.get("file_path") or given.get("notebook_path") or "")
+                        if not changed:
+                            continue
+                        from ...heartbeat.activity.coding_terminal import lines_changed
+                        added, removed = lines_changed(str(block.get("name")), given)
+                        self.emit(ListenerEvent(
+                            event_type="assistant.edited", source=self.provider_id,
+                            application=tool.display_name, timestamp=_parse(entry.get("timestamp")),
+                            data={"tool": tool.display_name, "path": changed, "how": str(block.get("name")),
+                                  "added": added, "removed": removed,
+                                  "session_id": str(entry.get("sessionId") or path.stem),
+                                  "project": entry.get("cwd") or "",
+                                  "sidechain": bool(entry.get("isSidechain"))},
+                            metadata={"collection": "session_store", "content": "file names and line counts"}))
+                        emitted += 1
             text = self._text_of(message.get("content"), options["thinking"],
                                  options["tools"])
             if not text:
@@ -605,6 +708,10 @@ class AssistantProvider(ListenerProvider):
             cut = len(text) > options["limit"]
             if cut:
                 text = text[:options["limit"]]
+            # SENT BY THE AGENT ITSELF (agent/coding_sessions.py; common/coding_sent.py): not the user's words.
+            role = entry.get("type")
+            if role == "user" and _sent_by_the_agent(str(entry.get("sessionId") or path.stem), text):
+                role = "agent"
             self.emit(ListenerEvent(
                 event_type="assistant.message",
                 source=self.provider_id,
@@ -612,7 +719,7 @@ class AssistantProvider(ListenerProvider):
                 timestamp=_parse(entry.get("timestamp")),
                 data={
                     "tool": tool.display_name,
-                    "role": entry.get("type"),
+                    "role": role,
                     "text": text,
                     "truncated": cut,
                     "session_id": str(entry.get("sessionId") or path.stem),
@@ -623,6 +730,56 @@ class AssistantProvider(ListenerProvider):
                 },
                 metadata={"collection": "session_store", "content": "included"},
             ))
+            emitted += 1
+            self._emitted += 1
+        return emitted
+
+    #: What Codex puts in a "user" message that the user did not type: its instructions and the folder's context.
+    CODEX_NOT_TYPED = ("<environment_context>", "<user_instructions>", "<permissions instructions>", "# AGENTS.md",
+                       "<turn_aborted>", "<user_shell_command>")
+
+    def _codex_turns(self, chunk: str, path: Path, tool: AssistantTool, options: Dict[str, Any]) -> int:
+        """Codex's turns appended since last time: what the user typed and what it answered (its events
+        "user_message" and "agent_message") - never its commands, their output or its reasoning. A record of the
+        older kind, with no such events, by its messages."""
+        emitted = 0
+        session, project = path.stem, ""
+        for line in chunk.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+            kind = entry.get("type")
+            if kind in ("session_meta", "turn_context"):
+                session = str(payload.get("id") or session) if kind == "session_meta" else session
+                project = str(payload.get("cwd") or project)
+                continue
+            role, text = "", ""
+            if kind == "event_msg" and payload.get("type") in ("user_message", "agent_message"):
+                role = "user" if payload["type"] == "user_message" else "assistant"
+                text = str(payload.get("message") or "")
+            elif kind == "message" and entry.get("role") in ("user", "assistant") and "payload" not in entry:
+                role = str(entry["role"])
+                text = "\n".join(str(block.get("text") or "") for block in entry.get("content") or []
+                                 if isinstance(block, dict) and block.get("type") in ("input_text", "output_text"))
+            text = text.strip()
+            if not role or not text or (role == "user" and text.startswith(self.CODEX_NOT_TYPED)):
+                continue
+            cut = len(text) > options["limit"]
+            if role == "user" and _sent_by_the_agent(session, text):
+                role = "agent"
+            self.emit(ListenerEvent(
+                event_type="assistant.message", source=self.provider_id, application=tool.display_name,
+                timestamp=_parse(entry.get("timestamp")),
+                data={"tool": tool.display_name, "role": role, "text": text[:options["limit"]], "truncated": cut,
+                      "session_id": session, "project": project, "branch": "", "model": "", "sidechain": False},
+                metadata={"collection": "session_store", "content": "included"}))
             emitted += 1
             self._emitted += 1
         return emitted
@@ -638,9 +795,14 @@ class AssistantProvider(ListenerProvider):
             if not tool.available():
                 continue
             try:
-                for path in tool.sessions_root.glob("**/*.jsonl"):
+                for path in [*tool.sessions_root.glob("**/*.jsonl"), *tool.sessions_root.glob("**/*.jsonl.zst")]:
                     # The agent's own are never read for what was said.
                     if is_agent_session(path.stem):
+                        continue
+                    if _packed(path):
+                        data = _unpacked(path)
+                        if data is not None:
+                            self._offsets[str(path)] = len(data)
                         continue
                     try:
                         self._offsets[str(path)] = path.stat().st_size
@@ -716,6 +878,9 @@ class AssistantProvider(ListenerProvider):
                               "content": "included" if record_content else "excluded"},
                 ))
                 if record_content:
+                    # Its terminal left to this record while it is written (common/assistant_records.py).
+                    from ...common import assistant_records
+                    assistant_records.heard(tool.key, _parse(session["last_activity"]).timestamp())
                     try:
                         emitted += self._turns(Path(session["path"]), tool, options)
                     except Exception as exc:      # a transcript must not stop the rest

@@ -53,7 +53,7 @@ PERMISSION = "permission"
 #: Something said, with nothing asked: the agent is telling the user a thing
 #: and wants no decision from them. One option, and it closes the task.
 PASSIVE = "passive"
-#: A suggestion of the Monitor's (heartbeat/monitor, from PR #6): offered, and
+#: A suggestion (the Monitor's first, from PR #6; deleted 2026-11-23 - its old ones still answered): offered, and
 #: taken or left. Its buttons are its own - "Open", "Take a break", "Not now",
 #: "Not today", the evening report's "Later" - each closing the question.
 SUGGESTION = "suggestion"
@@ -136,7 +136,6 @@ TEMPLATES: Dict[str, Tuple[Option, ...]] = {
         # match, and says the default when it chose none.
         Option("delay", "Remind me later", DELAY,
                "the user wanted reminding later"),
-        Option(TO_TODO, TO_TODO_LABEL, TO_CHECK, TO_TODO_MEANING),
         # No "Stop reminding me": "Got it" dismisses a reminder, and one the
         # user does not want again is disabled or deleted on the calendar.
     ),
@@ -149,7 +148,6 @@ TEMPLATES: Dict[str, Tuple[Option, ...]] = {
                "the user wanted to be asked again later"),
         Option("stop_asking", "Stop asking about this", COMPLETE,
                "the user did not want to be asked about this again"),
-        Option(TO_TODO, TO_TODO_LABEL, COMPLETE, TO_TODO_MEANING),
     ),
     # Nothing is being asked, so there is nothing to weigh - but there is
     # still something to dismiss. Without this template, a note the agent
@@ -159,7 +157,6 @@ TEMPLATES: Dict[str, Tuple[Option, ...]] = {
     PASSIVE: (
         Option("ok", "OK (no more notifications)", COMPLETE,
                "the user saw it"),
-        Option(TO_TODO, TO_TODO_LABEL, COMPLETE, TO_TODO_MEANING),
     ),
     SUGGESTION: (
         Option("accept", "Open", COMPLETE, "the user took the suggestion"),

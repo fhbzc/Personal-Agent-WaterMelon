@@ -229,7 +229,7 @@ class AStageTakesItsReferencesFromMaterialsTests(_Base):
                 reply.model, reply.provider, reply.usage = "m", "p", None
                 return reply
 
-        writer = self.app.state_heartbeat.experience.stages_writer()
+        writer = self.app.experience.stages_writer()
         writer.models = Model()
         task = Kept(self.app.db).get("t1") if hasattr(Kept(self.app.db), "get") else \
             Task(id="t1", members=[state.id], described={"title": "The slides"})
@@ -263,6 +263,33 @@ class TheWorkIsModelledOnTheUsersOwnTests(unittest.TestCase):
         self.assertNotIn("past stages of THEIR OWN work", runner.REVIEWER_SYSTEM)
         self.assertIn("EVERYTHING YOU SAY CITES WHAT IT RESTS ON", runner.REVIEWER_SYSTEM)
         self.assertIn("YOU MAY OPEN THE REFERENCES", runner.AGENT_SYSTEM)
+
+    def test_where_things_are_and_no_search_of_an_index(self) -> None:
+        """The local index removed (the user, 2026-11-22: "remove it"): no search_files tool;
+        the work agent is told where things are - the project's own folders, the user's work
+        folders, search_context, and the Claude Code and Codex conversation records, searched
+        directly."""
+        from unittest import mock
+        from personalized_agent.agent.work import parallel, runner
+        from personalized_agent.agent.work.tools import WorkTools
+        said = runner.WHERE_THINGS_ARE
+        for words in ("~/.claude/projects", "~/.codex/sessions", "find_in_files", "find_files",
+                      "search_context", "folders its tasks were done in"):
+            self.assertIn(words, said)
+        for name in ("AGENT_SYSTEM", "ALONE_SYSTEM"):
+            self.assertIn("{where_things_are}", getattr(runner, name), name)
+        for text in (runner.AGENT_SYSTEM, runner.ALONE_SYSTEM, runner.QUICK_RULES,
+                     runner.MONITOR_SYSTEM, said):
+            self.assertNotIn("search_files", text)
+        self.assertIn("~/.claude/projects", runner.MONITOR_SYSTEM)
+        self.assertNotIn("search_files", runner.MONITOR_TOOLS)
+        self.assertNotIn("search_files", parallel.READ_ONLY)
+        self.assertFalse(hasattr(WorkTools, "search_files"))
+        tools = WorkTools.__new__(WorkTools)
+        tools.runtime = mock.Mock()
+        tools.runtime.policy.write_roots = ["."]
+        self.assertNotIn("search_files", {one.name for one in tools._all_specs()})
+        self.assertIn("find_in_files", {one.name for one in tools._all_specs()})
 
 
 class TheBackstopTests(_Base):
@@ -303,7 +330,7 @@ class TheBackstopTests(_Base):
         self.assertEqual(self.materials.of_states([old_state.id]), {})
 
     def test_only_once_every_stage_is_written(self) -> None:
-        xp = self.app.state_heartbeat.experience
+        xp = self.app.experience
         with unittest.mock.patch.object(xp, "_close_stage_pass_if_done",
                                         return_value=False), \
                 unittest.mock.patch.object(xp, "collect_references") as collect:
@@ -365,7 +392,7 @@ class ADeliverableIsTypedAndPinnedDownTests(_Base):
                 out.model, out.provider, out.usage = "m", "p", None
                 return out
 
-        writer = self.app.state_heartbeat.experience.stages_writer()
+        writer = self.app.experience.stages_writer()
         writer.models = Model()
         writer.extend(writer.units([Task(id="t2", members=[state.id],
                                          described={"title": "The tree"})], [])[0])
@@ -440,7 +467,7 @@ class PathsAsPeopleWriteThemTests(_Base):
                          "work": {"references": [{"location": str(notes)}]},
                          "deliverable": {"type": "document",
                                          "references": [{"location": str(notes)}]}})
-        xp = self.app.state_heartbeat.experience
+        xp = self.app.experience
         said = xp.repin_references()
         self.assertEqual(said["stages"], 1)
         [stage] = store.stages(["t"])

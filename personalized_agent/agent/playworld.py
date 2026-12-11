@@ -51,6 +51,9 @@ from . import playmade as made_lib
 from . import playpieces as pieces
 from . import playwidgets as widgets
 from . import playmuse as muse
+from . import playtrees
+from . import playkeepsakes as keepsakes
+from ..common.times import shown as time_shown
 TASK = "play_world_grow"
 #: The search before it: what the model wants to know, looked up in the agent's own records.
 TASK_LOOK = "play_world_look"
@@ -154,8 +157,6 @@ DAYS_KEPT, COMMUTE_DAYS, COMMUTES_MOST, SPREAD_MOST = 400, 5, 3, 3
 CODE_KINDS = ("terminal", "civic")
 #: The most stops on one place's way through (PlayWorld.routes).
 ROUTE_STOPS_MOST = 40
-#: How many of the stretch's tasks the feeling's call is told, to name the fields of their work (_mood).
-MOOD_WORK_TOLD = 12
 #: How much ground a great ground has round its places' floors, when it is laid on free ground (_great_free).
 GREAT_ROOM_ROUND = 2.2
 #: What a land opened for a place grown too large keeps of the land it began in (_district).
@@ -248,6 +249,9 @@ for _theme, _ones in _hangings.items():
 # A PROGRESS WIDGET (agent/playwidgets.py): a kind of its own, its size each widget's.
 ITEM_KINDS.setdefault("widget", {"size": (2, 2)})
 ITEM_KINDS.setdefault("piece", {"size": (3, 3)})          # a great piece (agent/playpieces.py): its size its own
+# A KEEPSAKE (agent/playkeepsakes.py; the user, 2026-11-24: "场景里的每个Item，都是有纪念意义的"): a small one's size its own
+# (its "w" and "h", up to 2 x 5) - never offered as a kind to lay; made by its own calls only.
+ITEM_KINDS.setdefault("keepsake", {"size": (1, 1), "keepsake": True})
 # EVERY THING IN THE CATALOGUE A KIND TOO (agent/playcatalogue.py): its size its picture's.
 for _name in catalogue.catalogue()["things"]:
     if _name not in ITEM_KINDS:
@@ -277,25 +281,27 @@ LOOK_SECONDS, BEHIND_SECONDS, MOST_OFFERED = 1800, 300, 12
 START_SECONDS, CHAIN_SECONDS = 15, 3
 #: Parts drawn one after another at most, when the world is grown at once (grow_soon) - against a runaway.
 CHAIN_PARTS_MOST = 400
-#: Each growth draws this many days of what was lived; the earliest drawn is at most this long ago.
-STEP_DAYS, BACK_DAYS = 14, 180
+#: Each growth draws this many days of what was lived; the earliest drawn is at most this long ago. AS LONG AS THE
+#: LAND'S LOOK (the user, 2026-11-24: "land expansion 每15天做一个check是否变化"): a world catching up looks once a part,
+#: every fifteen days of their life as a world grown day by day does (it was 14 - the look would have come every other).
+STEP_DAYS, BACK_DAYS = muse.LAND_CHECK_DAYS, 180
 
 SYSTEM = """You are the artist of a small world that is your picture of the user's life - a world they walk in, \
 made of lands, places (zones) and the things in them. You are making a work of art, not filling in a form: each \
 growth you take what they lived and give it back as places that feel like those days.
 
 WHAT YOU MAKE IT FROM
-- EACH PROJECT'S MUSES ("muses": a poem, a piece of music, a painting and a video, found or made for it, and what \
-the four ask of its places) - design from them: take the painting's colours, the poem's images, the music's pace, \
-the video's scene, and let them become walls, floors, light and things. Someone who knows the poem should feel it \
-walking in.
+- EACH PROJECT'S MUSES ("muses": the paintings found for it, and what they ask of its places) - design from them: \
+take their colours, their light, their shapes, and let them become walls, floors, light and things. Someone who knows \
+the paintings should feel them walking in. They are never hung in the world.
 - EACH PROJECT'S CONCEPT ("concepts": its idea, conceived before this - its associations, its whole scene, its \
 parts) - carried all the way through, one imagination for all its blocks.
-- ITS WORK AS A TREE ("work_tree" of an important task: its cards - the goal, the deliverables they would \
-recognise, their parts - each with its depth and status): the shape of its ground. A deliverable with parts gets a \
-place of its own inside the task's ground (a zone with "part_of" and "card": its id); every card is shown by at \
-least one thing ("card": its id on the thing) - what it is, not its name; done, finished; working, half made; open, \
-waiting; set aside, put by. What you leave out is still given a thing.
+- ITS WORK AS A TREE ("work_tree" of an important task: its cards - the project's goal, and under it its to-dos \
+and the deliverables made for it - each with its depth and status): the shape of its ground. A deliverable with \
+parts gets a place of its own inside the task's ground (a zone with "part_of" and "card": its id); every card is \
+shown by at least one thing ("card": its id on the thing) - what it is, not its name; done, finished; working, half \
+made; waiting, paused for another's part; unconfirmed, perhaps finished, not known; open, not begun; set aside, put \
+by. What you leave out is still given a thing.
 - WHAT THEY LIVED ("what_they_lived_these_days", "important_tasks" with their materials, pictures and story, \
 "small_tasks", "looked_up", "who_they_are_now") and THEIR TASTES ("their_tastes": what they like and dislike - \
 choose styles and colours they would love).
@@ -306,8 +312,8 @@ WHAT YOU MAY ADD (only add: never remove or move what is there; at most {zones} 
 - ONLY THEIR HOME YET ("only_home": its zone id): the world outside is not made until their feelings are known - make \
 no place and no land; everything you add goes in their home, room by room, as warm and full of them as you can.
 - "content_switch": {{"switched": true or false, "what": "..."}} - first: true only when these days show a part of \
-their life the world does not hold yet. Not switched: no new zone (except an important task's own place, below) - \
-make the places there richer instead.
+their life the world does not hold yet - new places for it in the land they are in (never a new land). Not \
+switched: no new zone (except an important task's own place, below) - make the places there richer instead.
 - PLACES, "zones": [{{"kind", "name", "why", "music", ...}}]. Buildings {indoor_kinds}; open places {outdoor_kinds}. \
 A PLACE OF ONE TASK'S WORK SAYS WHICH ("about": "<task id>") - its rooms of a project's work belong to it, \
 whatever they are called. An important task without a place ("its_place" empty) gets one: "task": "<task id>", named as the task is (a \
@@ -361,11 +367,12 @@ its walls; not every place needs one.
 - GROWING: "enlarge": [{{"zone", "why"}}] (at most {enlarged}); "redesign": [{{"zone", "style": one of {styles}, \
 "scale": one of {scales}, "why"}}] (at most {redesigned}) - for a place marked "full" or grown past itself; "merge": \
 [{{"into": "town" or "house", "name", "zones": [ids], "why", "style"}}] - rarely, when what they share has grown.
-- A NEW LAND, when "a_new_region" is given ("feeling": these days feel unlike the land's - open it; "leave": lead \
-them out of the Starting Village; "change": a new chapter of their life; "full": no room left): "region": {{"name", \
+- A NEW LAND, ONLY when "a_new_region" is given ("main_theme": the main theme of their life changed - its scene, its \
+light and its weather are chosen already; "leave": lead them out of the Starting Village; "full": no room left and \
+it could not grow wider - more land of the SAME theme, its look kept). Otherwise the land they are in grows: "region": {{"name", \
 "why", "biome", "layout", "palette", "architecture", "theme", "landmark", "weather", "lights", "music", "catch", \
 "travel", "road"}} - each one of its list: biome {biomes}; layout {layouts}; palette {palettes}; architecture \
-{architectures}; theme {themes}; landmark {landmarks}; lights {lights}; weather {weathers} (a feeling's land keeps \
+{architectures}; theme {themes}; landmark {landmarks}; lights {lights}; weather {weathers} (a new main theme's land keeps \
 its scene's biome, light and weather whatever you say); "travel": true when these days they were away; "catch": 2 to \
 6 of {catchable} - what its waters give (a new "lake" or "waterfall" may say its own).
 - SOUND: a new zone and a new land have their own little tune - "music": {{"track": one of {tracks} (a recorded \
@@ -393,6 +400,17 @@ Answer with only JSON:
 "enlarge": [...], "redesign": [...], "merge": [...], "region": {{...}} (only when you open one)}}
 Empty lists when nothing new is worth adding.
 THEIR TASTES are given as "their_tastes"."""
+#: THE THINGS ARE KEEPSAKES NOW (agent/playkeepsakes.py; the user, 2026-11-24): what the growth's call and each room's
+#: design are told, after their own instructions (each the same every time, for the cache).
+KEEPSAKE_GROW_NOTE = """
+THE THINGS ARE KEEPSAKES NOW (the user, 2026-11-24: "场景里的每个Item，都是有纪念意义的"): each thing of this world is made apart, for one moment of their life, and is the heart of its place. In "items" add ONLY a place's bare structure - a few functional pieces (a bed, a table, a lamp, a chair, a shelf) and, in open places, scenery (trees, hedges, flowers); no "story", no drawn things ("pixels"), no picture made a thing, no great pieces. "arrange" only what grows (trees, crops, flowers). Places, lands, their looks, roads and music as before."""
+KEEPSAKE_ROOM_NOTE = """
+ITS BARE STRUCTURE ONLY, A FEW SIMPLE THINGS (the user, 2026-11-24: "房间里的小item不要太多，仅做简单装饰，核心还是keepsake"; "没有含义的东西还是太多了，可能再砍一半"): the things of this world are KEEPSAKES now, each made apart for one moment of their life - they are the room's heart, set in it later. Lay only its bare structure: a few functional pieces (a bed, a table, a lamp, a chair, a shelf - {furniture} at most) and at most {decor} small plain things of simple decoration - counted with what the room holds already, and a room that holds as many already is given none; in an open place its scenery (trees, hedges, flowers). No thing for each card, no great pieces ("pieces": []), nothing to be made ("make": []), no picture as a thing, no news - leave the floor open round them, room for the keepsakes to come."""
+#: A ROOM'S DESIGN AND ITS LOOK, ONE SYSTEM PROMPT (the user, 2026-11-24: "1-5都做吧"): both calls' language said in
+#: these same words - the language line is the system prompt's first, and a line that differed made the look write
+#: the whole prompt to the cache again - and the library said once at its end (_design_room).
+ROOM_WORDS = '"idea", "looked", "name", "why", "fun_fact" and "task_note"'
+ROOM_LIBRARY_NOTE = "THE LIBRARY NOW - what the rooms before made too, the same for every room of these days:\n"
 
 
 #: A ROOM'S SOUND (the user, 2026-11-17: "不同场景可以是不同音效（这个音效可以ai 生成吗，不能的话ai根据场景自己选吧)"): the
@@ -558,6 +576,12 @@ class PlayWorld:
     #: A new world begins as a house alone (its first land closed, _open_outside) - a test of what grows in a world
     #: already open sets this False.
     START_CLOSED = True
+    #: EVERY THING A KEEPSAKE (agent/playkeepsakes.py; the user, 2026-11-24: "场景里的每个Item，都是有纪念意义的"): the growth
+    #: lays only the bare structure as plain things (a few functional pieces, scenery, a little plain decor) and makes
+    #: its keepsakes apart (_keepsakes) - the filler of before (a room's card things, the story's stations, the materials'
+    #: things, the ground thickened, the news, what a room asked to be made) no longer added. What a world holds already
+    #: is left as it is. A test of the old filler's own workings sets this False.
+    KEEPSAKE_WAY = True
 
     def __init__(self, folder: Path, models: Any, config: Any, context: Optional[Callable[[], str]] = None,
                  pictures: Optional[Callable[[], List[Dict[str, Any]]]] = None,
@@ -569,9 +593,21 @@ class PlayWorld:
                  lineage: Optional[Callable[[], Dict[str, Dict[str, Any]]]] = None,
                  feelings: Optional[Callable[[str, str], Dict[str, List[str]]]] = None,
                  cards: Optional[Callable[[List[str]], Dict[str, List[Dict[str, Any]]]]] = None,
-                 files: Optional[Callable[[str], List[Dict[str, Any]]]] = None) -> None:
+                 files: Optional[Callable[[str, str], List[Dict[str, Any]]]] = None,
+                 project_work: Optional[Callable[[List[str]], Dict[str, Dict[str, Any]]]] = None,
+                 moments: Optional[Callable[[str, str], List[Dict[str, Any]]]] = None,
+                 described: Optional[Callable[[List[str]], Dict[str, Dict[str, Any]]]] = None) -> None:
         self.folder = Path(folder)
-        # Their files on their computer now, by words (`files(words)` - the local index), for things' pictures.
+        # THE MOMENTS OF THEIR RECORD between two times, read only (`moments(since, until)`, playkeepsakes.moments_between)
+        # - what each keepsake stands for (the user, 2026-11-24).
+        self.moments = moments
+        # EACH TASK'S DESCRIPTION BY ITS ID, read only (`described(task_ids)`, playkeepsakes.task_descriptions) - the
+        # design basis of a keepsake of a task's story step or deliverable (the user, 2026-11-24: "用state heartbeat的
+        # task description作为design基础").
+        self.described = described
+        # Their files on their computer now, by a card's words and the project it is of (`files(words, task)` - by
+        # name, in the project's folders: `files_by_name`), for things' pictures; and for a keepsake's task, in its
+        # own folders too (`files(words, task, directories)`, _keepsake_files).
         self.files = files
         self.models, self.config = models, config
         self.context, self.pictures = context, pictures
@@ -588,12 +624,87 @@ class PlayWorld:
         # What the feeling of these days is read from - their words in their chats, the rhythm of their days
         # (`feelings(since, until)`, playmuse.feelings_between).
         self.feelings = feelings
-        # The Work panel's cards of these tasks, read only (`cards(task_ids)`, playmuse.work_cards).
+        # The Work panel's cards of these tasks, read only (`cards(task_ids)`, playmuse.work_cards) - NO LONGER READ
+        # (2026-11-22, the redesign's section 11: stale since 2026-10-29); kept for _card_trees_of, which is not called.
         self.cards = cards
+        # EACH TASK'S PROJECT PICTURE AND WHAT THE WORK STAGE HANDED OVER FOR IT, read only (`project_work(task_ids)`,
+        # playtrees.project_work) - what its work tree is built from, by code (_trees_of).
+        self.project_work = project_work
         self._lock = threading.RLock()
         self._growing = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        #: The growth's call last refused for tokens - a usage limit the client met ({"back", "window", "seen"}) - till
+        #: one answers (`held`).
+        self._limit_met: Optional[Dict[str, Any]] = None
+        #: The hold last told in the log ((level, window), None while it grows) - each start and end of one told once.
+        self._held_told: Optional[tuple] = None
+
+    # -- not enough tokens ---------------------------------------------------------------------------------------
+    #: A limit met whose reset was not said is taken to hold this long.
+    LIMIT_MET_SECONDS = 15 * 60
+
+    def held(self) -> Dict[str, Any]:
+        """ITS CALLS WAITING FOR TOKENS - SAID AS SUCH, NOT AS AN ERROR (the user, 2026-11-22: "token不够的时候和没有
+        subscription处理的情况应该分开（包括play什么的暂停，也要让他知道是token不够而不是没有subscription)"): the room kept for
+        the subscription holds its calls (models/usage_budget.py, asked of the models: `held`), or the client met a usage
+        limit - {"back": when it should come back (UTC, "" not known), "window", "level"}; {} while its calls go."""
+        from ..models import usage_budget
+        from ..models.base import AvailabilityState, FailureClass, ModelAvailability
+        ask = getattr(getattr(self, "models", None), "held", None)
+        try:
+            why = ask(TASK, role_of(TASK)) if callable(ask) else ""
+        except Exception:
+            why = ""
+        pause = None
+        if isinstance(why, str) and why:
+            pause = usage_budget.token_pause(ModelAvailability(False, AvailabilityState.RATE_LIMITED, reason=why,
+                                                               failure_class=FailureClass.TEMPORARY))
+        elif getattr(self, "_limit_met", None):
+            met = self._limit_met
+            back = met.get("back")
+            if (back and back > datetime.now(timezone.utc)) or (
+                    not back and time.time() - float(met.get("seen") or 0) < self.LIMIT_MET_SECONDS):
+                pause = met
+        if not pause:
+            return {}
+        back = pause.get("back")
+        return {"back": back.isoformat() if back else "", "window": str(pause.get("window") or ""),
+                "level": str(pause.get("level") or ""), "why": str(pause.get("why") or "")}
+
+    #: WHAT A HOLD IS, IN THE GROWTH'S WORDS (the user, 2026-11-28: "not enough tokens" was said of a week a third used,
+    #: held for its pace): SAVE - used faster than the time goes, optional features wait; PAUSE and BLOCKED - short.
+    USED_FAST = "used fast: optional features wait"
+    WARNED = "the client says use is high: optional features wait"
+    NOT_ENOUGH = "not enough tokens"
+
+    def held_words(self, held: Dict[str, Any]) -> str:
+        if str(held.get("level") or "") != "save":
+            return self.NOT_ENOUGH
+        return self.WARNED if str(held.get("why") or "") == "warning" else self.USED_FAST
+
+    def _told(self, said: Any) -> None:
+        """THE GROWTH IN THE LOG, A HOLD TOLD ONCE (the user, 2026-11-28: a line each five minutes for thirteen hours):
+        a hold as it starts or changes, its end as it grows again; what it grew each time, as before."""
+        held = said.get("held") if isinstance(said, dict) and isinstance(said.get("held"), dict) else None
+        if held is not None:
+            now = (str(held.get("level") or ""), str(held.get("window") or ""))
+            if now != self._held_told:
+                log.info("the play world waits: %s (%s, back by %s at the latest)", said.get("error"),
+                         "/".join(one for one in now if one), held.get("back") or "not known")
+            self._held_told = now
+            return
+        if self._held_told is not None and not (isinstance(said, dict) and said.get("error") == "growing already"):
+            log.info("the play world goes on: its calls are no longer held")
+            self._held_told = None
+        log.info("the play world grew: %s", said)
+
+    def _met_limit(self, exc: BaseException) -> None:
+        """A call of the growth refused: kept when it was for tokens (`held`); a call that answered clears it."""
+        from ..models import usage_budget
+        pause = usage_budget.token_pause(getattr(exc, "availability", None))
+        if pause and not pause.get("held"):              # the room's own hold is asked as it is now, not kept
+            self._limit_met = {**pause, "seen": time.time()}
 
     # -- kept ----------------------------------------------------------------------------------------------------
     @property
@@ -614,9 +725,53 @@ class PlayWorld:
             down = self._private_taken_down(world)
             doors = self._doors_on_walls(world)
             ways, marked = self._ways_open(world)
-            if self._repeated_shots_down(world) or down or parted or doors or ways or marked:
+            renamed = self._opened_land_words(world)
+            apart = self._great_parts_apart(world)
+            apart = self._parts_own_names(world) or apart
+            if self._repeated_shots_down(world) or down or parted or doors or ways or marked or renamed or apart:
                 self.save(world)
+            # Each land's stretches' looks, as read (2026-12-03) - made from its moods, never kept apart.
+            self._mood_looks(world)
             return world
+
+    @staticmethod
+    def _parts_own_names(world: Dict[str, Any]) -> bool:
+        """A PART NOT NAMED AS ITS GREAT GROUND (the user, 2026-12-02: two signs both "个人智能体发布" - a project named
+        after its first place, its great ground after the project): a part whose name is its ground's takes its own
+        block's name (its concept's "block", as the project's concepts named it), its words in other languages let go
+        (put in the language shown afresh by _translate). Whether any was."""
+        same = lambda a, b: " ".join(str(a or "").split()).lower() == " ".join(str(b or "").split()).lower()  # noqa: E731
+        grounds = {str(z.get("great")): z for z in world.get("zones") or [] if z.get("great")}
+        changed = False
+        for zone in world.get("zones") or []:
+            ground = grounds.get(str(zone.get("in_great") or ""))
+            if ground is None or not same(zone.get("name"), ground.get("name")):
+                continue
+            own = " ".join(str(((zone.get("concept") or {}).get("block")) or "").split())[:60]
+            if not own or same(own, ground.get("name")):
+                continue
+            zone["name"] = own
+            for said in (zone.get("words") or {}).values():
+                if isinstance(said, dict):
+                    said.pop("name", None)
+            changed = True
+        return changed
+
+    def _opened_land_words(self, world: Dict[str, Any]) -> bool:
+        """A LAND OPENED FROM THE HOUSE KEEPS NOT ITS STARTING WORDS (the user, 2026-11-23, of the corner's line: "还不如显示
+        当前地形/主题" - the land opened was named "秋光里的黎明发射场", its words still the house's "Home" / "家", shown
+        over it): a land no longer closed, named otherwise, whose words still say "Home" - its words let go (put in the
+        language shown afresh by _translate). Whether any was."""
+        starter = {"Home", self.STARTER_ZH["Home"]}
+        changed = False
+        for region in world.get("regions") or []:
+            words = region.get("words")
+            if region.get("closed") or not isinstance(words, dict) or str(region.get("name") or "") in starter:
+                continue
+            if any(isinstance(said, dict) and said.get("name") in starter for said in words.values()):
+                region.pop("words", None)
+                changed = True
+        return changed
 
     #: How many things are moved out of the way in one room, at most, each time the world is read.
     WAYS_MOVES_MOST = 16
@@ -664,7 +819,11 @@ class PlayWorld:
         return hashlib.sha1(json.dumps([PlayWorld.WAYS_RULES, rooms, things], default=str).encode("utf-8")).hexdigest()[:16]
 
     def _open_the_way(self, world: Dict[str, Any], zone: Dict[str, Any]) -> int:
-        """One room's ways opened (_ways_open): how many things were moved."""
+        """One room's ways opened (_ways_open): how many things were moved. ONLY WHAT IS IN THE WAY (the user,
+        2026-11-22: "我觉得可以" - mends move only what cannot be reached, never rearrange a room): a thing standing off
+        its floor, one between the part walked to and a part not (one a round, while that opens more), one laid over
+        another - the rest stays where it stands. (A room never grows over its things any more - _grow_in_place - so
+        its walls do not come down on them.)"""
         left, top, w, h = self.floor_of(zone)
         # its floor as the page lays it: its own outline, a pentagon, a star (2026-11-21: a pentagon walked as a
         # square - its wings shut off by what stood in them), less the walls inside it
@@ -931,7 +1090,16 @@ class PlayWorld:
             self.folder.mkdir(parents=True, exist_ok=True)
             spare = self.path.with_suffix(".json.new")
             spare.write_text(json.dumps(world, ensure_ascii=False, indent=1), encoding="utf-8")
-            spare.replace(self.path)
+            # WINDOWS MAY HOLD THE FILE A MOMENT (a virus scan, the indexer, a reader just closing it): "Access is
+            # denied" on the swap - tried again a few times, a little later each, before it is said (2026-11-24).
+            for wait in (0.05, 0.1, 0.25, 0.5, 1.0, None):
+                try:
+                    spare.replace(self.path)
+                    break
+                except PermissionError:
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
 
     def world(self) -> Dict[str, Any]:
         """The world, made the first time it is asked for: a home, nothing in it but a bed and a window. THERE, IT IS
@@ -945,6 +1113,10 @@ class PlayWorld:
             start = self._start(now)
             world = {"version": 1, "born": now, "grown_at": "", "caught_up": start, "drawn_from": start, "zones": [],
                      "items": [], "growths": []}
+            # DRAWN AGAIN (a world before this one designed rooms): its rooms' designs over the days drawn before are
+            # "redrawn" (DESIGN_CAUSES; 2026-11-22), what they cost told apart.
+            if (self.folder / ROOM_DESIGNS_FILE).exists():
+                world["redrawn"] = now
             regions.migrate(world, CELL_W, CELL_H)
             # A HOUSE, NOT A VILLAGE (the user, 2026-11-19: "不要从起始村，从一个起始房子，是看不到外面的那种"): the first land
             # closed - only the house is there, no world round it - till the feeling of their days opens it
@@ -1087,10 +1259,11 @@ class PlayWorld:
         """The column of a room's door, in its bottom wall - where it was made."""
         return int(zone.get("door") or zone["x"] + 1 + zone["w"] // 2)
 
-    def _place(self, world: Dict[str, Any], zone: Dict[str, Any], kind: str) -> Optional[Tuple[int, int]]:
+    def _place(self, world: Dict[str, Any], zone: Dict[str, Any], kind: str,
+               size: Optional[Tuple[int, int]] = None) -> Optional[Tuple[int, int]]:
         """Where a thing of `kind` fits in `zone` - on its wall or its floor, the door's way and the row before it
-        kept free; None when it is full."""
-        size = ITEM_KINDS[kind]["size"]
+        kept free; None when it is full. `size`: a thing of its own size (a keepsake), not its kind's."""
+        size = tuple(size) if size else ITEM_KINDS[kind]["size"]
         outdoor = ZONE_KINDS.get(zone["kind"], {}).get("outdoor")
         taken = set()
         for one in world["items"]:
@@ -1099,6 +1272,11 @@ class PlayWorld:
             w, h = item_size(one)
             taken |= {(one["x"] + dx, one["y"] + dy) for dx in range(w) for dy in range(h)}
         taken |= places.inner_walls(zone) | places.pool_water(zone)
+        taken |= self._great_parts_tiles(world, zone)    # an estate: its places' ground not its own
+        # A keepsake as it is seen: nothing set in its ring (the user, 2026-11-26: "不要overlap").
+        for one in world["items"]:
+            if one["zone"] == zone["id"] and self._is_keepsake(one):
+                taken |= self._shown_tiles(one)
         if places.inner_walls(zone):                   # a doorway in an inside wall kept clear on both sides
             walls = places.inner_walls(zone)
             left, top, w, h = self.floor_of(zone)
@@ -1140,27 +1318,55 @@ class PlayWorld:
     #: The blocks a room may grow over for its cards, smallest first (cells across, down).
     CARD_SPANS = ((1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (2, 3), (3, 3), (4, 3), (4, 4))
 
-    def _fit_to_cards(self, world: Dict[str, Any], zone: Dict[str, Any], cards: int) -> bool:
+    def _fit_to_cards(self, world: Dict[str, Any], zone: Dict[str, Any], cards: int, at: str = "") -> bool:
         """A ROOM AS LARGE AS ITS WORK, BEFORE IT IS DESIGNED: its floor - the tiles one can stand on, its outline's
         (a star, a triangle) and walls taken off - ROOM_BASE_TILES and TILES_A_CARD for each card; over more cells if
-        one does not hold it; never made smaller, a great ground's part kept as its plan made it. WHERE IT STANDS NOT
-        ENOUGH, IT IS MADE LARGER ALL THE SAME (the user, 2026-11-20: "原地不够是一定要扩大的，找个新的地方，哪怕生成新的土地也行";
-        "不能原地能扩多大扩多大，一定要找新的土地expand， 新的土地沿用当前主题"): grown where it stands; else moved, whole, to
-        free ground in its land (_resize); else to a land of its own opened beside the others, its theme the same
-        (_district) - never grown only part of the way. Whether it grew."""
+        one does not hold it; never made smaller, a great ground's part kept as its plan made it. A PLACE ONCE PUT
+        DOWN NEVER MOVES (the user, 2026-11-22: "我觉得可以" - asked why Play's layout changed so much each day; it was
+        moved to free ground, or to a land of its own, when it could not grow where it stood): it takes the free
+        ground beside it, its things and its door where they are (_grow_in_place); where that ground is not free, it
+        gets AN ANNEX beside it for the rest (_add_annex) - its own small design, what was designed here kept as it
+        is. The world has no floors above, so an annex alone. Whether it grew or was given one."""
         if zone.get("plot") or zone.get("great") or zone.get("in_great") or not (cards or zone.get("shape")):
             return False
         want = self.ROOM_BASE_TILES + self.TILES_A_CARD * cards
-        floor = lambda w, h: len(self._floor_tiles({**zone, "w": w, "h": h, "door": zone["x"] + 1 + w // 2}))  # noqa: E731
+        floor = lambda w, h: len(self._floor_tiles({**zone, "w": w, "h": h}))  # noqa: E731   (its door where it is)
         if floor(zone["w"], zone["h"]) >= want:
             return False
+        target = self._size_for(zone, want)
+        if target is None:
+            return False
+        span, (w, h) = target
+        if (w, h) != (zone["w"], zone["h"]) and floor(w, h) > floor(zone["w"], zone["h"]) \
+                and self._grow_in_place(world, zone, w, h, span):
+            zone.setdefault("grown", []).append({"at": at, "what": f"{zone['w']} x {zone['h']}", "how": "where it stood",
+                                                 "why": f"room for its {cards} cards" if cards else "room in its outline"})
+            log.info("a room grown for its cards where it stands: %s to %d x %d", zone.get("name"), zone["w"], zone["h"])
+            return True
+        # NOT FREE BESIDE IT: what it cannot hold goes to an annex - the cards beyond what its floor holds (an outline
+        # with no work in it is left as it is).
+        if not cards:
+            return False
+        held = max(0, (floor(zone["w"], zone["h"]) - self.ROOM_BASE_TILES) // self.TILES_A_CARD)
+        rest = max(1, cards - held)
+        annex = self._add_annex(world, zone, self.ROOM_BASE_TILES + self.TILES_A_CARD * rest, at or _now(),
+                                f"room for {rest} more of its cards")
+        if annex is None:
+            log.info("a room could not be made large enough where it stands, nor given an annex: %s", zone.get("name"))
+            return False
+        return True
+
+    def _size_for(self, zone: Dict[str, Any], want: int) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        """The size a place would need for `want` tiles of floor, its shape kept - the shorter side grown first - over
+        the smallest span that holds it (the largest when none does): (span, (w, h)); None when it is at its largest."""
+        floor = lambda w, h: len(self._floor_tiles({**zone, "w": w, "h": h}))  # noqa: E731
         outdoor = bool(ZONE_KINDS.get(zone["kind"], {}).get("outdoor"))
         here = places.span_of(zone)
 
         def grown_to(span: Tuple[int, int]) -> Tuple[int, int]:
             most_w, most_h = places.most_size(span, CELL_W, CELL_H, outdoor)
             w, h = max(zone["w"], 1), max(zone["h"], 1)
-            while floor(w, h) < want and (w < most_w or h < most_h):   # its shape kept: the shorter side grown first
+            while floor(w, h) < want and (w < most_w or h < most_h):
                 if (h < most_h and h * most_w <= w * most_h) or w >= most_w:
                     h += 1
                 else:
@@ -1169,73 +1375,464 @@ class PlayWorld:
 
         spans = [s for s in self.CARD_SPANS if s[0] >= here[0] and s[1] >= here[1]]
         if not spans:
-            return False
-        # The smallest span that holds it (the largest when none does): its size.
-        target = next(((s, grown_to(s)) for s in spans if floor(*grown_to(s)) >= want), None) \
+            return None
+        return next(((s, grown_to(s)) for s in spans if floor(*grown_to(s)) >= want), None) \
             or (spans[-1], grown_to(spans[-1]))
-        span, (w, h) = target
-        if (w, h) == (zone["w"], zone["h"]):
+
+    def _grow_in_place(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int,
+                       span: Optional[Tuple[int, int]] = None, keep_things: bool = True) -> bool:
+        """GROWN WHERE IT STANDS, OVER THE FREE GROUND BESIDE IT (the user, 2026-11-22: "我觉得可以"): its corner (x, y)
+        and its door kept, only wider to the right and deeper below - into ground no other place, no landmark's square
+        and no land's edge takes (GAP kept round each), inside its land's outline if it stood inside it. KEEP_THINGS
+        (all but a redesign, which lays them out again): every thing of it still stands where it does - on its floor
+        as the grown room's outline and inside walls fall, off a new doorway - and every part of it walked to before
+        is walked to still, from its door. Never smaller. Whether it grew."""
+        if w < zone["w"] or h < zone["h"] or (w, h) == (zone["w"], zone["h"]):
             return False
-        was = (zone["x"], zone["y"], zone.get("region"))
-        how = ""
-        if self._resize(world, zone, w, h, span):        # where it stands, or free ground in its land
-            how = "where it stood" if (zone["x"], zone["y"]) == was[:2] else "moved to free ground in its land"
-        elif self._to_new_land(world, zone, w, h, span):
-            how = "moved to a land of its own"
-        else:                                            # never left too small where it stands
-            log.info("a room could not be made large enough anywhere: %s (%d x %d)", zone.get("name"), w, h)
+        region = next((one for one in world.get("regions") or [] if one["id"] == zone.get("region")),
+                      (world.get("regions") or [{}])[0])
+        grown = {**zone, "w": w, "h": h, **({"span": list(span)} if span else {})}
+        r = places.zone_rect(grown)
+        if region and "ox" in region and "oy" in region:
+            b = places.bounds(region)
+            if r[0] < b[0] or r[1] < b[1] or r[2] > b[2] or r[3] > b[3]:
+                return False
+            if places.within_shape(region, places.zone_rect(zone)) and not places.within_shape(region, r):
+                return False                             # it stood inside its land's outline: it stays inside it
+        # Every other place, but the project's ground it stands on (open ground, its own); the landmarks' squares.
+        taken = [places.zone_rect(one) for one in world["zones"] if one["id"] != zone["id"]
+                 and not (one.get("plot") and self._stands_on(zone, one))]
+        taken += [sq for sq in (places.square(one) for one in world.get("regions") or []) if sq]
+        if any(r[0] < g[2] + places.GAP and r[2] > g[0] - places.GAP and r[1] < g[3] + places.GAP and r[3] > g[1] - places.GAP
+               for g in taken):
             return False
-        dx, dy = zone["x"] - was[0], zone["y"] - was[1]
-        if dx or dy:
-            for one in world["items"]:                  # moved to where it fits: its things with it
-                if one.get("zone") == zone["id"]:
-                    one["x"] += dx
-                    one["y"] += dy
-        zone.setdefault("grown", []).append({"at": "", "what": f"{zone['w']} x {zone['h']}", "how": how,
-                                             "why": f"room for its {cards} cards" if cards else "room in its outline"})
-        log.info("a room grown for its cards: %s to %d x %d (%s)", zone.get("name"), zone["w"], zone["h"], how)
+        if keep_things:
+            mine = [one for one in world["items"] if one.get("zone") == zone["id"]]
+            floor_now, floor_then = self._floor_tiles(zone), self._floor_tiles(grown)
+            doorways = places.inner_doorways(grown) - places.inner_doorways(zone)
+            for one in mine:
+                spec = ITEM_KINDS.get(one.get("kind") or "") or {}
+                if spec.get("wall") and indoors(zone) and one["y"] < zone["y"] + 3:
+                    continue                             # on its top wall, which only grows longer
+                tiles = self._tiles_of(one)
+                if tiles <= floor_now and not tiles <= floor_then:
+                    return False                         # a new wall or outline through it
+                if tiles & doorways and not (one.get("hang") or one.get("on") or spec.get("under")):
+                    return False                         # standing in a new doorway
+            if (self._walked_from_door(zone, floor_now, mine) & floor_then) - self._walked_from_door(grown, floor_then, mine):
+                return False                             # a part walked to before no longer is (a new wall's own tiles aside)
+        zone.update(w=w, h=h)
+        if span:
+            zone["span"] = list(span)
         return True
 
-    def _to_new_land(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int,
-                     span: Tuple[int, int]) -> bool:
-        """A room too large for any free ground in its land, moved to a land of its own (_district: beside the
-        others, its land the same as where it stood, spread as far as it needs) - its size `w` x `h`. Whether it
-        could be (its things are moved by the caller)."""
-        owner = str(zone.get("task") or zone.get("part_of") or zone["id"])
-        others = [places.zone_rect(one) for one in world["zones"] if one["id"] != zone["id"]]
-        spot, region = None, None
-        for more in (2, 4, 8, 16):                      # spread further while it does not hold it
+    @staticmethod
+    def _great_parts_tiles(world: Dict[str, Any], zone: Dict[str, Any]) -> set:
+        """A PROJECT'S ESTATE: THE GROUND ITS OWN PLACES STAND ON - its halls AND its open places, a garden, a yard (the
+        user, 2026-12-02: "A+ C" - its things were laid on two gardens standing on it, over theirs, only its halls
+        left out) - never its open ground. None for any other place."""
+        if not zone.get("great"):
+            return set()
+        tiles = set()
+        for one in world.get("zones") or []:
+            if one.get("in_great") == zone["great"] and one.get("id") != zone.get("id"):
+                x0, y0, x1, y1 = places.zone_rect(one)
+                tiles |= {(x, y) for x in range(x0, x1) for y in range(y0, y1)}
+        return tiles
+
+    def _great_parts_apart(self, world: Dict[str, Any]) -> int:
+        """WHAT AN ESTATE LAID ON ITS OWN PLACES, MOVED TO ITS OPEN GROUND (the user, 2026-12-02: "A+ C" - fourteen of its
+        things over two gardens' and their things): each thing of the estate standing on ground one of its places
+        stands on, put where a keepsake of its size would go (_keepsake_spot - its places' ground never) - or, its
+        outline's open ground too small for it (an estate's places may take most of it), on the nearest ground in its
+        box that nothing stands on (`_open_spot`) - what was set on it with it; one with no room at all left where it
+        is. How many were moved."""
+        moved = 0
+        for zone in list(world.get("zones") or []):
+            parts = self._great_parts_tiles(world, zone)
+            if not parts:
+                continue
+            over = [o for o in world.get("items") or [] if o.get("zone") == zone["id"]
+                    and not (o.get("on") or o.get("hang")) and self._tiles_of(o) & parts]
+            if not over:
+                continue
+            # ITS OWN GROUND FIRST, GROWN IF IT MUST BE (the user, 2026-12-02: "都可以" - _enlarge_great): as much more as
+            # those that find no spot on it now need.
+            homeless = [one for one in over if self._spot_apart(world, zone, one) is None]
+            if homeless:
+                want = sum((item_size(one)[0] + 2) * (item_size(one)[1] + 2) for one in homeless)
+                self._enlarge_great(world, zone, "its things on its own places", _now(), want)
+            annexes = [z for z in world["zones"] if z.get("annex_of") == zone["id"]]
+            for one in over:
+                w, h = item_size(one)
+                to, spot = zone, self._spot_apart(world, zone, one)
+                for annex in annexes:
+                    if spot is None:
+                        to, spot = annex, self._spot_apart(world, annex, one)
+                if spot is None:
+                    to = zone
+                    at = world["items"].index(one)
+                    world["items"].pop(at)
+                    spot = self._open_spot(world, zone, w, h, (one["x"], one["y"])) or \
+                        self._open_spot(world, zone, w, h, (one["x"], one["y"]), self.OPEN_SPREAD)
+                    world["items"].insert(at, one)
+                if spot is None:
+                    continue
+                dx, dy = spot[0] - one["x"], spot[1] - one["y"]
+                for this in world["items"]:
+                    if this is one or (this.get("zone") == zone["id"] and one.get("id")
+                                       and one["id"] in (this.get("on"), this.get("hang"))):
+                        this["x"], this["y"] = this["x"] + dx, this["y"] + dy
+                        this["zone"] = to["id"]
+                moved += 1
+        if moved:
+            log.info("things of an estate moved off its own places to its open ground: %d", moved)
+        return moved
+
+    def _spot_apart(self, world: Dict[str, Any], zone: Dict[str, Any], one: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+        """Where a thing would go on `zone`, itself out of the way (_great_parts_apart): its place in the list kept."""
+        w, h = item_size(one)
+        at = world["items"].index(one)
+        world["items"].pop(at)
+        try:
+            return self._keepsake_spot(world, zone, w, h)
+        finally:
+            world["items"].insert(at, one)
+
+    def _ground_free(self, world: Dict[str, Any], grown: Dict[str, Any], own: set) -> bool:
+        """WHETHER A GREAT GROUND MAY STAND AS `grown` (x, y, w, h): in its land, inside its land's outline if it stood
+        inside it, GAP off every place not its own (`own`: its id, its places') and every landmark's square."""
+        region = next((one for one in world.get("regions") or [] if one["id"] == grown.get("region")), None)
+        r = places.zone_rect(grown)
+        if region and "ox" in region and "oy" in region:
+            b = places.bounds(region)
+            if r[0] < b[0] or r[1] < b[1] or r[2] > b[2] or r[3] > b[3]:
+                return False
+            if not places.within_shape(region, r) and (grown.get("_was_inside") is None or grown["_was_inside"]):
+                return False
+        taken = [places.zone_rect(one) for one in world["zones"] if one["id"] not in own]
+        taken += [sq for sq in (places.square(one) for one in world.get("regions") or []) if sq]
+        return not any(r[0] < g[2] + places.GAP and r[2] > g[0] - places.GAP and r[1] < g[3] + places.GAP
+                       and r[3] > g[1] - places.GAP for g in taken)
+
+    def _ground_own(self, world: Dict[str, Any], zone: Dict[str, Any]) -> set:
+        """A great ground's own: itself and its places."""
+        return {zone["id"]} | {z["id"] for z in world["zones"] if zone.get("great") and z.get("in_great") == zone["great"]}
+
+    #: How far a great ground is tried grown at most, rows or columns (_grow_great).
+    GREAT_GROW_MOST = 30
+
+    def _grow_great(self, world: Dict[str, Any], zone: Dict[str, Any], want: int) -> bool:
+        """A GREAT GROUND GROWN WHERE IT STANDS (the user, 2026-12-02: "自动扩大时按上表的顺序走：长方形直接扩 → 能延长的就
+        延长 → 不行就接弯边凸起"): `want` tiles more of open ground, over free ground only (_ground_free - its own places
+        in it never in the way), its outline as it was and every thing and place of it where it stands:
+        a rectangle made larger; an outline with open ends (playgreat.OPEN_ENDED - a band, a parallelogram) made LONGER
+        along itself, its outline reckoned over its old box going on past it; else - and any outline closed all round -
+        a ROUNDED LOBE joined to it below or to its right ("added": a blob of its own box, reaching two rows into it so
+        the join is round). The least growth that gives `want`; else the most there is room for, if a little.
+        Whether it grew."""
+        floor = self._floor_tiles(zone)
+        if not floor or want <= 0:
+            return False
+        fx, fy, fw, fh = zone["x"], zone["y"] + 1, zone["w"], zone["h"]
+        shape = copy.deepcopy(zone.get("shape") or {"kind": "rect"})
+        kind = str(shape.get("kind") or "rect")
+        own = self._ground_own(world, zone)
+        region = next((one for one in world.get("regions") or [] if one["id"] == zone.get("region")), None)
+        was_inside = bool(region and "ox" in region and places.within_shape(region, places.zone_rect(zone)))
+        based = {**shape, "box": shape.get("box") or [fx, fy, fw, fh]}
+        tries: List[Tuple[int, str, Tuple[int, int, int, int], Dict[str, Any]]] = []   # (more box, way, l/t/r/b, shape)
+        if kind == "rect" and not shape.get("added"):
+            for d in range(1, self.GREAT_GROW_MOST + 1):
+                tries += [(fw * d, "larger", (0, 0, 0, d), shape), (fh * d, "larger", (0, 0, d, 0), shape)]
+        elif kind in great.OPEN_ENDED:
+            for d in range(1, self.GREAT_GROW_MOST + 1):
+                e = max(1, round(d * fw / max(1, fh)))
+                for t, b in ((0, d), (d, 0)):
+                    for l, r in ((0, 0), (0, e), (e, 0)):
+                        tries.append(((fw + l + r) * (fh + d) - fw * fh, "longer", (l, t, r, b), based))
+                tries += [(fh * d, "longer", (d, 0, 0, 0), based), (fh * d, "longer", (0, 0, d, 0), based)]
+        bottom = max(y for _, y in floor)
+        xs = [x for x, y in floor if y == bottom]
+        right = max(x for x, _ in floor)
+        ys = [y for x, y in floor if x == right]
+        a0, a1 = min(xs) - 1, max(xs) + 2
+        b0, b1 = min(ys) - 1, max(ys) + 2
+        if a1 - a0 < 6:
+            a0, a1 = a0 - (6 - (a1 - a0)) // 2, a0 - (6 - (a1 - a0)) // 2 + 6
+        if b1 - b0 < 6:
+            b0, b1 = b0 - (6 - (b1 - b0)) // 2, b0 - (6 - (b1 - b0)) // 2 + 6
+        lobes = []
+        had = list(based.get("added") or [])
+        for d in range(2, self.GREAT_GROW_MOST + 1):     # a lobe: reaching two rows into it, d past it
+            under = [a0, bottom - 1, a1 - a0, d + 2]     # below its last row of ground
+            lobes.append(((a1 - a0) * d, "lobe", (max(0, fx - a0), 0, max(0, a1 - fx - fw), max(0, bottom + 1 + d - fy - fh)),
+                          {**based, "added": had + [under]}))
+            side = [right - 1, b0, d + 2, b1 - b0]       # right of its last column of ground
+            lobes.append(((b1 - b0) * d, "lobe", (0, max(0, fy - b0), max(0, right + 1 + d - fx - fw), max(0, b1 - fy - fh)),
+                          {**based, "added": had + [side]}))
+        tries = sorted(tries, key=lambda one: one[0]) + sorted(lobes, key=lambda one: one[0])
+        best = None
+        for _, way, (l, t, r, b), outline in tries:
+            grown = {**zone, "x": fx - l, "y": zone["y"] - t, "w": fw + l + r, "h": fh + t + b, "shape": outline,
+                     "_was_inside": was_inside}
+            if not self._ground_free(world, grown, own):
+                continue
+            now = self._floor_tiles(grown)
+            if not floor <= now:
+                continue                                 # never a tile of it lost
+            gained = len(now - floor)
+            if gained >= want:
+                best = (gained, way, grown)
+                break
+            if gained >= self.ROOM_BASE_TILES // 3 and (best is None or gained > best[0]):
+                best = (gained, way, grown)
+        if best is None:
+            return False
+        gained, way, grown = best
+        if (grown["x"], grown["y"]) != (zone["x"], zone["y"]) and not zone.get("door"):
+            zone["door"] = self.door_of(zone)            # its way in where it was
+        before = zone["w"] * zone["h"]
+        zone.update({k: grown[k] for k in ("x", "y", "w", "h", "shape")})
+        kept = (world.get("great") or {}).get(str(zone.get("great") or ""))
+        if kept and kept.get("area"):                    # its own growth never taken for its places' (GREAT_REDO_GROWN)
+            kept["area"] = int(kept["area"]) + zone["w"] * zone["h"] - before
+        log.info("a great ground grown where it stands: %s (%d more tiles of ground, %s)", zone.get("name"), gained, way)
+        return True
+
+    def _move_great(self, world: Dict[str, Any], zone: Dict[str, Any], want: int, at: str, own_land: bool) -> bool:
+        """A GREAT GROUND MOVED WHOLE, THEN GROWN (the user, 2026-12-02: "都可以"): to the nearest free ground in its land
+        that holds it and `want` tiles more - or, `own_land`, in a land of its own (_district) - its places, its things,
+        their doors carried with it where they stood in it; then grown there (_grow_great). Put back where it was if it
+        cannot be. Whether it was."""
+        pid = str(zone.get("great") or "")
+        group = [z for z in world["zones"] if z["id"] in self._ground_own(world, zone)]
+        ids = {z["id"] for z in group}
+        region = next((one for one in world.get("regions") or [] if one["id"] == zone.get("region")), None)
+        if own_land:
             try:
-                region = self._district(world, owner, zone, _now(), area=w * h * more)
+                region = self._district(world, pid, zone, at, name=str(zone.get("name") or ""),
+                                        area=int(zone["w"] * zone["h"] * 1.5) + want)
             except Exception:
                 log.info("no land of its own could be opened for %s", zone.get("name"), exc_info=True)
                 return False
-            if region.get("id") == zone.get("region"):
-                return False
-            spot = places.find_spot(world, region, zone["kind"], w, h, places.heart(world, region), zone["id"], others)
-            if spot is not None:
-                break
-        if spot is None or region is None:
+        if region is None:
             return False
-        zone.update(x=spot[0], y=spot[1], w=w, h=h, span=list(span), region=region["id"])
-        zone["door"] = zone["x"] + 1 + zone["w"] // 2
-        # Its own grounds go with it, beside it in the new land, their things with them.
-        for ground in [one for one in world["zones"] if one.get("grounds_of") == zone["id"]]:
-            before = ground.get("region")
-            ground["region"] = region["id"]
-            if not self._move(world, ground, (zone["x"] + zone["w"] / 2, zone["y"] + zone["h"] / 2)):
-                ground["region"] = before
+        more = math.ceil(want / max(1, zone["w"])) + 2
+        others = [places.zone_rect(one) for one in world["zones"] if one["id"] not in ids]
+        anchor = places.heart(world, region) if own_land else (zone["x"] + zone["w"] / 2, zone["y"] + zone["h"] / 2)
+        spot = places.find_spot(world, region, "estate", zone["w"], zone["h"] + more, anchor, pid, others)
+        if spot is None or (not own_land and tuple(spot) == (zone["x"], zone["y"])):
+            return False
+        was = copy.deepcopy({"zones": group, "items": [o for o in world["items"] if o.get("zone") in ids],
+                             "great": (world.get("great") or {}).get(pid)})
+        self._shift_great(world, group, spot[0] - zone["x"], spot[1] - zone["y"], region["id"])
+        if self._grow_great(world, zone, want):
+            return True
+        for one in was["zones"]:                         # put back as it was
+            here = next(z for z in world["zones"] if z["id"] == one["id"])
+            here.clear()
+            here.update(one)
+        back = {o["id"]: o for o in was["items"] if o.get("id")}
+        for one in world["items"]:
+            if one.get("id") in back:
+                one.clear()
+                one.update(back[one["id"]])
+        if was["great"] is not None:
+            world["great"][pid] = was["great"]
+        return False
+
+    @staticmethod
+    def _shift_great(world: Dict[str, Any], group: List[Dict[str, Any]], dx: int, dy: int, region: str) -> None:
+        """A great ground and its places moved by dx, dy into `region`: each one's corner, door, inner doors and grown
+        ground, their things; its kept box."""
+        ids = {z["id"] for z in group}
+        for z in group:
+            z["x"], z["y"], z["region"] = z["x"] + dx, z["y"] + dy, region
+            if z.get("door"):
+                z["door"] = int(z["door"]) + dx
+            for door in z.get("inner_doors") or []:
+                door["x"], door["y"] = door["x"] + dx, door["y"] + dy
+            shape = z.get("shape") or {}
+            if shape.get("box"):
+                shape["box"] = [shape["box"][0] + dx, shape["box"][1] + dy, shape["box"][2], shape["box"][3]]
+            if shape.get("added"):
+                shape["added"] = [[a[0] + dx, a[1] + dy, a[2], a[3]] for a in shape["added"]]
+            kept = (world.get("great") or {}).get(str(z.get("great") or ""))
+            if kept and kept.get("box"):
+                b = kept["box"]
+                kept["box"] = [b[0] + dx, b[1] + dy, b[2], b[3]]
+        for one in world["items"]:
+            if one.get("zone") in ids:
+                one["x"], one["y"] = one["x"] + dx, one["y"] + dy
+
+    def _enlarge_great(self, world: Dict[str, Any], zone: Dict[str, Any], why: str, at: str, want: int = 0) -> bool:
+        """A GREAT GROUND FULL, MADE LARGER (the user, 2026-12-02: "如果大地扩大地不够了怎么办" - then "都可以" to the
+        order): grown where it stands (_grow_great); else an annex of open ground beside it (_add_annex - one at a time,
+        another only once the last is full); else moved whole in its land to more room, then grown (_move_great); else
+        into a land of its own (_move_great own_land). Never designed again for it (its calls the project's own). `want`:
+        the open ground it needs - a quarter more of what it has, ROOM_BASE_TILES at least, when not said. Whether it
+        was."""
+        open_now = len(self._floor_tiles(zone) - self._great_parts_tiles(world, zone))
+        want = int(want or max(self.ROOM_BASE_TILES, open_now // 4))
+        how = None
+        if self._grow_great(world, zone, want):
+            how = "where it stood"
+        else:
+            annexes = [z for z in world["zones"] if z.get("annex_of") == zone["id"]]
+            if annexes and not self._full(world, annexes[-1]):
+                log.info("a great ground's enlargement passed over: its annex has room still (%s)", zone.get("name"))
+                return False
+            if self._add_annex(world, zone, want, at, why or "more room") is not None:
+                return True
+            if self._move_great(world, zone, want, at, own_land=False):
+                how = "moved to more room"
+            elif self._move_great(world, zone, want, at, own_land=True):
+                how = "moved to a land of its own"
+        if how is None:
+            # THE LAST WAY, DESIGNED AGAIN LARGER (the user, 2026-12-02: "整块重画做一个兜底，只在完全做不出来的时候做（因为花很
+            # 多token)"): asked of the next growth (_great_grounds - its survey, its plan, its design: the model's calls),
+            # never here, under the world's lock.
+            kept = (world.get("great") or {}).get(str(zone.get("great") or ""))
+            if kept is not None and not kept.get("redo"):
+                kept["redo"] = {"at": at, "want": want, "why": why[:300]}
+            log.info("a great ground could not be made larger: %s - designed again larger at the next growth",
+                     zone.get("name"))
+            return False
+        zone.setdefault("grown", []).append({"at": at, "what": f"{zone['w']} x {zone['h']}", "how": how,
+                                             "why": why[:300]})
         return True
 
-    def _grow_room(self, world: Dict[str, Any], zone: Dict[str, Any], at: str, why: str) -> bool:
-        """A room full made larger within its cells - deeper first, then wider - its growth kept with its date.
-        Whether it could be (beyond its cells it is the model's to enlarge or redesign)."""
-        most_w, most_h = self._most(zone)
-        if zone["h"] < most_h:
-            zone["h"] += 1
-        elif zone["w"] < most_w:
-            zone["w"] += 1
+    #: How far past an estate's box a thing of it too large for its open ground may stand (_great_parts_apart).
+    OPEN_SPREAD = 6
+
+    def _open_spot(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int,
+                   near: Tuple[int, int], spread: int = 0) -> Optional[Tuple[int, int]]:
+        """THE NEAREST GROUND IN AN ESTATE'S BOX A THING OF w x h MAY STAND ON (_great_parts_apart): never another place's
+        ground, never over anything standing nor a keepsake's ring; its outline's own ground first. `spread`: as far past
+        its box - on its land, inside the land's outline, a tile off every other place. None when none."""
+        bx0, by0, bx1, by1 = places.zone_rect(zone)
+        x0, y0, x1, y1 = bx0 - spread, by0 - spread, bx1 + spread, by1 + spread
+        region = next((one for one in world.get("regions") or [] if one.get("id") == zone.get("region")), None)
+        if spread and region and "ox" in region and "oy" in region:
+            b = places.bounds(region)
+            x0, y0, x1, y1 = max(x0, b[0]), max(y0, b[1]), min(x1, b[2]), min(y1, b[3])
+        taken = set(self._great_parts_tiles(world, zone))
+        for other in world.get("zones") or []:
+            if other.get("id") != zone.get("id"):
+                a, b, c, d = places.zone_rect(other)
+                pad = 1 if spread else 0
+                taken |= {(x, y) for x in range(a - pad, c + pad) for y in range(b - pad, d + pad)}
+        for one in world.get("items") or []:
+            taken |= self._shown_tiles(one)
+        floor = self._floor_tiles(zone)
+        best = None
+        for y in range(y0, y1 - h + 1):
+            for x in range(x0, x1 - w + 1):
+                tiles = {(x + dx, y + dy) for dx in range(w) for dy in range(h)}
+                if tiles & taken or self._shown_tiles({"kind": "keepsake", "x": x, "y": y, "w": w, "h": h}) & taken:
+                    continue
+                boxed = bx0 <= x and by0 <= y and x + w <= bx1 and y + h <= by1
+                if not boxed and region and "ox" in region and not places.within_shape(region, (x, y, x + w, y + h)):
+                    continue
+                rank = (not boxed, not tiles <= floor, abs(x - near[0]) + abs(y - near[1]))
+                if best is None or rank < best[0]:
+                    best = (rank, (x, y))
+        return best[1] if best else None
+
+    @staticmethod
+    def _stands_on(zone: Dict[str, Any], ground: Dict[str, Any]) -> bool:
+        """Whether a place stands inside a project's ground (its rect within the ground's)."""
+        r, g = places.zone_rect(zone), places.zone_rect(ground)
+        return ground.get("region") == zone.get("region") and g[0] <= r[0] and g[1] <= r[1] and r[2] <= g[2] and r[3] <= g[3]
+
+    def _walked_from_door(self, zone: Dict[str, Any], floor: set, items: List[Dict[str, Any]]) -> set:
+        """The floor walked to from a place's door (an open place's, or a room open in front: its whole front row) over
+        what nothing stands on."""
+        covered = set()
+        for one in items:
+            spec = ITEM_KINDS.get(one.get("kind") or "") or {}
+            if not spec.get("wall") and not spec.get("under") and not one.get("on") and not one.get("hang"):
+                covered |= self._tiles_of(one)
+        free = floor - covered
+        if not free:
+            return set()
+        bottom = max(y for _x, y in floor)
+        if self._has_door(zone):
+            starts = [(int(zone["door"]) + d, bottom) for d in range(DOOR_W)]
         else:
+            starts = [(x, y) for x, y in floor if y == bottom]
+        seen, todo = set(), [one for one in starts if one in free]
+        while todo:
+            at = todo.pop()
+            if at in seen or at not in free:
+                continue
+            seen.add(at)
+            todo += [(at[0] + 1, at[1]), (at[0] - 1, at[1]), (at[0], at[1] + 1), (at[0], at[1] - 1)]
+        return seen
+
+    #: How far an annex is looked for from its room, at first (find_spot takes the nearest free ground to it).
+    ANNEX_BESIDE = 2
+
+    def _add_annex(self, world: Dict[str, Any], zone: Dict[str, Any], want: int, at: str,
+                   why: str) -> Optional[Dict[str, Any]]:
+        """AN ANNEX BESIDE IT (the user, 2026-11-22: "我觉得可以" - a place that cannot grow where it stands gets an annex
+        beside it, never moved): a place of its kind and style on the nearest free ground beside it in its land, as
+        large as `want` tiles of floor need (its shape the code's plain one), joined to it ("annex_of") and of its work
+        ("part_of"), designed on its own (play_world_room:annex) - the room it belongs to left as it is. An annex's annex
+        is its room's. None when its land has no free ground for it."""
+        root = next((z for z in world["zones"] if z["id"] == zone.get("annex_of")), None) or zone
+        region = next((r for r in world.get("regions") or [] if r["id"] == root.get("region")), None)
+        if region is None:
+            return None
+        kind = root["kind"]
+        outdoor = bool(ZONE_KINDS.get(kind, {}).get("outdoor"))
+        w, h = places.FIRST_OUTDOOR if outdoor else places.FIRST_INDOOR
+        ident = new_zone_id(world)
+        annex = {"id": ident, "kind": kind, "name": str(root.get("name") or "")[:60], "why": why[:400], "made": at,
+                 "region": region["id"], "span": [1, 1], "style": root.get("style", ""), "x": 0, "y": 0, "w": w, "h": h,
+                 "grown": [], "annex_of": root["id"]}
+        task = str(root.get("task") or root.get("part_of") or (root.get("tasks") or [""])[0] or "")
+        if task:
+            annex["part_of"] = task
+        for key in ("task_title", "form", "days"):
+            if root.get(key):
+                annex[key] = copy.deepcopy(root[key])
+        size = self._size_for(annex, want)
+        if size is not None:
+            annex["span"], (annex["w"], annex["h"]) = list(size[0]), size[1]
+        rect = places.zone_rect(root)
+        cy = (rect[1] + rect[3]) / 2
+        anchor = (rect[2] + places.GAP + self.ANNEX_BESIDE + annex["w"] / 2, cy)       # to its right, else nearest
+        # On the project's ground it stands on, if there is room there (a ground's places are gathered into it), else
+        # beside it in its land.
+        ground = next((z for z in world["zones"] if z.get("plot") and not z.get("great") and self._stands_on(root, z)), None)
+        spot = None
+        if ground is not None:
+            inside = (ground["x"], ground["y"] + 1, ground["x"] + ground["w"], ground["y"] + 1 + ground["h"])
+            spot = places.find_spot(world, region, kind, annex["w"], annex["h"], anchor, ident,
+                                    [places.zone_rect(one) for one in world["zones"] if not one.get("plot")], inside)
+        if spot is None:
+            spot = places.find_spot(world, region, kind, annex["w"], annex["h"], anchor, ident)
+        if spot is None:
+            return None
+        annex["x"], annex["y"] = spot
+        annex["door"] = annex["x"] + 1 + annex["w"] // 2
+        world["zones"].append(annex)
+        root.setdefault("annexes", []).append(ident)
+        root.setdefault("grown", []).append({"at": at, "what": f"an annex beside it, {annex['w']} x {annex['h']}",
+                                             "how": "an annex beside it", "why": why[:300]})
+        log.info("a room given an annex beside it: %s (%d x %d)", root.get("name"), annex["w"], annex["h"])
+        return annex
+
+    def _grow_room(self, world: Dict[str, Any], zone: Dict[str, Any], at: str, why: str) -> bool:
+        """A room full made larger within its cells - deeper first, then wider - where the ground beside it is free,
+        its things where they are (_grow_in_place; 2026-11-22); its growth kept with its date. Whether it could be
+        (beyond its cells it is the model's to enlarge or redesign)."""
+        most_w, most_h = self._most(zone)
+        grown = (zone["h"] < most_h and self._grow_in_place(world, zone, zone["w"], zone["h"] + 1)) or \
+            (zone["w"] < most_w and self._grow_in_place(world, zone, zone["w"] + 1, zone["h"]))
+        if not grown:
             return False
         zone["grown"].append({"at": at, "what": f"{zone['w']} x {zone['h']}", "why": why[:300]})
         return True
@@ -1269,6 +1866,14 @@ class PlayWorld:
             return {"error": "the play world's growing is switched off"}
         if self.paused():
             return {"error": "the play world's drawing is paused"}
+        # NOT ENOUGH TOKENS, NOT AN ERROR (the user, 2026-11-22): while its calls wait nothing is asked and nothing moves;
+        # the growth goes on from where it was once they go again (`held`).
+        held = self.held()
+        if held:
+            # KEPT AS A CALL HELD IS, to be grown once the room comes back (the user, 2026-11-23; models/usage_resume.py).
+            from ..models import usage_budget
+            usage_budget.note_held(TASK)
+            return {"error": self.held_words(held), "held": held}
         if not self._growing.acquire(blocking=False):
             return {"error": "growing already"}
         try:
@@ -1281,6 +1886,7 @@ class PlayWorld:
         from ..models.answers import read_text
         world = self.world()
         since, until = self.window(world, at)
+        self._drawing = (since, until)                   # the days drawn now: a room's design "redrawn" over them
         about = lived = ""
         if callable(self.context):
             try:
@@ -1316,6 +1922,10 @@ class PlayWorld:
         current = world["regions"][-1]
         here["region_now"] = {key: current.get(key) for key in ("name", "starter", *regions.SETTINGS)}
         opening = regions.may_leave(world, self.drawn_days(world))
+        # A FULL LAND GROWS WIDER FIRST (the user, 2026-11-24: "这个land就会越来越大，但不是新land"): over the region cells
+        # beside it (_widen_land); only one that cannot is followed by more land of its theme.
+        if opening == "full" and self._widen_land(world, current):
+            opening = regions.may_leave(world, self.drawn_days(world))
         looked = self._looked(since, until, lived, about)
         chosen = self._themes(since, until, lived, world)
         self._chosen = chosen
@@ -1370,6 +1980,8 @@ class PlayWorld:
                 kept_days[d] = max(float(kept_days.get(d) or 0), float(m))        # read again: never counted twice
             record["day_minutes"] = {d: round(kept_days[d], 1) for d in sorted(kept_days)[-DAYS_KEPT:]}
             record["days"] = sorted(record["day_minutes"])
+            if one.get("leisure"):                      # told to the land's look as leisure (_went_to)
+                record["leisure"] = True
         # Small tasks apart: grouped by the model into whole scenes (none of them a place of its own).
         small = [one for one in important if one.get("small")]
         important = [one for one in important if not one.get("small")]
@@ -1377,32 +1989,42 @@ class PlayWorld:
         self._small_titles = {str(one["id"]): one["title"] for one in small}
         self._small_minutes = {str(one["id"]): float(one.get("weight") or 0) for one in small}
         self._important = {one["id"] for one in important if one["id"] not in placed}
+        self._lived_tasks = list(important) + list(small)   # their stories, for the keepsakes' moments (_keepsakes)
         self._concepts = self._conceive(world, important, small, lived, since, until)
         self._important_info = {one["id"]: one for one in important}
-        # THE FEELING OF THESE DAYS, THEN THE MUSES (agent/playmuse.py): the scene of a new land, and what its places
-        # are designed from.
-        self._mood_now = self._mood(world, since, until)
-        self._mood_opens = self._mood_opens_land(world, self._mood_now, until)
-        if self._mood_now and not self._mood_opens:
-            # THE LAND IT STAYS IN SAYS IT (the user, 2026-11-19: "每个区域的title, 要加上用户心情，和agent说的话"): these
-            # days' feeling and the words to them on the land of that feeling - its look kept as it was built.
-            land = next((r for r in reversed(world.get("regions") or []) if r.get("scene") == self._mood_now.get("scene")), None)
-            if land is not None:
-                land.update({k: self._mood_now[k] for k in ("feeling", "to_them") if self._mood_now.get(k)})
-                land.setdefault("look", self._mood_now.get("look") or "")
-        if self._mood_opens and not opening:
-            opening = "feeling"
-        # THE HOUSE ALONE TILL ENOUGH IS KNOWN (the user, 2026-11-19: "一开始数据不足的时候，先装饰home, 不要画外景，等有足够数据
-        # （心情）再设置初始外景，第一次走出"): while the first land is closed, only the house is furnished; a feeling read
-        # from enough of their days opens it, as the land that feeling is.
+        # THE LAND'S LOOK, ONCE IN FIFTEEN DAYS OF THEIR LIFE (the user, 2026-11-24: "only significant topic change
+        # 才变land ... land expansion 每15天做一个check是否变化。没有就等下一个15天"): whether the main theme of their life
+        # changed - one call, made only when it is due (_land_check); between, no call and no new land. It was two calls
+        # at every growth (the feeling's paragraph, then its scene) and a new land for each feeling unlike the last.
         self._closed = bool(world.get("regions") and world["regions"][0].get("closed"))
-        if self._closed and self._mood_now and int(self._mood_now.get("evidence") or 0) >= muse.FIRST_LAND_EVIDENCE:
-            self._open_outside(world, self._mood_now, at)
+        # THE STRETCHES FELT BEFORE, GIVEN THEIR LOOKS ONCE (the user, 2026-12-02: "补上") - one call a land, only while
+        # any kept mood of it has none.
+        if not self._closed and any(not m.get("sky") and not m.get("sky_asked") for m in world.get("moods") or []):
+            self._moods_dressed(world)
+        check = self._land_check(world, until)
+        # the new land's scene, look and music - when it switched, now or at a look whose growth failed after it
+        self._new_land = (check or {}).get("land") or world.get("land_pending")
+        self._land_switch = bool(self._new_land)
+        if check and not self._new_land:
+            # THE LAND IT STAYS IN SAYS IT (the user, 2026-11-19: "每个区域的title, 要加上用户心情，和agent说的话"): these
+            # days' feeling and the words to them on its title - its look kept as it was built.
+            land = self._land_now(world)
+            land.update({k: check[k] for k in ("feeling", "to_them") if check.get(k)})
+        # THE HOUSE ALONE TILL ENOUGH IS KNOWN (the user, 2026-11-19: "一开始数据不足的时候，先装饰home, 不要画外景，等有足够数据
+        # （心情）再设置初始外景，第一次走出"): while the first land is closed, only the house is furnished; the first look
+        # made from enough of their days opens it, as the land of the main theme they show.
+        if self._closed and self._new_land:
+            self._open_outside(world, self._new_land, at)
+            self._land_opened(world, world["regions"][0])
             self._closed = False
+            self._land_switch = False                    # it opened where the house stood: no land more
+        elif self._land_switch:
+            opening = "main_theme"
         if self._closed:
-            opening, self._mood_opens = None, False
-        self._muses = self._muse(world, self._mood_now)
-        # EACH TASK'S WORK AS A TREE (the user, 2026-11-19): the Work panel's, else one made and kept.
+            opening, self._land_switch = None, False
+        self._muses = self._muse(world)
+        # EACH TASK'S WORK AS A TREE (the user, 2026-11-19) - FROM ITS PROJECT'S PICTURE, by code (2026-11-22, the
+        # redesign's section 11): no longer the Work panel's cards, nor one the world made.
         self._trees = self._trees_of(world, [one["id"] for one in important] + [one["id"] for one in small], at)
         liked = ""
         if callable(self.tastes):
@@ -1410,7 +2032,17 @@ class PlayWorld:
                 liked = str(self.tastes() or "")[:3000]
             except Exception:
                 log.debug("their tastes could not be read for the world", exc_info=True)
+        # A REDESIGN ONCE A WEEK (2026-11-22): told when the next may be, so it is not asked for meanwhile.
+        not_before = ""
+        if world.get("redesigned_at"):
+            from datetime import timedelta
+            try:
+                not_before = (datetime.fromisoformat(str(world["redesigned_at"])[:19])
+                              + timedelta(days=self.REDESIGN_EVERY_DAYS)).isoformat()[:10]
+            except ValueError:
+                not_before = ""
         ask = {"today": at[:10], "the_world_now": here, **({"a_new_region": opening} if opening else {}),
+               **({"no_redesign_before": not_before} if not_before > at[:10] else {}),
                "these_days": f"{since[:10]} to {until[:10]}", "what_they_lived_these_days": lived[:12000],
                **({"looked_up": looked} if looked else {}),
                **({"their_tastes": liked} if liked else {}),
@@ -1462,10 +2094,11 @@ class PlayWorld:
                                indoor_kinds=", ".join(k for k in ZONE_KINDS if k not in places.OUTDOOR and k not in CODE_KINDS),
                                outdoor_kinds=", ".join(k for k in places.OUTDOOR if k not in CODE_KINDS), styles=", ".join(places.STYLES),
                                scales=", ".join(places.SCALES), enlarged=MOST_ENLARGED, redesigned=MOST_REDESIGNED,
-                               item_kinds=", ".join(k for k in ITEM_KINDS if not ITEM_KINDS[k].get("thing")),
+                               item_kinds=", ".join(k for k in ITEM_KINDS if not ITEM_KINDS[k].get("thing")
+                                                     and (not self.KEEPSAKE_WAY or keepsakes.structure_of(k, ITEM_KINDS[k]))),
                                signs=", ".join(SIGN_STYLES), forms=", ".join(FORMS),
                                outlines="; ".join(f"{k} ({v})" for k, v in shapes.OUTLINES.items()),
-                               roads=", ".join(muse.ROAD_MATERIALS))
+                               roads=", ".join(muse.ROAD_MATERIALS)) + (KEEPSAKE_GROW_NOTE if self.KEEPSAKE_WAY else "")
         # WHAT WAS WORKED OUT BEFORE THE CALL, KEPT (2026-11-18: each task's minutes, complexity and fill, the projects
         # the tasks were grouped into, the joins and splits followed - all written on this copy of the world, and lost
         # when `apply` read the world again: no world ever kept "tasks" or "projects", so no place was filled to its
@@ -1495,9 +2128,12 @@ class PlayWorld:
                     raise
                 said = max(found, key=lambda one: len(json.dumps(one, ensure_ascii=False)))
                 log.info("the world's design read from the whole objects in its answer (%d)", len(found))
+            self._limit_met = None                       # it answered: its calls go
         except Exception as exc:
             log.info("the world could not grow", exc_info=True)
-            return {"error": str(exc)[:200]}
+            self._met_limit(exc)
+            held = self.held()
+            return {"error": str(exc)[:200], **({"held": held} if held else {})}
         self._pick(said)
         grown = self.apply(said, offered, at, (since, until))
         if "error" not in grown:
@@ -1522,6 +2158,22 @@ class PlayWorld:
                     grown["pieces_finished"] = True
             except Exception:
                 log.info("the great pieces could not be finished", exc_info=True)
+            # EVERY STATION ITS BUILDING, EACH GROWTH (the user, 2026-11-21: "你怎么防止之后出现设计失败跳过" - stations were
+            # looked at only when the lines were designed again, so one whose building failed stood empty for good): no
+            # call made when all are built.
+            try:
+                if self._stations(at):
+                    grown["stations"] = True
+            except Exception:
+                log.info("the lines' stations could not be built", exc_info=True)
+            # EVERY THING A KEEPSAKE (the user, 2026-11-24): the moments of these days that are worth one, each painted,
+            # made from its painting, looked at once and laid - a few a growth, a few a day of their life.
+            try:
+                made = self._keepsakes(at)
+                if made:
+                    grown["keepsakes"] = made
+            except Exception:
+                log.info("the world's keepsakes could not be made", exc_info=True)
             try:
                 self._find_soon(at)                      # the pictures asked for, looked for beside what follows
             except Exception:
@@ -1582,7 +2234,8 @@ class PlayWorld:
                      **({"concept": kept[one["id"]]} if one["id"] in kept else {})} for one in important]
         try:
             response = self.models.invoke(ModelRequest(
-                system=CONCEIVE_SYSTEM.format(kinds=", ".join(k for k in ITEM_KINDS if not ITEM_KINDS[k].get("thing"))),
+                system=CONCEIVE_SYSTEM.format(kinds=", ".join(k for k in ITEM_KINDS if not ITEM_KINDS[k].get("thing")
+                                                             and not ITEM_KINDS[k].get("keepsake"))),
                 task=TASK_CONCEIVE, max_tokens=3000, builtin_web=False,
                 messages=[{"role": "user", "content": json.dumps(
                     {"these_days": f"{since[:10]} to {until[:10]}", "what_they_lived_these_days": lived[:4000],
@@ -1662,85 +2315,274 @@ class PlayWorld:
         return self._shown_language() or str(display_language(self.config) or "en")
 
     def _call(self, system: str, task: str, content: Any, most: int, words: str, web: bool = False,
-              theirs: str = "") -> Dict[str, Any]:
+              theirs: str = "", guards: Optional[List[Any]] = None) -> Dict[str, Any]:
         """One of the growth's own calls, its answer's JSON ({} when there is none) - WRITTEN IN PLAY'S OWN LANGUAGE (the
         user, 2026-11-19: "每次调用的话都要用play的语言，只是在一开始play语言等于display languagde"): its own setting, else
         the display language; written in it at once, not in another and put into it after."""
         from ..common.languages import in_display, in_language
         from ..models.answers import read_text
         shown = self._shown_language()
-        guard = None
-        if web and theirs:                               # what is theirs HELD by the web guard: never in a search
+        request = ModelRequest(system=system, task=task, max_tokens=most, builtin_web=False,
+                               messages=[{"role": "user", "content": content}],
+                               language=in_language(shown, words) if shown else in_display(words))
+        if web:
+            # REALLY SEARCHING (the user, 2026-11-24: "修好" - asked for the web, these calls were sent without it: no
+            # web tool named, the provider took the search away). Through playfind.web_invoke: the web tools named, a
+            # client's own search used in their place and asked of the guard, bounded. What is theirs - given
+            # (`theirs`), else all the call is told - HELD by the guard: known is only remembered; held is stopped,
+            # only what is secret (2026-11-20: "搜索检查只查密码邮箱之类，项目名人名都不拦"): a mail address, a number
+            # of theirs, a key.
             from ..runtime.web_guard import WebGuard
+            from .playfind import web_invoke
             guard = WebGuard()
-            guard.know(theirs, "user")
-            # Known is only remembered; HELD is stopped - only what is secret (2026-11-20: "搜索检查只查密码邮箱之类，
-            # 项目名人名都不拦"): a mail address, a number of theirs, a key.
-            guard.hold(theirs)
-        response = self.models.invoke(ModelRequest(
-            system=system, task=task, max_tokens=most, builtin_web=web,
-            **({"web_guard": guard} if guard is not None else {}),
-            messages=[{"role": "user", "content": content}],
-            language=in_language(shown, words) if shown else in_display(words)), role=role_of(task))
-        text, _cut = read_text(response)
+            private = theirs or (content if isinstance(content, str) else json.dumps(content, ensure_ascii=False,
+                                                                                   default=str))
+            guard.know(private, "user")
+            guard.hold(private)
+            if guards is not None:                       # what its search saw, asked of after (an address read)
+                guards.append(guard)
+            response = web_invoke(self.models, request, guard, role_of(task))
+        else:
+            response = self.models.invoke(request, role=role_of(task))
+        text, cut = read_text(response)
+        # The last answer, in memory only - for why a keepsake's object could not be read (a Debugger build's log).
+        self._last_answer = (text or "", bool(cut))
         return muse.json_of(text or "")
 
-    def _mood(self, world: Dict[str, Any], since: str, until: str) -> Optional[Dict[str, Any]]:
-        """THE FEELING OF THESE DAYS (playmuse: their words in their chats, the rhythm of their days - nothing else):
-        kept in world["moods"], each stretch's own. None when nothing could be read of them or the call failed."""
-        if not callable(self.feelings):
+    @staticmethod
+    def _land_now(world: Dict[str, Any]) -> Dict[str, Any]:
+        """The land of their life's main theme now: the last one opened for it - not a land opened for a project grown
+        too large (_district), which keeps the theme of where it began."""
+        return next((r for r in reversed(world["regions"]) if not r.get("district_of")), world["regions"][-1])
+
+    @staticmethod
+    def _land_began(world: Dict[str, Any], land: Dict[str, Any], until: str) -> str:
+        """THE FIRST DAY OF A LAND, IN THE WORLD'S DAYS (2026-11-20: the first land kept the clock's day it was made -
+        11-19 - and a stretch of September was always "before" it): its own days; else the day it was made, if not after
+        these days; else where the world was drawn from."""
+        made = str(land.get("made") or "")[:10]
+        return str((land.get("days") or [""])[0] or (made if made and made <= until[:10] else "")
+                   or world.get("drawn_from") or "")[:10]
+
+    def _land_check_due(self, world: Dict[str, Any], until: str) -> Optional[str]:
+        """THE DAY THE NEXT LOOK LOOKS BACK FROM, WHEN ONE IS DUE - None between (the user, 2026-11-24: "land expansion
+        每15天做一个check是否变化。没有就等下一个15天"): LAND_CHECK_DAYS of their life after the last look (any land's -
+        lands only change at one), else after the land's first day. The house alone (the world outside not made) is
+        looked at each growth till its first land opens - from the first day drawn; the starting village of an old
+        world is left by its own rule ("leave"), not looked at."""
+        from datetime import date
+        if not world.get("regions"):
             return None
+        land = self._land_now(world)
+        if land.get("closed"):
+            return str(world.get("drawn_from") or until)[:10]
+        if land.get("starter"):
+            return None
+        last = (world.get("land_checks") or [None])[-1]
+        since = str((last or {}).get("until") or self._land_began(world, land, until))[:10]
         try:
-            read = dict(self.feelings(since, until) or {})
-        except Exception:
-            log.debug("the feeling of these days could not be read for the world", exc_info=True)
+            apart = (date.fromisoformat(until[:10]) - date.fromisoformat(since)).days
+        except ValueError:
             return None
-        if not (read.get("their_words") or read.get("their_rhythm")):
+        return since if apart >= muse.LAND_CHECK_DAYS else None
+
+    @staticmethod
+    def _went_to(world: Dict[str, Any], since: str, until: str) -> List[Dict[str, Any]]:
+        """WHAT THE DAYS WENT TO, BY TIME (the state heartbeat's tasks, as the growths kept them - world["tasks"], each
+        task's minutes by day; gathered by their project): each project's hours, on how many days, its share of the
+        time, leisure marked - the most first, LAND_PROJECTS_TOLD at most. Days from `since` up to `until`."""
+        book = world.get("tasks") or {}
+        project_of = {str(t): p for p in world.get("projects") or [] for t in p.get("tasks") or []}
+        totals: Dict[str, Dict[str, Any]] = {}
+        for task, record in book.items():
+            minutes = {d: float(m or 0) for d, m in (record.get("day_minutes") or {}).items()
+                       if since[:10] <= str(d)[:10] < until[:10]}
+            if not sum(minutes.values()):
+                continue
+            project = project_of.get(str(task))
+            name = str((project or {}).get("name") or (project or {}).get("id") or record.get("title") or task)[:80]
+            one = totals.setdefault(name, {"minutes": 0.0, "days": set(), "leisure": False})
+            one["minutes"] += sum(minutes.values())
+            one["days"] |= {d for d, m in minutes.items() if m}
+            one["leisure"] = one["leisure"] or bool(record.get("leisure"))
+        whole = sum(one["minutes"] for one in totals.values()) or 1.0
+        return [{"name": name, "hours": round(one["minutes"] / 60, 1), "days": len(one["days"]),
+                 "share": f"{round(100 * one['minutes'] / whole)}%", **({"leisure": True} if one["leisure"] else {})}
+                for name, one in sorted(totals.items(), key=lambda kv: -kv[1]["minutes"])][:muse.LAND_PROJECTS_TOLD]
+
+    def _land_check(self, world: Dict[str, Any], until: str) -> Optional[Dict[str, Any]]:
+        """THE LOOK AT THE LAND, WHEN IT IS DUE (_land_check_due; the user, 2026-11-24: "only significant topic change
+        才变land"): ONE CALL on the main model (muse.LAND_CHECK_SYSTEM) - the land they are in and the main theme it
+        stands for, the fifteen days since the last look (what they went to by time, the rhythm of their days, a few
+        of their words) - answering whether the main theme of their life clearly changed, the feeling of these days
+        for the land's title either way, and the new land's scene only when it did. Kept: the look in
+        world["land_checks"], the stretch's feeling in world["moods"] (what the rooms are designed with). None when not
+        due, nothing was lived, or the call failed (looked at again the next growth)."""
+        from datetime import date, timedelta
+        since = self._land_check_due(world, until)
+        if since is None:
             return None
-        before = [{key: one.get(key) for key in ("since", "mood", "scene")}
-                  for one in (world.get("moods") or [])[-muse.MOODS_TOLD:]]
+        land = self._land_now(world)
+        first = bool(land.get("closed"))
+        read: Dict[str, Any] = {}
+        if callable(self.feelings):
+            try:
+                read = dict(self.feelings(since, until) or {})
+            except Exception:
+                log.debug("their days could not be read for the land's look", exc_info=True)
+        evidence = len(read.get("their_words") or []) + len(read.get("their_rhythm") or [])
+        # THE STRETCH LOOKED AT: the days since the last look, the last LAND_CHECK_DAYS of them at most - an old world
+        # first looked at long after its land opened told its land's own days apart.
         try:
-            # 1. HOW THESE DAYS FELT, A PARAGRAPH - from their words and their days, and THE WEATHER OF THEIR FIELD
-            # (the user, 2026-11-20: "找当时user主要activity的领域...在那个时候的大事件，infer整体的心情"): the fields of
-            # their work then, that time's big events in them searched on the web - their words known to the search's
-            # guard, so none of them goes out.
-            work = [str(one.get("title") or "")[:80] for one in (getattr(self, "_important_info", None) or {}).values()
-                    if one.get("title")][:MOOD_WORK_TOLD]
-            asked = {"these_days": f"{since[:10]} to {until[:10]}", **read, **({"their_work": work} if work else {})}
-            written = self._call(muse.MOOD_SYSTEM.format(), muse.TASK_MOOD, json.dumps(asked, ensure_ascii=False),
-                                 2500, '"mood", "events" and "feeling"', web=True,
-                                 theirs=json.dumps({k: v for k, v in asked.items() if k != "these_days"},
-                                                   ensure_ascii=False))
-            paragraph = " ".join(str((written or {}).get("mood") or "").split())
-            if not paragraph:
-                return None
-            fields = [{k: " ".join(str(one.get(k) or "").split())[:300] for k in ("field", "events", "feeling")}
-                      for one in (written or {}).get("fields") or [] if isinstance(one, dict) and one.get("field")][:3]
-            # 2. THE LAND THAT PARAGRAPH IS - from the paragraph alone (and the stretches before): its theme, then a
-            # scene of it not used since the theme last came round (muse.scenes_open) - the land it is in now kept open.
-            lands = [str(r["scene"]) for r in world.get("regions") or [] if r.get("scene")]
-            open_now = muse.scenes_open(lands, keep=lands[-1] if lands else "")
-            mood = muse.read_mood(self._call(
-                muse.mood_scene_system(tracks="; ".join(f"{k} ({v})" for k, v in TRACKS.items()),
-                                       instruments=", ".join(INSTRUMENTS), arrangements=", ".join(ARRANGEMENTS),
-                                       open_now=open_now, used=lands),
-                muse.TASK_MOOD_SCENE,
-                json.dumps({"mood": paragraph, **({"before": before} if before else {})}, ensure_ascii=False),
-                900, '"land_name" and "why"'), paragraph, open_now)
+            these = max(since, (date.fromisoformat(until[:10]) - timedelta(days=muse.LAND_CHECK_DAYS)).isoformat())
+        except ValueError:
+            these = since
+        went = self._went_to(world, these, until)
+        if first and evidence < muse.FIRST_LAND_EVIDENCE:
+            return None                                  # too little known of them yet: the house alone, no call
+        checks = world.setdefault("land_checks", [])
+        if not first and not went and not evidence:
+            # NOTHING LIVED IN THESE DAYS (the app shut, a world caught up past an empty stretch): nothing changed - the
+            # look counted, no call.
+            checks.append({"land": land.get("id"), "since": since, "until": until[:10], "switch": False,
+                           "why": "nothing lived", "at": _now()})
+            del checks[:-muse.LAND_CHECKS_KEPT]
+            return None
+        began = self._land_began(world, land, until)
+        mine = {land.get("id"), land.get("continues")} - {None}      # a land that is more of one: that one's theme
+        themes = [c.get("theme") for c in checks if c.get("theme") and {c.get("land"), c.get("opened")} & mine]
+        ask = {"these_days": f"{these} to {until[:10]}",
+               "land_now": None if first else {
+                   "name": land.get("name", ""), "scene": land.get("scene", ""),
+                   "its_main_theme": themes[-3:] or [str(land.get("why") or "")[:300]],
+                   "since": began, "went_to": self._went_to(world, began, these)},
+               "went_to": went,
+               **({"their_rhythm": list(read.get("their_rhythm") or [])} if read.get("their_rhythm") else {}),
+               **({"their_words": list(read.get("their_words") or [])[-muse.LAND_WORDS_TOLD:]}
+                  if read.get("their_words") else {}),
+               **({"lands_before": [{"name": r.get("name", ""), "scene": r.get("scene", "")}
+                                    for r in world["regions"] if r is not land and r.get("scene")
+                                    and not r.get("district_of")][-8:]} if not first else {}),
+               "season": muse.season_of(these, until),
+               "scenes": muse.scenes_told()}
+        try:
+            found = self._call(
+                muse.land_check_system(tracks="; ".join(f"{k} ({v})" for k, v in TRACKS.items()),
+                                       instruments=", ".join(INSTRUMENTS), arrangements=", ".join(ARRANGEMENTS)),
+                muse.TASK_LAND_CHECK, json.dumps(ask, ensure_ascii=False), 3000,
+                '"why", "theme", "mood", "feeling", "to_them", "land_name" and "look"', web=True,
+                theirs=json.dumps({k: v for k, v in ask.items() if k not in ("these_days", "scenes")},
+                                  ensure_ascii=False))
+            check = muse.read_land_check(found, first=first)
         except Exception:
-            log.info("the feeling of these days could not be sensed for the world", exc_info=True)
+            log.info("the land's look could not be made", exc_info=True)
             return None
-        if mood is None:
+        if check is None:
             return None
-        music = tune_of(mood.pop("music", None))         # the feeling's own music, checked
-        if music:
-            mood["music"] = music
-        # How much it was read from - their words and their days - for the first land to wait for enough.
-        mood.update(since=since[:10], until=until[:10],
-                    evidence=len(read.get("their_words") or []) + len(read.get("their_rhythm") or []),
-                    **({"fields": fields} if fields else {}))  # their field's weather then, as it was found
-        world["moods"] = [*(world.get("moods") or []), mood][-muse.MOODS_KEPT:]
-        return mood
+        new = check.get("land")
+        if new is not None:
+            music = tune_of(new.pop("music", None))      # its own music, checked
+            if music:
+                new["music"] = music
+            new.update(since=these, until=until[:10], evidence=evidence)
+            # WAITING TILL IT IS OPENED: a growth whose design failed after the look keeps it for the next (_grow) -
+            # never a look's change lost, never a second look asked for it.
+            world["land_pending"] = new
+        checks.append({"land": land.get("id"), "since": these, "until": until[:10], "switch": check["switch"],
+                       "why": check.get("why", ""), "theme": check.get("theme", ""), "at": _now(),
+                       **({"scene": new["scene"]} if new else {})})
+        del checks[:-muse.LAND_CHECKS_KEPT]
+        # THE STRETCH'S FEELING, KEPT as the moods were (the rooms designed with the last - _design_rooms).
+        source = new or land
+        world["moods"] = [*(world.get("moods") or []), {
+            "since": these, "until": until[:10], "mood": check.get("mood", ""), "scene": source.get("scene", ""),
+            **{k: check[k] for k in ("feeling", "to_them") if check.get(k)},
+            **({"look": source["look"]} if source.get("look") else {}),
+            **({"music": source["music"]} if isinstance(source.get("music"), dict) else {}),
+            **({"fields": check["fields"]} if check.get("fields") else {}), "evidence": evidence,
+            # how these days look on their land (muse.read_sky; 2026-12-02) - and the land it is of, when it stays
+            **({"sky": sky} if (sky := muse.read_sky(check.get("sky_said"), tune_of, muse.season_of(these, until)))
+               else {}),
+            **({"land": land.get("id")} if not new else {})}][-muse.MOODS_KEPT:]
+        self._mood_looks(world)
+        log.info("the land's look (%s to %s): %s - %s", these, until[:10],
+                 "a new land" if check["switch"] else "the land stays", check.get("why", ""))
+        return check
+
+    def _mood_looks(self, world: Dict[str, Any]) -> None:
+        """EACH LAND THAT STAYS LOOKING AS ITS LAST STRETCH FELT (muse.read_sky; the user, 2026-12-02): its last stretch's
+        look with one ("sky") on it, as "mood_look" - the page draws its light, sky, lamps, drift and music by it."""
+        for region in world.get("regions") or []:
+            look = next((m["sky"] for m in reversed(world.get("moods") or [])
+                         if m.get("sky") and str(m.get("land") or "") == str(region.get("id"))), None)
+            if look:
+                region["mood_look"] = copy.deepcopy(look)
+            # EVERY STRETCH'S LOOK, EACH PLACE IN ITS OWN (the user, 2026-12-03: "心情是不同地的景色不同" - "可以"): the page
+            # lights each place by the stretch its days fall in, the ground between blended (play-regions.js
+            # playPaletteAt); the sky, what drifts and the music by the place nearest the walker (playLookAt).
+            stretches = [{"since": str(m.get("since") or ""), "until": str(m.get("until") or ""),
+                          "sky": copy.deepcopy(m["sky"])} for m in world.get("moods") or []
+                         if m.get("sky") and str(m.get("land") or "") == str(region.get("id"))]
+            if stretches:
+                region["mood_looks"] = stretches
+
+    def _moods_dressed(self, world: Dict[str, Any]) -> bool:
+        """THE STRETCHES FELT BEFORE THEIR LOOKS WERE ASKED, GIVEN THEIRS (the user, 2026-12-02: "补上"): the kept moods with
+        no look - each told to its land by its scene when one land has it - in ONE CALL (muse.MOODS_LOOK_SYSTEM) for each
+        land; their looks kept on them and the land dressed in its last (_mood_looks). Whether any was."""
+        moods = world.get("moods") or []
+        by_scene: Dict[str, List[Dict[str, Any]]] = {}
+        for region in world.get("regions") or []:
+            by_scene.setdefault(str(region.get("scene") or ""), []).append(region)
+        for one in moods:
+            if not one.get("land") and len(by_scene.get(str(one.get("scene") or ""), [])) == 1:
+                one["land"] = by_scene[str(one["scene"])][0]["id"]
+        dressed = False
+        for region in world.get("regions") or []:
+            bare = [m for m in moods if not m.get("sky") and not m.get("sky_asked")
+                    and str(m.get("land") or "") == str(region.get("id"))][-muse.MOODS_TOLD:]
+            if not bare:
+                continue
+            ask = {"land": {"scene": region.get("scene", ""), "biome": region.get("biome", ""),
+                            "look": str(region.get("look") or "")[:300]},
+                   "stretches": [{"since": m.get("since"), "until": m.get("until"),
+                                  "season": muse.season_of(m.get("since", ""), m.get("until", "")),
+                                  "feeling": m.get("feeling", ""), "mood": str(m.get("mood") or "")[:600]} for m in bare]}
+            try:
+                found = self._call(muse.moods_look_system(
+                    tracks="; ".join(f"{k} ({v})" for k, v in TRACKS.items()), instruments=", ".join(INSTRUMENTS),
+                    arrangements=", ".join(ARRANGEMENTS)), muse.TASK_MOODS_LOOK, json.dumps(ask, ensure_ascii=False),
+                    3000, '"looks"')
+            except Exception:
+                log.info("the stretches' looks could not be made", exc_info=True)
+                continue
+            said = {str(one.get("since")): one.get("sky") for one in (found or {}).get("looks") or []
+                    if isinstance(one, dict)} if isinstance(found, dict) else {}
+            for m in bare:
+                m["sky_asked"] = True                    # asked once: one left out is not asked again
+                sky = muse.read_sky(said.get(str(m.get("since"))), tune_of,
+                                    muse.season_of(m.get("since", ""), m.get("until", "")))
+                if sky:
+                    m["sky"] = sky
+                    dressed = True
+        if dressed:
+            self._mood_looks(world)
+            log.info("the stretches felt before given their looks")
+        return dressed
+
+    @staticmethod
+    def _land_opened(world: Dict[str, Any], region: Dict[str, Any]) -> None:
+        """The look that opened a land says which, so the main theme it stands for is known at its own looks; the land
+        it asked for no longer waits (world["land_pending"])."""
+        checks = world.get("land_checks") or []
+        if checks and checks[-1].get("switch"):
+            checks[-1]["opened"] = region.get("id")
+            moods = world.get("moods") or []
+            if moods and not moods[-1].get("land"):        # the stretch that opened it: its look on it
+                moods[-1]["land"] = region.get("id")
+                if moods[-1].get("sky"):
+                    region["mood_look"] = copy.deepcopy(moods[-1]["sky"])
+        world.pop("land_pending", None)
 
     @staticmethod
     def _scene_life(region: Dict[str, Any], mood: Dict[str, Any]) -> None:
@@ -1774,6 +2616,9 @@ class PlayWorld:
             region["days"] = [str(mood["since"])[:10], str(mood.get("until") or mood["since"])[:10]]
         self._land_own(region, mood["scene"])
         region.pop("closed", None)
+        # ITS OLD WORDS LET GO (2026-11-23: the launch site the house's land opened into was still "家" in Chinese - its
+        # starting words, "Home", kept and shown over its new name): put in the language shown afresh (_translate).
+        region.pop("words", None)
         if hasattr(regions, "fitting_landmark") and region.get("landmark"):
             region["landmark"] = regions.fitting_landmark(region["landmark"], region["biome"])
         world["outside_opened"] = at
@@ -1786,39 +2631,9 @@ class PlayWorld:
             if made is not None and mood.get("music"):  # the feeling's music, heard by it (play.js playNearestZone)
                 made["music"] = mood["music"]
 
-    def _mood_opens_land(self, world: Dict[str, Any], mood: Optional[Dict[str, Any]], until: str) -> bool:
-        """A NEW LAND FOR A NEW FEELING (the user: "现在是小岛，之后又变成别的什么"): when the feeling's scene is not the
-        land's, the feeling truly changed and the land has stood MOOD_LAND_DAYS days - the starting village left by
-        its own rule (its new land takes the feeling's scene all the same). The lands before keep their looks."""
-        from datetime import date
-        if not mood or not world.get("regions"):
-            return False
-        # The land of the feeling now: the last one opened for a feeling - not a land opened for a project grown too
-        # large (_district), which keeps the theme of where it began.
-        current = next((r for r in reversed(world["regions"]) if not r.get("district_of")), world["regions"][-1])
-        if current.get("starter") or current.get("scene") == mood["scene"]:
-            return False
-        if current.get("scene") and not mood.get("changed"):
-            return False
-        if not current.get("scene") and muse.MOOD_SCENES[mood["scene"]]["biome"] == current.get("biome"):
-            return False
-        # HOW LONG IT HAS STOOD, IN THE WORLD'S DAYS (2026-11-20: the first land kept the clock's day it was made - 11-19 -
-        # and a stretch of September was always "before" it, so no feeling ever opened a new land): its own days; else
-        # the first stretch whose feeling was its scene; else the day it was made, if not after these days; else where
-        # the world was drawn from.
-        made = str(current.get("made") or "")[:10]
-        began = str((current.get("days") or [""])[0]
-                    or next((m.get("since") for m in world.get("moods") or [] if m.get("scene") == current.get("scene")), "")
-                    or (made if made and made <= until[:10] else "")
-                    or world.get("drawn_from") or "")[:10]
-        try:
-            return (date.fromisoformat(until[:10]) - date.fromisoformat(began)).days >= muse.MOOD_LAND_DAYS
-        except ValueError:
-            return False
-
-    def _muse(self, world: Dict[str, Any], mood: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        """EACH PROJECT'S MUSES (playmuse.MUSE_SYSTEM: a poem, a piece of music, a painting, a video - found on the web
-        or made): asked for the projects of these days that have none yet, kept in world["muses"] by project.
+    def _muse(self, world: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """EACH PROJECT'S MUSES (playmuse.MUSE_SYSTEM: at least one painting, found on the web - the user, 2026-11-25):
+        asked for the projects of these days that have none yet, kept in world["muses"] by project.
         {project name: its muses}, for these days' projects."""
         projects = {p["id"]: p for p in world.get("projects") or []}
         ideas: Dict[str, List[str]] = {}
@@ -1850,10 +2665,16 @@ class PlayWorld:
         mine = [z for z in world["zones"] if str(z.get("task") or "") in tasks and not z.get("plot")]
         return max(mine, key=lambda z: (bool(z.get("landmark")), z["w"] * z["h"]), default=None)
 
+    #: THE MUSES NEVER SHOWN (the user, 2026-11-25: "这个不需要显示素材"): no card, no tune, nothing laid - only designed
+    #: from. Kept for a world drawn before: its places keep what was put in them.
+    MUSES_SHOWN = False
+
     def _place_muses(self, world: Dict[str, Any], at: str) -> int:
         """THE MUSES PUT IN THE WORLD (the user: "可以放进去"): on each project's main place its card tells them (what
         was found, by its link); its tune plays there; the painting drawn after it stands there, and its poem on a
-        post. Once. How many projects' were."""
+        post. Once. How many projects' were. Nothing since 2026-11-25 (MUSES_SHOWN)."""
+        if not self.MUSES_SHOWN:
+            return 0
         placed = 0
         for project in world.get("projects") or []:
             one = (world.get("muses") or {}).get(project["id"])
@@ -1864,11 +2685,12 @@ class PlayWorld:
                 continue
             zone["muse"] = {key: ({k: v for k, v in one[key].items() if k not in ("pixels", "tune")}
                                   if isinstance(one[key], dict) else one[key])
-                            for key in ("poem", "music", "painting", "video", "design") if one.get(key)}
+                            for key in ("poem", "music", "painting", "design") if one.get(key)}
             if (one.get("music") or {}).get("tune"):
                 zone["music"] = one["music"]["tune"]
             painting = one.get("painting") or {}
-            if painting.get("pixels") or painting.get("svg"):
+            # THE MUSES IN ITS CARD ONLY, THE KEEPSAKES DRAWN FROM THEM (the user, 2026-11-24): no thing of their own laid.
+            if (painting.get("pixels") or painting.get("svg")) and not self.KEEPSAKE_WAY:
                 title = painting.get("title") or ""
                 made = self._add_item(world, zone, {"kind": "pixel_art_large", "name": title, "from": "its muse",
                                                     "why": (f"After {title}" + (f" by {painting['by']}" if painting.get("by") else ""))
@@ -1877,7 +2699,7 @@ class PlayWorld:
                     made.update(muse=True, **({"pixels": painting["pixels"]} if painting.get("pixels") else {}),
                                 **({"svg": painting["svg"]} if painting.get("svg") else {}))
             poem = one.get("poem") or {}
-            if poem.get("title") and "signpost" in ITEM_KINDS:
+            if poem.get("title") and "signpost" in ITEM_KINDS and not self.KEEPSAKE_WAY:
                 made = self._add_item(world, zone, {"kind": "signpost", "name": poem["title"],
                                                     "why": poem.get("by") or "", "from": "its muse"}, at)
                 if made is not None:
@@ -1890,12 +2712,13 @@ class PlayWorld:
     def _kept_in_room(one: Dict[str, Any]) -> bool:
         """What a room's design leaves where it is: the user's pictures, the project's story, what the agent drew,
         its muses."""
-        return bool(one.get("picture") or one.get("story_of") or one.get("pixels") or one.get("muse"))
+        return bool(one.get("picture") or one.get("story_of") or one.get("pixels") or one.get("muse")
+                    or one.get("keepsake"))                # a keepsake (2026-11-24): kept, never redrawn
 
     @staticmethod
     def _room_size(kind: str) -> Optional[Tuple[int, int]]:
         spec = ITEM_KINDS.get(kind)
-        if not spec or alive(kind) or spec.get("pixels"):
+        if not spec or alive(kind) or spec.get("pixels") or spec.get("keepsake"):
             return None
         return item_size({"kind": kind})              # a picture's kind too: laid only with one of theirs (_lay_room)
 
@@ -1926,7 +2749,8 @@ class PlayWorld:
         by: Dict[Tuple[int, int], List[str]] = {}
         for kind in ITEM_KINDS:
             size = self._room_fit(kind, open_air)
-            if size:
+            # ONLY ITS BARE STRUCTURE IN THE KEEPSAKE WAY (the user, 2026-11-24): its functional pieces, scenery, plain decor.
+            if size and (not self.KEEPSAKE_WAY or keepsakes.structure_of(kind, ITEM_KINDS[kind])):
                 by.setdefault(size, []).append(kind)
         return "; ".join(f"{w}x{h}: {', '.join(names)}" for (w, h), names in sorted(by.items()))
 
@@ -1950,8 +2774,11 @@ class PlayWorld:
         # cards stand in as the code's plain things meanwhile; NEW_CARDS_LEAST of them in one room, and that room is
         # designed again for them - added to as it stands, a few at a time, the stand-ins taken away.
         stand_ins: Dict[str, List[Dict[str, Any]]] = {}
+        # A STAND-IN FOR A CARD GONE FROM ITS TREE (_keep_gone - the trees from the pictures, 2026-11-22) is no new work:
+        # it stands as it is, never taken away for a design that would not lay it again.
+        now_cards = {c["id"] for tree in (world.get("work_trees") or {}).values() for c in tree}
         for one in world["items"]:
-            if one.get("stand_in") and one.get("card"):
+            if one.get("stand_in") and one.get("card") and one["card"] in now_cards:
                 stand_ins.setdefault(one["zone"], []).append(one)
         again = [z for z in world["zones"] if z.get("designed") and not z.get("plot") and z not in rooms
                  and len(stand_ins.get(z["id"], [])) >= muse.NEW_CARDS_LEAST
@@ -1973,6 +2800,8 @@ class PlayWorld:
         # cache missed, about 16k tokens written again each time.
         systems = {open_air: muse.ROOM_SYSTEM.format(wall_kinds=", ".join(sorted(wall_kinds)), kinds=self._room_kinds(open_air),
                                                      widgets=widgets.widgets_told(open_air), hangings=hangings)
+                   + (KEEPSAKE_ROOM_NOTE.format(furniture=keepsakes.STRUCTURE_MOST, decor=keepsakes.DECOR_MOST)
+                      if self.KEEPSAKE_WAY else "")
                    for open_air in (False, True)}
         mood = (world.get("moods") or [None])[-1]
         room_cards = self._room_cards(world, [z for z in rooms[:muse.ROOMS_MOST] if z not in again])
@@ -1980,11 +2809,14 @@ class PlayWorld:
         # THE ROOMS INDOORS TOGETHER, THEN THE OPEN PLACES (the same instructions back to back, their cache warm) -
         # which rooms is still the longest tasks' first (ROOMS_MOST).
         chosen = sorted(rooms[:muse.ROOMS_MOST], key=lambda z: not indoors(z))
+        annex_cards: Dict[str, List[Dict[str, Any]]] = {}
         for zone in chosen:
             # A FEW CARDS AT A TIME, TILL EVERY ONE IS IN (the user, 2026-11-19: "每个设计一次性只能输入N个卡片（N是有上限的），
             # 但是可以多次输入，最终把每个都弄好"; "N稍微小一点"): the room designed with its first CARDS_A_CALL, then each
             # next few added to the room as it stands - each its design and its look, never an answer too long to read.
-            cards = room_cards.get(zone["id"]) or []
+            cards = annex_cards.pop(zone["id"], None)
+            if cards is None:
+                cards = room_cards.get(zone["id"]) or []
             redo = zone in again
             if redo:                                    # its stand-ins' cards, the stand-ins taken away first
                 index = {c["id"]: c for tree in (world.get("work_trees") or {}).values() for c in tree}
@@ -1992,17 +2824,36 @@ class PlayWorld:
                 with self._lock:
                     fresh = self.world()
                     fresh["items"] = [one for one in fresh["items"]
-                                      if not (one["zone"] == zone["id"] and one.get("stand_in"))]
+                                      if not (one["zone"] == zone["id"] and one.get("stand_in") and one.get("card") in index)]
                     self.save(fresh)
             if cards or zone.get("shape"):              # as large as its work (and its outline) first, then designed
                 with self._lock:
                     fresh = self.world()
                     target = next((z for z in fresh["zones"] if z["id"] == zone["id"]), None)
-                    if target is not None and self._fit_to_cards(fresh, target, len(cards)):
+                    had = list((target or {}).get("annexes") or [])
+                    if target is not None and self._fit_to_cards(fresh, target, len(cards), at):
                         self.save(fresh)
+                    made = [a for a in (target or {}).get("annexes") or [] if a not in had]
+                    annex = next((z for z in fresh["zones"] if made and z["id"] == made[-1]), None)
+                    if annex is not None:
+                        # AN ANNEX FOR WHAT IT CANNOT HOLD (2026-11-22): the room keeps the cards its floor holds - its
+                        # design as it is - and the annex is designed with the rest, now, as a room of its own.
+                        fits = max(0, (len(self._floor_tiles(target)) - self.ROOM_BASE_TILES) // self.TILES_A_CARD)
+                        cards, annex_cards[annex["id"]] = cards[:fits], cards[fits:]
+                        chosen.append(annex)
+            if redo and not cards:
+                continue                                # all its new work in its annex: the room left as it is
+            if self.KEEPSAKE_WAY:
+                # ITS BARE STRUCTURE ONLY, IN ONE CALL (the user, 2026-11-24): no thing for each card - the keepsakes
+                # stand for what they did (_keepsakes); the room sized by its work all the same (_fit_to_cards, above).
+                cards = []
+            # WHY IT IS DESIGNED NOW, ON EVERY CALL OF IT (the user, 2026-11-22: what each costs measured by its cause).
+            cause = self._design_cause(world, zone, redo)
             batches = [cards[n:n + muse.CARDS_A_CALL] for n in range(0, len(cards), muse.CARDS_A_CALL)] or [[]]
             laid_any = redo                             # a room designed before: added to, never laid again
             laid_now = False
+            with self._lock:                            # what stood there before this design (a room designed before)
+                stood = {one["id"] for one in self.world()["items"] if one["zone"] == zone["id"]} if redo else set()
             for n, batch in enumerate(batches):
                 with self._lock:
                     now = self.world()
@@ -2010,7 +2861,7 @@ class PlayWorld:
                 if target is None:
                     break
                 said, laid = self._design_room(now, target, batch, adding=laid_any, system=systems[not indoors(target)],
-                                               wall_kinds=wall_kinds, mood=mood, whose=whose)
+                                               wall_kinds=wall_kinds, mood=mood, whose=whose, cause=cause)
                 if laid is None:
                     continue
                 with self._lock:
@@ -2019,13 +2870,17 @@ class PlayWorld:
                     if target is not None and self._lay_room(fresh, target, laid, at, str(said.get("idea") or ""),
                                                              str(said.get("looked") or ""), adding=laid_any):
                         self._surfaces(target, said)
-                        self._order_by_time(fresh, target)       # its work's things along the way, in time
+                        # its work's things along the way, in time - a room designed before, only what is laid now
+                        # among themselves: what stood there stays where it stood (2026-11-22)
+                        self._order_by_time(fresh, target, only={one["id"] for one in fresh["items"]
+                                                                 if one["zone"] == zone["id"]} - stood
+                                            if redo else None)
                         laid_any = laid_now = True
                         self.save(fresh)
                 asked = (getattr(self, "_asked_pieces", {}) or {}).pop(zone["id"], [])
                 if asked and laid_now:
                     try:
-                        self._build_pieces(zone["id"], asked, at)
+                        self._build_pieces(zone["id"], asked, at, cause=cause)
                     except Exception:
                         log.info("a great piece could not be built", exc_info=True)
                 if laid_now:
@@ -2036,6 +2891,7 @@ class PlayWorld:
                 if target is not None:
                     if laid_now:
                         target.pop("redo_tries", None)
+                        target.pop("design_cause", None)
                     elif redo:                          # its stand-ins come back (_cover_cards); tried again later
                         target["redo_tries"] = int(target.get("redo_tries") or 0) + 1
                     else:                               # tried and failed: tried again at most once more
@@ -2051,18 +2907,44 @@ class PlayWorld:
                 self.save(fresh)
         return done
 
+    #: WHY A ROOM IS DESIGNED (the user, 2026-11-22: Play's largest cost, the rooms' designs, measured by why): each room
+    #: design's calls - play_world_room, play_world_room_look and the great pieces it asks for - carry it on their task,
+    #: "play_world_room:grown" (cause_task), so the model calls' log (models/manager.py -> the model_calls table's
+    #: "task", the Debugger's call history) sums what each cause cost; modules.module_of counts it the task's own.
+    DESIGN_CAUSES = ("new", "grown", "annex", "redesigned", "redrawn")
+    #: A KEEPSAKE'S CALLS BY WHAT IS MADE (the user, 2026-11-24): its painting, its object and its look tagged with its
+    #: size - "play_world_keepsake_paint:large" - so the model calls' log tells a small one's cost from a great piece's.
+    KEEPSAKE_CAUSES = ("small", "large")
+
+    def _design_cause(self, world: Dict[str, Any], zone: Dict[str, Any], adding: bool) -> str:
+        """Why a room is designed now (DESIGN_CAUSES): "grown" - designed before, its new part designed (adding);
+        "annex" - an annex's own first design; "redesigned" - its design let go of by a redesign (a great ground laid
+        again, _lay_great); "redrawn" - the world drawn again from the start, over days it had drawn before
+        (world["redrawn"]); "new" - its first."""
+        if adding:
+            return "grown"
+        if zone.get("annex_of"):
+            return "annex"
+        if zone.get("design_cause") == "redesigned":
+            return "redesigned"
+        drawing = getattr(self, "_drawing", None)
+        if world.get("redrawn") and drawing and str(drawing[1])[:10] <= str(world["redrawn"])[:10]:
+            return "redrawn"
+        return "new"
+
+    @staticmethod
+    def cause_task(task: str, cause: str) -> str:
+        """A call's task with its cause (DESIGN_CAUSES) - "play_world_room:annex"; the task alone when none is said."""
+        return f"{task}:{cause}" if cause else task
+
     def _design_room(self, world: Dict[str, Any], zone: Dict[str, Any], cards: List[Dict[str, Any]], adding: bool,
-                     system: str, wall_kinds: set, mood: Optional[Dict[str, Any]], whose: Callable[[Dict[str, Any]], str]
-                     ) -> Tuple[Dict[str, Any], Optional[Dict[str, List[Dict[str, Any]]]]]:
+                     system: str, wall_kinds: set, mood: Optional[Dict[str, Any]], whose: Callable[[Dict[str, Any]], str],
+                     cause: str = "") -> Tuple[Dict[str, Any], Optional[Dict[str, List[Dict[str, Any]]]]]:
         """ONE ROOM'S DESIGN FOR THESE CARDS (play_world_room), drawn and looked at once (play_world_room_look): the
         room as it is shown to the model - what stays marked on its floor, the wall columns taken - and, ADDING, every
-        thing laid before staying. (what was said, what can be laid) - nothing laid when the calls failed."""
-        floor = self._floor_tiles(zone)
-        if zone.get("great"):                            # its halls stand on it: not its open ground
-            for z in world["zones"]:
-                if z.get("in_great") == zone["great"] and indoors(z):
-                    x0, y0, x1, y1 = places.zone_rect(z)
-                    floor -= {(x, y) for x in range(x0, x1) for y in range(y0, y1)}
+        thing laid before staying. (what was said, what can be laid) - nothing laid when the calls failed. Each call
+        tagged with why it is made (`cause`, DESIGN_CAUSES)."""
+        floor = self._floor_tiles(zone) - self._great_parts_tiles(world, zone)
         bottom = max(y for _x, y in floor) + 1
         clear = set(places.inner_doorways(zone))
         if self._has_door(zone):
@@ -2119,6 +3001,11 @@ class PlayWorld:
             system = system + "\n" + GREAT_GROUND_NOTE
         self._library = self._made_library()                # as it is now: what the rooms before made too
         library = pieces.room_pieces_note(self._library) + "\n" + made_lib.room_made_note(self._library)
+        # ONE SYSTEM PROMPT FOR THE DESIGN AND ITS LOOK, BYTE FOR BYTE (the user, 2026-11-24: "1-5都做吧"): the library -
+        # the same for every room of a growth, ~2.3k tokens told in both calls' messages, written to the cache at each -
+        # said once at the end of the instructions, read from the cache by every call after the first; the look's own
+        # instructions in its message, and both calls' language said in the same words (ROOM_WORDS).
+        system = system + "\n\n" + ROOM_LIBRARY_NOTE + library
         # A ROOM DESIGNED BEFORE, USED AGAIN (the user, 2026-11-20: "重画不从零开始 ... 那你改吧"): the world drawn again
         # with this room the same - the same task, floor, cards and their state, its land's look and the language -
         # takes the design it had (ROOM_DESIGNS_FILE), no call made; the world's own passes after (its look, its ways,
@@ -2132,21 +3019,24 @@ class PlayWorld:
                 said, laid = kept, reused
                 log.info("a room designed before used again (%s): no call made", zone.get("kind"))
             else:
-                said = self._call(system, muse.TASK_ROOM, json.dumps({**ask, "library_now": library}, ensure_ascii=False), most,
-                                  '"idea", "name", "why", "fun_fact" and "task_note"')
-                self._make_asked(said, zone, ask.get("land_look") or "")    # what it asked to be made, made first
+                said = self._call(system, self.cause_task(muse.TASK_ROOM, cause),
+                                  json.dumps(ask, ensure_ascii=False), most, ROOM_WORDS)
+                if not self.KEEPSAKE_WAY:                # made things are keepsakes now (2026-11-24): none asked
+                    self._make_asked(said, zone, ask.get("land_look") or "")    # what it asked to be made, made first
                 laid = read(said)
                 things = [{**one, "layer": layer} for layer, group in laid.items() for one in group]
                 things += [{**one, "layer": "wall" if (ITEM_KINDS.get(one["kind"]) or {}).get("wall") else "floor"}
                            for one in staying if not one.get("on") and not one.get("hang")]
                 picture = muse.draw_room(rows, things, left, top, wall_width, self._room_size) if things else None
                 if picture is not None and (laid["floor"] or laid["wall"]):
-                    again = self._call(system, muse.TASK_ROOM_LOOK, [
-                        {"type": "text", "text": json.dumps({"now_look_at_it": muse.ROOM_LOOK_SYSTEM, "library_now": library,
+                    looked = self._call(system, self.cause_task(muse.TASK_ROOM_LOOK, cause), [
+                        {"type": "text", "text": json.dumps({"now_look_at_it": muse.ROOM_LOOK_SYSTEM,
                                                              "your_design": said, "grid": rows,
                                                              **({"adding": True} if adding else {})}, ensure_ascii=False)},
-                        {"type": "image", "source": {"type": "base64", **picture}}], most,
-                        '"idea", "looked", "name", "why", "fun_fact" and "task_note"')
+                        {"type": "image", "source": {"type": "base64", **picture}}], most, ROOM_WORDS)
+                    # ITS CHANGES ONLY (the user, 2026-11-24): the look gives what it changes, the design kept for the
+                    # rest (muse.with_look) - anything it could change before it still can, each part given whole.
+                    again = muse.with_look(said, looked)
                     better = read(again)
                     if better["floor"] or better["wall"]:
                         said, laid = again, better
@@ -2155,6 +3045,12 @@ class PlayWorld:
         except Exception:
             log.info("a room of the world could not be designed", exc_info=True)
             return {}, None
+        if self.KEEPSAKE_WAY:
+            # A ROOM'S SMALL THINGS FEW (the user, 2026-11-24: "房间里的小item不要太多，仅做简单装饰，核心还是keepsake"): its
+            # furniture and its plain decor held by code (playkeepsakes.hold_plain), the rest let go - and no great
+            # piece asked for by a room: a large thing is a keepsake now.
+            laid = self._hold_plain(laid, staying, open_air)
+            said = {**said, "pieces": []}
         # THE GREAT PIECES IT ASKED FOR (agent/playpieces.py), on its free floor - built after it is laid (_build_pieces).
         claimed = {(x - left, y - top) for one in laid["floor"]
                    for x, y in {(one["x"] + dx, one["y"] + dy) for dx in range(fit(one["kind"])[0] if fit(one["kind"]) else 1)
@@ -2170,6 +3066,21 @@ class PlayWorld:
                 if name and not one.get("use"):
                     one["use"] = name
         return said, laid if (laid["floor"] or laid["wall"] or laid["on"] or laid["hang"] or laid["under"]) else None
+
+    @staticmethod
+    def _hold_plain(laid: Dict[str, List[Dict[str, Any]]], there: List[Dict[str, Any]],
+                    open_air: bool) -> Dict[str, List[Dict[str, Any]]]:
+        """A room's design held to its bare structure, a few (playkeepsakes.hold_plain): what stands on the floor, on
+        the wall, lies under foot, is set on a table or hangs - counted together, what is `there` already with them;
+        what is set on a thing let go goes with it."""
+        order = ("floor", "wall", "under", "on", "hang")
+        flat = [(layer, one) for layer in order for one in laid.get(layer) or []]
+        kept = keepsakes.hold_plain([one for _layer, one in flat], lambda kind: ITEM_KINDS.get(kind) or {}, there, open_air)
+        ids = {id(one) for one in kept}
+        out = {layer: [one for one in laid.get(layer) or [] if id(one) in ids] for layer in order}
+        hosts = {id(one) for one in out["floor"]}
+        out["on"] = [one for one in out["on"] if not isinstance(one.get("on"), dict) or id(one["on"]) in hosts]
+        return {**laid, **out}
 
     def _design_key(self, world: Dict[str, Any], zone: Dict[str, Any], whose: Callable[[Dict[str, Any]], str],
                     rows: List[str], wall_width: int, ask: Dict[str, Any]) -> str:
@@ -2216,6 +3127,11 @@ class PlayWorld:
                     and len(whole["url"]) <= MINIMAP_WHOLE_MOST and isinstance(whole.get("sigs"), dict)
                     and all(isinstance(whole.get(k), (int, float)) for k in ("left", "top", "w", "h"))):
                 said_whole = {k: whole[k] for k in ("left", "top", "w", "h", "sigs", "url")}
+                # ITS CLOUDS WITH IT (the user, 2026-11-23: the sky city's clouds only after zooming out and in): a
+                # block put in place from this picture is never laid, so its clumps come from here (play.js).
+                clouds = _minimap_clouds(whole.get("clouds"))
+                if clouds is not None and isinstance(whole.get("cv"), (int, float)):
+                    said_whole.update(clouds=clouds, cv=whole["cv"])
             try:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 partial = self.folder / (MINIMAP_FILE + ".new")
@@ -2252,11 +3168,78 @@ class PlayWorld:
             except OSError:
                 log.info("a room's design could not be kept", exc_info=True)
 
-    # -- each task's work as a tree of cards (playmuse; the user, 2026-11-19) ------------------------------------------
+    # -- each project's work as a tree, from its picture (agent/playtrees.py; the user, 2026-11-22) --------------------
+    #: What of a card the world keeps.
+    CARD_KEYS = ("id", "parent", "title", "statement", "type", "status", "depth", "minutes", "tries", "reworks", "first",
+                 "result")
+    #: Cards gone from a task's tree kept for what stands for them (_keep_gone), at most this many a task.
+    CARDS_BEFORE_MOST = 400
+
     def _trees_of(self, world: Dict[str, Any], tasks: List[str], at: str) -> Dict[str, List[Dict[str, Any]]]:
-        """EACH TASK'S TREE: the Work panel's cards (read only) - else the one the world made for it before, kept and
-        used again ("这个工作树可以保留，允许复用") - else one made now (play_world_tree), for the tasks that have none,
-        TREES_A_CALL at a time. {task id: its cards in the tree's order, each with its depth}."""
+        """EACH TASK'S TREE FROM ITS PROJECT'S PICTURE (the user, 2026-11-22, the redesign's section 11: "Play's work
+        trees come from the project picture ... no more experience_cards ... or Play's own guessed trees.json"): built by
+        code (playtrees.picture_tree: its one line the root; under it its to-dos and the work stage's deliverables for
+        it), NO MODEL ASKED; kept in the world with the time of the picture it was built from ("work_trees_from") and
+        built again only when that picture is written again. Looked at: these days' tasks, and every task whose tree
+        came from a picture before. A TASK WITH NO PICTURE YET is given no tree - one it had before kept exactly as it
+        is, so nothing that stands for its cards moves or changes. A card gone from a tree built again is kept apart for
+        what stands for it (_keep_gone). {task id: its cards in the tree's order, each with its depth} - these days'."""
+        tasks = [str(t) for t in dict.fromkeys(tasks) if str(t)]
+        kept = world.setdefault("work_trees", {})
+        stamps = world.setdefault("work_trees_from", {})
+        looked = tasks + [t for t in stamps if t not in tasks]
+        sources: Dict[str, Dict[str, Any]] = {}
+        if callable(self.project_work) and looked:
+            try:
+                sources = dict(self.project_work(looked) or {})
+            except Exception:
+                log.debug("the projects' pictures could not be read for the world", exc_info=True)
+        for task in looked:
+            source = sources.get(task)
+            if not isinstance(source, dict):
+                continue                                # no picture yet: its tree, if it has one, as it is
+            stamp = str(source.get("updated_at") or "")
+            if kept.get(task) and stamps.get(task) == stamp:
+                continue                                # the same picture: built from it already
+            built = playtrees.picture_tree(task, source.get("picture") or {}, source.get("deliverables") or [])
+            if not built:
+                continue
+            self._keep_gone(world, task, kept.get(task) or [], built)
+            kept[task] = [{k: c[k] for k in self.CARD_KEYS if k in c} for c in built]
+            stamps[task] = stamp
+        return {t: kept[t] for t in tasks if kept.get(t)}
+
+    def _keep_gone(self, world: Dict[str, Any], task: str, old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> None:
+        """A CARD GONE FROM ITS TREE - one of the tree it had before its picture came (the Work panel's, or one the world
+        once made), or a to-do its picture no longer has - KEPT APART AS IT LAST WAS ("work_trees_before"), for what
+        stands for it: the things and places marked with it, a great ground's stages (the user, 2026-11-22: what is
+        placed does not move - its look stays with it). Never given to a design as work; one back in its tree let go."""
+        ids = {c.get("id") for c in new}
+        before = world.setdefault("work_trees_before", {})
+        mine = [c for c in before.get(task) or [] if c.get("id") not in ids]
+        standing = {str(one.get("card")) for one in world.get("items") or [] if one.get("card")}
+        standing |= {str(z.get("card")) for z in world.get("zones") or [] if z.get("card")}
+        for ground in (world.get("great") or {}).values():
+            for group in ground.get("stage_groups") or []:
+                standing |= {str(c) for c in group.get("cards") or []}
+            standing |= {str(f.get("card")) for f in ground.get("featured") or [] if isinstance(f, dict) and f.get("card")}
+        for card in old:
+            if card.get("id") in ids or str(card.get("id")) not in standing:
+                continue
+            mine = [c for c in mine if c.get("id") != card["id"]] + [{k: card[k] for k in self.CARD_KEYS if k in card}]
+        if mine:
+            before[task] = mine[-self.CARDS_BEFORE_MOST:]
+        else:
+            before.pop(task, None)
+        if not before:
+            world.pop("work_trees_before", None)
+
+    # -- each task's work as a tree of cards (playmuse; the user, 2026-11-19) - KEPT, NOT CALLED -----------------------
+    def _card_trees_of(self, world: Dict[str, Any], tasks: List[str], at: str) -> Dict[str, List[Dict[str, Any]]]:
+        """NO LONGER CALLED (the user, 2026-11-22, the redesign's section 11 - the trees come from the project pictures,
+        _trees_of): EACH TASK'S TREE: the Work panel's cards (read only) - else the one the world made for it before,
+        kept and used again ("这个工作树可以保留，允许复用") - else one made now (play_world_tree), for the tasks that
+        have none, TREES_A_CALL at a time. {task id: its cards in the tree's order, each with its depth}."""
         tasks = [str(t) for t in dict.fromkeys(tasks) if str(t)]
         panel: Dict[str, List[Dict[str, Any]]] = {}
         if callable(self.cards) and tasks:
@@ -2379,7 +3362,8 @@ class PlayWorld:
             if not pid or not tasks:
                 continue
             ground = next((z for z in world["zones"] if z.get("great") == pid), None)
-            mine = [z for z in world["zones"] if not z.get("great") and (
+            # (its annex beside it - _enlarge_great - never taken into its frame: it is not laid again with it)
+            mine = [z for z in world["zones"] if not z.get("great") and not (ground and z.get("annex_of") == ground["id"]) and (
                 str(z.get("task") or "") in tasks or z.get("part_of") in tasks or set(z.get("tasks") or []) & set(tasks))]
             places_ = [z for z in mine if not z.get("plot")]
             if not places_:
@@ -2413,8 +3397,12 @@ class PlayWorld:
             over = [z for z in world["zones"] if z["id"] not in own and z.get("region") == region["id"]
                     and places.zone_rect(z)[0] < x1 and x0 < places.zone_rect(z)[2]
                     and places.zone_rect(z)[1] < y1 and y0 < places.zone_rect(z)[3]]
-            if over:
-                moved = self._great_free(world, project, main, places_, region, own)
+            # ASKED TO BE DESIGNED AGAIN LARGER (_enlarge_great's last way, 2026-12-02): on free ground as large as its
+            # places need and what it could not hold besides.
+            redo = (kept or {}).get("redo") or None
+            if over or redo:
+                moved = self._great_free(world, project, main, places_, region, own,
+                                         more=int((redo or {}).get("want") or 0))
                 if moved is None:
                     log.info("no free ground for the great ground of %s", project.get("name"))
                     continue
@@ -2427,15 +3415,43 @@ class PlayWorld:
                 done += 1
                 with self._lock:
                     world = self.world()
+                    if redo and self._ground_things_home(world, pid):
+                        self.save(world)
         return done
 
+    def _ground_things_home(self, world: Dict[str, Any], pid: str) -> int:
+        """A GREAT GROUND DESIGNED AGAIN ELSEWHERE OR LARGER: what of it was kept (its keepsakes, the user's pictures -
+        _kept_in_room) and no longer stands on its open ground, put where a keepsake of its size would go
+        (_keepsake_spot), what was set on it with it. How many were."""
+        ground = next((z for z in world["zones"] if z.get("great") == pid), None)
+        if ground is None:
+            return 0
+        open_ground = self._floor_tiles(ground) - self._great_parts_tiles(world, ground)
+        moved = 0
+        for one in [o for o in world["items"] if o.get("zone") == ground["id"] and not (o.get("on") or o.get("hang"))]:
+            if self._tiles_of(one) <= open_ground:
+                continue
+            spot = self._spot_apart(world, ground, one)
+            if spot is None:
+                continue
+            dx, dy = spot[0] - one["x"], spot[1] - one["y"]
+            for this in world["items"]:
+                if this is one or (this.get("zone") == ground["id"] and one.get("id")
+                                   and one["id"] in (this.get("on"), this.get("hang"))):
+                    this["x"], this["y"] = this["x"] + dx, this["y"] + dy
+            moved += 1
+        if moved:
+            log.info("things of a great ground designed again put on its open ground: %d", moved)
+        return moved
+
     def _great_free(self, world: Dict[str, Any], project: Dict[str, Any], main: Dict[str, Any],
-                    places_: List[Dict[str, Any]], region: Dict[str, Any], own: set
+                    places_: List[Dict[str, Any]], region: Dict[str, Any], own: set, more: int = 0
                     ) -> Optional[Tuple[Dict[str, Any], Tuple[int, int, int, int]]]:
         """Free ground for a project's great ground, as large as its places need (GREAT_ROOM_ROUND times their
         floors, at least GREAT_AREA_LEAST): in its land, near its largest place; else in a land of its own beside the
-        others, its theme the same (_district). The land and the frame (x0, y0, x1, y1), or None."""
-        need = max(great.GREAT_AREA_LEAST, int(sum(z["w"] * (z["h"] + 1) for z in places_) * GREAT_ROOM_ROUND))
+        others, its theme the same (_district). `more`: so many tiles besides (_enlarge_great). The land and the frame
+        (x0, y0, x1, y1), or None."""
+        need = max(great.GREAT_AREA_LEAST, int(sum(z["w"] * (z["h"] + 1) for z in places_) * GREAT_ROOM_ROUND)) + more
         widest = max(z["w"] for z in places_) + 4
         w = max(widest, math.ceil(math.sqrt(need * 1.4)))
         h = max(max(z["h"] for z in places_) + 5, math.ceil(need / w))
@@ -2457,6 +3473,31 @@ class PlayWorld:
         if spot is None:
             return None
         return region, (spot[0], spot[1], spot[0] + w, spot[1] + h)     # its footprint, round it, free too
+
+    def _great_box_for_shape(self, world: Dict[str, Any], project: Dict[str, Any], places_: List[Dict[str, Any]],
+                             region: Dict[str, Any], box: Tuple[int, int, int, int], shape: Dict[str, Any]
+                             ) -> Tuple[int, int, int, int]:
+        """A GREAT GROUND AS LARGE AS ITS OUTLINE NEEDS (the user, 2026-12-02: "都可以" - a band took 54 of each 100 tiles
+        of its box, and its places most of that): its box made larger, right and down, till its outline holds
+        GREAT_ROOM_ROUND times its places' floors (GREAT_AREA_LEAST at least) - over free ground only (_ground_free);
+        as it was when there is none."""
+        left, top, w, h = box
+        need = max(great.GREAT_AREA_LEAST, int(sum(z["w"] * (z["h"] + 1) for z in places_) * GREAT_ROOM_ROUND))
+        have = len(great.shape_tiles(shape, box))
+        if have >= need or not have:
+            return box
+        ratio = need / have
+        own = {z["id"] for z in places_} | {z["id"] for z in world["zones"] if z.get("great") == str(project.get("id"))
+                                            or z.get("in_great") == str(project.get("id"))}
+        ground = {"id": "", "kind": "estate", "region": region["id"], "x": left, "y": top - 1}
+        was_inside = "ox" in region and places.within_shape(region, places.zone_rect({**ground, "w": w, "h": h}))
+        scale = math.sqrt(ratio)
+        for W, H in ((math.ceil(w * scale), math.ceil(h * scale)), (w, math.ceil(h * ratio)), (math.ceil(w * ratio), h)):
+            if self._ground_free(world, {**ground, "w": W, "h": H, "_was_inside": was_inside}, own):
+                log.info("a great ground made larger for its outline: %s (%d x %d, was %d x %d)", project.get("name"),
+                         W, H, w, h)
+                return left, top, W, H
+        return box
 
     def _design_great(self, world: Dict[str, Any], project: Dict[str, Any], places_: List[Dict[str, Any]],
                       region: Dict[str, Any], box: Tuple[int, int, int, int], tasks: List[str], at: str) -> bool:
@@ -2490,6 +3531,7 @@ class PlayWorld:
             return False
         seed = (sum(ord(ch) for ch in str(project.get("id"))) % 628) / 100
         shape = {"kind": survey["shape"], "seed": seed}
+        box = self._great_box_for_shape(world, project, places_, region, box, shape)
         grid = great.coarse_grid(shape, box)
         trees = world.get("work_trees") or {}
         book = world.get("tasks") or {}
@@ -2546,7 +3588,8 @@ class PlayWorld:
         ground.update(name=str(project.get("name") or ground.get("name") or "")[:60], why=plan.get("idea") or "",
                       region=region["id"], x=left, y=top - 1, w=w, h=h, shape=shape, task=tasks[0] if tasks else "",
                       tasks=list(tasks), **({"days": [days[0], days[-1]]} if days else {}))
-        ground.pop("designed", None)
+        if ground.pop("designed", None):                 # laid again: its design's calls "redesigned" (DESIGN_CAUSES)
+            ground["design_cause"] = "redesigned"
         world["items"] = [i for i in world["items"] if i.get("zone") != ground["id"] or self._kept_in_room(i)]
         grid = great.coarse_grid(shape, box)
         free = {(c, r) for r, row in enumerate(grid) for c, ch in enumerate(row) if ch == "#"}
@@ -2571,7 +3614,8 @@ class PlayWorld:
                 zone.update(x=tx, y=ty, w=max(6, tw - 2), h=max(4, th - 6))
                 zone["door"] = zone["x"] + 1 + zone["w"] // 2      # its door on its new wall (_doors_on_walls)
                 zone.pop("shape", None)
-                zone.pop("designed", None)
+                if zone.pop("designed", None):           # designed before, again with its ground: "redesigned"
+                    zone["design_cause"] = "redesigned"
             else:
                 zone.update(x=tx, y=ty - 1, w=max(3, tw), h=max(3, th))
                 zone["shape"] = {"kind": part["shape"], "seed": (len(zone["id"]) * 1.7) % 6.283}
@@ -2658,10 +3702,13 @@ class PlayWorld:
                         w=spot[2] * great.COARSE, h=spot[3] * great.COARSE)
             free -= {(spot[0] + dx, spot[1] + dy) for dx in range(spot[2]) for dy in range(spot[3])}
 
-    def _build_pieces(self, zone_id: str, asked: List[Dict[str, Any]], at: str) -> int:
+    def _build_pieces(self, zone_id: str, asked: List[Dict[str, Any]], at: str, cause: str = "",
+                      reuse_only: bool = False) -> int:
         """EACH GREAT PIECE A PLACE ASKED FOR, BUILT (agent/playpieces.py): designed in a call of its own
         (play_world_piece) - its kit's parts - sketched and looked at once (play_world_piece_look), then laid as one
-        thing on its ground, the things there let go. How many were."""
+        thing on its ground, the things there let go. Its calls tagged with why (`cause`, DESIGN_CAUSES: the room's
+        design it was asked in, a station's or a city's building new or grown). How many were."""
+        task_piece, task_look = self.cause_task(pieces.TASK_PIECE, cause), self.cause_task(pieces.TASK_PIECE_LOOK, cause)
         with self._lock:
             world = self.world()
         zone = next((z for z in world["zones"] if z["id"] == zone_id), None)
@@ -2691,6 +3738,11 @@ class PlayWorld:
                     self._lay_piece(zone_id, one, spec, None, at, used=str(one["use"]))
                     made += 1
                     continue
+            if reuse_only:
+                # NO NEW LARGE DESIGN BUT A MILESTONE'S (the user, 2026-11-24: "只有在用户取得significant achievenment ...
+                # 才会画"): a station or a city's building is one made before, used again as it was where it fits - or
+                # none (its ground plain, its sign); never drawn anew.
+                continue
             if kept and not one.get("base"):              # asked to use one at another size: built on it at this one
                 one = {**one, "base": str(one.get("use")), "change": "the same piece, at this ground's size"}
             ask_base = ({"build_on": {"name": one["base"], "what": kept.get("description", ""), "kit": kept.get("kit"),
@@ -2710,21 +3762,25 @@ class PlayWorld:
                 ask["after_their_picture"] = theirs.get("what") or "a picture of their work"
                 svg_system += ("\nTHEIR PICTURE IS GIVEN (\"after_their_picture\"): draw this piece AFTER IT - its shapes, "
                                "its colours, its composition rebuilt in your own pixel-style drawing, a monument of it.")
+            # ITS CANVAS TOLD WITH IT, NOT IN THE INSTRUCTIONS (piece_svg_system, 2026-11-24): the same instructions for
+            # every piece and its look, read from the cache; the look's own instructions in its message.
+            svg_ask = {**ask, "canvas": pieces.canvas_of(one["w"], one["h"])}
             try:
-                said = self._call(svg_system, pieces.TASK_PIECE,
-                                  [{"type": "text", "text": json.dumps(ask, ensure_ascii=False)},
+                said = self._call(svg_system, task_piece,
+                                  [{"type": "text", "text": json.dumps(svg_ask, ensure_ascii=False)},
                                    {"type": "image", "source": {"type": "base64", **photo}}]
-                                  if photo is not None else json.dumps(ask, ensure_ascii=False), 16000,
-                                  '"name" and "why"')
+                                  if photo is not None else json.dumps(svg_ask, ensure_ascii=False), 16000,
+                                  pieces.PIECE_WORDS)
                 drawn = pieces.read_svg(said, one["w"], one["h"])
                 picture = pieces.render_svg(drawn["svg"], one["w"], one["h"]) if drawn else None
                 if picture is not None:
-                    again = self._call(pieces.PIECE_SVG_LOOK_SYSTEM + "\n\n" + svg_system, pieces.TASK_PIECE_LOOK, [
-                        {"type": "text", "text": json.dumps({"your_picture": drawn["svg"], **ask}, ensure_ascii=False)},
+                    again = self._call(svg_system, task_look, [
+                        {"type": "text", "text": json.dumps({"now_look_at_it": pieces.PIECE_SVG_LOOK_SYSTEM,
+                                                             "your_picture": drawn["svg"], **svg_ask}, ensure_ascii=False)},
                         {"type": "image", "source": {"type": "base64", **picture}},
                         *([{"type": "text", "text": "Their picture it is drawn after - how near is yours to it?"},
                            {"type": "image", "source": {"type": "base64", **photo}}] if photo is not None else [])],
-                        16000, '"name", "why" and "looked"')
+                        16000, pieces.PIECE_WORDS)
                     drawn = pieces.read_svg(again, one["w"], one["h"]) or drawn
                 spec = drawn
             except Exception:
@@ -2736,19 +3792,20 @@ class PlayWorld:
                 if photo is not None:
                     system += ("\nTHEIR PICTURE IS GIVEN (\"after_their_picture\"): build this piece AFTER IT - its "
                                "shapes and colours, in the kit's parts.")
-                said = self._call(system, pieces.TASK_PIECE,
+                said = self._call(system, task_piece,
                                   [{"type": "text", "text": json.dumps(ask, ensure_ascii=False)},
                                    {"type": "image", "source": {"type": "base64", **photo}}]
-                                  if photo is not None else json.dumps(ask, ensure_ascii=False), 4000, '"name" and "why"')
+                                  if photo is not None else json.dumps(ask, ensure_ascii=False), 4000, pieces.PIECE_WORDS)
                 spec = pieces.read_piece(said, one["kit"], one["w"], one["h"])
                 picture = pieces.draw_piece(one["kit"], spec, one["w"], one["h"]) if spec else None
                 if picture is not None:
-                    again = self._call(pieces.PIECE_LOOK_SYSTEM + "\n\n" + system, pieces.TASK_PIECE_LOOK, [
-                        {"type": "text", "text": json.dumps({"your_design": said, **ask}, ensure_ascii=False)},
+                    again = self._call(system, task_look, [
+                        {"type": "text", "text": json.dumps({"now_look_at_it": pieces.PIECE_LOOK_SYSTEM,
+                                                             "your_design": said, **ask}, ensure_ascii=False)},
                         {"type": "image", "source": {"type": "base64", **picture}},
                         *([{"type": "text", "text": "Their picture it is built after - how near is yours to it?"},
                            {"type": "image", "source": {"type": "base64", **photo}}] if photo is not None else [])],
-                        4000, '"name", "why" and "looked"')
+                        4000, pieces.PIECE_WORDS)
                     better = pieces.read_piece(again, one["kit"], one["w"], one["h"])
                     if better:
                         spec = better
@@ -2763,6 +3820,11 @@ class PlayWorld:
             self._lay_piece(zone_id, one, spec, photo, at)
             made += 1
         return made
+
+    def _reuse_only(self) -> Dict[str, bool]:
+        """NO NEW LARGE DESIGN BUT A MILESTONE'S (the user, 2026-11-24): a station's or a city's building only one made
+        before, used again (_build_pieces `reuse_only`) - in the keepsake way."""
+        return {"reuse_only": True} if self.KEEPSAKE_WAY else {}
 
     def _keep_piece(self, one: Dict[str, Any], spec: Dict[str, Any], at: str) -> None:
         """A GREAT PIECE KEPT IN THE LIBRARY (made.json "pieces"; the user, 2026-11-20: "画过的大型控件也添加描述，作为一个
@@ -2817,6 +3879,8 @@ class PlayWorld:
         design, its tiles in one place under one name taken together, is designed and built as a piece is
         (_build_pieces) on the ground they cover - the thing it was meant to be. Tried PIECE_TRIES_MOST times, then
         let go. How many were built."""
+        if self.KEEPSAKE_WAY:
+            return 0                                     # no new large design but a milestone's (2026-11-24): left as it is
         with self._lock:
             world = self.world()
         groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -2854,11 +3918,633 @@ class PlayWorld:
                 self.save(fresh)
         return built
 
+    # -- every thing a keepsake (agent/playkeepsakes.py; the user, 2026-11-24) ------------------------------------------
+    def _keepsakes(self, at: str) -> int:
+        """THE KEEPSAKES OF THESE DAYS (the user, 2026-11-24: "场景里的每个Item，都是有纪念意义的。每个item都先做一个画，然后设计
+        一个对应的像素风object"): those kept before laid again where a world drawn again has reached their days (no call);
+        then the moments of these days found in the record (playkeepsakes.moments_between, world_moments) - each a
+        state heartbeat task or the work done for one, told with ITS TASK'S DESCRIPTION AND ITS FILES' NAMES
+        (_keepsake_tasks; the user, 2026-11-24: "用state heartbeat的task description作为design基础，然后允许他搜相关文件") -
+        one call choosing those worth a keepsake (play_world_keepsake_conceive), held to the caps (within_caps), and each made -
+        painted, made from its painting, looked at once, kept and laid (_make_keepsake). How many were laid."""
+        if not self.KEEPSAKE_WAY:
+            return 0
+        since, until = getattr(self, "_drawing", None) or ("", at)
+        library = keepsakes.load_library(self.folder)
+        with self._lock:
+            world = self.world()
+        # EACH ONE OF A KIND, NEVER USED AGAIN (the user, 2026-11-25: "keepsake每个都是独一无二的，不要re-use了"): only this
+        # world's keepsakes count - those made for it, and those it holds - never one of a world drawn before: a world
+        # drawn again makes its own, for the same moments too. The library keeps them all, each with its world.
+        mine = keepsakes.of_world(library, world)
+        laid = self._keepsakes_again(mine, until, at)
+        # HALF-MADE ONES FINISHED FIRST (the user, 2026-12-06: "已经花的钱不白扔"), from their object on; those still
+        # half-made after are not offered again.
+        given_up: List[str] = []
+        laid += self._keepsakes_half_made(mine, library, at, given_up)
+        mine = keepsakes.of_world(library, world)
+        # one given up now offered again at the next growth, not at once
+        pending = {str(state["moment"]["id"]) for state in keepsakes.half_made(self.folder)} | set(given_up)
+        record: List[Dict[str, Any]] = []
+        if callable(self.moments):
+            try:
+                record = list(self.moments(since, until) or [])
+            except Exception:
+                log.debug("the moments of these days could not be read for the world", exc_info=True)
+        record += keepsakes.world_moments(world, getattr(self, "_lived_tasks", None) or [], since, until)
+        kept_moments = {str((one.get("moment") or {}).get("id")) for one in mine["keepsakes"].values()} | pending
+        days = keepsakes.day_counts(mine)
+        offered: Dict[str, Dict[str, Any]] = {}
+        for one in record:
+            if not isinstance(one, dict) or not one.get("id") or not one.get("when") or one["id"] in kept_moments:
+                continue
+            if one.get("source") not in keepsakes.MOMENT_SOURCES:
+                continue                                 # a task, or the work done for one (2026-11-24) - nothing else
+            if days.get(str(one["when"])[:10], 0) >= keepsakes.DAY_MOST:
+                continue                                 # that day of their life holds its keepsakes already
+            offered.setdefault(str(one["id"]), dict(one))
+        told = sorted(offered.values(), key=lambda m: str(m["when"]), reverse=True)[:keepsakes.MOMENTS_TOLD]
+        offered = {str(m["id"]): m for m in told}
+        zones = self._keepsake_places(world, told)
+        if not offered or not zones:
+            return laid
+        tasks_told = self._keepsake_tasks(told)
+        project_of = {str(t): p for p in world.get("projects") or [] for t in p.get("tasks") or []}
+        ask = {"these_days": f"{since[:10]} to {until[:10]}",
+               # THE DESIGN BASIS (the user, 2026-11-24: "用state heartbeat的task description作为design基础，然后允许他搜相关
+               # 文件"): each task of these moments once, with its description and its files' names.
+               **({"tasks": tasks_told} if tasks_told else {}),
+               "moments": [{k: m[k] for k in ("id", "when", "what", "project", "task") if m.get(k)}
+                           | ({"project": project_of[m["task"]].get("name", "")}
+                              if not m.get("project") and m.get("task") in project_of else {}) for m in told],
+               "places": [{"id": z["id"], "kind": z["kind"], "name": z.get("name", ""), "indoors": indoors(z),
+                           **({"project": project_of[str(z.get("task") or z.get("part_of"))].get("name", "")}
+                              if str(z.get("task") or z.get("part_of") or "") in project_of else {}),
+                           "keepsakes": sum(1 for i in world["items"] if i.get("keepsake") and i["zone"] == z["id"])}
+                          for z in zones],
+               **({"kept_before": [{"name": one.get("name", ""), "moment": (one.get("moment") or {}).get("what", "")[:120]}
+                                   for one in list(mine["keepsakes"].values())[-30:]]} if mine["keepsakes"] else {})}
+        try:
+            found = self._call(keepsakes.conceive_system(), keepsakes.TASK_KEEPSAKE_CONCEIVE,
+                               json.dumps(ask, ensure_ascii=False), 5000, '"association" and "evidence"')
+            self._limit_met = None
+        except Exception as exc:
+            log.info("the keepsakes of these days could not be conceived", exc_info=True)
+            self._met_limit(exc)
+            return laid
+        asked = keepsakes.read_conceived(found, offered, {z["id"]: z for z in zones}, indoors)
+        # THE BAR, FROM THEIR OWN RECENT RECORD (the user, 2026-12-06): every candidate's score kept, then the bar set.
+        keepsakes.keep_scores(library, keepsakes.scores_of(found, offered), until)
+        try:
+            keepsakes.keep_library(self.folder, library)
+        except OSError:
+            log.info("the keepsakes' scores could not be kept", exc_info=True)
+        bar, how = keepsakes.bar_of(library, until)
+        chosen = keepsakes.within_caps(asked, world, mine, bar=bar)
+        if self._debugger_built():
+            log.info("keepsakes: the bar %.1f (%s) - %d of %d candidates made", bar, how, len(chosen), len(asked))
+        for one in chosen:
+            try:
+                if self._make_keepsake(one, library, at):
+                    laid += 1
+            except Exception as exc:
+                log.info("a keepsake could not be made", exc_info=True)
+                self._met_limit(exc)
+                if self.held():
+                    break                                # its calls wait for tokens: the rest the next time
+        return laid
+
+    def _keepsake_tasks(self, told: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """THE TASKS OF THESE MOMENTS, AS THE DESIGN BASIS (the user, 2026-11-24: "能不能让play画图用state heartbeat的task
+        description作为design基础，然后允许他搜相关文件"): each moment given its task's description where it has none yet
+        (`described(task_ids)`, playkeepsakes.task_descriptions - a story's step, a deliverable) and ITS TASK'S RELATED
+        FILES (_keepsake_files, FILE_TASKS_MOST tasks at most, newest first) - both kept on the moment for the painting
+        after (never in the library). Each task once, as the conceiving call is told it: its description and its files'
+        names (FILES_CONCEIVE at most)."""
+        wanted = [str(m["task"]) for m in told if m.get("task") and not m.get("described")]
+        found: Dict[str, Dict[str, Any]] = {}
+        if wanted and callable(self.described):
+            try:
+                found = dict(self.described(list(dict.fromkeys(wanted))) or {})
+            except Exception:
+                log.debug("the tasks' descriptions could not be read for the keepsakes", exc_info=True)
+        for m in told:
+            got = found.get(str(m.get("task") or ""))
+            if got and not m.get("described") and got.get("described"):
+                m["described"] = dict(got["described"])
+                m["directories"] = list(got.get("directories") or [])
+        out: List[Dict[str, Any]] = []
+        files_of: Dict[str, List[Dict[str, str]]] = {}
+        for m in told:
+            task = str(m.get("task") or "")
+            if not task or not m.get("described"):
+                continue
+            if task not in files_of:
+                files_of[task] = (self._keepsake_files(task, m["described"], m.get("directories") or [])
+                                  if len(files_of) < keepsakes.FILE_TASKS_MOST else [])
+                out.append({"task": task, **m["described"],
+                            **({"files": [f["file"] for f in files_of[task][:keepsakes.FILES_CONCEIVE]]}
+                               if files_of[task] else {})})
+            if files_of[task]:
+                m["files"] = [dict(f) for f in files_of[task]]
+        return out
+
+    def _keepsake_files(self, task: str, described: Dict[str, Any], directories: List[str]) -> List[Dict[str, str]]:
+        """A KEEPSAKE'S TASK'S RELATED FILES (the user, 2026-11-24: "然后允许他搜相关文件"), FOUND BY CODE - never a tool
+        given to the model: by name, by the words of its title and of what it is, in the folders its project's tasks
+        name and the folders it was seen in (`files(words, task, directories)`: files_by_name - never a privacy folder's
+        or file, one named like a secret, one only in the cloud, a folder a walk leaves alone, the application's own or
+        what was deleted from the learning). Each {"file": its path within its folder, "path"} - the path never told.
+        FILES_PAINT at most; [] when there is no way to look."""
+        words = " ".join(str(described.get(k) or "") for k in ("title", "what_it_is"))
+        if not callable(self.files) or not words.strip():
+            return []
+        try:
+            found = list(self.files(words, task, list(directories or [])) or [])
+        except Exception:
+            log.debug("a keepsake's task's files could not be searched", exc_info=True)
+            return []
+        out: List[Dict[str, str]] = []
+        for one in found:
+            path = Path(str(one.get("path") or ""))
+            if not path.name:
+                continue
+            try:
+                within = path.relative_to(Path(str(one.get("folder") or ""))).as_posix() if one.get("folder") else path.name
+            except ValueError:
+                within = path.name
+            if within in {f["file"] for f in out}:
+                continue
+            out.append({"file": within[:200], "path": str(path)})
+            if len(out) >= keepsakes.FILES_PAINT:
+                break
+        return out
+
+    def _keepsake_first_lines(self, files: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        """The first lines of a few of a keepsake's task's files (first_lines: text files only, nothing private, no
+        secret) - for the painting call only: FIRST_LINES_FILES at most, each {"file", "lines"}."""
+        out: List[Dict[str, str]] = []
+        for one in files or []:
+            if len(out) >= keepsakes.FIRST_LINES_FILES:
+                break
+            lines = first_lines(one.get("path") or "", self.config, keepsakes.FIRST_LINES_MOST)
+            if lines:
+                out.append({"file": str(one.get("file") or ""), "lines": lines})
+        return out
+
+    @staticmethod
+    def _muse_told(one: Dict[str, Any]) -> Dict[str, Any]:
+        """A project's muses as a keepsake's design is told them: the poem's lines, the music's feel, the painting's
+        title, maker and colours, what the three ask."""
+        poem, music, painting = one.get("poem") or {}, one.get("music") or {}, one.get("painting") or {}
+        tune = music.get("tune") or {}
+        return {**({"poem": {"title": poem.get("title", ""), "lines": list(poem.get("lines") or [])[:8]}} if poem else {}),
+                **({"music": {"title": music.get("title", ""), "by": music.get("by", ""),
+                              "feel": {k: tune[k] for k in ("tempo", "instrument", "style", "mode") if tune.get(k)}}}
+                   if music else {}),
+                **({"painting": {"title": painting.get("title", ""), "by": painting.get("by", ""),
+                                 "colours": list(one.get("colours") or [])[:6]}} if painting else {}),
+                **({"design": one["design"]} if one.get("design") else {})}
+
+    @staticmethod
+    def _period_told(mood: Dict[str, Any]) -> Dict[str, Any]:
+        """A stretch's feeling as a keepsake of a stage of life is designed from: its days, its scene and look, its
+        feeling, its music's feel."""
+        tune = mood.get("music") or {}
+        return {"since": mood.get("since", ""), "until": mood.get("until", ""), "scene": mood.get("scene", ""),
+                "look": mood.get("look", ""), "feeling": str(mood.get("feeling") or mood.get("mood") or "")[:300],
+                **({"music": {k: tune[k] for k in ("tempo", "instrument", "style", "mode") if tune.get(k)}}
+                   if isinstance(tune, dict) and tune else {})}
+
+    def _keepsake_places(self, world: Dict[str, Any], moments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The places a keepsake may be laid in now: any room or open place of a land that is open (only the house while
+        the world outside is not made), not a line's station or a city's building, below its room's and its land's caps
+        - those of the moments' tasks first, then the newest. PLACES_TOLD at most."""
+        closed = bool(world.get("regions") and world["regions"][0].get("closed"))
+        in_room: Dict[str, int] = {}
+        in_land: Dict[str, int] = {}
+        land_of = {z["id"]: z.get("region") for z in world["zones"]}
+        for item in world["items"]:
+            if item.get("keepsake"):
+                in_room[item["zone"]] = in_room.get(item["zone"], 0) + 1
+                in_land[land_of.get(item["zone"])] = in_land.get(land_of.get(item["zone"]), 0) + 1
+        tasks = {str(m.get("task") or "") for m in moments} - {""}
+        out = []
+        for n, zone in enumerate(world["zones"]):
+            if zone["kind"] in CODE_KINDS or (closed and n > 0):
+                continue
+            # (No cap a room or a land any more - the user, 2026-11-24: "其它的限制都没有"; only a place with room.)
+            if len(self._floor_tiles(zone)) < 4:
+                continue
+            out.append(zone)
+        order = {z["id"]: n for n, z in enumerate(world["zones"])}
+        out.sort(key=lambda z: (str(z.get("task") or z.get("part_of") or "") not in tasks, -order[z["id"]]))
+        return out[:keepsakes.PLACES_TOLD]
+
+    def _keepsake_spot(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int) -> Optional[Tuple[int, int]]:
+        """WHERE A KEEPSAKE OF w x h STANDS IN `zone`, BY THE PLACING RULES: on its floor (never a wall, nothing under
+        it), the door's way, its inner doorways and the floor's last row (the way along) kept clear; REACHED - free
+        floor beside it walked to from the way in - and NOTHING CUT OFF that was walked to before. The back of the room
+        first, near its middle. None when it does not fit."""
+        floor = self._floor_tiles(zone)
+        if not floor:
+            return None
+        floor -= self._great_parts_tiles(world, zone)
+        if not floor:
+            return None
+        items = [one for one in world["items"] if one["zone"] == zone["id"]]
+        covered = set()
+        rings = set()                                    # what other keepsakes are seen over (`_shown_tiles`)
+        for one in items:
+            spec = ITEM_KINDS.get(one.get("kind") or "") or {}
+            if not spec.get("wall") and not spec.get("under") and not one.get("on") and not one.get("hang"):
+                covered |= self._tiles_of(one)
+            if self._is_keepsake(one):
+                rings |= self._shown_tiles(one)
+        bottom = max(y for _x, y in floor)
+        clear = set(places.inner_doorways(zone)) | {(x, bottom) for x, _y in floor}
+        if self._has_door(zone):
+            clear |= {(int(zone["door"]) + d, y) for d in range(DOOR_W) for y in (bottom - 1, bottom)}
+        free = floor - covered - rings - clear - places.inner_walls(zone) - places.pool_water(zone)
+        before = self._walked_from_door(zone, floor, items)
+        xs = [x for x, _y in floor]
+        middle = (min(xs) + max(xs)) / 2
+        looked = 0
+        for x, y in sorted(free, key=lambda t: (t[1], abs(t[0] + w / 2 - middle))):
+            tiles = {(x + dx, y + dy) for dx in range(w) for dy in range(h)}
+            if not tiles <= free:
+                continue
+            # NOT OVER ANOTHER (the user, 2026-11-26: "不要overlap"): its ring over nothing standing.
+            if self._shown_tiles({"kind": "keepsake", "x": x, "y": y, "w": w, "h": h}) & covered:
+                continue
+            looked += 1
+            if looked > self.KEEPSAKE_SPOTS_LOOKED:
+                return None
+            walked = self._walked_from_door(zone, floor, items + [{"kind": "keepsake", "x": x, "y": y, "w": w, "h": h}])
+            if not any((tx + dx, ty + dy) in walked for tx, ty in tiles for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                continue                                 # walked up to, from the way in
+            if (before - tiles) - walked:
+                continue                                 # no way cut off
+            return x, y
+        return None
+
+    #: How many spots that fit are walked through at most before a keepsake is let go there (a great ground is large).
+    KEEPSAKE_SPOTS_LOOKED = 60
+
+    def _make_keepsake(self, one: Dict[str, Any], library: Dict[str, Any], at: str) -> bool:
+        """ONE KEEPSAKE MADE, SMALL OR LARGE ALIKE (the user, 2026-11-24: "你设计的时候，是先基于内容做联想，然后基于这些联想
+        搜索至少2张图，以这个为基础做设计。（注意，现在所有的物品设计，不管大件小件都只找画）"): its place found first (nothing
+        drawn for a place with no room); its associations made from its moment (read_conceived); THE PAINTINGS FOUND for
+        them on the web (play_world_keepsake_find) - PAINTINGS_LEAST at least, else none made now and its moment tried
+        again at a later growth - and read as pictures where they can be; DESIGNED FROM THEM AND PAINTED
+        (play_world_keepsake_paint: its name, its card's one paragraph, its painting) - cleaned, rendered and kept beside
+        the world; THEN MADE FROM THE PAINTING (play_world_keepsake_pixels) - a small one in pixels, a large one a great
+        piece's picture - the painting and the paintings it came from shown to it, their words besides; THEN LOOKED AT
+        ONCE (play_world_keepsake_look) and put right; kept in the library and laid (_finish_keepsake - an object that
+        could not be read kept half-made, finished at a later growth from its object on). Whether it was."""
+        if not self._room_for_keepsake(one):
+            return False
+        w, h, large = int(one["w"]), int(one["h"]), one["size"] == "large"
+        told_moment = one["moment"]
+        moment_ = keepsakes.kept_moment(told_moment)     # kept as before: its description and files never in the library
+        told = {k: moment_[k] for k in ("when", "what", "project") if moment_.get(k)}
+        cause = one["size"] if one["size"] in self.KEEPSAKE_CAUSES else ""
+        # 1. THE PAINTINGS ITS ASSOCIATIONS CALL UP, FOUND ON THE WEB - artworks only, real ones, with their addresses.
+        guards: List[Any] = []
+        found = self._call(keepsakes.find_system(), self.cause_task(keepsakes.TASK_KEEPSAKE_FIND, cause),
+                           json.dumps({"moment": told, "associations": one["associations"]}, ensure_ascii=False), 3000,
+                           '"shows" - every title, name and address kept exactly as it is', web=True,
+                           theirs=json.dumps(told, ensure_ascii=False), guards=guards)
+        paintings = keepsakes.read_found(found, one["associations"])
+        if not paintings:
+            log.info("a keepsake's paintings were not found (%d at least): tried again later", keepsakes.PAINTINGS_LEAST)
+            return False
+        seen_paintings = self._painting_pictures(paintings, guards[0] if guards else None)
+        # 2. DESIGNED FROM THEM, AND PAINTED.
+        base = {"moment": told, "associations": one["associations"],
+                "size": f"{w} x {h} tiles" + (" - a great piece, outdoors" if large else ""),
+                "paintings": [{k: p[k] for k in ("title", "artist", "year", "shows", "association") if p.get(k)}
+                              for p in paintings]}
+        shown_them = [block for n, picture in enumerate(seen_paintings) if picture
+                      for block in ({"type": "text", "text": f"Painting {n + 1}: {paintings[n]['title']} - {paintings[n]['artist']}"},
+                                    {"type": "image", "source": {"type": "base64", **picture}})]
+        # ITS TASK'S DESCRIPTION AND ITS RELATED FILES, THE DESIGN BASIS (the user, 2026-11-24: "用state heartbeat的task
+        # description作为design基础，然后允许他搜相关文件"): told to the painting call alone - never to the web's search -
+        # the files by their names within their folders, the first lines of a few (nothing private, no secret).
+        files = list(told_moment.get("files") or [])
+        basis = {**({"task": dict(told_moment["described"])} if isinstance(told_moment.get("described"), dict) else {}),
+                 **({"files": [f["file"] for f in files[:keepsakes.FILES_PAINT]]} if files else {})}
+        lines = self._keepsake_first_lines(files)
+        if lines:
+            basis["first_lines"] = lines
+        painted = self._call(keepsakes.paint_system(), self.cause_task(keepsakes.TASK_KEEPSAKE_PAINT, cause),
+                             [{"type": "text", "text": json.dumps({**base, **basis}, ensure_ascii=False)}, *shown_them],
+                             14000, '"name", "what", "idea", "why" and "title"')
+        svg, design = keepsakes.read_painting(painted), keepsakes.read_design(painted)
+        if not svg or not design:
+            log.info("a keepsake's design and painting could not be read: none made")
+            return False
+        title = " ".join(str((painted or {}).get("title") or "").split())[:80]
+        state = {"moment": moment_, "base": base, "shown_them": shown_them, "design": design, "svg": svg, "title": title,
+                 "one": {k: one[k] for k in ("associations", "size", "w", "h", "zone", "weight", "evidence") if k in one},
+                 "paintings": [{k: p[k] for k in ("title", "artist", "year", "url") if p.get(k)} for p in paintings],
+                 "world": str(self.world().get("born") or ""), "tries": 0, "kept": at}
+        return self._finish_keepsake(state, library, at)
+
+    def _keepsakes_half_made(self, mine: Dict[str, Any], library: Dict[str, Any], at: str,
+                             given_up: Optional[List[str]] = None) -> int:
+        """THE HALF-MADE KEEPSAKES FINISHED (the user, 2026-12-06: "已经花的钱不白扔"): each kept for this world, its moment not
+        kept since, from its object on (_finish_keepsake) - no new search, no new painting; one of a world drawn before,
+        or whose moment has its keepsake, dropped; one whose place is gone or has no room waits. The moments given up
+        now (HALF_MADE_TRIES) added to `given_up`. How many were laid."""
+        laid = 0
+        born = str(self.world().get("born") or "")
+        kept = {str((one.get("moment") or {}).get("id")) for one in mine["keepsakes"].values()}
+        for state in keepsakes.half_made(self.folder):
+            moment_id = str(state["moment"]["id"])
+            if state.get("world") != born or moment_id in kept or not isinstance(state.get("one"), dict):
+                keepsakes.drop_half_made(self.folder, moment_id)
+                continue
+            try:
+                if self._finish_keepsake(state, library, at):
+                    laid += 1
+                elif given_up is not None and not keepsakes.half_made_of(self.folder, moment_id) \
+                        and moment_id not in {str((one.get("moment") or {}).get("id"))
+                                              for one in library.get("keepsakes", {}).values()}:
+                    given_up.append(moment_id)
+            except Exception as exc:
+                log.info("a half-made keepsake could not be finished", exc_info=True)
+                self._met_limit(exc)
+                if self.held():
+                    break                                # its calls wait for tokens: the rest the next time
+        return laid
+
+    def _room_for_keepsake(self, one: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """ITS PLACE, WITH ROOM FOR IT - nothing drawn for a place with no room: the zone it is asked for (a large one never
+        indoors), made larger first when full (the user, 2026-11-26) - else None."""
+        with self._lock:
+            world = self.world()
+        zone = next((z for z in world["zones"] if z["id"] == one.get("zone")), None)
+        w, h, large = int(one["w"]), int(one["h"]), one.get("size") == "large"
+        if zone is None or (large and indoors(zone)):
+            return None
+        if self._keepsake_spot(world, zone, w, h) is None:
+            # FULL: LARGER FIRST (the user, 2026-11-26) - where it stands, or moved to more room - then made.
+            with self._lock:
+                world = self.world()
+                zone = next((z for z in world["zones"] if z["id"] == one.get("zone")), None)
+                if zone is None or not self._enlarge(world, zone, "room for a keepsake", _now()) \
+                        or self._keepsake_spot(world, zone, w, h) is None:
+                    return None
+                self.save(world)
+        return zone
+
+    def _finish_keepsake(self, state: Dict[str, Any], library: Dict[str, Any], at: str) -> bool:
+        """A KEEPSAKE FINISHED FROM ITS PAINTING (`state`, as _make_keepsake made it, or as kept half-made): made from the
+        painting (play_world_keepsake_pixels), looked at once (play_world_keepsake_look), kept and laid. An object that
+        cannot be read is KEPT HALF-MADE (the user, 2026-12-06: "已经花的钱不白扔") - the next growth goes on from here,
+        HALF_MADE_TRIES in all - and, in a Debugger build, why is logged (playkeepsakes.object_failure, no word of it).
+        Whether it was laid."""
+        one, moment_ = state["one"], state["moment"]
+        zone = self._room_for_keepsake(one)
+        if zone is None:
+            return False
+        w, h, large = int(one["w"]), int(one["h"]), one["size"] == "large"
+        cause = one["size"] if one["size"] in self.KEEPSAKE_CAUSES else ""
+        base, design, svg, title = state["base"], state["design"], state["svg"], state["title"]
+        shown_them = list(state.get("shown_them") or [])
+        picture = keepsakes.render_painting(svg)
+        seen = [{"type": "image", "source": {"type": "base64", **picture}}] if picture else []
+        # 3. THEN THE OBJECT, FROM ITS PAINTING - small or large alike: shown it, and the paintings it came from, where the
+        # model sees pictures; their words always.
+        made_ask = {**base, "keepsake": {k: design[k] for k in ("name", "what", "idea") if design.get(k)},
+                    "your_painting": {"title": title, "svg": svg[:keepsakes.SVG_TOLD]}}
+        # ITS SIZE TOLD WITH IT, THE INSTRUCTIONS THE SAME FOR EVERY ONE AND ITS LOOK (2026-11-24: keepsakes.OBJECT_WORDS).
+        if large:
+            system = keepsakes.piece_system()
+            made_ask["canvas"] = pieces.canvas_of(w, h)
+            read = lambda said: pieces.read_svg(said, w, h)                              # noqa: E731
+            drawn = lambda spec: pieces.render_svg(spec["svg"], w, h)                    # noqa: E731
+            most = 16000
+        else:
+            system = keepsakes.pixels_system()
+            made_ask["object_size"] = keepsakes.object_size(w, h)
+            read = lambda said: keepsakes.read_pixels(said, w, h)                         # noqa: E731
+            drawn = lambda spec: keepsakes.pixels_picture(spec, w, h)                    # noqa: E731
+            most = 9000
+        try:
+            said = self._call(system, self.cause_task(keepsakes.TASK_KEEPSAKE_PIXELS, cause),
+                              [{"type": "text", "text": json.dumps(made_ask, ensure_ascii=False)}, *seen, *shown_them],
+                              most, keepsakes.OBJECT_WORDS)
+        except Exception:
+            keepsakes.keep_half_made(self.folder, state)     # not asked (tokens held, a failure): its search and painting kept
+            raise
+        spec = read(said)
+        if not spec:
+            tries = int(state.get("tries") or 0) + 1
+            if self._debugger_built():
+                text, cut = getattr(self, "_last_answer", ("", False))
+                log.info("why a keepsake's object could not be read - %s",
+                         keepsakes.object_failure(text, cut, said, w, h, large))
+            if tries >= keepsakes.HALF_MADE_TRIES:
+                keepsakes.drop_half_made(self.folder, str(moment_["id"]))
+                log.info("a keepsake's object could not be read %d times: given up, its moment offered again", tries)
+            else:
+                keepsakes.keep_half_made(self.folder, {**state, "tries": tries})
+                log.info("a keepsake's object could not be read: kept half-made, finished at a later growth")
+            return False
+        # 4. ONE LOOK, AND PUT RIGHT.
+        shown = drawn(spec)
+        try:
+            again = self._call(system, self.cause_task(keepsakes.TASK_KEEPSAKE_LOOK, cause), [
+                {"type": "text", "text": json.dumps({"now_look_at_it": keepsakes.LOOK_SYSTEM, "your_design": said,
+                                                     **made_ask}, ensure_ascii=False)},
+                *([{"type": "image", "source": {"type": "base64", **shown}}] if shown else []),
+                *([{"type": "text", "text": "The painting it was made from:"}, *seen] if seen else [])],
+                most, keepsakes.OBJECT_WORDS)
+        except Exception:
+            keepsakes.keep_half_made(self.folder, state)
+            raise
+        kid = keepsakes.new_id(library)
+        painting = keepsakes.keep_picture(self.folder, f"keepsake-{kid}", picture)
+        better = read(again)
+        if better:
+            spec, said = better, again
+        # 5. KEPT, AND LAID - with the paintings it came from (their titles, artists and addresses).
+        entry = {"id": kid, "moment": moment_, "name": design["name"], "what": design["what"], "idea": design["idea"],
+                 **({"moment_line": design["moment_line"]} if design.get("moment_line") else {}),
+                 "associations": one["associations"],
+                 "paintings": list(state.get("paintings") or []),
+                 "weight": one.get("weight") or "ordinary", **({"evidence": one["evidence"]} if one.get("evidence") else {}),
+                 "why": design.get("why") or str((said or {}).get("why") or "")[:400],
+                 "size": one["size"], "w": w, "h": h, "zone": zone["id"], "zone_kind": zone["kind"],
+                 "painting": painting, "painting_title": title, "painting_svg": svg,
+                 **({"spec": spec} if large else {"pixels": spec}),
+                 **({"looked": " ".join(str(again.get("looked")).split())[:300]}
+                    if better and isinstance(again, dict) and again.get("looked") else {}),
+                 "made": at, "world": str(self.world().get("born") or "")}
+        library.setdefault("keepsakes", {})[kid] = entry
+        try:
+            keepsakes.keep_library(self.folder, library)
+        except OSError:
+            log.info("a keepsake could not be kept in its library", exc_info=True)
+        keepsakes.drop_half_made(self.folder, str(moment_["id"]))
+        return self._lay_keepsake(entry, at) is not None
+
+    @staticmethod
+    def _debugger_built() -> bool:
+        """Whether this build carries the Debugger - its diagnostic lines only there."""
+        try:
+            from ..build_flags import debugger_available
+            return bool(debugger_available())
+        except Exception:
+            return False
+
+    def _painting_pictures(self, paintings: List[Dict[str, str]], guard: Any) -> List[Optional[Dict[str, str]]]:
+        """THE PAINTINGS FOUND, AS PICTURES TO LOOK AT (the user, 2026-11-24): each read from its image or its page
+        (playfind.from_url - only an address its search saw, never a private one), made small for the model
+        (playpieces.photo_block); None for one that could not be read - its words are told all the same. PAINTINGS_SEEN
+        at most; nothing kept."""
+        import tempfile
+        allowed = (lambda address: guard.check_address(address) is None) if guard is not None else None   # noqa: E731
+        out: List[Optional[Dict[str, str]]] = []
+        with tempfile.TemporaryDirectory() as folder:
+            for n, one in enumerate(paintings):
+                block = None
+                if n < keepsakes.PAINTINGS_SEEN:
+                    where = Path(folder) / f"painting-{n}.png"
+                    try:
+                        if playfind.from_url(one.get("image") or one["url"], where, self.config, allowed=allowed) \
+                                or (one.get("image") and playfind.from_url(one["url"], where, self.config, allowed=allowed)):
+                            block = pieces.photo_block(where)
+                    except Exception:
+                        log.debug("a painting found could not be read", exc_info=True)
+                out.append(block)
+        return out
+
+    def _lay_keepsake(self, entry: Dict[str, Any], at: str, zone_id: str = "") -> Optional[Dict[str, Any]]:
+        """A KEEPSAKE LAID IN THE WORLD - REFUSED WITHOUT ITS MOMENT (the user, 2026-11-24: "要求每个object都严格和user的某个
+        阶段/行为/deliverable/纪念意义的场景对应"): a moment of the record, with its source id, its day and what happened -
+        else nothing is laid. A small one a thing of its own size, in pixels; a large one a great piece of its picture.
+        Its card's words with it (playkeepsakes.card_words), its painting by its picture's id. The item, or None."""
+        moment_ = entry.get("moment") if isinstance(entry.get("moment"), dict) else {}
+        if not (moment_.get("id") and moment_.get("source_id") and moment_.get("source") in keepsakes.SOURCES
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(moment_.get("when") or "")) and moment_.get("what")):
+            log.info("a keepsake with no moment of their record refused")
+            return None
+        large = entry.get("size") == "large"
+        if not (entry.get("spec") if large else entry.get("pixels")):
+            return None
+        if large and entry.get("weight") != "milestone":
+            # A LARGE DESIGN ONLY FOR A SIGNIFICANT ACHIEVEMENT (the user, 2026-11-24): never for a place's size.
+            log.info("a large keepsake for no milestone refused")
+            return None
+        w, h = int(entry.get("w") or 1), int(entry.get("h") or 1)
+        with self._lock:
+            world = self.world()
+            zone = next((z for z in world["zones"] if z["id"] == (zone_id or entry.get("zone"))), None)
+            if zone is None or (large and indoors(zone)):
+                return None
+            spot = self._keepsake_spot(world, zone, w, h)
+            if spot is None:
+                return None
+            item = {"id": new_item_id(world), "zone": zone["id"], "x": spot[0], "y": spot[1], "w": w, "h": h,
+                    "name": str(entry.get("name") or "")[:60], "why": str(entry.get("why") or "")[:500], "from": "",
+                    "made": at, "picture": "", "keepsake": str(entry["id"]), "moment": dict(moment_),
+                    "days": [moment_["when"], moment_["when"]], "size": "large" if large else "small",
+                    "weight": str(entry.get("weight") or "ordinary"),
+                    **({"paintings": list(entry["paintings"])} if entry.get("paintings") else {}),
+                    **({"task": str(moment_["task"])[:40]} if moment_.get("task") else {}),
+                    **({"painting": str(entry["painting"])} if entry.get("painting") else {}),
+                    **({"painting_title": str(entry["painting_title"])} if entry.get("painting_title") else {}),
+                    **keepsakes.card_words(entry)}
+            if large:
+                spec = entry["spec"]
+                item.update(kind="piece", kit="composite", spec=spec, what=str(entry.get("what") or "")[:300],
+                            designed=True, interact="ride" if spec.get("track") or spec.get("boats") else "look")
+            else:
+                item.update(kind="keepsake", pixels=entry["pixels"])
+            if not item.get("painting") and entry.get("painting_svg"):
+                item["painting_svg"] = str(entry["painting_svg"])     # its painting drawn by the page, no picture kept
+            world["items"].append(item)
+            self.save(world)
+            return item
+
+    def _keepsakes_again(self, library: Dict[str, Any], until: str, at: str) -> int:
+        """KEPT, NEVER REDRAWN (the user, 2026-11-24): every keepsake of the library the world does not hold - a world
+        drawn again - laid again once the world has reached its day, in its own place if that is there, else a place of
+        its task's (outdoors for a large one), within its room's and its land's caps; no call made. How many were."""
+        with self._lock:
+            world = self.world()
+        there = {str(one.get("keepsake")) for one in world["items"] if one.get("keepsake")}
+        laid = 0
+        for kid, entry in (library.get("keepsakes") or {}).items():
+            when = str((entry.get("moment") or {}).get("when") or "")
+            if kid in there or not when or when > str(until)[:10]:
+                continue
+            with self._lock:
+                world = self.world()
+            task = str((entry.get("moment") or {}).get("task") or "")
+            large = entry.get("size") == "large"
+            same = next((z for z in world["zones"] if z["id"] == entry.get("zone") and z["kind"] == entry.get("zone_kind")), None)
+            choices = ([same] if same else []) + [z for z in world["zones"] if task and str(z.get("task") or z.get("part_of") or "") == task
+                                                   and z is not same]
+            for zone in choices:
+                if large and indoors(zone):
+                    continue
+                if not keepsakes.within_caps([{"zone": zone["id"], "moment": {"when": "-"}}], world, {"keepsakes": {}}):
+                    continue                             # its room or its land full
+                if self._lay_keepsake(entry, at, zone_id=zone["id"]) is not None:
+                    laid += 1
+                    break
+        return laid
+
     def cards_now(self, world: Dict[str, Any]) -> bool:
         """THE WORK AS IT IS NOW, FOR THE PAGE (a side agent, 2026-11-19: what the widgets and great pieces showed was the
         world's copy of the cards, brought up to date only when the world grew - a card done today ripened tomorrow):
-        each card's status, time and tries read again from the Work panel (read only, nothing asked of a model), each
-        great ground's stages again from them - into the world given, which is sent, not kept. Whether any changed."""
+        each card of a tree built from a project's picture given its status in that picture now, and in what the work
+        stage handed over since (playtrees, by code - nothing asked of a model; the 2026-11-22 redesign, section 11),
+        each thing's card status with it, each great ground's stages again from them - into the world given, which is
+        sent, not kept: the world's own trees are built again only as it grows (_trees_of). A tree that came from
+        elsewhere before its picture is left as it is. Whether any changed."""
+        trees = world.get("work_trees") or {}
+        stamped = [t for t in trees if t in (world.get("work_trees_from") or {})]
+        if not stamped or not callable(self.project_work):
+            return False
+        try:
+            sources = dict(self.project_work(stamped) or {})
+        except Exception:
+            log.debug("the projects' pictures could not be read for the page", exc_info=True)
+            return False
+        changed = False
+        for task in stamped:
+            source = sources.get(task)
+            if not isinstance(source, dict):
+                continue
+            now = {c["id"]: c for c in playtrees.picture_tree(task, source.get("picture") or {},
+                                                              source.get("deliverables") or [])}
+            for card in trees[task]:
+                fresh = now.get(card.get("id"))
+                if fresh is None:
+                    continue
+                for key in ("status", "result"):
+                    if key in fresh and card.get(key) != fresh[key]:
+                        card[key] = fresh[key]
+                        changed = True
+        index = {c["id"]: c for cards in trees.values() for c in cards}
+        for one in world.get("items") or []:              # a card's thing: its status as it is
+            card = index.get(one.get("card")) if one.get("card") else None
+            if card is not None and one.get("card_status") != card.get("status"):
+                one["card_status"] = card.get("status")
+                changed = True
+        for pid in list((world.get("great") or {})):
+            changed = self._great_progress(world, pid) or changed
+        return changed
+
+    def _panel_cards_now(self, world: Dict[str, Any]) -> bool:
+        """NO LONGER CALLED (2026-11-22, the redesign's section 11 - cards_now reads the project pictures): each card's
+        status, time and tries read again from the Work panel (read only, nothing asked of a model), each great ground's
+        stages again from them - into the world given, which is sent, not kept. Whether any changed."""
         trees = world.get("work_trees") or {}
         if not trees or not callable(self.cards):
             return False
@@ -2971,6 +4657,9 @@ class PlayWorld:
         if not kept or not kept.get("stage_groups"):
             return False
         cards = [c for t in kept.get("tasks") or [] for c in (world.get("work_trees") or {}).get(t) or []]
+        # A CARD GONE FROM ITS TREE (_keep_gone) still counted for its stage, as it last was (2026-11-22: nothing changes
+        # under what is placed when the trees come from the pictures).
+        cards += [c for t in kept.get("tasks") or [] for c in (world.get("work_trees_before") or {}).get(t) or []]
         now = muse.stages_of(cards, kept["stage_groups"])
         if now == kept.get("stages"):
             return False
@@ -3010,7 +4699,10 @@ class PlayWorld:
         """EACH MONTH'S GREAT EVENTS, ASKED ONCE (play_world_events, searching the web): the months the world's places
         were lived in, not yet known - this month's asked again once it is over; a month that came back empty asked
         again, twice at most. Only the months are sent, nothing of the user. Kept in world["world_events"]. How many
-        months were found."""
+        months were found. NOT ASKED IN THE KEEPSAKE WAY (2026-11-24): what it was for - the news shown as a thing - is
+        no moment of theirs."""
+        if self.KEEPSAKE_WAY:
+            return 0
         with self._lock:
             world = self.world()
         known = world.get("world_events") or {}
@@ -3069,8 +4761,11 @@ class PlayWorld:
 
     def _place_news(self, world: Dict[str, Any], at: str) -> int:
         """EVERY TASK'S PLACE SHOWS THE WORLD THEN: the thing its design chose for it brought up to date; a place
-        whose design chose none (or was designed before) given one - a notice of the day's news. How many changed."""
+        whose design chose none (or was designed before) given one - a notice of the day's news. How many changed.
+        Not in the keepsake way (2026-11-24): the news is no moment of theirs."""
         changed = 0
+        if self.KEEPSAKE_WAY:
+            return 0
         for zone in world["zones"]:
             news = self._news_of(world, zone)
             if not news:
@@ -3103,6 +4798,8 @@ class PlayWorld:
                 changed += 1
         shown = {one.get("card") for one in world["items"] if one.get("card")}
         laid = 0
+        if self.KEEPSAKE_WAY:                           # no stand-in for a card now: the keepsakes keep the work (2026-11-24)
+            return changed
         for task, tree in trees.items():
             places = self._task_zones(world, task)
             if not places:
@@ -3168,7 +4865,8 @@ class PlayWorld:
         except Exception:
             log.info("the world's ways could not be designed", exc_info=True)
             said = {}
-        ways = muse.read_transport(said, lands, ties, world.get("transport"))   # added to; a few dropped at most
+        said = self._only_new_ways(said, world.get("transport"))
+        ways = muse.read_transport(said, lands, ties, world.get("transport"))   # added to, nothing there dropped
         with self._lock:
             fresh = self.world()
             fresh["transport"] = {**ways, "local": local, "for": signature, "made": at}
@@ -3178,6 +4876,26 @@ class PlayWorld:
         except Exception:
             log.info("the lines' stations could not be built", exc_info=True)
         return True
+
+    @staticmethod
+    def _only_new_ways(said: Any, now: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """WHAT IS THERE STAYS AS IT IS (the user, 2026-11-22: "我觉得可以" - roads, joins and nights designed only for
+        the new land and its joins): of the ways' design, the lines, roads and joins it adds - none of the ways there
+        taken away ("drop"), no road or join between two lands already joined said again. Logged when it tried."""
+        said = dict(said) if isinstance(said, dict) else {}
+        now = now if isinstance(now, dict) else {}
+        pair = lambda one: frozenset((str(one.get("from") or ""), str(one.get("to") or "")))   # noqa: E731
+        dropped = said.pop("drop", None)
+        if dropped:
+            log.info("the ways' design asked to take ways away, passed over: %s", dropped)
+        for key in ("roads", "joins"):
+            there = {pair(one) for one in now.get(key) or [] if isinstance(one, dict)}
+            asked = [one for one in said.get(key) or [] if isinstance(one, dict)]
+            kept = [one for one in asked if pair(one) not in there]
+            if len(kept) < len(asked):
+                log.info("the ways' design said again %d %s already there, passed over", len(asked) - len(kept), key)
+            said[key] = kept
+        return said
 
     #: A way between two maps not designed after this many tries is let be (the maps' airport still goes there).
     CROSSING_TRIES_MOST = 3
@@ -3264,18 +4982,19 @@ class PlayWorld:
         w, h = int(end["w"]), int(end["h"])
         ask = {"what": f"{end['name']}: {end['what']} It is an entrance to another map of the world; going through it: "
                        f"{end['going']}",
-               "w": w, "h": h,
+               "w": w, "h": h, "canvas": pieces.canvas_of(w, h),
                "place": {"kind": "crossing", "name": end["name"], "land": region.get("biome", ""),
                          "palette": region.get("palette", ""), "idea": end["what"]}, "work": {}}
-        system = pieces.piece_svg_system(w, h)
+        system = pieces.piece_svg_system()
         try:
-            said = self._call(system, pieces.TASK_PIECE, json.dumps(ask, ensure_ascii=False), 16000, '"name" and "why"')
+            said = self._call(system, pieces.TASK_PIECE, json.dumps(ask, ensure_ascii=False), 16000, pieces.PIECE_WORDS)
             drawn = pieces.read_svg(said, w, h)
             picture = pieces.render_svg(drawn["svg"], w, h) if drawn else None
             if picture is not None:
-                again = self._call(pieces.PIECE_SVG_LOOK_SYSTEM + "\n\n" + system, pieces.TASK_PIECE_LOOK, [
-                    {"type": "text", "text": json.dumps({"your_picture": drawn["svg"], **ask}, ensure_ascii=False)},
-                    {"type": "image", "source": {"type": "base64", **picture}}], 16000, '"name", "why" and "looked"')
+                again = self._call(system, pieces.TASK_PIECE_LOOK, [
+                    {"type": "text", "text": json.dumps({"now_look_at_it": pieces.PIECE_SVG_LOOK_SYSTEM,
+                                                         "your_picture": drawn["svg"], **ask}, ensure_ascii=False)},
+                    {"type": "image", "source": {"type": "base64", **picture}}], 16000, pieces.PIECE_WORDS)
                 drawn = pieces.read_svg(again, w, h) or drawn
             return drawn
         except Exception:
@@ -3284,9 +5003,10 @@ class PlayWorld:
 
     def _aesthetics(self, at: str) -> bool:
         """THE WORLD'S LOOKS AS A WHOLE (muse.AESTHETICS_SYSTEM; the user, 2026-11-20): after its ways, one call - where
-        two lands meet and how wide, each road's edge and what stands beside it, each land's night - again only when
-        the lands, their joins or the roads' kinds changed. Kept: joins with the ways (world["transport"]["joins"]),
-        roads' edges in world["road_looks"], each land's night on it ("lights", "night"). Whether designed now."""
+        two lands meet and how wide, each road's edge and what stands beside it, each land's night - asked again only
+        for what is new: a new land's night, edge and joins, a new kind of road (2026-11-22). Kept: joins with the ways
+        (world["transport"]["joins"]), roads' edges in world["road_looks"], each land's night on it ("lights", "night"),
+        the lands and roads designed ("looks_lands", "looks_roads"). Whether designed now."""
         with self._lock:
             world = self.world()
         lands = [r for r in world.get("regions") or [] if not r.get("closed")]
@@ -3296,37 +5016,78 @@ class PlayWorld:
         materials = sorted({str((r.get("road") or {}).get("material") or "") for r in lands} - {""}
                            | {str(one.get("material")) for one in transport.get("roads") or [] if one.get("material")}
                            | {"dirt", "paving"})
-        pairs = [{"from": a["id"], "to": b["id"]} for n, a in enumerate(lands) for b in lands[n + 1:]][:30]
-        signature = json.dumps([[r["id"], r.get("scene") or r.get("biome")] for r in lands] + materials + ["v1"])
-        if (world.get("looks_for") or "") == signature:
+        signature = json.dumps([[r["id"], r.get("scene") or r.get("biome")] for r in lands] + materials + ["v3"])
+        # ONLY WHAT IS NEW (the user, 2026-11-22: "我觉得可以" - each new land had all the joins, the roads' looks and the
+        # nights designed again): the lands whose looks were designed before ("looks_lands"; a world from before, the
+        # lands its last design was for) and the roads' kinds with a look keep them as they are; asked only for the new
+        # lands - their nights, their edges and their joins to those beside them - and the new kinds of road.
+        done, roads_done = set(world.get("looks_lands") or []), set(world.get("looks_roads") or [])
+        if "looks_lands" not in world and world.get("looks_for"):
+            try:
+                before = json.loads(world["looks_for"])
+                done = {str(one[0]) for one in before if isinstance(one, list) and one}
+                roads_done = {str(one) for one in before if isinstance(one, str) and not re.fullmatch(r"v\d+", one)}
+            except (ValueError, TypeError, IndexError):
+                done = set()
+        roads_done |= set(world.get("road_looks") or {})
+        new = [r for r in lands if str(r["id"]) not in done]
+        new_materials = [m for m in materials if m not in roads_done]
+        if not new and not new_materials:
+            if "looks_lands" not in world and world.get("looks_for"):   # a world from before: what its looks were for
+                with self._lock:
+                    fresh = self.world()
+                    fresh["looks_lands"], fresh["looks_roads"] = sorted(done), sorted(roads_done)
+                    self.save(fresh)
             return False
+        new_ids = {str(r["id"]) for r in new}
+        joined = {frozenset((str(j.get("from")), str(j.get("to")))) for j in transport.get("joins") or []}
+        pairs = [{"from": a["id"], "to": b["id"]} for n, a in enumerate(lands) for b in lands[n + 1:]
+                 if (str(a["id"]) in new_ids or str(b["id"]) in new_ids)
+                 and frozenset((str(a["id"]), str(b["id"]))) not in joined][:30]
         shown = {"lands": [{"id": r["id"], "scene": r.get("scene") or "", "biome": r.get("biome", ""),
-                            "look": str(r.get("look") or "")[:300], "edges": r.get("edges") or []} for r in lands],
+                            "look": str(r.get("look") or "")[:300], "edges": r.get("edges") or [],
+                            "rims_to_choose": list(muse.RIMS_OF.get(str(r.get("biome") or ""), ()))} for r in new],
+                 **({"lands_kept": [{"id": r["id"], "scene": r.get("scene") or "", "biome": r.get("biome", ""),
+                                     "look": str(r.get("look") or "")[:200]}
+                                    for r in lands if str(r["id"]) not in new_ids
+                                    and any(str(r["id"]) in (p["from"], p["to"]) for p in pairs)]} if pairs else {}),
                  "pairs": pairs, "joins_now": [{k: j.get(k) for k in ("from", "to", "how")} for j in transport.get("joins") or []],
-                 "road_materials": materials}
+                 "road_materials": new_materials,
+                 "KEPT": "The lands in lands_kept, the joins in joins_now and the roads' looks already designed stay as "
+                         "they are: design only the nights and edges of the lands given, the joins of the pairs given "
+                         "and the looks of the road materials given."}
         try:
             said = self._call(muse.aesthetics_system(), muse.TASK_AESTHETICS, json.dumps(shown, ensure_ascii=False), 3000,
                               '"why"')
         except Exception:
             log.info("the world's looks could not be designed", exc_info=True)
             return False
-        design = muse.read_aesthetics(said, lands, materials)
+        design = muse.read_aesthetics(said, lands, new_materials)
+        asked_pairs = {frozenset((str(p["from"]), str(p["to"]))) for p in pairs}
         with self._lock:
             fresh = self.world()
             tr = fresh.setdefault("transport", {})
-            joins = [j for j in tr.get("joins") or [] if not any({j["from"], j["to"]} == {d["from"], d["to"]}
-                                                                for d in design["joins"])]
-            tr["joins"] = joins + design["joins"]
-            fresh["road_looks"] = design["roads"]
+            have = {frozenset((str(j.get("from")), str(j.get("to")))) for j in tr.get("joins") or []}
+            tr["joins"] = list(tr.get("joins") or []) + [
+                j for j in design["joins"] if frozenset((j["from"], j["to"])) in asked_pairs - have]
+            fresh["road_looks"] = {**{m: v for m, v in design["roads"].items() if m in new_materials},
+                                   **(fresh.get("road_looks") or {})}
             for region in fresh.get("regions") or []:
+                if str(region["id"]) not in new_ids:
+                    continue                             # its night and its edge as they were designed
                 night = design["night"].get(str(region["id"]))
                 if night:
                     region["lights"] = night["light"]
-                    region["night"] = {k: night[k] for k in ("colour", "brightness", "reach", "windows", "lamps_every")}
+                    region["night"] = {k: night[k] for k in ("colour", "brightness", "reach", "windows", "lamps_every",
+                                                             "colours", "effect", "sky", "beacons", "hours") if k in night}
+                if design["rims"].get(str(region["id"])):        # its edge, as chosen (play.js playLandRims)
+                    region["rims"] = design["rims"][str(region["id"])]
+            fresh["looks_lands"] = sorted(done | new_ids)
+            fresh["looks_roads"] = sorted(roads_done | set(new_materials))
             fresh["looks_for"] = signature
             self.save(fresh)
-        log.info("the world's looks designed: %d joins, %d roads, %d nights", len(design["joins"]), len(design["roads"]),
-                 len(design["night"]))
+        log.info("the world's looks designed for what is new: %d lands, %d joins, %d roads", len(new_ids),
+                 len(design["joins"]), len(design["roads"]))
         return True
 
     #: A CITY'S OWN BUILDINGS, each its size in tiles (the user, 2026-11-20: "还要加城市主题，里面有常见建筑，包括商场，公寓，
@@ -3365,16 +5126,19 @@ class PlayWorld:
                                 f"unmistakable as what it is from afar, its sign, its doors, its windows.")[:600],
                        **({"use": kept} if kept else {})}
                 try:
-                    made += self._build_pieces(zone["id"], [ask], at)
+                    made += self._build_pieces(zone["id"], [ask], at, cause="new", **self._reuse_only())
                 except Exception:
                     log.info("a city's building could not be built", exc_info=True)
         if made:
             log.info("a city's own buildings built: %d", made)
         return made
 
+    #: A station whose building failed PIECE_TRIES_MOST times is tried again this many hours after its last try.
+    STATION_AGAIN_H = 24
+
     #: EACH KIND OF STATION, ITS SIZE IN TILES (the user, 2026-11-20: "大的火车站，地铁站，飞机场之类。（好几格的那种）").
     STATION_OF = {"rails": ("station", (8, 4)), "metro": ("metro station", (4, 3)), "water": ("ferry terminal", (6, 3)),
-                  "sky": ("sky port", (6, 4)), "air": ("airport", (12, 6)), "road": ("bus station", (4, 3))}
+                  "sky": ("sky port", (6, 4)), "air": ("airport", (16, 8)), "road": ("bus station", (4, 3))}
 
     def _stations(self, at: str) -> int:
         """EVERY LINE'S STOP A STATION OF ITS OWN (2026-11-20): in each land a line stops in, open ground for its kind of
@@ -3395,45 +5159,115 @@ class PlayWorld:
             words, (sw, sh) = self.STATION_OF[runs]
             for land_id in line.get("stops") or []:
                 key = f"{land_id}:{runs}"
+                cause = "new"                            # its building's calls: new, or grown (2026-11-22)
                 with self._lock:
                     fresh = self.world()
                     have = next((z for z in fresh["zones"] if z.get("terminal_of") == key), None)
+                    region = regions_by.get(land_id)
                     if have is not None:                 # one there already: this line stops at it too
                         if str(line.get("name") or f"L{n + 1}") not in (have.get("lines") or []):
                             have.setdefault("lines", []).append(str(line.get("name") or f"L{n + 1}"))
                             self.save(fresh)
-                        continue
-                    region = regions_by.get(land_id)
-                    if region is None:
-                        continue
-                    name = f"{region.get('name') or 'The'} {words.title()}"[:60]
-                    zone = self._add_zone(fresh, "terminal", name, f"Where the {vehicle} stops.", at, region=region,
-                                          towards=places.heart(fresh, region))
-                    if zone is None or not self._resize(fresh, zone, sw, sh):
-                        if zone is not None:
-                            fresh["zones"] = [z for z in fresh["zones"] if z is not zone]
-                        continue
-                    zone.update(terminal_of=key, vehicle=vehicle, lines=[str(line.get("name") or f"L{n + 1}")],
-                                designed=at)
-                    self.save(fresh)
+                        # ITS BUILDING NEVER BUILT (the user, 2026-11-21: "这里飞机场没有" - the app had closed while its
+                        # building was still to be designed, and its ground stood empty with only its sign): built again.
+                        built = [i["id"] for i in fresh.get("items") or [] if i.get("kind") == "piece" and i.get("zone") == have["id"]]
+                        # SMALLER THAN ITS KIND IS NOW, MADE AGAIN AT ITS SIZE (the user: "飞机场稍微做大一点"; "之前的机场全部自动
+                        # 重新设计"; "设计成功之后替换"): its ground grown where there is room and a building designed for it ON
+                        # the station of its kind kept in the library (the same hand) - the old one let go only once the new
+                        # one is built (regrow_from); no room for it: as it is.
+                        small = int(have.get("w") or 0) * int(have.get("h") or 0) < sw * sh and have.get("no_room_for") != [sw, sh]
+                        if (built and not small) or region is None:
+                            continue
+                        # NEVER LET GO FOR GOOD: PIECE_TRIES_MOST tries at once, then one a day (STATION_AGAIN_H).
+                        if int(have.get("station_tries") or 0) >= self.PIECE_TRIES_MOST:
+                            last = str(have.get("station_tried_at") or "")
+                            try:
+                                waited = (datetime.fromisoformat(at) - datetime.fromisoformat(last)).total_seconds() / 3600
+                            except (TypeError, ValueError):
+                                waited = self.STATION_AGAIN_H
+                            if waited < self.STATION_AGAIN_H:
+                                continue
+                        have["station_tries"] = int(have.get("station_tries") or 0) + 1
+                        have["station_tried_at"] = at
+                        if small:
+                            was = {k: have.get(k) for k in ("x", "y", "w", "h", "door")}
+                            # GROWN WHERE IT STANDS, NEVER MOVED (the user, 2026-11-22: "我觉得可以"): over the free
+                            # ground beside it, else as it is.
+                            cause = "grown"
+                            if not self._grow_in_place(fresh, have, max(sw, int(have.get("w") or 0)),
+                                                       max(sh, int(have.get("h") or 0)), keep_things=False):
+                                have["no_room_for"] = [sw, sh]
+                                if built:                    # its building kept as it is
+                                    self.save(fresh)
+                                    continue
+                            elif built:
+                                have["regrow_from"] = {"was": was, "pieces": built}
+                        self.save(fresh)
+                        zone = have
+                    else:
+                        if region is None:
+                            continue
+                        name = f"{region.get('name') or 'The'} {words.title()}"[:60]
+                        zone = self._add_zone(fresh, "terminal", name, f"Where the {vehicle} stops.", at, region=region,
+                                              towards=places.heart(fresh, region))
+                        if zone is None or not self._resize(fresh, zone, sw, sh):
+                            if zone is not None:
+                                fresh["zones"] = [z for z in fresh["zones"] if z is not zone]
+                            continue
+                        zone.update(terminal_of=key, vehicle=vehicle, lines=[str(line.get("name") or f"L{n + 1}")],
+                                    designed=at)
+                        self.save(fresh)
+                bw, bh = int(zone.get("w") or sw), int(zone.get("h") or sh)     # its ground as it stands
                 library = getattr(self, "_library", None) or self._made_library()
                 base = next((name_ for name_, one in (library.get("pieces") or {}).items()
                              if one.get("station") == runs), "")
                 fx, fy = zone["x"], zone["y"] + 1                # its floor (an open place's)
-                ask = {"kit": "composite", "x": fx, "y": fy, "w": sw, "h": sh, "station": runs,
+                ask = {"kit": "composite", "x": fx, "y": fy, "w": bw, "h": bh, "station": runs,
                        "what": (f"A {words} for the {vehicle} in {region.get('name') or 'this land'} - "
                                 f"{region.get('look') or region.get('biome') or ''}: great and unmistakable from afar, "
                                 f"its platforms or its gates where the {vehicle} comes in, the name of its lines shown "
                                 f"by colour and sign.")[:600],
-                       **({"base": base, "change": f"in this land's own look: {region.get('look') or region.get('biome')}"}
+                       **({"use": base} if base and self.KEEPSAKE_WAY else
+                          {"base": base, "change": f"in this land's own look: {region.get('look') or region.get('biome')}"}
                           if base else {})}
+                now_made = 0
                 try:
-                    made += self._build_pieces(zone["id"], [ask], at)
+                    now_made = self._build_pieces(zone["id"], [ask], at, cause=cause, **self._reuse_only())
                 except Exception:
                     log.info("a station could not be built", exc_info=True)
+                made += now_made
+                self._regrown(zone["id"], bool(now_made))
         if made:
             log.info("stations built for the lines: %d", made)
         return made
+
+    def _regrown(self, zone_id: str, built: bool) -> None:
+        """A station made again at its kind's size (_stations, regrow_from): its new building built - the old one let go,
+        what else stood in it moved with it, its tries counted afresh; not built - its ground as it was round its old one,
+        to be tried again (the user, 2026-11-21: "设计成功之后替换")."""
+        with self._lock:
+            world = self.world()
+            zone = next((z for z in world["zones"] if z["id"] == zone_id), None)
+            if zone is None:
+                return
+            if built:
+                zone["station_tries"] = 0
+            back = zone.pop("regrow_from", None)
+            if not back:
+                if built:
+                    self.save(world)
+                return
+            was = back.get("was") or {}
+            if built:
+                old = set(back.get("pieces") or [])
+                dx, dy = int(zone["x"]) - int(was.get("x") or zone["x"]), int(zone["y"]) - int(was.get("y") or zone["y"])
+                world["items"] = [i for i in world.get("items") or [] if i.get("id") not in old]
+                for i in world["items"]:
+                    if i.get("zone") == zone_id and i.get("kind") != "piece" and (dx or dy):
+                        i["x"], i["y"] = int(i.get("x") or 0) + dx, int(i.get("y") or 0) + dy
+            else:
+                zone.update({k: v for k, v in was.items() if v is not None})
+            self.save(world)
 
     def _local_lines(self, world: Dict[str, Any], lands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Each project's far places in each land joined by a local line (playmuse.local_lines) - and A LAND GROWN
@@ -3642,7 +5476,9 @@ class PlayWorld:
         idea, its muses' design."""
         fields = {f: str(one[f]) for f in ("name", "why", "room_idea", "grounds_name", "summary", "floor_text", "card_title",
                                            "news_text", "feeling", "to_them", "look", "task_note", "fun_fact",
-                                           "task_title")   # a place's task, its title the user's own words (2026-11-20)
+                                           "task_title",   # a place's task, its title the user's own words (2026-11-20)
+                                           # A KEEPSAKE'S CARD (2026-11-24): its moment, why it surprises, how it was designed
+                                           *keepsakes.CARD_WORDS)
                   if isinstance(one.get(f), str) and one[f].strip()}
         if isinstance(one.get("concept"), dict) and str(one["concept"].get("idea") or "").strip():
             fields["idea"] = str(one["concept"]["idea"])
@@ -3695,7 +5531,7 @@ class PlayWorld:
     def _find_pictures(self, at: str) -> int:
         """EACH PICTURE ASKED FOR, FOUND (agent/playfind.py; the user, 2026-11-19: "程序不一定要看已有截图，而是要去找自己觉得
         合适的"): the model's choices, the best first - THEIR FILES ON THEIR COMPUTER NOW (the user, 2026-11-20: "你应该让他
-        支持找文件，从文件里截图之类"; found by the card's words in the local index), their screenshots, the files and
+        支持找文件，从文件里截图之类"; found by the card's words in their names, in the project's folders), their screenshots, the files and
         pages they had open, the web searched in more than one way ("不一定要一个途径") - each tried in turn till one
         is read and is not one shown already (2026-11-20: one page's picture was on nine things). Kept whole beside the
         world, the thing given it as its screenshot (_attach_shot). EVERY THING STILL WAITING, however many - each
@@ -3720,7 +5556,8 @@ class PlayWorld:
             theirs = [p for p in list((getattr(self, "_pictures_by_task", None) or {}).get(one["task"]) or [])
                       + list(getattr(self, "_pictures_anywhere", None) or []) if str(p.get("id")) not in shown][:8]
             sources = list((getattr(self, "_sources_by_task", None) or {}).get(one["task"]) or [])[:self.ROOM_SOURCES_MOST]
-            sources += self._their_files(" ".join(x for x in ((one["card"] or {}).get("title", ""), one["look_for"]) if x))
+            sources += self._their_files(" ".join(x for x in ((one["card"] or {}).get("title", ""), one["look_for"]) if x),
+                                         one["task"])
             picture, what, ok = None, "", False
             try:
                 choices = playfind.find(self.models, one["what"], one["look_for"], theirs, sources, one["card"])
@@ -3801,14 +5638,15 @@ class PlayWorld:
     #: How many of their files, and of the folders they are in, a find is offered (_their_files).
     THEIR_FILES_MOST, THEIR_FOLDERS_MOST = 6, 3
 
-    def _their_files(self, words: str) -> List[Dict[str, Any]]:
-        """THEIR FILES ON THEIR COMPUTER NOW, by a card's words (the local index - `files(words)`, each {"path"}): the
+    def _their_files(self, words: str, task: str = "") -> List[Dict[str, Any]]:
+        """THEIR FILES ON THEIR COMPUTER NOW, by a card's words - by name, in the folders of the project `task` is
+        (`files(words, task)`, each {"path"}: `files_by_name`; the user, 2026-11-22: the local index removed): the
         files found and the folders they are in, each {"id": "file-N", "kind", "title", "where"} - shown to the model
-        by name only. [] when there is no index or nothing found."""
+        by name only. [] when there is no way to look or nothing found."""
         if not callable(self.files) or not str(words or "").strip():
             return []
         try:
-            found = list(self.files(words) or [])
+            found = list(self.files(words, task) or [])
         except Exception:
             log.debug("their files could not be searched for a picture", exc_info=True)
             return []
@@ -4037,16 +5875,18 @@ class PlayWorld:
                         "items": [{**one, "zone": home} for one in said.get("items") or [] if isinstance(one, dict)],
                         "arrange": [{**one, "zone": home, "task": ""} for one in said.get("arrange") or [] if isinstance(one, dict)],
                         "decorate": [one for one in said.get("decorate") or [] if isinstance(one, dict) and one.get("zone") == home]}
-                self._mood_opens = False
+                self._land_switch = False
             by_name: Dict[str, Dict[str, Any]] = {}
             zones_added = items_added = 0
             switch = said.get("content_switch") if isinstance(said.get("content_switch"), dict) else {}
             switched = switch.get("switched") is True
-            # A new region for a change, or a new zone, only when the content switched; leaving the village, or a
-            # full region, needs no switch.
+            # A NEW LAND ONLY FOR A NEW MAIN THEME OF THEIR LIFE, found at the fifteen-day look (the user, 2026-11-24:
+            # "only significant topic change 才变land") - or for the land's own sake: the starting village left, a land
+            # full that could not grow wider. The growth's content switch makes new places in the land, never a land.
             opened = (self._open_region(world, said.get("region"), at, days)
-                      if switched or getattr(self, "_mood_opens", False)
+                      if getattr(self, "_land_switch", False)
                       or regions.may_leave(world, self.drawn_days(world)) in ("leave", "full") else None)
+            self._land_switch = False                    # this growth's only (a land not opened still waits: land_pending)
             important = set(getattr(self, "_important", set()))
             self._important = set()                      # this growth's only
             apart_made = False
@@ -4182,9 +6022,13 @@ class PlayWorld:
                 by_name[name.lower()] = zone
                 zones_added += 1
             by_id = {one["id"]: one for one in world["zones"]}
-            for one in [x for x in (said.get("redesign") or []) if isinstance(x, dict)][:MOST_REDESIGNED]:
+            asked_redesign = [x for x in (said.get("redesign") or []) if isinstance(x, dict)]
+            for one in asked_redesign[:MOST_REDESIGNED]:
                 if str(one.get("zone") or "") in by_id:
-                    self._redesign(world, by_id[str(one["zone"])], one, at)
+                    self._redesign(world, by_id[str(one["zone"])], one, at)     # once a week, a full place (2026-11-22)
+            if asked_redesign[MOST_REDESIGNED:]:
+                log.info("redesigns the model asked for passed over (%d at most each growth): %d",
+                         MOST_REDESIGNED, len(asked_redesign) - MOST_REDESIGNED)
             for one in [x for x in (getattr(self, "_concepts", None) or said.get("concepts") or []) if isinstance(x, dict)][:12]:
                 task = str(one.get("task") or "")
                 zone = next((z for z in world["zones"] if z.get("task") == task and not z.get("grounds_of")), None)
@@ -4211,6 +6055,10 @@ class PlayWorld:
                 zone = next((z for z in world["zones"] if z["id"] == where), None) or by_name.get(where.lower())
                 if zone is None:
                     continue
+                if self.KEEPSAKE_WAY and not keepsakes.hold_plain(
+                        [one], lambda k: ITEM_KINDS.get(k) or {}, [i for i in world["items"] if i["zone"] == zone["id"]],
+                        not indoors(zone)):
+                    continue                           # only its bare structure, a few (2026-11-24)
                 picture_id = str(one.get("picture") or "")
                 if picture_id in pictures and not self._picture_fits(world, zone, pictures[picture_id].get("path")):
                     continue                           # that picture, or one alike, is shown already
@@ -4237,10 +6085,14 @@ class PlayWorld:
                 self._fill_task_places(world, at, days)
                 self._plots(world, at)
             for one in [x for x in (said.get("arrange") or []) if isinstance(x, dict)][:MOST_ARRANGED]:
+                if self.KEEPSAKE_WAY and (one.get("pattern") == "picture" or keepsakes.structure_of(
+                        str(one.get("kind") or ""), ITEM_KINDS.get(str(one.get("kind") or "")) or {}) != "scenery"):
+                    continue                           # only what grows, in the keepsake way (2026-11-24)
                 items_added += self._arrange(world, one, at)
             items_added += self._lay_story(world, said.get("story"), pictures, at)
-            self._lay_regions(world)
+            self._lay_regions(world, at)                 # only the lands opened now placed (2026-11-22)
             items_added += self._thicken(world, at)
+            self._room_where_full(world, at)
             world["grown_at"] = at
             if days:
                 world["caught_up"] = days[1]
@@ -4251,9 +6103,48 @@ class PlayWorld:
             self.save(world)
             return {"zones": zones_added, "items": items_added, **({"region": opened["id"]} if opened else {})}
 
+    #: FULL BY HOW CROWDED IT IS (the user, 2026-11-21: ""满"的判断改成看拥挤程度 ... 这个是对的，满要变" - a home of 69 things
+    #: on 112 tiles was never "full" while one pot still fitted, so the model was never asked to make it larger): this
+    #: share of its floor stood on, or no room left for a piece of furniture two tiles long.
+    FULL_SHARE, FULL_FURNITURE = 0.6, "sofa"
+
     def _full(self, world: Dict[str, Any], zone: Dict[str, Any]) -> bool:
-        """No room left for a small thing, at its largest within its cells."""
-        return (zone["w"], zone["h"]) >= self._most(zone) and self._place(world, zone, "plant") is None
+        """CROWDED, WHATEVER ITS SIZE (the user, 2026-11-26: "满了为什么要说已经长到最大尺寸才算，这个不符合逻辑吧" - a room
+        of 8 x 8 crowded with keepsakes was never "full" for not being at its largest): FULL_SHARE of its floor stood on
+        - each keepsake as it is seen, its glow round it (`_shown_tiles`); what hangs on a wall or lies under the rest
+        not counted - or no room for FULL_FURNITURE, or none even for a small thing."""
+        if self._place(world, zone, "plant") is None or self._place(world, zone, self.FULL_FURNITURE) is None:
+            return True
+        floor = self._floor_tiles(zone)
+        if zone.get("great"):                            # a great ground: its open ground only, its places' not (2026-12-02)
+            floor -= self._great_parts_tiles(world, zone)
+        stood: set = set()
+        for one in world["items"]:
+            if one["zone"] != zone["id"]:
+                continue
+            kind = ITEM_KINDS.get(one.get("kind") or "", {})
+            if kind.get("wall") or kind.get("hangs") or kind.get("under"):
+                continue
+            stood |= self._shown_tiles(one)
+        return len(stood & floor if floor else stood) >= self.FULL_SHARE * max(1, len(floor) or zone["w"] * zone["h"])
+
+    #: A KEEPSAKE AS IT IS SEEN (the user, 2026-11-26: "纪念物按照显示大小，不要overlap"): its glow reaches past its own
+    #: tiles (api/web/play.js - a radius of three quarters of its side and more), so it is taken with a ring this wide
+    #: round it - nothing else stands in it, no other keepsake's ring meets it, and a room's crowding counts it.
+    KEEPSAKE_RING = 1
+
+    @staticmethod
+    def _is_keepsake(one: Dict[str, Any]) -> bool:
+        return one.get("kind") == "keepsake" or bool(one.get("keepsake"))
+
+    def _shown_tiles(self, one: Dict[str, Any]) -> set:
+        """The tiles a thing is SEEN over: its own - and, for a keepsake, its ring of KEEPSAKE_RING round them."""
+        if not self._is_keepsake(one):
+            return self._tiles_of(one)
+        w, h = item_size(one)
+        ring = self.KEEPSAKE_RING
+        return {(x, y) for x in range(one["x"] - ring, one["x"] + w + ring)
+                for y in range(one["y"] - ring, one["y"] + h + ring)}
 
     def _resize(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int,
                 span: Optional[Tuple[int, int]] = None) -> bool:
@@ -4551,12 +6442,13 @@ class PlayWorld:
                 if parent != task:
                     book.setdefault(task, {})["split_from"] = parent
 
-    def _order_by_time(self, world: Dict[str, Any], zone: Dict[str, Any]) -> int:
+    def _order_by_time(self, world: Dict[str, Any], zone: Dict[str, Any], only: Optional[set] = None) -> int:
         """ITS WORK'S THINGS ALONG ONE WAY, IN TIME (the user, 2026-11-20: "这些数字完全没有顺序，还是要整体按照顺序aligned，
         这样比较好布置动线"): the room laid, its cards' things - standing on the floor - put in the order their cards were
         first worked on along the way from its door: the spots they stand on taken by how far they are walked from the
         door, the earliest card the nearest. Things change places only with things of their own size, so nothing is laid
-        over another. How many moved."""
+        over another. ONLY (a room added to): those things alone, among their own spots - what stood there before stays
+        where it stood (the user, 2026-11-22: "我觉得可以"). How many moved."""
         floor = self._floor_tiles(zone)
         if not floor:
             return 0
@@ -4565,7 +6457,8 @@ class PlayWorld:
             for n, card in enumerate(tree or []):
                 cards[str(card.get("id"))] = (str(card.get("first") or "9999"), n)
         mine = [i for i in world["items"] if i.get("zone") == zone["id"] and str(i.get("card") or "") in cards
-                and not i.get("hang") and not i.get("on") and i.get("kind") != "piece"]
+                and not i.get("hang") and not i.get("on") and i.get("kind") != "piece"
+                and (only is None or i.get("id") in only)]
         if len(mine) < 2:
             return 0
         # How far each floor tile is walked from the door (or the floor's bottom middle).
@@ -4650,8 +6543,45 @@ class PlayWorld:
             sx = min(SPREAD_MOST, max(1, math.ceil(math.sqrt(cells))))
             sy = min(SPREAD_MOST, max(1, math.ceil(cells / sx)))
             if [sx, sy] != list(regions.spread_of(region)):
-                region["spread"] = [sx, sy]
+                self._spread(world, region, sx, sy)
         return region
+
+    def _widen_land(self, world: Dict[str, Any], region: Dict[str, Any]) -> bool:
+        """A FULL LAND GROWN WIDER, NOT LEFT (the user, 2026-11-24: "我某段时间都在做某个的开发，然后这个land就会越来越大，
+        但不是新land"): one region cell more, across or else down, over free ground only (_spread - never over another
+        land, nothing moved), SPREAD_MOST each way. Whether it grew; the starting village never (it is left)."""
+        if region.get("starter") or region.get("closed") or region.get("apart"):
+            return False
+        sx, sy = regions.spread_of(region)
+        for want in ((sx + 1, sy), (sx, sy + 1)):
+            if max(want) > SPREAD_MOST:
+                continue
+            self._spread(world, region, *want)
+            if regions.spread_of(region) != (sx, sy):
+                log.info("a full land grew wider: %s, now %d x %d", region.get("name"), *regions.spread_of(region))
+                return True
+        return False
+
+    def _spread(self, world: Dict[str, Any], region: Dict[str, Any], sx: int, sy: int) -> None:
+        """A LAND SPREAD OVER MORE REGION CELLS - NEVER OVER ANOTHER'S, NEVER MOVED (the user, 2026-11-22: "我觉得可以" - a
+        district grown onto its neighbours was placed again, its places with it): with nothing on it yet, it takes the
+        spread asked, on the free cell nearest it where that fits (regions.cell_for); with places on it, it spreads only
+        right and down over free cells (as asked, else across, else down), never smaller; else it stays as it is."""
+        now = regions.spread_of(region)
+        if not any(z.get("region") == region["id"] for z in world["zones"]):
+            region["spread"] = [sx, sy]
+            if not regions.spread_fits(world, region, tuple(region["cell"]), (sx, sy)):
+                cell = regions.cell_for(world, region, (sx, sy))
+                if cell is not None:
+                    self._shift_region(world, region, cell)       # nothing on it: no place moved
+            return
+        for want in ((sx, sy), (sx, now[1]), (now[0], sy)):
+            want = (max(want[0], now[0]), max(want[1], now[1]))
+            if want != now and regions.spread_fits(world, region, tuple(region["cell"]), want):
+                region["spread"] = list(want)
+                return
+        log.info("a land could not spread further without standing over another's: %s, kept %d x %d",
+                 region.get("name"), now[0], now[1])
 
     def _block_rect(self, world: Dict[str, Any], region: Dict[str, Any], plot: Optional[Dict[str, Any]], w: int, h: int,
                     fellows: List[str], mine: List[Dict[str, Any]]) -> Optional[Tuple[int, int, int, int]]:
@@ -4674,17 +6604,21 @@ class PlayWorld:
         return None
 
     # -- THE SHAPE OF THE USER'S DAYS -----------------------------------------------------------------------------
-    def _lay_regions(self, world: Dict[str, Any]) -> None:
+    def _lay_regions(self, world: Dict[str, Any], at: Optional[str] = None) -> None:
         """THE WORLD LAID AS THE USER'S DAYS ARE - A WEIGHTED LAYOUT (the user: "layout整体应该反映你的daily activity
         structure"; "connection的weight是两个project overlap时间除以max(各自的work时间)"): each land as heavy as the time
         of its tasks; two tied by the time they were worked on the same days (each day the less of the two) over the
         larger of their whole times. In each area its middle - the heaviest when it was first laid - stays (a steady
-        world: "世界稳定一点"); the lands laid before keep their cells; a new one is placed beside those it is tied to,
-        where it is nearest them, ringing the middle - and joined by its road to the land beside it it is most tied to
-        (a tree from the middle). A NEW PROJECT TIED TO NOTHING THERE STARTS AN AREA OF ITS OWN, its middle ("B在另一个
-        地区形成中心"), reached by the gates; a new land tied more to another area goes there. Two lands worked on the
-        same days enough get a line between them ("通勤公交车，火车"). Lands apart stay. Its places and things move
-        with each land."""
+        world: "世界稳定一点"); A LAND ONCE THERE IS NEVER MOVED (the user, 2026-11-22: "我觉得可以" - a land grown onto
+        another's was placed again, its places with it): every land laid before, or opened before this growth (`at`:
+        the growth's time - a land opened at it is new), keeps its cell, its area and its road; only a NEW one is
+        placed - at the free edge beside those it is tied to, where it is nearest them, ringing the middle - and
+        joined by its road to the land beside it it is most tied to (a tree from the middle). A NEW PROJECT TIED TO
+        NOTHING THERE STARTS AN AREA OF ITS OWN, its middle ("B在另一个地区形成中心"), reached by the gates; a new land
+        tied more to another area goes there. Two lands worked on the same days enough get a line between them
+        ("通勤公交车，火车"). Lands apart stay. A new land's places and things move with it."""
+        # New: not laid yet, and opened in this growth (any not laid, when no growth is said).
+        new = lambda r, _at=at: not r.get("laid") and (_at is None or str(r.get("made") or "") == _at)   # noqa: E731
         book = world.get("tasks") or {}
         if not book or len(world.get("regions") or []) < 2:
             return
@@ -4733,8 +6667,9 @@ class PlayWorld:
         # A NEW LAND'S AREA: the one it is most tied to; tied to none, a project of its own starts an area apart.
         middles = world.setdefault("middles", {})
         for region in world["regions"]:
-            if region.get("laid") or region.get("apart") or region.get("starter") or region.get("travel"):
-                continue
+            if region.get("laid") or region.get("apart") or region.get("starter") or region.get("travel") \
+                    or not new(region):
+                continue                                 # put down before: its area as it is
             ties: Dict[str, float] = {}
             for other in world["regions"]:
                 if other is not region and other.get("laid") and not other.get("apart"):
@@ -4765,18 +6700,20 @@ class PlayWorld:
             order = {r["id"]: n for n, r in enumerate(mine)}
             others = {c for r in world["regions"] if r["id"] not in ids for c in regions.cells_of(r)}
             near_others = {(x + dx, y + dy) for x, y in others for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
-            centre = by_id.get(str(middles.get(area) or "")) or max(mine, key=lambda r: (weight[r["id"]], -order[r["id"]]))
+            # Its middle: kept; else the heaviest of the lands there before (a new one only in a new area).
+            centre = by_id.get(str(middles.get(area) or "")) or max([r for r in mine if not new(r)] or mine,
+                                                                    key=lambda r: (weight[r["id"]], -order[r["id"]]))
             middles[area] = centre["id"]
-            if centre.get("from"):
+            if centre.get("from") and new(centre):
                 centre["from"] = None                    # the middle: the others' roads come to it
             placed: Dict[str, Tuple[int, int]] = {centre["id"]: tuple(centre["cell"])}
             taken = set(regions.cells_of(centre))
             for r in sorted(mine, key=lambda r: order[r["id"]]):
-                if r is centre or not r.get("laid"):
+                if r is centre or new(r):
                     continue
                 cells = set(regions.cells_of(r))
-                if cells & taken or cells & near_others:
-                    continue                             # grown onto another's: placed again, below
+                if cells & taken:                        # where it is all the same: never placed again
+                    log.info("a land stands over another's cells, left where it is: %s", r.get("name"))
                 placed[r["id"]] = tuple(r["cell"])
                 taken |= cells
             hub = middle(tuple(centre["cell"]), centre)
@@ -5187,8 +7124,9 @@ class PlayWorld:
         """A PROJECT'S STORY SET UP IN ITS PLACE (project_story; the user, 2026-11-18: "你要让user 看到他的成果是如何一步步
         变好的"): each step the model told - its name, its words, its picture - a station of the project's own ground (its
         plot, else its main place), in the order of the story: across, then down; its picture large on a stand, or,
-        with none, a signpost; a way kept round each. A step already set up is never set up again. How many were."""
-        if not isinstance(said, list):
+        with none, a signpost; a way kept round each. A step already set up is never set up again. How many were.
+        Not in the keepsake way (2026-11-24): a step of the story is a moment a keepsake may keep (_keepsakes)."""
+        if not isinstance(said, list) or self.KEEPSAKE_WAY:
             return 0
         told = {(str(one.get("story_of")), str(one.get("story_step"))) for one in world["items"] if one.get("story_of")}
         by_task: Dict[str, List[Dict[str, Any]]] = {}
@@ -5244,7 +7182,9 @@ class PlayWorld:
     def _thicken(self, world: Dict[str, Any], at: str) -> int:
         """EVERY TASK'S PLACES AS FULL AS ITS COMPLEXITY (fill_of): first the pictures shown again and again let go
         (_drop_repeated_pictures), then each place of a task filled to its share with a few large things
-        (_thicken_one). How many things were laid."""
+        (_thicken_one). How many things were laid. Not in the keepsake way (2026-11-24): no ground filled with filler."""
+        if self.KEEPSAKE_WAY:
+            return 0
         self._drop_repeated_pictures(world)
         book = world.get("tasks") or {}
         laid = 0
@@ -5493,49 +7433,151 @@ class PlayWorld:
         mine = [one for one in world["items"] if one["zone"] == zone["id"] and not one.get("carried")]
         world["items"] = [one for one in world["items"] if one["zone"] != zone["id"]]
         for one in sorted(mine, key=lambda item: item.get("made", "")):
-            spot = self._place(world, zone, one["kind"]) if one["kind"] in ITEM_KINDS else None
+            spot = self._place(world, zone, one["kind"], size=item_size(one) if one["kind"] == "keepsake" else None) \
+                if one["kind"] in ITEM_KINDS else None
             if spot is not None:
                 one["x"], one["y"] = spot
             world["items"].append(one)
 
     def _enlarge(self, world: Dict[str, Any], zone: Dict[str, Any], why: str, at: str) -> bool:
         """Larger: to its fullest within its cells first; then a cell more (two side by side, or one above the other),
-        then four."""
+        then four - WHERE IT STANDS, over the free ground beside it, every thing in it where it stood (the user,
+        2026-11-22: "我觉得可以" - it was moved to free ground and laid out again); that ground not free, an annex
+        beside it (_add_annex), the room as it is. A great ground its own way (_enlarge_great)."""
+        if zone.get("great"):
+            return self._enlarge_great(world, zone, why, at)
         most = self._most(zone)
-        if (zone["w"], zone["h"]) < most and self._resize(world, zone, most[0], most[1]):
-            self._relayout(world, zone)
-            zone["grown"].append({"at": at, "what": f"{zone['w']} x {zone['h']}", "why": why[:300]})
+        if (zone["w"] < most[0] or zone["h"] < most[1]) and self._grow_in_place(world, zone, most[0], most[1]):
+            zone["grown"].append({"at": at, "what": f"{zone['w']} x {zone['h']}", "how": "where it stood", "why": why[:300]})
             return True
         span = places.span_of(zone)
         nexts = {(1, 1): [(2, 1), (1, 2)], (2, 1): [(2, 2)], (1, 2): [(2, 2)]}.get(span, [])
         outdoor = bool(ZONE_KINDS.get(zone["kind"], {}).get("outdoor"))
         for bigger in nexts:
             w, h = places.most_size(bigger, CELL_W, CELL_H, outdoor)
-            if self._resize(world, zone, w, h, bigger):
-                self._relayout(world, zone)
+            if self._grow_in_place(world, zone, max(w, zone["w"]), max(h, zone["h"]), bigger):
                 zone["grown"].append({"at": at, "what": f"{bigger[0]} x {bigger[1]} scale, {zone['w']} x {zone['h']}",
-                                      "why": why[:300]})
+                                      "how": "where it stood", "why": why[:300]})
                 return True
+        if zone.get("plot") or zone.get("great") or zone.get("in_great"):
+            return False
+        # NO ROOM BESIDE IT: MOVED, LARGER (the user, 2026-11-26: "还没到最大尺寸，并且旁边有位置扩大，就原地扩大" - else
+        # "重选地址"): to the nearest ground that holds it at its fullest within its cells - or, at that already, a cell
+        # more - every thing of it carried along where it stood in it.
+        larger = [most] if (zone["w"] < most[0] or zone["h"] < most[1]) else \
+            [(max(places.most_size(b, CELL_W, CELL_H, outdoor)[0], zone["w"]),
+              max(places.most_size(b, CELL_W, CELL_H, outdoor)[1], zone["h"]), b) for b in nexts]
+        for one in larger:
+            w, h = one[0], one[1]
+            bigger = one[2] if len(one) > 2 else None
+            if self._move_larger(world, zone, w, h, bigger):
+                zone["grown"].append({"at": at, "what": f"{zone['w']} x {zone['h']}", "how": "moved to more room",
+                                      "why": why[:300]})
+                log.info("a room moved to more room: %s (%d x %d)", zone.get("name"), zone["w"], zone["h"])
+                return True
+        # One annex at a time: another only once the last is full itself.
+        root = next((z for z in world["zones"] if z["id"] == zone.get("annex_of")), None) or zone
+        last = next((z for z in world["zones"] if (root.get("annexes") or []) and z["id"] == root["annexes"][-1]), None)
+        if last is not None and not self._full(world, last):
+            log.info("an enlargement passed over: the annex of %s has room still", root.get("name"))
+            return False
+        return self._add_annex(world, zone, self.ROOM_BASE_TILES, at, why or "more room") is not None
+
+    #: At most so many places made larger at the end of one growth (`_room_where_full`).
+    MOST_MADE_ROOM = 6
+
+    def _room_where_full(self, world: Dict[str, Any], at: str) -> int:
+        """EACH PLACE FULL, MADE LARGER BY THE CODE (the user, 2026-11-26: "满了怎么办 - 还没到最大尺寸，并且旁边有位置扩大，就原地
+        扩大", else "重选地址"): at the end of a growth, every place crowded (`_full`) enlarged (`_enlarge`: where it
+        stands, else moved to more room, else an annex) - MOST_MADE_ROOM at most. How many were."""
+        made = 0
+        for zone in list(world["zones"]):
+            if made >= self.MOST_MADE_ROOM:
+                break
+            try:
+                if self._full(world, zone) and self._enlarge(world, zone, "full", at):
+                    made += 1
+            except Exception:
+                log.warning("a full place could not be made larger: %s", zone.get("name"), exc_info=True)
+        return made
+
+    def _move_larger(self, world: Dict[str, Any], zone: Dict[str, Any], w: int, h: int,
+                     span: Optional[Tuple[int, int]] = None) -> bool:
+        """MOVED TO GROUND THAT HOLDS IT AT w x h, then grown there (_grow_in_place): the nearest such ground in its land;
+        its things carried with it where they stood in it. Put back where it was if it cannot be grown there. Whether
+        it was."""
+        region = next((one for one in world.get("regions") or [] if one["id"] == zone.get("region")),
+                      (world.get("regions") or [{}])[0])
+        if not region:
+            return False
+        others = [places.zone_rect(one) for one in world["zones"] if one["id"] != zone["id"]
+                  and not (one.get("plot") and self._stands_on(zone, one))]
+        spot = places.find_spot(world, region, zone["kind"], w, h, (zone["x"], zone["y"]), zone["id"], others)
+        if spot is None or tuple(spot) == (zone["x"], zone["y"]):
+            return False
+        was = {key: zone.get(key) for key in ("x", "y", "door")}
+        mine = [one for one in world["items"] if one.get("zone") == zone["id"]]
+        dx, dy = spot[0] - zone["x"], spot[1] - zone["y"]
+
+        def shift(by_x: int, by_y: int) -> None:
+            zone["x"] += by_x
+            zone["y"] += by_y
+            for one in mine:
+                one["x"] += by_x
+                one["y"] += by_y
+        shift(dx, dy)
+        zone["door"] = zone["x"] + 1 + zone["w"] // 2
+        if self._grow_in_place(world, zone, w, h, span):
+            return True
+        shift(-dx, -dy)
+        zone["door"] = was["door"]
         return False
 
+    #: A REDESIGN AT MOST ONCE A WEEK, IN THE WHOLE WORLD, AND ONLY OF A PLACE MARKED FULL (the user, 2026-11-22: "我觉得
+    #: 可以"): the model's other "redesign" answers passed over (logged).
+    REDESIGN_EVERY_DAYS = 7
+
+    def _may_redesign(self, world: Dict[str, Any], zone: Dict[str, Any], at: str) -> str:
+        """Why a redesign of this place may not be now - "" when it may: only a place marked full (_full), and none in
+        the world redesigned in the last REDESIGN_EVERY_DAYS days (world["redesigned_at"])."""
+        if not self._full(world, zone):
+            return "not full"
+        last = str(world.get("redesigned_at") or "")
+        if last:
+            try:
+                days = (datetime.fromisoformat(at[:19]) - datetime.fromisoformat(last[:19])).total_seconds() / 86400
+            except ValueError:
+                days = self.REDESIGN_EVERY_DAYS
+            if days < self.REDESIGN_EVERY_DAYS:
+                return f"one redesigned {last[:10]}, less than {self.REDESIGN_EVERY_DAYS} days ago"
+        return ""
+
     def _redesign(self, world: Dict[str, Any], zone: Dict[str, Any], said: Dict[str, Any], at: str) -> bool:
-        """REBUILT IN A NEW STYLE AND SIZE - a small room become a mansion - every thing in it kept, laid out again."""
-        if said.get("form") in FORMS and not ZONE_KINDS.get(zone["kind"], {}).get("outdoor"):
-            zone["form"] = str(said["form"])                # opened up, or closed, as it is rebuilt
-        if said.get("shape") in shapes.OUTLINES:
-            zone["shape"] = {"kind": str(said["shape"]), "seed": 0}
+        """REBUILT IN A NEW STYLE AND SIZE - a small room become a mansion - every thing in it kept, laid out again. AT
+        MOST ONCE A WEEK, ONLY A PLACE MARKED FULL (_may_redesign; 2026-11-22), and never moved: its larger size taken
+        where it stands, over the free ground beside it - not free, rebuilt at the size it is."""
+        refused = self._may_redesign(world, zone, at)
+        if refused:
+            log.info("a redesign the model asked for was passed over (%s): %s", refused, zone.get("name"))
+            return False
         style = str(said.get("style") or "").strip().lower()
         scale = str(said.get("scale") or "").strip().lower()
         outdoor = bool(ZONE_KINDS.get(zone["kind"], {}).get("outdoor"))
         if (style and style not in places.STYLES) or (scale and scale not in places.SCALES) or (not style and not scale):
             return False
+        if said.get("form") in FORMS and not outdoor:
+            zone["form"] = str(said["form"])                # opened up, or closed, as it is rebuilt
+        if said.get("shape") in shapes.OUTLINES:
+            zone["shape"] = {"kind": str(said["shape"]), "seed": 0}
         span = places.SCALES.get(scale) or places.span_of(zone)
         w, h = places.most_size(span, CELL_W, CELL_H, outdoor)
-        if not self._resize(world, zone, w, h, span):
-            return False
+        if (w > zone["w"] or h > zone["h"]) and \
+                not self._grow_in_place(world, zone, max(w, zone["w"]), max(h, zone["h"]), span, keep_things=False):
+            span = places.span_of(zone)                  # no free ground beside it: rebuilt at its size
         if style and not outdoor:
             zone["style"] = style
         self._relayout(world, zone)
+        world["redesigned_at"] = at
         zone["grown"].append({"at": at, "what": f"redesigned: {zone.get('style') or zone['kind']}, {span[0]} x {span[1]} scale",
                               "why": str(said.get("why") or "")[:300]})
         return True
@@ -5546,7 +7588,11 @@ class PlayWorld:
 
     def _fill_task_places(self, world: Dict[str, Any], at: str, days: Optional[Tuple[str, str]]) -> None:
         """A TASK'S PLACE NEVER BARE: when the model gave a task's place fewer things than the task's weight asks, the rest
-        made from its materials - each named for the material and saying where it came from."""
+        made from its materials - each named for the material and saying where it came from. NOT IN THE KEEPSAKE WAY
+        (2026-11-24): a material is no thing of its own now."""
+        if self.KEEPSAKE_WAY:
+            self._important_info = {}
+            return
         info = getattr(self, "_important_info", {}) or {}
         for zone in world["zones"]:
             task = info.get(str(zone.get("task") or ""))
@@ -5735,12 +7781,25 @@ class PlayWorld:
 
     def _open_region(self, world: Dict[str, Any], said: Any, at: str,
                      days: Optional[Tuple[str, str]]) -> Optional[Dict[str, Any]]:
-        """A NEW REGION, when one may open now and the model chose each of its settings from the lists."""
-        mood = getattr(self, "_mood_now", None)
-        by_feeling = bool(mood) and bool(getattr(self, "_mood_opens", False))
-        if not by_feeling and (not isinstance(said, dict) or not regions.may_leave(world, self.drawn_days(world))):
+        """A NEW REGION, when one may open now and the model chose each of its settings from the lists: for a new main
+        theme of their life (the fifteen-day look's land, `_new_land`), out of the starting village, or - a land full
+        that could not grow wider - more land of the same theme, its look kept."""
+        new = getattr(self, "_new_land", None)
+        by_check = bool(new) and bool(getattr(self, "_land_switch", False))
+        reason = None if by_check else regions.may_leave(world, self.drawn_days(world))
+        land = self._land_now(world)
+        # MORE OF THE SAME THEME (the user, 2026-11-24: "这个land就会越来越大，但不是新land"): its scene, look, music and
+        # the feeling it was opened from - as a district keeps where it began (DISTRICT_THEME).
+        same = land if reason == "full" and land.get("scene") else None
+        if not by_check and (not reason or (not isinstance(said, dict) and same is None)):
             return None
         said = dict(said) if isinstance(said, dict) else {}
+        mood = new if by_check else None
+        if same is not None:
+            said.update({key: same[key] for key in regions.SETTINGS if same.get(key) in regions.SETTINGS[key]})
+            said.update(muse.scene_settings(same["scene"]))
+            said["name"] = said.get("name") or same.get("name")
+            said["why"] = said.get("why") or same.get("why")
         if mood:
             # ITS SCENE IS ITS FEELING'S, AND ITS WEATHER WITH IT (the user: "场景要和天气搭配，比如雪山就是雪天"): the
             # code's, whatever else was said; what the feeling does not set, said by the model - or the land before's.
@@ -5749,7 +7808,7 @@ class PlayWorld:
             for key, allowed in regions.SETTINGS.items():
                 if str(said.get(key) or "").strip().lower() not in allowed:
                     said[key] = before.get(key) if before.get(key) in allowed else regions.STARTER[key]
-            said["name"] = said.get("name") or mood.get("land_name")
+            said["name"] = said.get("name") or mood.get("land_name") or mood["scene"].replace("_", " ").title()
             said["why"] = said.get("why") or mood.get("why")
         style = regions.chosen(said)
         name = " ".join(str(said.get("name") or "").split())[:60]
@@ -5757,12 +7816,17 @@ class PlayWorld:
             return None
         region = regions.open_region(world, style, name, str(said.get("why") or ""), at, days, CELL_W, CELL_H,
                                      travel=bool(said.get("travel")))
-        if mood and by_feeling:
+        if mood:
             self._land_own(region, mood["scene"])
+            self._land_opened(world, region)
+        if same is not None:
+            region.update({key: copy.deepcopy(same[key]) for key in DISTRICT_THEME if same.get(key)})
+            region["continues"] = same.get("continues") or same.get("id")
+            self._land_own(region, same["scene"])
         if region.get("travel"):
             world.setdefault("middles", {})[regions.area_of(region)] = region["id"]
         music = tune_of(said.get("music"))
-        if music:
+        if music and not (same is not None and region.get("music")):    # more of a theme: its music kept
             region["music"] = music
         if mood:
             region["scene"], region["mood"] = mood["scene"], mood.get("mood", "")
@@ -5828,6 +7892,10 @@ class PlayWorld:
         for tree in (world.get("work_trees") or {}).values():
             for n, card in enumerate(tree or []):
                 cards[str(card.get("id"))] = (str(card.get("first") or "9999"), n)
+        # those gone from their trees that things still stand for (_keep_gone): their way kept (2026-11-22)
+        for tree in (world.get("work_trees_before") or {}).values():
+            for n, card in enumerate(tree or []):
+                cards.setdefault(str(card.get("id")), (str(card.get("first") or "9999"), n))
         rooms: Dict[str, List[str]] = {}
         by_zone: Dict[str, List[Tuple[Tuple[str, int, str], str]]] = {}
         for item in world.get("items") or []:
@@ -5926,7 +7994,7 @@ class PlayWorld:
             try:
                 if self.due():
                     said = self.grow()
-                    log.info("the play world grew: %s", said)
+                    self._told(said)
                     if isinstance(said, dict) and not said.get("error") and self.behind():
                         pause = CHAIN_SECONDS                # the next part at once
             except Exception:
@@ -5966,7 +8034,7 @@ class PlayWorld:
         def run() -> None:
             for _part in range(CHAIN_PARTS_MOST):
                 said = self.grow()
-                log.info("the play world grew: %s", said)
+                self._told(said)
                 if not isinstance(said, dict) or said.get("error") or not self.behind() or self._stop.wait(CHAIN_SECONDS):
                     break
         threading.Thread(target=run, name="play-world-grow", daemon=True).start()
@@ -6032,7 +8100,7 @@ def lived_between(db: Any, since: str, until: str, most: int = 40) -> str:
     events = rows("SELECT scheduled_at, title FROM scheduled_tasks WHERE scheduled_at >= ? AND scheduled_at < ? "
                   "ORDER BY scheduled_at LIMIT 20", since, until)
     if events:
-        parts.append("THEIR CALENDAR:\n" + "\n".join(f"- {str(one['scheduled_at'])[:16]} {short(one['title'], 120)}"
+        parts.append("THEIR CALENDAR:\n" + "\n".join(f"- {time_shown(one['scheduled_at'])} {short(one['title'], 120)}"
                                                        for one in events))
     return "\n\n".join(parts)
 
@@ -6060,19 +8128,21 @@ def look_up(db: Any, memory_root: Optional[Path], asked: List[str], until: str) 
         except OSError:
             memories = []
     for question in [str(one) for one in asked if str(one).strip()][:LOOK_MOST]:
-        words = [w for w in _re.findall(r"[\w\u4e00-\u9fff]+", question.lower()) if len(w) >= 2][:6]
+        # CUT AND RANKED AS EVERY SEARCH BY WORDS (common/keyword_rank.py; the user, 2026-11-28): Chinese in pairs,
+        # one keyword found is enough, the best match first.
+        from ..common.keyword_rank import like_patterns, rank_texts
+        words = like_patterns(question, most=12)
         if not words:
             continue
         like = " OR ".join(["{col} LIKE ?"] * len(words))
         args = [f"%{w}%" for w in words]
-        found: List[Tuple[int, str]] = []
+        texts: List[str] = []
 
         def take(kind: str, sql: str, col: str, text_of: Callable[[Any], str], *extra: Any) -> None:
             for one in rows(sql.format(where=like.format(col=col)), *args, *extra):
                 text = " ".join(str(text_of(one) or "").split())
-                score = sum(1 for w in words if w in text.lower())
-                if score:
-                    found.append((score, f"[{kind}] {text[:240]}"))
+                if text:
+                    texts.append(f"[{kind}] {text[:240]}")
         take("chat", "SELECT created_at, content FROM messages WHERE ({where}) AND created_at < ? LIMIT 40", "content",
              lambda r: f"{str(r['created_at'])[:10]} {r['content']}", until)
         take("read", "SELECT first_at, title, summary FROM reading_pieces WHERE ({where}) AND first_at < ? LIMIT 20",
@@ -6083,17 +8153,14 @@ def look_up(db: Any, memory_root: Optional[Path], asked: List[str], until: str) 
              lambda r: _task_line(r["described"]), until)
         take("project", "SELECT name, why FROM state_projects WHERE ({where}) LIMIT 10", "name || ' ' || why",
              lambda r: f"{r['name']}: {r['why']}")
-        take("to-do", "SELECT created_at, text FROM todo_items WHERE ({where}) AND created_at < ? LIMIT 10", "text",
-             lambda r: f"{str(r['created_at'])[:10]} {r['text']}", until)
         take("calendar", "SELECT scheduled_at, title FROM scheduled_tasks WHERE ({where}) AND scheduled_at < ? LIMIT 10",
-             "title", lambda r: f"{str(r['scheduled_at'])[:16]} {r['title']}", until)
+             "title", lambda r: f"{time_shown(r['scheduled_at'])} {r['title']}", until)
         for name, text in memories:
             low = text.lower()
-            score = sum(1 for w in words if w in low)
-            if score:
+            if any(w in low for w in words):
                 at = min(low.find(w) for w in words if w in low)
-                found.append((score, f"[memory {name}] {' '.join(text[max(0, at - 80):at + 200].split())}"))
-        found.sort(key=lambda one: -one[0])
+                texts.append(f"[memory {name}] {' '.join(text[max(0, at - 80):at + 200].split())}")
+        found = rank_texts(question, texts, lambda line: {"text": line})
         if found:
             out.append(f"Q: {question}\n" + "\n".join(f"  {line}" for _s, line in found[:LOOK_FINDS]))
         else:
@@ -6427,6 +8494,126 @@ def important_tasks(db: Any, since: str, until: str) -> List[Dict[str, Any]]:
     return out
 
 
+#: THEIR FILES BY NAME, for a thing's picture (the user, 2026-11-22: the local index removed - "remove it"): at most
+#: so many files looked at a search, and so many found.
+NAMES_LOOKED_MOST, NAMES_FOUND_MOST = 20_000, 8
+#: Words a card or a picture asked for says that find no file by its name.
+NAMES_COMMON = frozenset({"the", "and", "for", "with", "from", "into", "its", "their", "this", "that", "his", "her",
+                          "picture", "screenshot", "image", "photo", "page", "file", "files", "folder", "showing",
+                          "shows", "view", "open", "new", "old", "one", "some"})
+
+
+def files_by_name(db: Any, learning_places: Any, config: Any, words: str, task: str,
+                  directories: Any = (), most: int = NAMES_FOUND_MOST) -> List[Dict[str, Any]]:
+    """THEIR FILES FOR A THING'S PICTURE, BY NAME (the user, 2026-11-20: "让他支持找文件"; 2026-11-22: no local index):
+    the folders it was seen in (its `directories`, the user, 2026-11-24: "允许他搜相关文件") - lifted to their roots
+    (learning/places.py `task_folders`, never the application's own nor what was deleted from the learning) - looked
+    through for files whose NAME holds the card's words (`names_in`). [] with no folder or nothing found. (The folders
+    its project's tasks named went with the tasks - the grouping stopped, the user, 2026-11-28.)"""
+    if not str(task or "").strip() or learning_places is None or not str(words or "").strip():
+        return []
+    folders: List[str] = []
+    seen_in = [str(one) for one in directories or () if str(one or "").strip()][:5]
+    if seen_in:
+        try:
+            for one in learning_places.task_folders([{"resources": [{"kind": "other", "where": where}
+                                                                    for where in seen_in]}]):
+                if one not in folders:
+                    folders.append(one)
+        except Exception:
+            log.debug("a task's own folders could not be read for its files", exc_info=True)
+    return names_in(folders, words, config, never=getattr(learning_places, "never", ()) or (), most=most)
+
+
+def names_in(folders: List[Any], words: str, config: Any = None, never: Any = (),
+             most: int = NAMES_FOUND_MOST) -> List[Dict[str, Any]]:
+    """THE FILES IN THESE FOLDERS WHOSE NAME HOLDS THESE WORDS - the most of them first, then the latest changed: each
+    {"path", "folder" (the folder of these it was found in)}. Names only: no file is opened. Never a privacy folder's
+    or file (common/privacy_folders.py), one named
+    like a secret, one only in the cloud, nor a folder a walk leaves alone (common/walk_rules.py) or `never`. At most
+    NAMES_LOOKED_MOST files looked at."""
+    import os
+    from ..common.privacy_folders import is_private, roots as private_roots
+    from ..common.walk_rules import cloud_only, secret_name, skipped_folder
+    from ..common.words import words as words_of
+    wanted = [one for one in dict.fromkeys(words_of(words))
+              if one not in NAMES_COMMON and (len(one) >= 3 or not one.isascii())]
+    if not wanted:
+        return []
+    kept_out = [Path(str(one)) for one in never or ()]
+    private = (lambda path: is_private(path, config)) if private_roots(config) else (lambda path: False)
+    found: List[Tuple[int, float, str, str]] = []
+    looked = 0
+    for folder in folders or []:
+        root = Path(str(folder))
+        try:
+            if not root.is_dir() or private(root):
+                continue
+        except OSError:
+            continue
+        for current, dirs, names in os.walk(root):
+            here = Path(current)
+            dirs[:] = [d for d in dirs if not skipped_folder(here / d, kept_out) and not private(here / d)]
+            for name in names:
+                looked += 1
+                lowered = name.lower()
+                hits = sum(1 for one in wanted if one in lowered)
+                if not hits or secret_name(name):
+                    continue
+                path = here / name
+                try:
+                    info = path.stat()
+                except OSError:
+                    continue
+                if cloud_only(info, name) or private(path):
+                    continue
+                found.append((-hits, -float(info.st_mtime), str(path), str(root)))
+            if looked >= NAMES_LOOKED_MOST:
+                break
+        if looked >= NAMES_LOOKED_MOST:
+            break
+    found.sort()
+    return [{"path": path, "folder": root} for _hits, _changed, path, root in found[:max(0, int(most))]]
+
+
+#: A FILE'S FIRST LINES, TOLD TO A KEEPSAKE'S PAINTING (first_lines; the user, 2026-11-24: "允许他搜相关文件"): only
+#: these kinds of text - writing and code; never a table, a data file or a notebook (they may hold people's records) -
+#: only one this large at most, and only its first bytes read.
+FIRST_LINES_SUFFIXES = (".md", ".txt", ".rst", ".tex", ".py", ".r", ".js", ".ts", ".html", ".toml", ".yaml", ".yml")
+FIRST_LINES_FILE_MOST, FIRST_LINES_READ = 2_000_000, 4096
+_MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def first_lines(path: Any, config: Any = None, most: int = 400) -> str:
+    """THE FIRST LINES OF ONE OF THEIR FILES, AS A KEEPSAKE'S PAINTING IS TOLD THEM (the user, 2026-11-24: "允许他搜相关
+    文件"): a text file of FIRST_LINES_SUFFIXES only, FIRST_LINES_FILE_MOST at most, its first FIRST_LINES_READ bytes
+    read - never one in a privacy folder (common/privacy_folders.py), one named like a secret, one only in the cloud;
+    what looks like a secret taken out (learning/scrub.py) and mail addresses too; its spacing folded, `most`
+    characters at most. "" for any other."""
+    from ..common.privacy_folders import is_private
+    from ..common.walk_rules import cloud_only, secret_name
+    source = Path(str(path or ""))
+    try:
+        if not source.name or source.suffix.lower() not in FIRST_LINES_SUFFIXES or secret_name(source.name):
+            return ""
+        if is_private(source, config) or not source.is_file():
+            return ""
+        info = source.stat()
+        if info.st_size > FIRST_LINES_FILE_MOST or cloud_only(info, source.name):
+            return ""
+        with open(source, "rb") as handle:
+            text = handle.read(FIRST_LINES_READ).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return ""
+    try:
+        from ..learning.scrub import scrub
+        text = scrub(text)[0]
+    except Exception:
+        return ""                                        # no way to take a secret out: nothing told
+    text = _MAIL.sub("[removed]", text)
+    return " ".join(text.replace("�", " ").split())[:max(0, int(most))]
+
+
 def minutes_of(said: Dict[str, Any]) -> float:
     try:
         return float(said.get("minutes") or 0)
@@ -6447,7 +8634,7 @@ TRANSLATE_RULE = 2          # 2: only proper nouns kept (2026-11-19) - what was 
 #: Rounds of it in one growth at most - all of the world's words, against a runaway.
 TRANSLATE_ROUNDS_MOST = 40
 WORD_MOST = {"name": 60, "grounds_name": 60, "why": 500, "room_idea": 300, "summary": 400, "idea": 400, "design": 600,
-             "floor_text": 12, "card_title": 80, "task_title": 120}
+             "floor_text": 12, "card_title": 80, "task_title": 120, **keepsakes.CARD_WORDS}
 TRANSLATE_SYSTEM = """You put the words of a small world that pictures the user's life into @LANGUAGE@ - the language the user has chosen to see it in. Each entry is a place, a thing, a land, a line or a project; its fields are as they were written, in another language. Write each field in @LANGUAGE@ ONLY, EXPLICITLY (the user, 2026-11-19: "生成标牌什么的时候，都要explicitly给language") - never two languages mixed in one, never a sign left as it was - in the same warm, personal voice, as a native writer would say it, not word for word. A "name" and a "grounds_name" go on a sign: at most 24 characters in English, 10 in Chinese, never cut off; a "floor_text" is painted on a floor: at most 12 letters in English, 6 characters in Chinese; a "card_title" names a piece of their work: a few words. ONLY A PROPER NOUN IS KEPT AS IT IS (the user, 2026-11-19: "只有英文专有名词才不翻译") - a brand, a product, an app, a site, a person's or a place's own name (WaterMelon, ChatGPT, Bilibili, StarCatalog); every other word is translated, a project's descriptive name too ("Personalized Agent (WaterMelon)" is "个性化智能体（WaterMelon）", "Reading Club" is "读书会"), and words of another language mixed in are put into @LANGUAGE@ as well. Answer with only JSON: {"<the entry's key>": {"<field>": "<in @LANGUAGE@>", ...}, ...} - every entry, every field."""
 #: The languages the world may be put into, as the model is told them.
 TRANSLATE_LANGUAGES = {"en": "English", "zh": "Simplified Chinese"}
@@ -6466,13 +8653,18 @@ TRANSLATED_FILE, TRANSLATED_MOST = "translated.json", 30000
 #: ... 你可以试试"): put into the language shown, the picture found and looked at, the themes, the feeling of the days
 #: and its land, the month's events, the look of the days. The designs (rooms, pieces, materials, muses) stay on the
 #: large model.
-SMALL_TASKS = frozenset({"play_world_translate", "play_world_find", "play_world_find_look", "play_world_themes",
-                         "play_world_mood", "play_world_mood_scene", "play_world_events", "play_world_look"})
+#: The feeling's two calls are gone (2026-11-24): the land's look that took their place (play_world_land_check) is on
+#: the large model - it decides whether a land opens ("never put a new step on the small model").
+#: The signs' translation is on the large model again (2026-11-24): on a day's calls the small one wrote 18 of 102
+#: signs over their length and the large 3, for about $0.18 a day more - the user: "这个可以变成大模型".
+SMALL_TASKS = frozenset({"play_world_find", "play_world_find_look", "play_world_themes",
+                         "play_world_events", "play_world_look"})
 
 
 def role_of(task: str) -> str:
-    """The model a Play call is made on: the small one ("fast_reply") for SMALL_TASKS, else the primary."""
-    return "fast_reply" if task in SMALL_TASKS else "primary"
+    """The model a Play call is made on: the small one ("fast_reply") for SMALL_TASKS, else the primary - a task
+    tagged with its cause ("play_world_room:grown", PlayWorld.cause_task) as its task alone."""
+    return "fast_reply" if str(task).split(":", 1)[0] in SMALL_TASKS else "primary"
 #: The work trees the world made for tasks without one, kept beside the world (PlayWorld._kept_trees).
 TREES_FILE = "trees.json"
 #: How many projects' muses are looked for in one growth; how many kinds a room's design is offered.
@@ -6646,7 +8838,7 @@ def item_size(one: Dict[str, Any]) -> Tuple[int, int]:
     its own; anything else drawn larger would only be coarser (the user, 2026-11-18: "对这种大的东西，一定要细粒度")."""
     if one.get("kind") == "widget" and one.get("widget") in widgets.WIDGETS:     # a progress widget: its own size
         return widgets.size_of(one["widget"])
-    if one.get("kind") == "piece":                       # a great piece: its own ground
+    if one.get("kind") in ("piece", "keepsake"):         # a great piece: its own ground; a keepsake its own size
         return max(1, int(one.get("w") or 1)), max(1, int(one.get("h") or 1))
     sw, sh = ITEM_KINDS.get(one.get("kind") or "", {"size": (1, 1)})["size"]
     scale = max(1, min(SCALE_MOST, int(one.get("scale") or 1))) if one.get("picture") else 1
@@ -6748,7 +8940,7 @@ def chat_pictures_offered(conversations: Any, conversation_id: str, folder: Path
         when = str(one.get("created_at") or "")
         if not picture.get("file") or not path.is_file() or (since and when and when < since):
             continue
-        out.append({"id": f"pic-{one.get('id')}", "when": when[:16], "path": str(path),
+        out.append({"id": f"pic-{one.get('id')}", "when": time_shown(when), "path": str(path),
                     "what": str(picture.get("summary") or one.get("content") or "")[:400]})
         if len(out) >= most:
             break
@@ -6758,3 +8950,19 @@ def chat_pictures_offered(conversations: Any, conversation_id: str, folder: Path
 __all__ = ["task_lineage", "PlayWorld", "ZONE_KINDS", "ITEM_KINDS", "cells", "chat_pictures_offered", "lived_between", "earliest_lived",
            "look_up", "TASK_LOOK", "tastes_of", "important_tasks",
            "TASK"]
+
+def _minimap_clouds(said: Any) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+    """The cloud clumps of each block of the whole map (play.js playCloudClumps): numbers only, so many at most."""
+    if not isinstance(said, dict):
+        return None
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for key, clumps in list(said.items())[:MINIMAP_BLOCKS_MOST]:
+        if not isinstance(key, str) or len(key) > 24 or not isinstance(clumps, list):
+            continue
+        kept = []
+        for one in clumps[:200]:
+            if isinstance(one, dict) and all(isinstance(one.get(k), (int, float)) for k in ("x", "y", "seed", "size")):
+                kept.append({**{k: one[k] for k in ("x", "y", "seed", "size")},
+                             **{k: True for k in ("far", "wisp") if one.get(k) is True}})
+        out[key] = kept
+    return out

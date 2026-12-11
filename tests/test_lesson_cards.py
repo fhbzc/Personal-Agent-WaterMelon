@@ -92,8 +92,6 @@ class FindingTests(_Base):
         self.assertTrue(found[0]["why"][0].startswith("question: "))
         self.assertEqual(self.cards.find("the and of what"), [], "no word that tells")
         self.assertEqual(self.cards.find("telescope mirrors"), [])
-        self.assertEqual(self.cards.asked_before("charting library", limit=1),
-                         ["Which charting library does the user use for figures?"])
 
     def test_in_chinese_too(self) -> None:
         card = self._write("用户的数据文件怎么命名？")["card"]
@@ -122,6 +120,19 @@ class TheFacetsTests(unittest.TestCase):
                                     {"ref": "notes"}]),
                          {"files": ["json"], "stack": ["node"]})
         self.assertEqual(topics_of([None, "", "A" * 60]), ["a" * 40])
+
+
+class TheWordsTests(unittest.TestCase):
+    """The words a card is found by (common/words.py - the local index's once, kept when it
+    was taken out, 2026-11-22)."""
+
+    def test_latin_words_and_pairs_of_cjk(self) -> None:
+        from personalized_agent.common.words import words
+        self.assertEqual(words("Rebuild the Garden_planner v2!"),
+                         ["rebuild", "the", "garden_planner", "v2"])
+        self.assertEqual(words("浇水计划"), ["浇水", "水计", "计划"])
+        self.assertEqual(words("水"), ["水"])
+        self.assertEqual(words("x " + "a" * 60), [], "a letter alone, and no hashes")
 
 
 class ShownInTheLessonsDebuggerTests(_Base):

@@ -220,16 +220,22 @@ def _resolved(path: str, cwd: str) -> str:
 
 
 def _read_claude(path: Path) -> Session:
+    from ..common.coding_sent import was_sent
     session = Session(path=str(path), tool="claude", id=path.stem)
     touched: List[str] = []
+    started_by = ""
     for row in _lines(path):
         stamp = str(row.get("timestamp") or "")
         if not stamp:
             continue
         if row.get("cwd") and not session.cwd:
             session.cwd = str(row["cwd"])
-        if str(row.get("entrypoint") or "").startswith("sdk"):
-            session.by_program = True
+        # BEGUN BY A PROGRAM: its first line says so - a later turn sent by this application in the background
+        # (agent/coding_sessions.py, "sdk-cli") does not make the user's own session a program's.
+        if row.get("entrypoint") and not started_by:
+            started_by = str(row.get("entrypoint"))
+            session.by_program = started_by.startswith("sdk")
+        by_agent = str(row.get("entrypoint") or "").startswith("sdk") and not session.by_program
         session.started = session.started or stamp
         session.ended = stamp
         message = row.get("message") or {}
@@ -247,7 +253,8 @@ def _read_claude(path: Path) -> Session:
             command = _COMMAND.search(text)
             if command:
                 session.commands.append((stamp, command.group(1).strip()))
-            if text and not _harness(text) and not row.get("isMeta"):
+            if text and not _harness(text) and not row.get("isMeta") and not by_agent \
+                    and not was_sent(session.id, text):
                 session.turns.append(Turn(stamp, "user", text[:USER_CHARS]))
         elif role == "assistant":
             text = _text_of(content).strip()
@@ -303,7 +310,10 @@ def _read_codex(path: Path) -> Session:
             if role == "user":
                 if re.match(r"/[a-z][\w-]*(\s|$)", text):
                     session.commands.append((stamp, text.split()[0]))
-                session.turns.append(Turn(stamp, "user", text[:USER_CHARS]))
+                # what this application sent into it (agent/coding_sessions.py) is not the user's
+                from ..common.coding_sent import was_sent
+                if not was_sent(session.id, text):
+                    session.turns.append(Turn(stamp, "user", text[:USER_CHARS]))
             elif role == "assistant":
                 session.turns.append(Turn(stamp, "agent", text[:REPLY_CHARS]))
             continue

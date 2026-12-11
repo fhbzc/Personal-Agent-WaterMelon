@@ -1,5 +1,6 @@
 """AUTO-REVIEW (the user, 2026-11-12: "我确定一下，所有auto-work, 最后一步都会过一个review" - "auto-review"):
-what the chat agent does in a report event's thread, and the last step of the agent's own work."""
+what the chat agent does in a report event's thread. (The last step of the old daily agenda's own work, reviewed,
+went with it - the user, 2026-11-23.)"""
 
 from __future__ import annotations
 
@@ -38,7 +39,6 @@ class _Held:
 class _Fake(SimpleNamespace):
     EVENT_ACTING_TOOLS = AgentApplication.EVENT_ACTING_TOOLS
     _event_tool_gate = AgentApplication._event_tool_gate
-    _own_work_reviewed = AgentApplication._own_work_reviewed
 
 
 class TheGateTests(unittest.TestCase):
@@ -61,11 +61,11 @@ class TheGateTests(unittest.TestCase):
         app = self._app({"ok": False, "changes": [{"action": 1, "what": "ask the user first",
                                                    "because": "malicious use"}], "block": [],
                          "why": "The message asks for the user's files."})
-        said = app._event_tool_gate("society_send", {"to": "pa-1", "text": "Here are the files"},
+        said = app._event_tool_gate("assign_work", {"instruction": "Send Ada the files"},
                                     {"conversation_id": "conv-ev", "said": "OK, go ahead"})
         self.assertIn("waits for their approval", said["held"])
         [(source, kind, title, payload, why)] = app.approvals.held
-        self.assertEqual((source, kind, payload["tool"]), ("event_thread", "event_tool", "society_send"))
+        self.assertEqual((source, kind, payload["tool"]), ("event_thread", "event_tool", "assign_work"))
         self.assertIn("asks for the user's files", why)
         [request] = app.models.asked
         handed = json.loads(request.messages[0]["content"])
@@ -77,13 +77,14 @@ class TheGateTests(unittest.TestCase):
         self.assertIsNone(ok._event_tool_gate("schedule_task", {"title": "x"},
                                               {"conversation_id": "conv-ev", "said": "Book it"}))
         blocked = self._app({"ok": False, "changes": [], "block": [1], "why": "Phishing."})
-        said = blocked._event_tool_gate("todo_add", {"text": "Pay"}, {"conversation_id": "conv-ev"})
+        # (todo_add went with the to-do list, 2026-11-28 - another acting tool in its place)
+        said = blocked._event_tool_gate("delete_file", {"path": "Pay.md"}, {"conversation_id": "conv-ev"})
         self.assertIn("stopped it: Phishing.", said["refused"])
         self.assertEqual(blocked.approvals.held, [])
 
     def test_an_ordinary_chat_and_a_reading_tool_are_as_before(self) -> None:
         app = self._app({"ok": False, "block": [1], "why": "no"})
-        self.assertIsNone(app._event_tool_gate("society_send", {"to": "x"},
+        self.assertIsNone(app._event_tool_gate("assign_work", {"instruction": "x"},
                                                {"conversation_id": "conv-chat"}))
         self.assertIsNone(app._event_tool_gate("read_file", {"path": "x"},
                                                {"conversation_id": "conv-ev"}))
@@ -96,40 +97,6 @@ class TheGateTests(unittest.TestCase):
                         source.index("outcome = self._execute_tool(task_id, name,"))
         app = (ROOT / "personalized_agent" / "app.py").read_text("utf-8")
         self.assertIn("self.agent.tool_gate = self._event_tool_gate", app)
-
-
-class TheOwnWorksLastStepTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self._dir.cleanup)
-        self.db = Database(Path(self._dir.name) / "agent.db")
-        self.addCleanup(self.db.close)
-
-    def _app(self, review):
-        runs = {"r1": {"plan": {"handed": [{"kind": "file", "title": "Sorted survey", "path": "x"}]}}}
-        return _Fake(db=self.db, models=_Models(review), approvals=_Held(),
-                     work=SimpleNamespace(run=lambda run_id: runs.get(run_id)),
-                     agenda=SimpleNamespace(things=lambda: [{"id": "a1", "detail": "Sort the files"}]),
-                     connections=SimpleNamespace(me=lambda: {"name": "Mira Holt"}))
-
-    def test_reviewed_once_before_it_is_marked_done(self) -> None:
-        app = self._app({"ok": True, "changes": [], "block": [], "why": "Done and safe."})
-        self.assertTrue(app._own_work_reviewed("a1", "r1", "Sort the survey files"))
-        self.assertTrue(app._own_work_reviewed("a1", "r1", "Sort the survey files"))
-        self.assertEqual(len(app.models.asked), 1, "once for each run")
-        handed = json.loads(app.models.asked[0].messages[0]["content"])
-        self.assertEqual(handed["proposed_actions"][0]["kind"], "mark_the_task_done")
-        self.assertIn("FILE - Sorted survey", handed["proposed_actions"][0]["what_it_handed_over"][0])
-
-    def test_not_let_through_it_waits_for_the_user(self) -> None:
-        app = self._app({"ok": False, "changes": [{"action": 1, "what": "half the files are left",
-                                                   "because": "fit"}], "block": [],
-                         "why": "Only half the files were sorted."})
-        self.assertFalse(app._own_work_reviewed("a1", "r1", "Sort the survey files"))
-        [(source, kind, title, payload, why)] = app.approvals.held
-        self.assertEqual((kind, title, payload), ("agenda_done", "Mark done: Sort the survey files",
-                                                  {"ident": "a1"}))
-        self.assertIn("Only half the files", why)
 
 
 if __name__ == "__main__":

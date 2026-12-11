@@ -65,8 +65,8 @@ class _Base(unittest.TestCase):
                 os.environ[key] = value
 
     def _project(self, name):
-        made = self.app.state_heartbeat.experience.store.create_work_project(name)
-        return self.app.state_heartbeat.experience.unit(made["unit_id"])
+        made = self.app.experience.store.create_work_project(name)
+        return self.app.experience.unit(made["unit_id"])
 
     def _live(self, run_id):
         return self.work.live(run_id, 0) or {}
@@ -123,8 +123,8 @@ class TheSchedulerTests(_Base):
         gov.look = lambda: gov.seen()                 # what it sees, set here
         gov.samples.clear()
         gov.samples.extend([20.0] * 3)
-        gov.free_gb, gov.free_share = 3.2, 0.4         # room for two: 3.2 GB / 1.5
-        # and processors for more than two (one run per four cores)
+        gov.free_gb, gov.free_share = 2.2, 0.4         # room for two: 2.2 GB / 1 GB a run
+        # and processors for more than two (one run per two cores)
         from unittest import mock
         cores = mock.patch("personalized_agent.agent.work.governor.os.cpu_count",
                            return_value=16)

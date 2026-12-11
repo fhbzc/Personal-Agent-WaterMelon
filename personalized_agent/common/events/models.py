@@ -239,6 +239,8 @@ TASK_STATES = ("pending", "running", "completed", "failed", "cancelled", "disabl
 
 EXECUTION_TYPES = (
     "notification",
+    # A ROUTINE (agent/routines.py; the user, 2026-11-26): the one kind besides a notification that runs at its time.
+    "routine",
     "python_script",
     "agent_task",
     "model_task",

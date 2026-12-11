@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from personalized_agent.agent.events import Events  # noqa: E402
 from personalized_agent.common.events.models import ScheduledTask  # noqa: E402
 from personalized_agent.data_manage.storage.database import Database  # noqa: E402
-from personalized_agent.heartbeat.monitor import still_so  # noqa: E402
+from personalized_agent.scheduler import still_so  # noqa: E402
 from personalized_agent.scheduler.execution.executors import TaskExecutor  # noqa: E402
 
 WEB = ROOT / "personalized_agent" / "api" / "web"
@@ -170,25 +170,23 @@ class GoToItTests(unittest.TestCase):
         self.db.execute("INSERT INTO report_event_items (key, event_id, title, added_at, thing) "
                         "VALUES (?, ?, ?, ?, ?)", (key, event, key, at, thing))
 
-    def test_a_reminder_goes_to_its_plate_item_before_what_the_agent_did_with_it(self) -> None:
-        self.db.execute("INSERT INTO agenda_items (id, source, ref_id, title, status, created_at, updated_at) "
-                        "VALUES ('agenda_abc123', 'calendar', 'task_r1', 'The build should be done', 'open', "
-                        "'x', 'x')")
+    def test_a_reminder_goes_to_what_the_agent_did_with_it(self) -> None:
+        """(Its item on the day's plan, before it, went with the plan - the user, 2026-11-23: "好的".)"""
         from personalized_agent.agent.reports import did
         did(self.db, "notifications_updated", "Changed on your calendar: the build", ref="task_r1")
         made = self.db.query_one("SELECT id FROM agent_did")["id"]
-        self._entry("mine:agenda_abc123", "ev_1", "agenda:agenda_abc123", at="2026-11-20T14:00:00+00:00")
         self._entry(f"did:{made}", "ev_1", "", at="2026-11-20T15:00:00+00:00")
-        self.assertEqual(self.events.place_of({"task_id": "task_r1"}),
-                         {"event": "ev_1", "key": "mine:agenda_abc123"})
+        self.assertEqual(self.events.place_of({"task_id": "task_r1"}), {"event": "ev_1", "key": f"did:{made}"})
 
-    def test_a_plate_item_named_in_it_and_a_merged_event_followed(self) -> None:
-        self._entry("approve:agenda:agenda_def456", "ev_old", "agenda:agenda_def456")
+    def test_a_merged_event_followed(self) -> None:
+        from personalized_agent.agent.reports import did
+        did(self.db, "notifications_updated", "Changed on your calendar: the build", ref="task_r2")
+        made = self.db.query_one("SELECT id FROM agent_did")["id"]
+        self._entry(f"did:{made}", "ev_old")
         self.db.execute("INSERT INTO report_events (id, title, created_at, updated_at) VALUES "
                         "('ev_new', 'Together', 'x', 'x')")
         self.db.execute("UPDATE report_events SET merged_into = 'ev_new' WHERE id = 'ev_old'")
-        self.assertEqual(self.events.place_of({"agenda": {"approve": ["agenda_def456"]}}),
-                         {"event": "ev_new", "key": "approve:agenda:agenda_def456"})
+        self.assertEqual(self.events.place_of({"task_id": "task_r2"}), {"event": "ev_new", "key": f"did:{made}"})
 
     def test_in_no_event_nothing(self) -> None:
         self.assertEqual(self.events.place_of({"task_id": "task_none"}), {})

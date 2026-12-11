@@ -30,6 +30,7 @@ from ..common.events.models import new_id
 from ..models.base import (AvailabilityState, FailureClass, ModelAvailability,
                            ModelResponse, ModelUsage, ToolCall)
 from ..models.manager import ModelUnavailable
+from ..agent.core.agent_core import without_clock
 
 log = logging.getLogger(__name__)
 
@@ -160,6 +161,13 @@ def run_test(test_id: str, debug: Callable[[str, Any], None], *,
                 app.db.close()
             except Exception:              # pragma: no cover - closing is tidying
                 log.debug("could not close the throwaway database", exc_info=True)
+            # Its search index too, a database of its own: held open, its folder is never gone.
+            index = getattr(app, "search_index", None)
+            try:
+                if index is not None:
+                    index.close()
+            except Exception:              # pragma: no cover - closing is tidying
+                log.debug("could not close the throwaway search index", exc_info=True)
         shutil.rmtree(where, ignore_errors=True)
         if where.exists():                 # pragma: no cover - a file still held
             log.warning("could not delete the chat debugger's folder %s", where)
@@ -198,12 +206,13 @@ def _scenario(app: Any, test_id: str, debug: Callable[[str, Any], None],
         request = models.requests[0]
         names = [tool.name for tool in request.tools]
         checks = [
-            _check("the system prompt names the agent, the time and the workspace",
+            _check("the system prompt names the agent and the workspace; the time ends the newest message",
                    "personal desktop agent" in request.system
-                   and "on the user's clock" in request.system
+                   and "on the user's clock" not in request.system
+                   and "on the user's clock" in str(request.messages[-1]["content"])
                    and str(app.paths.workspace_dir) in request.system, request.system[:800]),
             _check("a new conversation sends only the message itself",
-                   request.messages == [{"role": "user", "content": "What can you do?"}],
+                   without_clock(request.messages) == [{"role": "user", "content": "What can you do?"}],
                    request.messages),
             _check("the chat's tools are offered", {"schedule_task", "write_file",
                                                     "read_file"} <= set(names), names),
@@ -322,7 +331,7 @@ def _scenario(app: Any, test_id: str, debug: Callable[[str, Any], None],
         sent = models.requests[0].messages
         checks = [
             _check("the earlier turns come first, in order, word for word",
-                   sent == [{"role": "user", "content": "First: remember the café ☕"},
+                   without_clock(sent) == [{"role": "user", "content": "First: remember the café ☕"},
                             {"role": "assistant", "content": "Noted: the café ☕."},
                             {"role": "user", "content": "What did I ask about?"}], sent),
             _check("nothing is summarised in a short conversation",
@@ -337,9 +346,10 @@ def _scenario(app: Any, test_id: str, debug: Callable[[str, Any], None],
         from ..agent.core.agent_core import HISTORY_BUDGET_CHARS
 
         conversation = app.conversations.create()
-        # Twenty turns, each long enough that the whole is well past what is
-        # given word for word.
-        size = HISTORY_BUDGET_CHARS // 12
+        # Twenty turns, each long enough that the whole is past what is given
+        # word for word - a third more than that window (2026-11-22: ~60k
+        # tokens), folded in one call.
+        size = HISTORY_BUDGET_CHARS // 30
         for n in range(20):
             app.conversations.add_message(conversation, "user",
                                           f"Question {n}: " + "q" * size)
@@ -367,7 +377,7 @@ def _scenario(app: Any, test_id: str, debug: Callable[[str, Any], None],
                    and "SUMMARY: twenty questions" in turn[0].system,
                    turn[0].system[-400:] if turn else ""),
             _check("the latest turns are word for word and the oldest are not",
-                   sent and sent[-1]["content"] == "And the next one?"
+                   sent and without_clock(sent)[-1]["content"] == "And the next one?"
                    and "Answer 19:" in str(sent) and "Question 0:" not in str(sent),
                    [one["content"][:20] for one in sent]),
             _check("the summary is kept with the conversation",
@@ -386,7 +396,7 @@ def _scenario(app: Any, test_id: str, debug: Callable[[str, Any], None],
         sent = models.requests[0].messages
         checks = [
             _check("only the new message is sent",
-                   sent == [{"role": "user", "content": "What is my project?"}], sent),
+                   without_clock(sent) == [{"role": "user", "content": "What is my project?"}], sent),
             _check("nothing of the other conversation is in the prompt",
                    "Aurora" not in json.dumps(sent) + models.requests[0].system,
                    models.requests[0].system[-300:]),

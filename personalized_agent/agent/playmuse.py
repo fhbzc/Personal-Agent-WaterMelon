@@ -5,9 +5,13 @@ How a growth is conceived now, in the user's order:
 1. THE FEELING OF THESE DAYS CHOOSES THE SCENE ("我希望整体风格可以变化，比如现在是小岛，之后又变成别的什么，这个能根据我
    在不同时间段的情绪感知做吗（比如我某段时间悲伤，就是雪天？）"): read from their own words in their chats and the
    rhythm of their work, and nothing else; a land of each stretch keeps the look its feeling gave it. A scene comes with
-   its weather ("场景要和天气搭配，比如雪山就是雪天"), held by the code, not left to the model.
+   its weather ("场景要和天气搭配，比如雪山就是雪天"), held by the code, not left to the model. A LAND IS A MAIN THEME OF
+   THEIR LIFE NOW (the user, 2026-11-24: "only significant topic change 才变land ... 直到我换了一个主theme (生活节奏有很明显
+   的变化）才会switch。land expansion 每15天做一个check是否变化"): looked at once every LAND_CHECK_DAYS of their life
+   (LAND_CHECK_SYSTEM) - the feeling still colours its title and a new land's look, never opens one.
 2. MUSES, NOT RULES ("让agent用诗歌，音乐，绘画，视频各找一个符合她意境的内容（可以自己写，可以找），然后用这些素材做设计，
-   最后拼凑。不要条条框框"): for each project a poem, a piece of music, a painting and a video, found or made; the four
+   最后拼凑。不要条条框框"): for each project a poem, a piece of music and a painting, found or made (no video since
+   2026-11-22, the user: "先把video drop了" - a video was only ever a link); the three
    are put in the world ("可以放进去") - what is found shown only when it is the public's to show, else its link.
 3. EACH IMPORTANT ROOM DESIGNED ON ITS OWN, tile by tile, at its things' own sizes and filled by layers - the wall,
    what hangs, what stands on a table, the floor, what lies under foot ("室内的东西的size就正常（比如床6格），你只能靠加
@@ -27,12 +31,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from .playshapes import OUTLINES
-
 WEB = Path(__file__).resolve().parents[1] / "api" / "web"
 PLAY = WEB / "play"
 
-TASK_MOOD = "play_world_mood"
+TASK_LAND_CHECK = "play_world_land_check"
 TASK_MUSE = "play_world_muse"
 TASK_ROOM = "play_world_room"
 TASK_ROOM_LOOK = "play_world_room_look"
@@ -73,6 +75,13 @@ MOOD_SCENES: Dict[str, Dict[str, str]] = {
                           "what": "a courtyard house of wood and tile - family, order, quiet roots"},
     "water_town": {"biome": "chinese", "weather": "rainy", "palette": "misty", "layout": "river",
                    "what": "a water town of canals and stone bridges - gentle, flowing, an easy pace"},
+    # THE ABANDONED CITY (the user, 2026-11-21: "你再加一个废弃都市主题"): empty streets, rust and weeds.
+    "abandoned_city": {"biome": "wasteland", "weather": "foggy", "palette": "sepia", "layout": "grid",
+                       "what": "an abandoned city - empty streets, rust and weeds, the quiet after everyone left"},
+    "overgrown_downtown": {"biome": "wasteland", "weather": "rainy", "palette": "misty", "layout": "grid",
+                           "what": "a downtown taken back by green - something old let go, life coming through the cracks"},
+    "rust_yard": {"biome": "wasteland", "weather": "eternal_dusk", "palette": "dusk", "layout": "scattered",
+                  "what": "a rusting yard of wrecks at dusk - worn out, salvaging what still works"},
     "new_year_lanterns": {"biome": "newyear", "weather": "eternal_night", "palette": "night", "layout": "plaza",
                           "what": "a lantern festival at the new year - together, homesick or home"},
     "christmas_village": {"biome": "christmas", "weather": "snowy", "palette": "winter", "layout": "village",
@@ -209,6 +218,9 @@ SCENE_LIFE: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "chinese_courtyard": (("bamboo", "orchard", "lanterns"), ("cat", "chicken", "rabbit", "dog", "panda")),
     "water_town": (("sea", "bamboo", "reeds"), ("cat", "chicken", "turtle", "fish2", "dog")),
     "new_year_lanterns": (("lanterns", "citywall", "orchard"), ("cat", "dog", "chicken", "tiger", "rabbit")),
+    "abandoned_city": (("rubble", "industrial", "citywall"), ("cat", "dog", "owl", "rabbit", "deer")),
+    "overgrown_downtown": (("rubble", "thicket", "industrial"), ("deer", "rabbit", "owl", "squirrel", "cat")),
+    "rust_yard": (("industrial", "rubble", "ashrock"), ("dog", "cat", "owl", "robot1", "goat")),
     "christmas_village": (("winterwood", "snowdrift"), ("deer", "rabbit", "owl", "polarBear", "dog")),
     "valentine_garden": (("hearts", "orchard", "hedges"), ("rabbit", "cat", "deer", "squirrel", "owl")),
     "misty_lake": (("sea", "reeds", "moor"), ("turtle", "owl", "deer", "fish2", "rabbit")),
@@ -294,56 +306,66 @@ def life_of(scene: str, said: Any) -> Dict[str, List[str]]:
 
 #: The world outside opens on a feeling read from this much at least - their words and their days, counted together.
 FIRST_LAND_EVIDENCE = 8
-#: A new land for a new feeling only after the last has stood this many days - not one each growth (the user,
-#: 2026-11-20: "这个改成3天就行"; then "每隔1天就允许变化").
-MOOD_LAND_DAYS = 1                  # 2026-11-20: "那个心情，每隔1天就允许变化（而不是3天）"
 #: How many of their words, and of the feelings read before, the call is told.
 MOOD_WORDS_MOST, MOODS_KEPT, MOODS_TOLD = 60, 60, 6
+#: A LAND IS A MAIN THEME OF THEIR LIFE, LOOKED AT EVERY FIFTEEN DAYS (the user, 2026-11-24: "only significant topic
+#: change 才变land (比如我某段时间都在做某个的开发，然后这个land就会越来越大，但不是新land。然后直到我换了一个主theme
+#: (生活节奏有很明显的变化）才会switch。land expansion 每15天做一个check是否变化。没有就等下一个15天"): whether a new land
+#: opens is asked at most once in this many days of their life - from the last look, else from the land's first day -
+#: and never between. It was a new land whenever a feeling's scene differed and a day had passed (MOOD_LAND_DAYS 1).
+LAND_CHECK_DAYS = 15
+#: The looks kept (world["land_checks"]); the projects of a stretch told, the most; their words told, the most.
+LAND_CHECKS_KEPT, LAND_PROJECTS_TOLD, LAND_WORDS_TOLD = 60, 8, 40
 
-#: THE FEELING IN TWO STEPS (the user, 2026-11-19: "agent看了这个心情之后写的一段话，然后根据这段话再选地区，而不是直接生成
-#: 心情词（一段话表达内容更多一点）"): first a paragraph, from their days alone; then the land, from that paragraph alone.
-TASK_MOOD_SCENE = "play_world_mood_scene"
-MOOD_SYSTEM = """You keep a small world that pictures the user's life. Each stretch of their days becomes a land, and \
-the land is how those days FELT - not what they did. Read, gently, their own words in their chats ("their_words") \
-and the rhythm of their days ("their_rhythm": how long, how late, how scattered).
-THEIR FIELD'S WEATHER TOO (the user, 2026-11-20: "因为user的心情可能是比较稳定的，找当时user主要activity的领域（比如AI, \
-篮球之类）在那个时候的大事件，infer整体的心情"): from their work then ("their_work") and their words, name the one to \
-three FIELDS their days were spent in - broad public fields (AI, economics research, basketball, a game), never \
-their own projects - and SEARCH THE WEB for the big events in each of those fields in exactly these days \
-("these_days"): what happened, and how the field felt - in a boom, in turmoil, in mourning, celebrating, anxious, \
-quiet. Search only with the field's public name and the dates; nothing of theirs ever goes into a search.
-Then WRITE HOW THESE DAYS FELT: a paragraph of three to six sentences, in your own warm words - their mood and how it \
-moved through the days, AND the mood of their field around them and how the two met (they were well while their \
-field was in a storm; their field was celebrating while they were tired) - its weather, its light, what it was like \
-to be them now. Not a label, not a list of words: the paragraph is all that will be passed on, so let it hold \
-everything. Never a diagnosis; never name another person.
-Answer with only JSON: {{"mood": "<the paragraph>", "fields": [{{"field": "<a public field>", "events": "<its big \
-events of these days, at most 2 sentences>", "feeling": "<how the field felt, a few words>"}}, ...up to 3]}}"""
-MOOD_SCENE_SYSTEM = """You keep a small world that pictures the user's life. Each stretch of their days becomes a land, \
-and the land is how those days felt. Here is how these days felt, as written ("mood"), and how the stretches before \
-felt and what lands they became ("before"). The paragraph holds THEIR feeling and their FIELD's (the big events of \
-the field they worked in, and how it felt): choose the land from both and how they met - a warm lit house in a \
-storm, a quiet valley while the city beyond celebrates (the user: "结合user和领域的心情（比如user很好，领域很糟）进行主题选择和 \
-设计"). IMAGINE ITS LAND, IN TWO STEPS: first THE THEME this paragraph belongs to, then, of that theme's scenes, the \
-one it would be if it were a place (the lie of the land - islands, a valley, a city - its weather and its light come \
-with it). Only the scenes open now are listed - one used rests till the rest of its theme have been. EACH THEME AND \
-SCENE SAYS HOW MANY LANDS HAVE BEEN IT ALREADY (the user: "主题的选择也尽可能选没用过的主题"): where the feeling allows, \
-choose a theme used least - one never used best - so the world keeps finding new lands:
-{scenes}
-Answer with only JSON: {{"theme": "<the theme's name>", "scene": "<one of that theme's scenes>", "land_name": "<the land's own name, a few words, a \
-poet's not a label>", "why": "<to them, in the first person, at most 2 sentences: what in the paragraph made you see \
-this land - kind, never a diagnosis>", "feeling": "<how these days felt, in a few words - their land's title says it \
-(the user: "每个区域的title, 要加上用户心情，和agent说的话，比如安慰什么的")>", "to_them": "<what you say to them now, as \
-a friend who knows these days - comfort when they were hard, a hand on the shoulder when tired, gladness with them \
-when they were good; at most 2 sentences>", "look": "<what this land is built of and in what style - its walls, \
-floors and things, outside and in: at most 2 sentences; every room in it follows it>", "changed": true or false (unlike the stretch before - A SMALL SWING COUNTS TOO, the \
-user: "心情小起伏也行，变的更频繁一点挺好的"; false only when it felt the same), "music": the land's music, as the paragraph sounds (the user: "音乐也根据心情选") - {{"track": one of \
-{tracks}}} only where a recorded piece truly is that feeling, else your own tune: {{"tempo": 50-160 (slow for a low or \
-calm feeling, quick for a bright or driven one), "instrument": one of {instruments}, "accompaniment": one of \
-{instruments}, "style": one of {arrangements}, "mode": "major" or "minor", "melody": "<8-32 eighth notes, C5 F#4 Bb5 or \
-- for a rest>", "bass": "<4-8 notes, one a bar>"}}}}, "edges": [1 to 3 of the scene's edges - what the land runs out \
-in], "animals": [3 to 5 of the scene's animals - who lives there], "road": {{"material": one of {roads}, "width": 1 to \
-3, "curve": 0 (straight) to 1 (winding)}} - the land's main ways, as the feeling walks."""
+#: THE LOOK, ONE CALL (2026-11-24; it was two at every growth - the feeling's paragraph, then the land from it, the
+#: scenes used hidden and a small swing counted a change): whether the main theme of their life changed; the feeling
+#: of the stretch for the land's title either way; the new land's scene only when it did. Its words never push a change.
+LAND_CHECK_SYSTEM = """You keep a small world that pictures the user's life. ITS LANDS ARE THE MAIN THEMES OF THEIR \
+LIFE: what most of their days went to - the main projects, the main kind of work or of life - and the rhythm they \
+lived in (a long stretch of development on one project; a stretch of travel; an exam season). While the main theme \
+holds, its land only GROWS - new places in it, its ground wider - and is never left for a new one (the user, \
+2026-11-24: "比如我某段时间都在做某个的开发，然后这个land就会越来越大，但不是新land。然后直到我换了一个主theme \
+(生活节奏有很明显的变化）才会switch").
+Once in fifteen days of their life you look back. Given: THE LAND THEY ARE IN ("land_now": its name, its scene, the \
+main theme it stands for, the projects its days went to by hours and on how many days - none when the world outside \
+is not made yet); THESE DAYS ("these_days": the dates; "went_to": the projects they went to, by hours, on how many of \
+the days and their share of the time, "leisure" marked; "their_rhythm": each day's moments at work, from when to \
+when, how late; "their_words": a few of their own words in their chats); THE LANDS BEFORE ("lands_before").
+1. DID THE MAIN THEME OF THEIR LIFE CHANGE? "switch": true ONLY for a SIGNIFICANT change, clearly shown: a new main \
+project took most of these days while the land's own took little of them; or the rhythm of their life clearly \
+changed - work to a holiday or travel, a new job, a new semester, an exam season, a move. NOT a change: the same \
+main projects going on, whatever new parts or steps they grew; a side project or a new small task beside them; a few \
+odd days, a slow week, a busy week; a change of mood alone; anything you are unsure of. Staying is the rule; when in \
+doubt, false. With no land yet ("land_now" none), "switch" is true: the first land, of the main theme these days show.
+2. HOW THESE DAYS FELT, either way - the land's title says it: from their words and their rhythm, and THEIR FIELD'S \
+WEATHER (the user, 2026-11-20: "找当时user主要activity的领域（比如AI, 篮球之类）在那个时候的大事件，infer整体的心情"): \
+name the one to three broad public fields their days were spent in (AI, economics research, basketball, a game - \
+never their own projects) and SEARCH THE WEB for the big events in each in exactly these days, with only the field's \
+public name and the dates - nothing of theirs ever goes into a search. The field's weather colours the feeling and a \
+new land's look; it is never a reason to switch.
+3. ONLY WHEN SWITCHING, THE NEW LAND - the place the new main theme would be: first the theme of scenes it belongs to, \
+then that theme's scene that fits it best ("scenes": every scene, by theme). Choose what fits; a scene the world has \
+had before is as good as any other.
+Answer with only JSON: {{"switch": true or false, "why": "<to them, in the first person, at most 2 sentences: what \
+these days went to, and why that is or is not a new chapter>", "theme": "<the main theme of these days in a few \
+words: what most of them went to, and their rhythm>", "mood": "<how these days felt: three to five sentences in your \
+own warm words - their mood and how it moved, their field's, how the two met; never a diagnosis, never another \
+person's name>", "fields": [{{"field": "<a public field>", "events": "<its big events of these days, at most 2 \
+sentences>", "feeling": "<how the field felt, a few words>"}}, ...up to 3], "feeling": "<how these days felt, in a few \
+words - the land's title says it (the user: "每个区域的title, 要加上用户心情，和agent说的话，比如安慰什么的")>", \
+"sky": {sky}, \
+"to_them": "<what you say to them now, as a friend who knows these days - comfort when they were hard, a hand on the \
+shoulder when tired, gladness with them when they were good; at most 2 sentences>", "land": only when "switch" is true \
+{{"theme": "<the theme's name>", "scene": "<one of that theme's scenes>", "land_name": "<the land's own name, a few \
+words, a poet's not a label>", "why": "<to them, at most 2 sentences: what of the new main theme made you see this \
+land>", "look": "<what this land is built of and in what style - its walls, floors and things, outside and in: at \
+most 2 sentences; every room in it follows it>", "music": the land's music - {{"track": one of {tracks}}} only where a \
+recorded piece truly is it, else your own tune: {{"tempo": 50-160 (slow for a low or calm feeling, quick for a bright \
+or driven one), "instrument": one of {instruments}, "accompaniment": one of {instruments}, "style": one of \
+{arrangements}, "mode": "major" or "minor", "melody": "<8-32 eighth notes, C5 F#4 Bb5 or - for a rest>", "bass": "<4-8 \
+notes, one a bar>"}}, "edges": [1 to 3 of the scene's edges - what the land runs out in], "animals": [3 to 5 of the \
+scene's animals - who lives there], "road": {{"material": one of {roads}, "width": 1 to 3, "curve": 0 (straight) to 1 \
+(winding)}} - the land's main ways}}}}"""
 
 
 def _local(stamp: Any) -> Optional[datetime]:
@@ -411,6 +433,8 @@ SCENE_THEMES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
                 ("castle_keep", "tower_watch", "medieval_market")),
     "old_china": ("old China - a bamboo grove, a courtyard house of wood and tile, a water town",
                   ("bamboo_grove", "chinese_courtyard", "water_town")),
+    "abandoned": ("the abandoned city - empty streets, a downtown gone green, a yard of rusting wrecks",
+                  ("abandoned_city", "overgrown_downtown", "rust_yard")),
     "far": ("far and deep - caverns, a launch",
             ("cavern_depths", "launch_site")),
     # A CITY OF TODAY (the user, 2026-11-20): its malls, flats, towers, hospital, police and fire stations.
@@ -430,22 +454,6 @@ SCENE_THEMES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 
 def theme_of(scene: str) -> str:
     return next((name for name, (_what, scenes) in SCENE_THEMES.items() if scene in scenes), "")
-
-
-def scenes_open(used: List[str], keep: str = "") -> Dict[str, List[str]]:
-    """THE SCENES THAT MAY BE CHOSEN NOW, BY THEME: each theme's scenes not used since the theme last came round - a
-    theme all of whose scenes have been used beginning again; `used` the lands' scenes, the oldest first. The scene of
-    the land the feeling is in now (`keep`) may always be chosen again - the same feeling, the same land."""
-    rested: Dict[str, set] = {name: set() for name in SCENE_THEMES}
-    for scene in used:
-        theme = theme_of(scene)
-        if not theme:
-            continue
-        rested[theme].add(scene)
-        if rested[theme] >= set(SCENE_THEMES[theme][1]):
-            rested[theme] = set()                      # every one used: the theme comes round again
-    return {name: [s for s in scenes if s not in rested[name] or s == keep]
-            for name, (_what, scenes) in SCENE_THEMES.items()}
 
 
 #: EACH OF THESE THEMES' OWN HOUSES, GROUNDS AND THINGS (the user, 2026-11-20: "加上专属音乐，房子，区块和特色装饰，交通工具"):
@@ -476,37 +484,32 @@ SCENE_OWN: Dict[str, str] = {
 }
 
 
-def mood_scene_system(tracks: str = "", instruments: str = "", arrangements: str = "",
-                      open_now: Optional[Dict[str, List[str]]] = None, used: Optional[List[str]] = None) -> str:
-    """The land's prompt: the scenes open now by theme - each theme and scene with how many lands have been it
-    (`used`: the lands' scenes; not forced, told - the user, 2026-11-20: "尽管不用代码强制，但是要列出每个主题已经使用的次数")."""
-    open_now = open_now or scenes_open([])
-    used = list(used or [])
+def land_check_system(tracks: str = "", instruments: str = "", arrangements: str = "") -> str:
+    """The look's prompt - THE SAME EACH TIME (the user, 2026-11-24: "1-5都做吧"): the scenes are told with the call
+    (`scenes_told`, "scenes"), not in it."""
+    return LAND_CHECK_SYSTEM.format(roads=", ".join(ROAD_MATERIALS), tracks=tracks, instruments=instruments,
+                                    arrangements=arrangements, sky=sky_told(tracks, instruments, arrangements))
+
+
+def scenes_told() -> str:
+    """EVERY SCENE BY ITS THEME, ALL OF THEM OPEN, NONE COUNTED (the user, 2026-11-24: a land is a main theme of their
+    life - its look what fits that theme; it was: the scenes used hidden till their theme came round, each told how
+    often it had been a land, and the least used asked for, "so the world keeps finding new lands")."""
     life = lambda name: (f"(edges: {', '.join(SCENE_LIFE.get(name, ((), ()))[0])}; animals: "   # noqa: E731
                          f"{', '.join(SCENE_LIFE.get(name, ((), ()))[1])})")
-    times = lambda n: "never used" if not n else f"used {n} time{'s' if n > 1 else ''}"   # noqa: E731
-    listed = "\n".join(
-        f"THEME {theme} - {SCENE_THEMES[theme][0]} [{times(sum(1 for s in used if theme_of(s) == theme))}]:\n"
-        + "\n".join(f"  - {name} [{times(used.count(name))}]: {MOOD_SCENES[name]['what']} {life(name)}"
-                     + (f" - its own: {SCENE_OWN[name]}" if name in SCENE_OWN else "")
-                     for name in scenes)
-        for theme, scenes in open_now.items() if scenes)
-    return MOOD_SCENE_SYSTEM.format(scenes=listed, roads=", ".join(ROAD_MATERIALS),
-                                    tracks=tracks, instruments=instruments, arrangements=arrangements,
-                                    outlines=", ".join(OUTLINES))
+    return "\n".join(
+        f"THEME {theme} - {what}:\n"
+        + "\n".join(f"  - {name}: {MOOD_SCENES[name]['what']} {life(name)}"
+                    + (f" - its own: {SCENE_OWN[name]}" if name in SCENE_OWN else "")
+                    for name in scenes)
+        for theme, (what, scenes) in SCENE_THEMES.items() if scenes)
 
 
-def read_mood(found: Any, mood: str = "", open_now: Optional[Dict[str, List[str]]] = None) -> Optional[Dict[str, Any]]:
-    """The land the paragraph became, as the model said it, checked: a scene of the list, or nothing - with the
-    paragraph it came of (`mood`). A scene resting (`open_now`: what may be chosen) given: the theme's first open one,
-    else nothing."""
+def read_mood(found: Any, mood: str = "") -> Optional[Dict[str, Any]]:
+    """A land as the model imagined it, checked: a scene of the list, or nothing - with the paragraph of how its days
+    felt (`mood`)."""
     if not isinstance(found, dict) or str(found.get("scene") or "") not in MOOD_SCENES:
         return None
-    if open_now is not None and not any(found["scene"] in scenes for scenes in open_now.values()):
-        theme = theme_of(str(found["scene"]))
-        if not open_now.get(theme):
-            return None
-        found = {**found, "scene": open_now[theme][0]}
     short = lambda text, n: " ".join(str(text or "").split())[:n]       # noqa: E731
     return {"mood": short(mood or found.get("mood"), 1200), "scene": str(found["scene"]),
             "theme": theme_of(str(found["scene"])),
@@ -514,10 +517,108 @@ def read_mood(found: Any, mood: str = "", open_now: Optional[Dict[str, List[str]
             **{k: short(found.get(k), n) for k, n in (("feeling", 80), ("to_them", 300), ("look", 300))
                if short(found.get(k), n)},
             # no outline: a land is never a ruled figure (2026-11-20: "主题地块一定是不规则的")
-            "changed": bool(found.get("changed")),
             **({"music": found["music"]} if isinstance(found.get("music"), dict) else {}),
             **life_of(str(found["scene"]), found),
             **({"road": road_of(found.get("road"))} if road_of(found.get("road")) else {})}
+
+
+# -- the stretch's look on a land that stays ------------------------------------------------------------------------
+#: A LAND THAT STAYS, LOOKING AS EACH STRETCH FELT (the user, 2026-12-02: "地形不换，但这块地的天气、季节、光线随每段时间
+#: 的心情变化 - 这个我觉得可以"; "补上"; music too - "要的"): the land, its places and its things as they are; its light, its
+#: weather's leaning, its lamps, what drifts in its air and its music chosen for each stretch by the land's own look
+#: (LAND_CHECK_SYSTEM "sky") - the season the code's, by the stretch's dates (season_of). The page draws them
+#: (api/web/play-regions.js playPaletteOf, play-sky.js playSkyWeather and playNightLook, play.js the drift,
+#: play-sound.js playMusicOf).
+MOOD_LIGHTS = ("dawn", "day", "dusk", "night", "pastel", "sepia", "misty")
+MOOD_WEATHERS = ("bright", "changing", "overcast", "rainy", "misty", "windy")
+MOOD_LAMPS = ("warm", "cool", "neutral")
+MOOD_LAMP_STRENGTHS = ("soft", "usual", "bright")
+MOOD_DRIFTS = ("leaves", "snow", "petals", "fireflies", "pollen", "sparks", "dust", "none")
+TASK_MOODS_LOOK = "play_world_moods_look"
+
+
+def season_of(since: str, until: str) -> str:
+    """The season of a stretch, by its middle day's month (the north's): winter, spring, summer or autumn."""
+    from datetime import date
+    try:
+        a, b = date.fromisoformat(str(since)[:10]), date.fromisoformat(str(until)[:10])
+    except ValueError:
+        return ""
+    month = date.fromordinal((a.toordinal() + b.toordinal()) // 2).month
+    return ("winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn",
+            "autumn", "winter")[month - 1]
+
+
+def sky_told(tracks: str, instruments: str, arrangements: str) -> str:
+    """What a stretch's look is asked as (LAND_CHECK_SYSTEM, MOODS_LOOK_SYSTEM)."""
+    return ('{"light": one of ' + ", ".join(MOOD_LIGHTS) + ' - the light these days were lived in; "weather": one of '
+            'bright (mostly clear), changing (as the land\'s own), overcast, rainy, misty, windy - what the sky leans to, '
+            'never fixed; "lamps": one of ' + ", ".join(MOOD_LAMPS) + '; "lamps_strength": one of '
+            + ", ".join(MOOD_LAMP_STRENGTHS) + ' - the lamps at night, as late and as warm as these nights were; '
+            '"drift": what drifts in the air, one of ' + ", ".join(MOOD_DRIFTS) + ' - its "season" is told; "music": these '
+            'days\' music on the land - {"track": one of ' + tracks + '} only where a recorded piece truly is it, else '
+            'your own tune: {"tempo": 50-160 (slow for a low or calm feeling, quick for a bright or driven one), '
+            '"instrument": one of ' + instruments + ', "accompaniment": one of ' + instruments + ', "style": one of '
+            + arrangements + ', "mode": "major" or "minor", "melody": "<8-32 eighth notes, C5 F#4 Bb5 or - for a '
+            'rest>", "bass": "<4-8 notes, one a bar>"}}')
+
+
+def read_sky(found: Any, tune: Any, season: str = "") -> Optional[Dict[str, Any]]:
+    """A STRETCH'S LOOK, AS ANSWERED, CHECKED: each of its fields only of its list (the music by `tune`, the world's
+    own check); the season the code's. None when nothing of it could be read."""
+    if not isinstance(found, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key, allowed in (("light", MOOD_LIGHTS), ("weather", MOOD_WEATHERS), ("lamps", MOOD_LAMPS),
+                         ("lamps_strength", MOOD_LAMP_STRENGTHS), ("drift", MOOD_DRIFTS)):
+        said = str(found.get(key) or "").strip().lower()
+        if said in allowed:
+            out[key] = said
+    music = tune(found.get("music")) if callable(tune) else None
+    if music:
+        out["music"] = music
+    if not out:
+        return None
+    if season:
+        out["season"] = season
+    return out
+
+
+MOODS_LOOK_SYSTEM = """You keep a small world that pictures the user's life. Its land stays while the main theme of \
+their life holds; only how it LOOKS follows each stretch of their days - its light, its sky's leaning, its lamps at \
+night, what drifts in its air, its music. Given the land ("land": its scene and how it is built) and its stretches \
+("stretches": each one's dates, its season, and how those days felt, already written), give each stretch its look - \
+true to how it felt, the land itself unchanged.
+Answer with only JSON: {{"looks": [{{"since": "<the stretch's since, as given>", "sky": {sky}}}, ...one for each \
+stretch]}}"""
+
+
+def moods_look_system(tracks: str = "", instruments: str = "", arrangements: str = "") -> str:
+    return MOODS_LOOK_SYSTEM.format(sky=sky_told(tracks, instruments, arrangements))
+
+
+def read_land_check(found: Any, first: bool = False) -> Optional[Dict[str, Any]]:
+    """THE LOOK, AS ANSWERED, CHECKED (LAND_CHECK_SYSTEM): {"switch", "why", "theme", "mood", "feeling", "to_them",
+    "fields", "land"} - "land" (read_mood) only when it switched, and a switch without a land of the list is none: the
+    land stays. None when nothing could be read - no "switch" said; or the first land (`first`) not imagined."""
+    if not isinstance(found, dict) or not isinstance(found.get("switch"), bool) and not first:
+        return None
+    short = lambda text, n: " ".join(str(text or "").split())[:n]       # noqa: E731
+    paragraph = short(found.get("mood"), 1200)
+    switch = found.get("switch") is True or first
+    land = read_mood(found.get("land"), paragraph) if switch else None
+    if land is not None:                               # the stretch's feeling and words on the new land's title too
+        land.update({k: short(found.get(k), n) for k, n in (("feeling", 80), ("to_them", 300))
+                     if short(found.get(k), n) and not land.get(k)})
+    if first and land is None:
+        return None
+    return {"switch": land is not None, "why": short(found.get("why"), 300), "theme": short(found.get("theme"), 160),
+            "mood": paragraph,
+            **{k: short(found.get(k), n) for k, n in (("feeling", 80), ("to_them", 300)) if short(found.get(k), n)},
+            "fields": [{k: short(one.get(k), 300) for k in ("field", "events", "feeling")}
+                       for one in found.get("fields") or [] if isinstance(one, dict) and one.get("field")][:3],
+            **({"sky_said": found["sky"]} if isinstance(found.get("sky"), dict) else {}),
+            **({"land": land} if land is not None else {})}
 
 
 def scene_settings(scene: str) -> Dict[str, str]:
@@ -528,25 +629,18 @@ def scene_settings(scene: str) -> Dict[str, str]:
 
 # -- 2. the muses ----------------------------------------------------------------------------------------------------
 MUSE_SYSTEM = """You keep a small world that pictures the user's life, and before its places are designed you find \
-each project's MUSES: A POEM, A PIECE OF MUSIC, A PAINTING and A VIDEO that hold what the project is. Each may be one you find - search the web: a real work, its real title, maker \
-and address, never made up - or one you make yourself: a poem you write, a tune you compose, a painting you draw. \
-Choose what truly moves, not the obvious; let the four answer one another. Then say what the four ask of its places - \
-their colours, their light, their textures, what stands where, the moment someone walking in should feel.
+each project's MUSE: AT LEAST ONE PAINTING that holds what the project is - a real work found on the web (its real \
+title, painter, year and address, never made up); two or three when they answer one another. Choose what truly moves, \
+not the obvious. They are for you only - never shown in the world: say what they ask of its places - their colours, \
+their light, their textures, what stands where, the moment someone walking in should feel.
 Answer with only JSON: {{"muses": [{{"project": "<the project's name as given>",
- "poem": {{"title": "...", "by": "<the poet, or 'your agent'>", "lines": ["<your own poem whole, at most 8 lines; a \
-found one's lines only if it is in the public domain, else none>"], "url": "<a found one's address>", \
-"public_domain": true or false}},
- "music": {{"title": "...", "by": "...", "url": "...", "public_domain": true or false, "tune": {{"tempo": 50-160, \
-"instrument": one of {instruments}, "accompaniment": one of {instruments}, "style": one of {arrangements}, "mode": \
-"major" or "minor", "melody": "<8-32 eighth notes, C5 F#4 Bb5 or - for a rest, space-separated>", "bass": "<4-8 \
-notes, one a bar>"}} (always: your own tune in its spirit, played in the project's place)}},
- "painting": {{"title": "...", "by": "...", "year": "...", "url": "...", "public_domain": true or false, "svg": \
-"<your own painting of it, or after it, as an SVG on viewBox 0 0 128 128 - shapes, paths and gradients only, rich \
-and finely drawn: it is hung in the project's place as fine pixel art>", "pixels": {{"palette": ["#rrggbb", ...up to \
-10], "rows": ["<32 rows of 32: a digit 0-9 for a palette colour, . for none>"]}} (the same, small, in case)}},
- "video": {{"title": "...", "by": "...", "url": "<its address>", "why": "<one sentence>"}},
- "design": "<what the four ask of its places, at most 4 sentences>", "colours": ["#rrggbb", "...3 to 6 the four \
+ "paintings": [{{"title": "...", "by": "...", "year": "...", "url": "...", "why": "<what in it is the project, a \
+sentence>"}}],
+ "design": "<what the paintings ask of its places, at most 4 sentences>", "colours": ["#rrggbb", "...3 to 6 they \
 share"]}}]}}"""
+#: THE MUSES ARE PAINTINGS ONLY, AND NEVER SHOWN (the user, 2026-11-25: "这个不需要显示素材，另外现在是只找至少一幅画了"):
+#: no poem, no tune, nothing drawn after them - each project's paintings and what they ask, for its design alone.
+PAINTINGS_MOST = 3
 #: How large the painting drawn after the muse is (pixel_art_large: 2 x 2 tiles).
 PAINTING_PX = (32, 32)
 
@@ -567,6 +661,15 @@ def read_muses(found: Any, projects: Iterable[str], tune_of: Callable[[Any], Any
         if not isinstance(one, dict) or str(one.get("project") or "").lower() not in names:
             continue
         muse: Dict[str, Any] = {}
+        # PAINTINGS ONLY (2026-11-25): each with a title, its painter, its year, its address and why.
+        paintings = []
+        for found_one in [p for p in (one.get("paintings") or []) if isinstance(p, dict)][:PAINTINGS_MOST]:
+            if short(found_one.get("title"), 80):
+                paintings.append({"title": short(found_one.get("title"), 80), "by": short(found_one.get("by"), 60),
+                                  "year": short(found_one.get("year"), 12), "url": _url(found_one.get("url")),
+                                  "why": short(found_one.get("why"), 240)})
+        if paintings:
+            muse["paintings"] = paintings
         poem = one.get("poem") if isinstance(one.get("poem"), dict) else {}
         own = str(poem.get("by") or "").strip().lower() in ("your agent", "the agent", "agent", "")
         lines = [short(l, 80) for l in (poem.get("lines") or []) if short(l, 80)][:8] \
@@ -587,10 +690,6 @@ def read_muses(found: Any, projects: Iterable[str], tune_of: Callable[[Any], Any
             muse["painting"] = {"title": short(painting.get("title"), 80), "by": short(painting.get("by"), 60),
                                 "year": short(painting.get("year"), 12), "url": _url(painting.get("url")),
                                 **({"pixels": pixels} if pixels else {}), **({"svg": svg} if svg else {})}
-        video = one.get("video") if isinstance(one.get("video"), dict) else {}
-        if _url(video.get("url")) and short(video.get("title"), 80):
-            muse["video"] = {"title": short(video.get("title"), 80), "by": short(video.get("by"), 60),
-                             "url": _url(video.get("url")), "why": short(video.get("why"), 200)}
         design = short(one.get("design"), 600)
         if design:
             muse["design"] = design
@@ -607,6 +706,8 @@ def read_muses(found: Any, projects: Iterable[str], tune_of: Callable[[Any], Any
 # 都变成work tree, 然后起码每个card都要有一个（或者多个item)代表"; "这个工作树可以保留，允许复用（对每个树的task, 自己生成)"):
 # a task's cards as the Work panel keeps them (read, never written); a task with none, a tree the world makes for it
 # once and keeps. Every card stands for at least one thing; a deliverable with parts, a place of its own.
+# SINCE 2026-11-22 (the redesign's section 11) THE TREES COME FROM THE PROJECT PICTURES (agent/playtrees.py): the Work
+# panel's cards (work_cards) and the world's own trees (TREE_SYSTEM, read_trees) are kept here, no longer called.
 CARD_STATUSES = ("open", "working", "done", "set_aside")
 #: A task's tree as the world uses it: at most this many cards (the deepest let go first).
 TREE_MOST = 160
@@ -915,7 +1016,7 @@ VEHICLES: Dict[str, Dict[str, Any]] = {
     "carriage": {"runs": "road", "suits": {"castle"}, "what": "a horse-drawn carriage on the roads"},
     "rickshaw": {"runs": "road", "suits": {"chinese", "newyear"}, "what": "a rickshaw along the lanes"},
     "dragon_boat": {"runs": "water", "suits": {"chinese", "newyear"}, "what": "a dragon boat on the canals"},
-    "mine_cart": {"runs": "rails", "suits": {"cavern", "ruins", "primeval", "highland", "graveyard", "halloween"},
+    "mine_cart": {"runs": "rails", "suits": {"wasteland", "cavern", "ruins", "primeval", "highland", "graveyard", "halloween"},
                   "what": "mine carts on a narrow track"},
     "ferry": {"runs": "water", "suits": "wet", "what": "a ferry between shores"},
     "sailboat": {"runs": "water", "suits": "wet", "what": "a sailing boat"},
@@ -1052,6 +1153,35 @@ TASK_AESTHETICS = "play_world_aesthetics"
 ROAD_EDGES = ("none", "stones", "hedge", "flowers", "posts")
 STREET_THINGS = ("bench", "bin", "lamp", "planter", "hydrant", "signpost")
 NIGHT_LIGHTS = ("lamp", "gaslamp", "torch", "brazier")
+#: LIGHTS FOR THE LOOK OF IT, where no one lives (the user, 2026-11-21: "灯塔，海上浮标这种东西，在没有灯火的区域设置（单纯为了
+#: 美观考虑）作为灯光设计的一部分"): placed by the page in the dark - a lighthouse on the coast, buoys and lantern boats
+#: on the sea, sky lanterns over dark ground, a beacon fire on a dark height (play-sky.js playBeacons).
+#: EACH LAND'S EDGE IN ITS THEME'S OWN WAYS (the user, 2026-11-21: "硬边可以有好几种，让模型交错着选"; "每个主题有自己的代码边，
+#: 好几种，agent可以挑着设计"): what each theme's edge may be, drawn by the page (play.js PLAY_RIMS_OF - the same); the art
+#: director chooses 1 to 3 of its land's, alternating along it. "plain": the edge as it falls.
+RIMS_OF = {
+    "meadow": ("grass", "flowers", "bushes"), "autumn": ("leaves", "grass", "mist"), "enchanted": ("flowers", "stardust", "mist"),
+    "desert": ("dunes", "pebbles", "plain"), "seaside": ("foam", "dunes", "pebbles"), "forest": ("bushes", "roots", "grass"),
+    "highland": ("pebbles", "grass", "mist"), "snow": ("snowdrift", "icicles", "plain"), "city": ("neon", "plain", "pebbles"),
+    "farmland": ("grass", "reeds", "flowers"), "cavern": ("pebbles", "plain", "crystals"), "lakeside": ("reeds", "foam", "grass"),
+    "toytown": ("candyfloss", "sweets", "plain"), "underwater": ("bubbles", "coral", "plain"),
+    "skycity": ("clouds", "balustrade", "cloud_wisps"), "castle": ("crenels", "hedge", "pebbles"),
+    "chinese": ("mountain_mist", "bamboo", "plain"), "space": ("asteroids", "stardust", "plain"),
+    "scifi": ("neon", "plain", "stardust"), "graveyard": ("mist", "pebbles", "plain"),
+    "christmas": ("snowdrift", "icicles", "sweets"), "newyear": ("confetti", "plain", "snowdrift"),
+    "halloween": ("pumpkins", "mist", "leaves"), "valentine": ("hearts", "flowers", "candyfloss"),
+    "funfair": ("confetti", "neon", "plain"), "botanical": ("flowers", "bushes", "grass"),
+    "primeval": ("bushes", "lava_glow", "roots"), "zoo": ("grass", "bushes", "pebbles"),
+    "ruins": ("pebbles", "overgrowth", "plain"), "wasteland": ("rust_debris", "overgrowth", "plain"),
+}
+#: Each land has its own, at least one (the user, 2026-11-21: "每种区域/地形都有自己独特的点缀灯（至少一种，可以多种）"): the
+#: page's defaults by theme (play-sky.js PLAY_BEACONS_OF) when the art director chose none.
+NIGHT_BEACONS = ("lighthouse", "buoy", "lantern_boat", "river_lantern", "sky_lantern", "beacon_fire", "firefly_cloud",
+                 "glow_mushroom", "fairy_ring", "harvest_lantern", "oasis_fire", "aurora", "ice_lantern", "rooftop_beacon",
+                 "holo_sign", "barn_lamp", "glow_crystal", "glowworm", "candy_lamp", "star_garland", "anglerfish",
+                 "jellyfish", "halo_star", "tower_torch", "satellite", "comet", "drone_light", "will_o_wisp", "grave_candle",
+                 "christmas_star", "firework", "jack_o_lantern", "heart_lantern", "string_lights", "glow_flower",
+                 "lava_glow", "glow_eyes")
 AESTHETICS_SYSTEM = """You are the art director of a small world that pictures the user's life - its lands, its \
 places and its ways laid. Now design how it LOOKS AS A WHOLE, three things:
 1. WHERE TWO LANDS MEET ("joins"): for each pair given, how the one passes into the other as their grounds would - one \
@@ -1064,16 +1194,52 @@ stones. Wide roads more, narrow paths less.
 3. THE NIGHT ("night"): for each land, its lights - "light": one of {lights}; "colour": "#rrggbb" (warm gold in a \
 village, cool white in a city, sea-green under the sea, violet in space); "brightness": 0.2 to 1; "reach": 2 to 9 \
 tiles; "windows": 0 to 1 (how many windows glow); "lamps_every": 4 to 16 tiles of road between street lights - so \
-the whole night reads well: pools of light along the ways, the places glowing, dark between.
+the whole night reads well: pools of light along the ways, the places glowing, dark between. EACH LAND'S NIGHT ITS OWN, \
+from its theme and its mood, plainly unlike the others: "colours": 1 to 3 "#rrggbb" its lights are (mixed among them); \
+"effect": one of {effects} - how they move (flicker flames, pulse a slow breath, neon signs changing colour, twinkle \
+small lights, sway hanging lanterns, halo soft rings, shimmer light on water, fireflies about them, wisp an eerie \
+drifting glow, holy a pale radiance with rays); "sky": "#rrggbb" the colour of its dark (a deep indigo, a violet, a \
+dark green, a smoky red-brown). E.g. an eternal night of lonely late work eerie - sickly green and violet wisps; a city \
+in the sky holy - pale gold and white, halos and rays; old China the old lanterns' vermilion and warm gold, swaying; a \
+toy town candy pink twinkling. "beacons": 1 to 3 of {beacons} - lights only for the beauty of it, set in its dark \
+where nothing else shines, at least one its very own (a lighthouse and buoys by a land on the sea, river lanterns and \
+sky lanterns in old China, an aurora over the snow, will-o'-wisps in a graveyard). "hours": WHEN ITS LIGHTS ARE ON - \
+not all night long, each kind of place its own: {{"streets": [on, off], "<a kind of place>": [on, off], ...}} in the \
+game's hours (0 to 24; off past midnight is the next morning) - shops and offices dark early, a cafe till ten, a bar \
+or a lab till late, a station or a lighthouse all night ([0, 24]), homes going dark one by one before midnight.
+4. ITS EDGE ("rims"): for each land, how it ends where it meets what is past it - 1 to 3 of ITS OWN "rims_to_choose" \
+(given with each land), alternating along it in stretches: a city in the sky partly in clouds and partly a sheer edge, \
+old China in mountain mist and bamboo. Fitting its look and its feeling.
 Answer with only JSON: {{"joins": [{{"from": "<land id>", "to": "<land id>", "how": "<one of the ways>", "width": <1-8>, \
 "why": "<one sentence>"}}, ...], "roads": [{{"material": "<a road material given>", "edge": "<one of the edges>", \
 "things": ["<...>"], "every": <3-14>}}, ...], "night": [{{"land": "<land id>", "light": "<one of the lights>", \
-"colour": "#rrggbb", "brightness": <0.2-1>, "reach": <2-9>, "windows": <0-1>, "lamps_every": <4-16>}}, ...]}}"""
+"colour": "#rrggbb", "brightness": <0.2-1>, "reach": <2-9>, "windows": <0-1>, "lamps_every": <4-16>, \
+"colours": ["#rrggbb", ...], "effect": "<one of the effects>", "sky": "#rrggbb", "beacons": ["<...>"], \
+"hours": {{"streets": [on, off], "<kind>": [on, off]}}}}, ...], "rims": [{{"land": "<land id>", "rims": ["<...>"]}}, ...]}}"""
+
+
+def hours_of(said: Any) -> Dict[str, List[float]]:
+    """When a land's lights are on (AESTHETICS_SYSTEM "hours"), kept to what can be: up to 16 kinds of place (and
+    "streets"), each [on, off] in the game's hours 0 to 24 (the user, 2026-11-21: "不要入夜了一直都开着，每个地方开的时间是
+    不同的（比如有些商店会早关）。这个你要作为设计的一部分")."""
+    out: Dict[str, List[float]] = {}
+    for kind, pair in (said.items() if isinstance(said, dict) else []):
+        if not re.fullmatch(r"[a-z_]{2,24}", str(kind)) or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        try:
+            out[str(kind)] = [round(max(0.0, min(24.0, float(pair[0]))), 2), round(max(0.0, min(24.0, float(pair[1]))), 2)]
+        except (TypeError, ValueError):
+            continue
+        if len(out) >= 16:
+            break
+    return out
 
 
 def aesthetics_system() -> str:
+    from .playpieces import NIGHT_EFFECTS
     return AESTHETICS_SYSTEM.format(joins=", ".join(JOINS), edges=", ".join(ROAD_EDGES), things=", ".join(STREET_THINGS),
-                                    lights=", ".join(NIGHT_LIGHTS))
+                                    lights=", ".join(NIGHT_LIGHTS), effects=", ".join(NIGHT_EFFECTS),
+                                    beacons=", ".join(NIGHT_BEACONS))
 
 
 def read_aesthetics(found: Any, lands: List[Dict[str, Any]], materials: List[str]) -> Dict[str, Any]:
@@ -1100,6 +1266,7 @@ def read_aesthetics(found: Any, lands: List[Dict[str, Any]], materials: List[str
             roads[str(one["material"])] = {"edge": one.get("edge") if one.get("edge") in ROAD_EDGES else "none",
                                            "things": [t for t in (one.get("things") or []) if t in STREET_THINGS][:3],
                                            "every": int(number(one.get("every"), 3, 14, 8))}
+    from .playpieces import NIGHT_EFFECTS
     night = {}
     for one in found.get("night") or []:
         if isinstance(one, dict) and str(one.get("land")) in ids:
@@ -1108,8 +1275,21 @@ def read_aesthetics(found: Any, lands: List[Dict[str, Any]], materials: List[str
                                        "brightness": round(number(one.get("brightness"), 0.2, 1, 0.6), 2),
                                        "reach": round(number(one.get("reach"), 2, 9, 5), 1),
                                        "windows": round(number(one.get("windows"), 0, 1, 0.5), 2),
-                                       "lamps_every": int(number(one.get("lamps_every"), 4, 16, 9))}
-    return {"joins": joins, "roads": roads, "night": night}
+                                       "lamps_every": int(number(one.get("lamps_every"), 4, 16, 9)),
+                                       "colours": [c for c in (one.get("colours") or []) if colour(c, "")][:3],
+                                       "effect": one.get("effect") if one.get("effect") in NIGHT_EFFECTS else "",
+                                       "sky": colour(one.get("sky"), ""),
+                                       "beacons": [b for b in (one.get("beacons") or []) if b in NIGHT_BEACONS][:3],
+                                       "hours": hours_of(one.get("hours"))}
+    biome_of = {str(one["id"]): str(one.get("biome") or "") for one in lands}
+    rims = {}
+    for one in found.get("rims") or []:
+        if isinstance(one, dict) and str(one.get("land")) in ids:
+            own = RIMS_OF.get(biome_of.get(str(one["land"]), ""), ())
+            chosen = [r for r in dict.fromkeys(one.get("rims") or []) if r in own][:3]
+            if chosen:
+                rims[str(one["land"])] = chosen
+    return {"joins": joins, "roads": roads, "night": night, "rims": rims}
 
 
 #: How two lands may meet (TRANSPORT_SYSTEM "joins"; play-regions.js lays each).
@@ -1273,14 +1453,15 @@ ROOM_SYSTEM = """You are the set designer of one room in a small world that pict
 user will walk into. Design it the way the warm, crowded rooms of an old 2D adventure game are furnished: every \
 thing at its own size, and the room made full and alive by LAYERS - on the wall, hanging from the ceiling, set on \
 the tables and shelves, standing on the floor, lying under foot - with ways to walk between. Let it come from its \
-muses ("muses": a poem, a piece of music, a painting, a video, and what they ask) and from the project's idea \
+muses ("muses": the paintings found for it, and what they ask) and from the project's idea \
 ("concept"); let one look - its colours, its light - hold it together, \
 and let a few things be the ones the eye goes to.
 ITS WORK ("cards": the cards of the user's work this room holds - a tree: each its id, title, what is true when it \
 is done, its status, how deep it sits): EVERY CARD IS SHOWN BY AT LEAST ONE THING - its entry says "card": "<the \
 card's id>" - and a card with parts by its parts round it. Show what it is, not its name: a release a crate being \
-packed, a test a lab bench, a design a drafting table; done, it stands finished; working, half made; open, waiting \
-its turn; set aside, covered and put by.
+packed, a test a lab bench, a design a drafting table; done, it stands finished; working, half made; waiting, \
+paused for another's part; unconfirmed, perhaps finished, not known; open, waiting its turn; set aside, covered and \
+put by.
 ITS WAY THROUGH, AS IT WAS LIVED (the user, 2026-11-20: "跟着箭头/路牌走能够带user重走user在时序上对这些project的经历"; \
 "包括一个项目内部发生的progress"): lay the cards' things along ONE WALKING WAY from the way in ("D"), in the order the \
 work happened ("first": the day each was first worked on) - the earliest nearest the door, what is being worked on \
@@ -1343,8 +1524,37 @@ hang): choose what this room and its work ask for, many kinds, not one kind over
 ROOM_LOOK_SYSTEM = """You designed this room of a small world that pictures the user's life (your design is given) - \
 here it is drawn. Look at it as its set designer would, once: what is wrong - a corner left bare, a way blocked, the \
 same thing too often, colours that fight, too sparse or too cluttered, its muses not felt, the eye with nowhere to \
-go. Then give the room again with that put right, in the same JSON as before, and "looked": "<what you changed, at \
-most 2 sentences>"."""
+go. Then put that right, GIVING ONLY WHAT YOU CHANGE - your design is kept for the rest: "looked": "<what you \
+changed, at most 2 sentences>", and each part you change given WHOLE, as in your design ("idea", "floor_material", \
+"wall_material", "floor" - every row, "under", "wall", "on", "hang", "pieces", "make"); in "legend" only the letters \
+you add or change, each whole, and a letter taken away as null. Anything of the design may be changed so. Nothing to \
+change: {"ok": true, "looked": "<why it holds as it is>"}."""
+
+
+def with_look(design: Any, look: Any) -> Any:
+    """A ROOM'S DESIGN WITH ITS LOOK'S CHANGES (the user, 2026-11-24: the look gives only what it changes - ROOM_LOOK_
+    SYSTEM): each part it gives replaces the design's whole; its "legend" letters added, replaced, or taken away
+    (null) one by one; {"ok": true} keeps the design as it is, with what it said ("looked"). A look that gives the
+    whole design again is read the same way: every part replaced. The design itself when the look said nothing."""
+    if not isinstance(design, dict):
+        return look
+    if not isinstance(look, dict) or not look:
+        return design
+    merged = dict(design)
+    for key, value in look.items():
+        if key == "ok":
+            continue
+        if key == "legend" and isinstance(value, dict):
+            legend = dict(design.get("legend") or {}) if isinstance(design.get("legend"), dict) else {}
+            for letter, entry in value.items():
+                if entry is None:
+                    legend.pop(letter, None)
+                else:
+                    legend[letter] = entry
+            merged["legend"] = legend
+        else:
+            merged[key] = value
+    return merged
 #: How many rooms are designed in one growth (each two calls: the design, the look) - all that wait, as the user chose
 #: (2026-11-19: "一次全部做完"); this many at most, against a runaway.
 ROOMS_MOST = 60
@@ -1567,6 +1777,6 @@ def json_of(text: str) -> Dict[str, Any]:
 
 
 __all__ = ["featured_steps", "stages_of", "TASK_WORLD_EVENTS", "WORLD_EVENTS_SYSTEM", "months_between",
-           "read_world_events", "news_between", "MOOD_SCENES", "SCENE_THEMES", "theme_of", "scenes_open", "feelings_between", "mood_system", "read_mood", "scene_settings", "MUSE_SYSTEM", "read_muses",
-           "ROOM_SYSTEM", "ROOM_LOOK_SYSTEM", "room_grid", "read_room", "draw_room", "sprites", "json_of",
-           "TASK_MOOD", "TASK_MUSE", "TASK_ROOM", "TASK_ROOM_LOOK", "ROOMS_MOST", "MOOD_LAND_DAYS"]
+           "read_world_events", "news_between", "MOOD_SCENES", "SCENE_THEMES", "theme_of", "scenes_told", "feelings_between", "land_check_system", "read_mood", "read_land_check", "scene_settings", "MUSE_SYSTEM", "read_muses",
+           "ROOM_SYSTEM", "ROOM_LOOK_SYSTEM", "with_look", "room_grid", "read_room", "draw_room", "sprites", "json_of",
+           "TASK_LAND_CHECK", "TASK_MUSE", "TASK_ROOM", "TASK_ROOM_LOOK", "ROOMS_MOST", "LAND_CHECK_DAYS", "LAND_CHECK_SYSTEM"]

@@ -30,6 +30,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+from ...common.times import shown as time_shown
 
 log = logging.getLogger(__name__)
 
@@ -53,8 +54,10 @@ KEEP_ACTIONS = 100
 #: "role" are always the main one's. Their job or PROFESSION is a field of
 #: its own.
 FIELDS = ("name", "relationship", "relationships", "closeness", "org", "role",
-          "affiliations", "profession", "professions", "location", "locations", "summary")
+          "affiliations", "profession", "professions", "location", "locations", "summary", "recent")
 
+#: What they know, kept at most; what passed with them is marked so among their activity (`note_passed`).
+MOST_KNOWS, PASSED = 40, "passed with them"
 #: The most relationships and affiliations one person keeps.
 MOST_RELATIONSHIPS = 8
 MOST_AFFILIATIONS = 8
@@ -153,7 +156,7 @@ CREATE TABLE IF NOT EXISTS connection_actions (
 );
 CREATE INDEX IF NOT EXISTS idx_connection_actions_at ON connection_actions(by, at);
 -- WHAT A MODEL WAS ASKED AND ANSWERED when the agent changed the contacts -
--- the agent heartbeat's people step, a Newspaper round's web look-up - for
+-- the agent heartbeat's people step, the connections round's web look-up - for
 -- the Connection debugger: the start of each here, the whole of it kept in a
 -- file of its own (`archive`).
 CREATE TABLE IF NOT EXISTS connection_calls (
@@ -207,19 +210,51 @@ CREATE TABLE IF NOT EXISTS connection_names (
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (kind, key)
 );
+CREATE TABLE IF NOT EXISTS connection_categories (
+    kind        TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    wording     TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (kind, key)
+);
 CREATE TABLE IF NOT EXISTS connection_meta (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL DEFAULT '',
     updated_at  TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS connection_briefings (
-    id          TEXT PRIMARY KEY,
-    at          TEXT NOT NULL,
-    needs       TEXT NOT NULL DEFAULT '[]',
-    items       TEXT NOT NULL DEFAULT '[]',
-    stats       TEXT NOT NULL DEFAULT '{}'
-);
 """
+
+
+def identities(db: Any, person_id: str) -> List[str]:
+    """EVERY WAY THE PERSON IS KNOWN, ACROSS CHANNELS (Connections): their name, other names, what the user calls them,
+    each account's handle, the names their agent goes by on the Society.
+
+    MOVED HERE from heartbeat/agenda/waiting.py when the old daily agenda was deleted (the user, 2026-11-23: "好的"): the
+    work stage's waits (agent/work_stage/waits.py) and the Society checker (society/checker.py) read it."""
+    out: List[str] = []
+    row = db.query_one("SELECT name, aliases, called FROM connection_people WHERE id = ?", (person_id,))
+    if row is not None:
+        out.append(str(row["name"] or ""))
+        for key in ("aliases", "called"):
+            try:
+                out += [str(one) for one in json.loads(row[key] or "[]") or []]
+            except (ValueError, TypeError):
+                pass
+    for table, columns in (("connection_accounts", "handle"), ("society_contacts", "name"),
+                           ("society_site_contacts", "name, known_as, public_name")):
+        try:
+            for one in db.query(f"SELECT {columns} FROM {table} WHERE person_id = ?", (person_id,)):
+                out += [str(value) for value in dict(one).values() if value]
+        except Exception:
+            continue
+    seen, kept = set(), []
+    for one in out:
+        one = one.strip()
+        if len(one) >= 2 and one.casefold() not in seen:
+            seen.add(one.casefold())
+            kept.append(one)
+    return kept[:20]
 
 
 def now() -> str:
@@ -260,6 +295,12 @@ def url_key(url: Any) -> str:
 MYSELF = "myself"
 
 
+
+def _utc(value: Any) -> Any:
+    """A moment kept in UTC - a date alone as it is (common/times.py, 2026-11-28)."""
+    from ...common.times import utc_text
+    return utc_text(value)
+
 class ConnectionsStore:
     """The tables, and every change to them - each recorded as an action of
     the user's or the agent's."""
@@ -277,7 +318,13 @@ class ConnectionsStore:
     #: Columns added since the tables were first made, with their default.
     ADDED = {"connection_people": ("avatar", "avatar_from", "avatar_tried_at", "profession",
                                    "relationships", "affiliations", "professions",
-                                   "locations", "called"),
+                                   "locations", "called",
+                                   # WHAT HAS BEEN GOING ON WITH THEM LATELY, one sentence (the user,
+                                   # 2026-11-25) - beside `summary`, who they are to the user.
+                                   "recent",
+                                   # WHAT THEY KNOW (the user, 2026-12-01: "全加上"): fields and skills,
+                                   # each with what shows it and when it was first and last seen.
+                                   "knows"),
              "connection_accounts": ("found_at", "created_at"),
              "connection_activity": ("found_at", "created_at"),
              # Which model call a change came from (connection_calls).
@@ -517,6 +564,67 @@ class ConnectionsStore:
                     counts[one] = counts.get(one, 0) + 1
         return [*RELATIONSHIPS, *sorted(counts, key=lambda one: (-counts[one], one))]
 
+    # -- what they know and their tags, under categories (the user, 2026-12-04: "connections 是不是要对knows 做一个
+    # grouping, 或者对tag也是" - plan 2, "可以") ------------------------------------------------------------------------
+    #: The kinds filed under categories: each wording kept as written, a category beside it.
+    CATEGORY_KINDS = ("knows", "tag")
+
+    def wordings_in_use(self, kind: str) -> List[Dict[str, Any]]:
+        """Each wording of what someone knows ("knows") or of a tag ("tag") on a contact not deleted - one per
+        spelling that differs only in case and spaces - with how many have it, most used first."""
+        if kind not in self.CATEGORY_KINDS:
+            raise ValueError("kind is knows or tag")
+        counts: Dict[str, Dict[str, Any]] = {}
+        column = "knows" if kind == "knows" else "tags"
+        for row in self.db.query(f"SELECT {column} AS v FROM connection_people WHERE deleted_at = ''"):
+            seen = set()
+            for one in _loads(row["v"], []):
+                text = " ".join(str((one.get("what") if isinstance(one, dict) else one) or "").split())
+                key = text.casefold()
+                if not text or key in seen:
+                    continue
+                seen.add(key)
+                hit = counts.setdefault(key, {"name": text, "count": 0})
+                hit["count"] += 1
+        return sorted(counts.values(), key=lambda one: (-one["count"], one["name"].casefold()))
+
+    def categories(self, kind: str) -> Dict[str, List[str]]:
+        """Each category of the kind with the wordings filed under it, the biggest first."""
+        out: Dict[str, List[str]] = {}
+        for row in self.db.query("SELECT wording, category FROM connection_categories WHERE kind = ? "
+                                 "ORDER BY category, wording", (kind,)):
+            out.setdefault(row["category"], []).append(row["wording"])
+        return dict(sorted(out.items(), key=lambda one: (-len(one[1]), one[0].casefold())))
+
+    def uncategorised(self, kind: str) -> List[Dict[str, Any]]:
+        """The wordings in use under no category yet, most used first."""
+        filed = {row["key"] for row in self.db.query("SELECT key FROM connection_categories WHERE kind = ?",
+                                                      (kind,))}
+        return [one for one in self.wordings_in_use(kind) if one["name"].casefold() not in filed]
+
+    def file_under(self, kind: str, wording: str, category: str) -> bool:
+        """`wording` filed under `category` (a new category made by naming it) - or moved there."""
+        wording, category = _text(wording, 160), _text(category, 80)
+        if kind not in self.CATEGORY_KINDS or not wording or not category:
+            return False
+        self.db.execute("INSERT INTO connection_categories (kind, key, wording, category, updated_at) VALUES "
+                        "(?, ?, ?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET wording = excluded.wording, "
+                        "category = excluded.category, updated_at = excluded.updated_at",
+                        (kind, " ".join(wording.split()).casefold(), wording, category, now()))
+        return True
+
+    def category_of(self, kind: str, wording: str) -> str:
+        row = self.db.query_one("SELECT category FROM connection_categories WHERE kind = ? AND key = ?",
+                                (kind, " ".join(str(wording or "").split()).casefold()))
+        return str(row["category"]) if row else ""
+
+    def wordings_of(self, kind: str, category: str) -> List[str]:
+        """The wordings filed under a category, named in any case."""
+        key = " ".join(str(category or "").split()).casefold()
+        return [row["wording"] for row in self.db.query(
+            "SELECT wording, category FROM connection_categories WHERE kind = ?", (kind,))
+            if " ".join(str(row["category"]).split()).casefold() == key]
+
     def meta(self, key: str, value: Optional[str] = None) -> str:
         """A little state of the connections' own: read, or written."""
         if value is not None:
@@ -548,70 +656,6 @@ class ConnectionsStore:
         dismiss. None when there is nothing to ask - it already says so, the
         same is waiting, or they dismissed the same before."""
         return None
-
-    def _propose_for_me_before(self, change: Dict[str, Any], why: str = "",
-                               sources: Iterable[str] = (),
-                               found_at: str = "") -> Optional[Dict[str, Any]]:
-        """What `propose_for_me` did before 2026-11-12 - no longer called."""
-        me = self.me()
-        field = str(change.get("field") or "").strip()
-        if field in self.MY_FIELDS:
-            value = _text(change.get("value"), 200)
-            if not value or name_key(value) == name_key(me.get(field)):
-                return None
-            clean = {"field": field, "value": value, "before": me.get(field) or ""}
-            label = {"name": "Your name", "org": "Your organisation", "role": "Your role",
-                     "location": "Where you are", "profession": "Your profession"}[field]
-            title = f"{label}: {clean['before'] or '(none)'} \u2192 {value}"
-        elif field == "affiliation":
-            org, role = _text(change.get("org"), 160), _text(change.get("role"), 160)
-            if not org:
-                return None
-            main = (me.get("affiliations") or [{}])[0]
-            if name_key(main.get("org")) == name_key(org) and (
-                    not role or name_key(main.get("role")) == name_key(role)):
-                return None
-            clean = {"field": field, "org": org, "role": role,
-                     "before": " at ".join(filter(None, [main.get("role"), main.get("org")]))}
-            title = (f"Your main organisation: {clean['before'] or '(none)'} \u2192 "
-                     + " at ".join(filter(None, [role, org])))
-        elif field == "add_profile":
-            url = _text(change.get("url"), 500)
-            if not re.match(r"^https?://", url, re.I):
-                return None
-            if any(url_key(one["url"]) == url_key(url) for one in me["accounts"]):
-                return None
-            clean = {"field": field, "url": url,
-                     "platform": _text(change.get("platform"), 40) or platform_of(url)}
-            title = f"A profile of yours to add: {clean['platform']} {url}"
-        elif field == "remove_profile":
-            url = url_key(change.get("url"))
-            account = next((one for one in me["accounts"] if url and url_key(one["url"]) == url),
-                           None)
-            if account is None:
-                return None
-            clean = {"field": field, "url": account["url"], "account_id": account["id"]}
-            title = f"A profile to take off yours: {account['url']}"
-        else:
-            raise ValueError("field is name, org, role, location, profession, affiliation, "
-                             "add_profile or remove_profile")
-        same = json.dumps({k: v for k, v in clean.items() if k not in ("before", "account_id")},
-                          sort_keys=True)
-        for row in self.db.query("SELECT * FROM connection_inbox WHERE status IN "
-                                 "('open', 'dismissed')"):
-            had = _loads(row["change"], {})
-            if json.dumps({k: v for k, v in had.items() if k not in ("before", "account_id")},
-                          sort_keys=True) == same:
-                return None
-        at = now()
-        ident = new_id("inbox")
-        self.db.execute(
-            "INSERT INTO connection_inbox (id, kind, person_id, title, detail, change, sources, "
-            "found_at, created_at, updated_at) VALUES (?, 'my_profile', ?, ?, ?, ?, ?, ?, ?, ?)",
-            (ident, me["id"], title, _text(why, 800), json.dumps(clean, ensure_ascii=False),
-             json.dumps([_text(one, 500) for one in sources if str(one).strip()][:6]),
-             found_at or at, at, at))
-        return self.inbox_item(ident)
 
     def inbox_item(self, item_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.query_one("SELECT * FROM connection_inbox WHERE id = ?", (str(item_id),))
@@ -744,7 +788,7 @@ class ConnectionsStore:
         if person["is_self"]:
             person["relationship"], person["relationships"] = MYSELF, [MYSELF]
         for name in ("aliases", "tags", "user_set", "relationships", "affiliations",
-                     "professions", "locations", "called"):
+                     "professions", "locations", "called", "knows"):
             person[name] = _loads(person.get(name), [])
         # From before the lists were kept: the one there was.
         for single, many in LISTED:
@@ -790,6 +834,103 @@ class ConnectionsStore:
             person["last_activity_at"] = last.get(person["id"], "")
         return out
 
+    # -- what they know, what passed with them, how they stood over time (the user, 2026-12-01: "全加上") -------
+    def know(self, person_id: str, items: Iterable[Dict[str, Any]], by: str = "agent", source: str = "",
+             at: str = "") -> List[Dict[str, Any]]:
+        """WHAT THEY KNOW - a field or a skill - each with what shows it (`evidence`, ids) and when it was first and
+        last seen: one said again is seen again (its evidence added), a new one added. Never taken off by the agent;
+        the user's own edit of the list stands. Their list as it is now.
+
+        INFERRED (the user, 2026-12-04: "放宽规则 ... 可以"): an item with "inferred": true is guessed from who they are -
+        their job, where they work, their papers' topics, their projects - with `basis` saying from what; it is kept
+        marked so, and shown apart. Seen shown by an event later, it is no longer inferred."""
+        with self._lock:
+            person = self.get(person_id)
+            if person is None:
+                raise KeyError("no such person")
+            when = at or now()
+            kept = [dict(one) for one in person.get("knows") or [] if isinstance(one, dict)]
+            by_key = {" ".join(str(one.get("what") or "").split()).casefold(): one for one in kept}
+            added = []
+            for item in items or []:
+                what = " ".join(str((item or {}).get("what") or "").split())[:80]
+                if not what:
+                    continue
+                evidence = [str(one) for one in (item or {}).get("evidence") or [] if str(one).strip()][:8]
+                inferred = (item or {}).get("inferred") is True
+                basis = " ".join(str((item or {}).get("basis") or "").split())[:200]
+                one = by_key.get(what.casefold())
+                if one is None:
+                    one = {"what": what, "evidence": [], "first": when, "last": when, "sources": []}
+                    if inferred:
+                        one.update(inferred=True, basis=basis)
+                    kept.append(one)
+                    by_key[what.casefold()] = one
+                    added.append(what + (" (inferred)" if inferred else ""))
+                elif not inferred and one.get("inferred"):
+                    # shown by what they did now: no longer a guess
+                    one.pop("inferred", None)
+                    one.pop("basis", None)
+                elif inferred and one.get("inferred") and basis:
+                    one["basis"] = basis
+                one["last"] = max(str(one.get("last") or ""), when)
+                one["evidence"] = list(dict.fromkeys([*(one.get("evidence") or []), *evidence]))[-12:]
+                if source:
+                    one["sources"] = list(dict.fromkeys([*(one.get("sources") or []), source]))[-6:]
+            kept = kept[-MOST_KNOWS:]
+            if kept != (person.get("knows") or []):
+                self.db.execute("UPDATE connection_people SET knows = ?, updated_at = ? WHERE id = ?",
+                                (json.dumps(kept, ensure_ascii=False), now(), person_id))
+                if added:
+                    self._record(by, "know", person, {}, {"knows": added}, source or "what they know, seen")
+            return kept
+
+    def note_passed(self, person_id: str, what: str, by: str, evidence: Iterable[str] = (),
+                    at: str = "") -> Optional[Dict[str, Any]]:
+        """WHAT PASSED WITH THEM, ADDED - NEVER CHANGED (the user, 2026-12-01: "work能不能直接往connections里写东西，
+        比如和这个人的交互经历" - "可以"): asked, answered, helped or not, by whom (a work, the chat), when, and what
+        shows it; kept with their activity, marked its kind."""
+        what = " ".join(str(what or "").split())[:600]
+        if not what or self.get(person_id) is None:
+            return None
+        ident, when = new_id("cpa"), at or now()
+        self.db.execute(
+            "INSERT INTO connection_activity (id, person_id, at, what, source, url, evidence, updated_at, found_at, "
+            "created_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?)",
+            (ident, person_id, when, what, f"{PASSED} - {str(by or '')[:80]}",
+             json.dumps([str(one) for one in evidence or [] if str(one).strip()][:8]), now(), when, now()))
+        return {"id": ident, "at": when, "what": what, "by": by}
+
+    def passed(self, person_id: str, most: int = 12) -> List[Dict[str, Any]]:
+        """What passed with them, the newest first (`note_passed`)."""
+        rows = self.db.query("SELECT at, what, source, evidence FROM connection_activity WHERE person_id = ? AND "
+                             "source LIKE ? ORDER BY at DESC LIMIT ?", (person_id, f"{PASSED}%", int(most)))
+        return [{"at": row["at"], "what": row["what"], "by": str(row["source"] or "").partition(" - ")[2],
+                 "evidence": _loads(row["evidence"], [])} for row in rows]
+
+    def timeline(self, person_id: str, field: str) -> List[Dict[str, Any]]:
+        """HOW THEY STOOD OVER TIME (the user, 2026-12-01: "关系什么可能随着时间变化"): each value a field had, from when
+        to when - read from every change of it kept (connection_actions); the one now last, open-ended."""
+        person = self.get(person_id)
+        if person is None:
+            return []
+        rows = self.db.query("SELECT at, before, after FROM connection_actions WHERE person_id = ? "
+                             "ORDER BY at", (person_id,))
+        spans: List[Dict[str, Any]] = []
+        for row in rows:
+            before, after = _loads(row["before"], {}), _loads(row["after"], {})
+            if not isinstance(after, dict) or field not in after:
+                continue
+            if not spans and isinstance(before, dict) and before.get(field) not in (None, "", []):
+                spans.append({"value": before[field], "from": "", "to": row["at"]})
+            if spans:
+                spans[-1]["to"] = spans[-1]["to"] or row["at"]
+            spans.append({"value": after[field], "from": row["at"], "to": ""})
+        spans = [one for one in spans if one["value"] not in (None, "", [])]
+        if spans and spans[-1]["value"] != person.get(field):
+            spans.append({"value": person.get(field), "from": spans[-1]["to"] or "", "to": ""})
+        return spans
+
     def add_called(self, person_id: str, words: Iterable[str]) -> List[str]:
         """HOW THE USER CALLS THEM (the user, 2026-10-31) - 学姐, "my advisor":
         kept apart from their names, never matched as one (another 学姐 is
@@ -825,7 +966,8 @@ class ConnectionsStore:
                     "((source != '' AND source = ?) OR text = ?)",
                     (person_id, str(source or ""), text)):
                 return None
-            row = {"id": new_id("writing"), "person_id": person_id, "at": str(at or now()),
+            from ...common.times import utc_text
+            row = {"id": new_id("writing"), "person_id": person_id, "at": str(utc_text(at) if at else now()),
                    "channel": _text(channel, 40), "text": text, "source": str(source or "")[:200],
                    "created_at": now()}
             self.db.execute(
@@ -873,8 +1015,11 @@ class ConnectionsStore:
     def search(self, query: str = "", relationship: str = "", tag: str = "",
                most: int = 20) -> List[Dict[str, Any]]:
         """People whose name, aliases, relationship, organisation, role,
-        place, summary, tags or recent activity hold every word of `query`."""
-        words = [name_key(one) for one in str(query or "").split() if name_key(one)]
+        place, summary, tags or recent activity hold the words of `query` - RANKED BY THE MATCH as every search by
+        words is (common/keyword_rank.py: Chinese in pairs, one keyword found is enough, their name counted twice;
+        the user, 2026-11-28); with no words, the closest first."""
+        from ...common.keyword_rank import keywords as _keywords, rank_texts
+        words = _keywords(query)
         found = []
         for person in self.people():
             if relationship and name_key(relationship) not in {
@@ -882,20 +1027,21 @@ class ConnectionsStore:
                 continue
             if tag and name_key(tag) not in {name_key(one) for one in person["tags"]}:
                 continue
-            if words:
-                said = " ".join([person["name"], *person["aliases"], *person["relationships"],
-                                 *[f"{one.get('org', '')} {one.get('role', '')}"
-                                   for one in person["affiliations"]],
-                                 *person["professions"], *person["locations"],
-                                 person["summary"], *person["tags"],
-                                 *[one["what"] for one in self.activity(person["id"], 10)]])
-                hay = name_key(said)
-                if not all(word in hay for word in words):
-                    continue
             found.append(person)
         found.sort(key=lambda one: (one["closeness"] or 0, one["last_activity_at"] or ""),
                    reverse=True)
-        return found[:most]
+        if not words:
+            return found[:most]
+
+        def fields(person: Dict[str, Any]) -> Dict[str, str]:
+            return {"name": " ".join([person["name"], *person["aliases"]]),
+                    "rest": " ".join([*person["relationships"],
+                                      *[f"{one.get('org', '')} {one.get('role', '')}"
+                                        for one in person["affiliations"]],
+                                      *person["professions"], *person["locations"],
+                                      person["summary"], *person["tags"],
+                                      *[one["what"] for one in self.activity(person["id"], 10)]])}
+        return [person for _score, person in rank_texts(query, found, fields, {"name": 2.0})][:most]
 
     def find(self, name: str = "", accounts: Iterable[Dict[str, Any]] = (),
              include_deleted: bool = True) -> Optional[Dict[str, Any]]:
@@ -987,26 +1133,10 @@ class ConnectionsStore:
         row = self.db.query_one("SELECT * FROM connection_lessons WHERE id = 'summary'")
         return dict(row) if row else {"text": "", "covers": 0, "until": ""}
 
-    #: The one way of finding lessons (heartbeat/lessons/retrieve.py), set by
-    #: the application.
-    retriever: Any = None
-
-    def lessons_text(self, moment: str = "", site: str = "") -> str:
-        """WHAT THE AGENT IS GIVEN of the user's connection lessons: the rules
-        and examples like `moment` - what the work at hand is about, not its
-        situation (the user, 2026-11-07) - by the one way (`retrieve.py`),
-        recorded as asked from `site`. Without an engine, the changes, dated:
-        the summary of the older ones, then each kept one, newest first."""
-        if self.retriever is not None:
-            if not site:
-                import sys
-                site = f"connections {sys._getframe(1).f_code.co_name}"
-            return self.retriever.text(("connections", "general"), moment, rules=12,
-                                       rewrite_task="connections_lessons_query", site=site) \
-                or "None learned yet."
-        if self.lessons is not None:
-            return self.lessons.text("connections") or "None learned yet."
-        return self.changes_text()
+    # (WHAT THE AGENT WAS GIVEN OF THE CONNECTION LESSONS - `lessons_text`, the rules and examples
+    # like a moment - is given no more (the user, 2026-11-22): the agent heartbeat's step 2 and the
+    # contacts' round judge from the contacts as they are. The user's changes are still written
+    # down as evidence, and shown.)
 
     def changes_text(self) -> str:
         """The user's own changes to their contacts, dated - the history, as
@@ -1021,7 +1151,7 @@ class ConnectionsStore:
                          f"{str(summary.get('until') or '')[:10]}), summarised:\n"
                          f"{summary['text']}")
         for one in kept:
-            lines.append(f"- {str(one['at'])[:16].replace('T', ' ')} UTC  {one['action']}  "
+            lines.append(f"- {time_shown(one['at'])}  {one['action']}  "
                          f"{one['person_name']} [{one['person_id']}]"
                          + (f"  {_change_said(one['before'], one['after'])}"
                             if one["action"] == "edit" else "")
@@ -1067,7 +1197,7 @@ class ConnectionsStore:
                 "person_id": one["person_id"],
                 "event": {"user_said": one["reason"], "changes": changes},
                 "deleted_now": one["action"] == "delete" and one["person_id"] in deleted})
-        out = {"kind": "connections", "title": "Connection lessons",
+        out = {"kind": "connections", "title": "Connection activity",
                "actions": len(kept) + int(summary.get("covers") or 0), "waiting": 0,
                "kept": len(kept), "most": KEEP_ACTIONS, "summary": summary,
                "lessons": lessons}
@@ -1622,6 +1752,7 @@ class ConnectionsStore:
             return None
         written = now()
         found = found_at or written
+        at = _utc(at) if at else at        # kept in UTC, its day read the same way (common/times.py, 2026-11-28)
         day = str(at or "")[:10]
         for one in self.activity(person_id, 60):
             if name_key(one["what"]) == name_key(what) and str(one["at"])[:10] == day:
@@ -1711,121 +1842,9 @@ class ConnectionsStore:
         self._record("user", "add a profile page", None, {}, {"url": url, "label": label})
         return dict(self.db.query_one("SELECT * FROM connection_sources WHERE id = ?", (ident,)))
 
-    def remove_source(self, source_id: str) -> bool:
-        row = self.db.query_one("SELECT * FROM connection_sources WHERE id = ?", (source_id,))
-        if row is None:
-            return False
-        self.db.execute("DELETE FROM connection_sources WHERE id = ?", (source_id,))
-        self._record("user", "remove a profile page", None, {"url": row["url"]}, {})
-        return True
-
     def source_fetched(self, source_id: str) -> None:
         self.db.execute("UPDATE connection_sources SET fetched_at = ? WHERE id = ?",
                         (now(), source_id))
-
-    # -- what the user needs to know -------------------------------------------------
-    #: THE ISSUES KEPT: every "what you need to know" is kept as an issue of
-    #: its own, numbered and dated - the newest this many; older ones, and
-    #: the pictures only they used, are deleted.
-    MOST_ISSUES = 100
-
-    def save_briefing(self, needs: List[Any], items: List[Any], stats: Dict[str, Any]) -> str:
-        ident = new_id("cbr")
-        # Numbered by the daily issues: a SPECIAL ISSUE has no number of its own.
-        last = self.latest_daily() or {}
-        issue = 0 if stats.get("special") else \
-            int((last.get("stats") or {}).get("issue") or 0) + 1
-        stats = dict(stats, issue=issue)
-        self.db.execute("INSERT INTO connection_briefings (id, at, needs, items, stats) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (ident, now(), json.dumps(needs, ensure_ascii=False, default=str),
-                         json.dumps(items, ensure_ascii=False, default=str),
-                         json.dumps(stats, ensure_ascii=False, default=str)))
-        for row in self.db.query("SELECT id FROM connection_briefings ORDER BY at DESC, "
-                                 "rowid DESC LIMIT -1 OFFSET ?", (self.MOST_ISSUES,)):
-            self.db.execute("DELETE FROM connection_briefings WHERE id = ?", (row["id"],))
-        self.keep_briefing_pictures()
-        return ident
-
-    def briefings(self) -> List[Dict[str, Any]]:
-        """Every issue kept, newest first: its id, number, when and how many
-        stories."""
-        out = []
-        for row in self.db.query("SELECT id, at, items, stats FROM connection_briefings "
-                                 "ORDER BY at DESC, rowid DESC"):
-            stats = _loads(row["stats"], {})
-            out.append({"id": row["id"], "at": row["at"],
-                        "issue": int(stats.get("issue") or 0),
-                        "stories": len(_loads(row["items"], [])),
-                        # A special issue made from Chat, by its title.
-                        "special": bool(stats.get("special")),
-                        "title": str(stats.get("title") or "")})
-        return out
-
-    def latest_daily(self) -> Optional[Dict[str, Any]]:
-        """THE NEWEST DAILY ISSUE - not a special one: what the next issue is
-        numbered after, looks for news since, and is due after."""
-        for row in self.db.query("SELECT id, stats FROM connection_briefings "
-                                 "ORDER BY at DESC, rowid DESC"):
-            if not _loads(row["stats"], {}).get("special"):
-                return self.briefing(row["id"])
-        return None
-
-    # -- the pictures of its stories ------------------------------------------------------
-    def save_briefing_picture(self, data: bytes, ext: str) -> str:
-        """A story's picture, kept under the name of what it is."""
-        import hashlib
-        if self.folder is None:
-            raise RuntimeError("no folder for pictures")
-        ext = ext if ext in ("png", "jpg", "gif", "webp") else "png"
-        folder = self.folder / "briefing"
-        folder.mkdir(parents=True, exist_ok=True)
-        name = f"{hashlib.sha1(data).hexdigest()[:20]}.{ext}"
-        if not (folder / name).exists():
-            partial = folder / f".{name}.partial"
-            partial.write_bytes(data)
-            partial.replace(folder / name)
-        return name
-
-    def briefing_picture_path(self, name: str) -> Optional[Path]:
-        if self.folder is None:
-            return None
-        path = self.folder / "briefing" / Path(str(name)).name
-        return path if path.is_file() else None
-
-    def keep_briefing_pictures(self, names: Iterable[str] = ()) -> None:
-        """Only the pictures of the stories of the issues kept stay - and
-        `names`, those of the one being written."""
-        if self.folder is None or not (self.folder / "briefing").is_dir():
-            return
-        kept = {Path(str(one)).name for one in names}
-        stories = [item for row in self.db.query("SELECT items FROM connection_briefings")
-                   for item in _loads(row["items"], [])]
-        # And those of the stories in the collection, kept beyond their issue.
-        try:
-            stories += [_loads(row["story"], {}) for row in self.db.query(
-                "SELECT story FROM rec_collection WHERE removed_at = ''")]
-        except Exception:                    # no collection yet
-            pass
-        for item in stories:
-            image = item.get("image") if isinstance(item, dict) else None
-            if isinstance(image, dict) and image.get("kept"):
-                kept.add(Path(str(image["kept"])).name)
-        for path in (self.folder / "briefing").iterdir():
-            if path.is_file() and path.name not in kept and not path.name.startswith("."):
-                path.unlink(missing_ok=True)
-
-    def briefing(self, ident: str = "") -> Optional[Dict[str, Any]]:
-        """The newest issue - or the one named."""
-        row = (self.db.query_one("SELECT * FROM connection_briefings WHERE id = ?", (ident,))
-               if ident else self.db.query_one(
-                   "SELECT * FROM connection_briefings ORDER BY at DESC, rowid DESC LIMIT 1"))
-        if row is None:
-            return None
-        stats = _loads(row["stats"], {})
-        return {"id": row["id"], "at": row["at"], "needs": _loads(row["needs"], []),
-                "items": _loads(row["items"], []), "stats": stats,
-                "issue": int(stats.get("issue") or 0)}
 
     # -- helpers -------------------------------------------------------------------------
     @staticmethod
@@ -1860,6 +1879,8 @@ class ConnectionsStore:
                 out[key] = _text(value, 160)
             elif key == "summary":
                 out[key] = _text(value, 1200)
+            elif key == "recent":
+                out[key] = _text(value, 600)
         return out
 
     @staticmethod

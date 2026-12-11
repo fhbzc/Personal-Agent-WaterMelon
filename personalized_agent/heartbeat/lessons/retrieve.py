@@ -60,11 +60,6 @@ user wants things done would use: the subject, and what kind of content or work
 it is. Translate what is not English. No names of people. Answer with the
 sentences alone."""
 
-#: What a run that names or groups the user's work is told of the lessons found.
-THE_USERS_OWN = """WHAT THE USER HAS DONE THEMSELVES, in moments like this - names they gave,
-what they deleted, how they grouped things. These are their own actions, not the agent's:
-they come first.
-"""
 
 #: The moments said again, the newest kept.
 MOST_REWRITTEN = 64
@@ -72,6 +67,11 @@ MOST_REWRITTEN = 64
 TYPES = ("notifications", "recommendations", "connections", "general")
 #: How long what was learned of why the user judges as they do is read once for.
 REASONS_FOR_SECONDS = 600.0
+#: WHAT THE LEARNING READ, GIVEN TO NO DECISION (the user, 2026-11-24: "我觉得是不是只需要留着example library和learning
+#: from my feedback就行了，reviewer和builder都不需要其它learning的lesson。"): the reasons learning/reasons.py found
+#: (`_learned_reasons`, through learning/find.py `Finder`) are not given - the lessons from the user's own feedback
+#: are, as before. Its code kept.
+LEARNED_REASONS = False
 #: What is shown of an example's exact content.
 MOST_SHOWN = 500
 
@@ -172,7 +172,6 @@ class LessonRetriever:
         self.embedder = embedder
         self.models = models
         self._vectors: Dict[str, List[float]] = {}
-        self._by_meaning = False
         self._rewritten: Dict[str, str] = {}
         self._reasons: List[Dict[str, Any]] = []
         self._reasons_at = 0.0
@@ -183,6 +182,8 @@ class LessonRetriever:
         """WHY THE USER JUDGES AS THEY DO (learning/reasons.py), found as a lesson is, for every
         decision (the user, 2026-11-06): each with when it holds. What they turned off is not
         given. Hypotheses: a decision leans on them, and never tells the user their motives."""
+        if not LEARNED_REASONS:
+            return []
         if self._reasons_at and time.monotonic() - self._reasons_at < REASONS_FOR_SECONDS:
             return self._reasons
         out: List[Dict[str, Any]] = []
@@ -321,10 +322,6 @@ class LessonRetriever:
             except Exception:
                 log.debug("the lessons could not be read by meaning", exc_info=True)
         return [words_alike(query, one) for one in texts], False
-
-    def _similar(self, query: str, texts: List[str]) -> List[float]:
-        scores, self._by_meaning = self._scored(query, texts)
-        return scores
 
     @staticmethod
     def _site(site: str) -> str:
@@ -506,16 +503,6 @@ class LessonRetriever:
         said = "\n".join(lines)
         self._given(found.get("record", ""), len(said))
         return said
-
-    def the_users_own(self, moment: str, task: str, site: str = "") -> str:
-        """The lessons like this moment, said to be the user's own doing; ""
-        when there are none, or they could not be read - a run goes on."""
-        try:
-            found = self.text(("general",), moment, rewrite_task=task, site=self._site(site))
-        except Exception:
-            log.info("the lessons could not be looked for", exc_info=True)
-            return ""
-        return THE_USERS_OWN + found if found else ""
 
     @staticmethod
     def _example_line(one: Dict[str, Any]) -> str:

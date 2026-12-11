@@ -42,7 +42,7 @@ class BalancedThenByPriorityTests(unittest.TestCase):
 
     def test_room_for_one_goes_by_priority(self) -> None:
         pool = Pool(_Room(1))
-        held = pool.try_take("newspaper", "an issue")
+        held = pool.try_take("grouping", "summaries")
         self.assertIsNone(pool.try_take("auto learning", "a project"))
         self.assertIsNone(pool.try_take("work", "a run"))
         pool.give_back(held)

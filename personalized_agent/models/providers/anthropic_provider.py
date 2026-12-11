@@ -534,6 +534,9 @@ class AnthropicProvider(ModelProvider):
             output_tokens=_count(message.usage, "output_tokens"),
             cached_input_tokens=_count(message.usage, "cache_read_input_tokens"),
             cache_written_tokens=_count(message.usage, "cache_creation_input_tokens"),
+            # THE WRITE BY ITS LIFETIME and the lifetime asked, for the Debugger's cache record (the user,
+            # 2026-11-24: "所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类").
+            details=_cache_details(message.usage, asked=cached is not kwargs and not self._caching_refused),
         )
         self._usage.request_count += 1
         self._usage.input_tokens += usage.input_tokens
@@ -594,6 +597,19 @@ def _count(usage: Any, name: str) -> int:
         return int(getattr(usage, name, 0) or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _cache_details(usage: Any, asked: bool) -> Dict[str, Any]:
+    """The cache's write split by lifetime (`usage.cache_creation`: ephemeral_5m / ephemeral_1h) where the API said
+    it, and the lifetime asked - "5m", the API's own for {"type": "ephemeral"}, or "off" (ModelUsage.details)."""
+    details: Dict[str, Any] = {"cache_setting": "5m" if asked else "off"}
+    split = getattr(usage, "cache_creation", None)
+    if isinstance(split, dict):
+        split = type("Split", (), dict(split))
+    if split is not None:
+        details["cache_5m"] = _count(split, "ephemeral_5m_input_tokens")
+        details["cache_1h"] = _count(split, "ephemeral_1h_input_tokens")
+    return details
 
 
 def _refused_caching(exc: Exception) -> bool:

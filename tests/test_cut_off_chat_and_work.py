@@ -93,7 +93,8 @@ class ChatSummaryOfTheConversationTests(unittest.TestCase):
 
     def _long_conversation(self, turns=20):
         conversation_id = self.app.conversations.create()
-        size = agent_core.HISTORY_BUDGET_CHARS // 12
+        # A third past the word-for-word window (2026-11-22: ~60k tokens), folded in one call.
+        size = agent_core.HISTORY_BUDGET_CHARS // 30
         for index in range(turns):
             self.app.conversations.add_message(conversation_id, "user",
                                                f"Question {index}: " + "q" * size)

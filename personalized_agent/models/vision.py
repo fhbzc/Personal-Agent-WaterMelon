@@ -43,7 +43,10 @@ def sees_images(provider: str, model: str, config: Any = None) -> bool:
             return bool(said[key])
     if provider in ("anthropic", "claude_code", "codex"):
         return True
-    if provider == "offline":
+    # GOOGLE ANTIGRAVITY'S agy (the user, 2026-11-23): its headless calls take no picture that is documented - text
+    # only, though its models are Gemini's, until it is shown otherwise.
+    # KIMI CODE AND QWEN CODE (the user, 2026-11-23): their headless calls are given text only here.
+    if provider in ("offline", "antigravity", "kimi_code", "qwen_code"):
         return False
     name = str(model or "")
     return bool(_SEES.search(name)) and not _BLIND.search(name)

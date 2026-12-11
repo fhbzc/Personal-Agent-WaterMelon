@@ -81,7 +81,7 @@ class _RunsBase(unittest.TestCase):
         self.agent = TemporaryAgent()
         self.app = self.agent.app
         # A project of the agents', so the routes find it as well.
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         made = experience.store.create_work_project("Write notes")
         self.unit = experience.unit(made["unit_id"])
         from personalized_agent.api.routes import build_routes
@@ -764,7 +764,7 @@ class ALooseFileInRunsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         made = experience.store.create_work_project("Loose")
         self.unit = experience.unit(made["unit_id"])
         self.folder = self.app.work.folder_of(self.unit)

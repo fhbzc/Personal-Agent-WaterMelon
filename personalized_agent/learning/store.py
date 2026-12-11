@@ -13,19 +13,21 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 #: weighed in, strongest first. "written": a rule the user wrote down;
 #: "noted": one the agent noted from the user's words (its memory);
 #: "changed": the user changed or turned down what was there; "approved":
-#: they said yes to it; "accepted": they let it stand; "endorsed": they
-#: put someone else's work in the learning list as a reference, saying what
-#: of it they endorse (learning/items.py) - or the heartbeat found them
-#: saying so (learning/interests.py). "earlier": a pattern the earlier
-#: learning found from their screen in several pieces of their work
-#: (learning/activity.py, the user 2026-11-07) - an agent's finding, never
-#: their words: below what they changed, above one thing let stand.
-STRENGTHS = ("written", "noted", "endorsed", "changed", "approved", "earlier", "accepted")
-WEIGHT = {"written": 3.0, "noted": 2.5, "endorsed": 2.0, "changed": 2.0, "approved": 1.5,
+#: they said yes to it; "accepted": they let it stand. "earlier": a pattern
+#: the earlier learning found from their screen in several pieces of their
+#: work (learning/activity.py, the user 2026-11-07) - an agent's finding,
+#: never their words: below what they changed, above one thing let stand.
+#: ("endorsed" - someone else's work the user put in the learning list - went
+#: with that list, 2026-11-22: "现在那个active learning的功能直接取消".)
+STRENGTHS = ("written", "noted", "changed", "approved", "earlier", "accepted")
+WEIGHT = {"written": 3.0, "noted": 2.5, "changed": 2.0, "approved": 1.5,
           "earlier": 1.5, "accepted": 1.0}
-#: A unit the user turned off, or one whose first reading waits for them to
+#: A unit the user turned off, or one whose first reading waited for them to
 #: look: nothing learned from it is given (learning/find.py).
 HELD = ("inactive", "pending")
+#: THE LEARNING LIST'S UNITS, "item:<id>" (the user, 2026-11-22: the list taken out): what it
+#: brought - someone else's work among it - is given to no run, kept as it was.
+ITEM_UNITS = "item:%"
 
 
 def now() -> str:
@@ -125,10 +127,13 @@ class LearningStore:
 
     def held_units(self) -> List[str]:
         """The units nothing learned from is given: turned off, or waiting
-        for the user to look at their first reading."""
+        for the user to look at their first reading - and what the learning
+        list brought, now it is gone."""
         holes = ", ".join("?" for _ in HELD)
         return [row["id"] for row in self.db.query(
-            f"SELECT id FROM learn_units WHERE state IN ({holes})", HELD)]
+            f"SELECT id FROM learn_units WHERE state IN ({holes}) OR id LIKE ? "
+            "UNION SELECT DISTINCT unit_id AS id FROM learn_cases WHERE unit_id LIKE ?",
+            (*HELD, ITEM_UNITS, ITEM_UNITS))]
 
     def forget_unit(self, unit_id: str) -> List[str]:
         """EVERYTHING LEARNED FROM A UNIT, GONE: its cases, their judgments
@@ -187,23 +192,6 @@ class LearningStore:
         row["marks"] = marks
         row["updated_at"] = now()
         self._put("learn_units", row)
-
-    # -- folders --------------------------------------------------------------
-    def folder(self, path: str) -> Optional[Dict[str, Any]]:
-        row = self.db.query_one("SELECT * FROM learn_folders WHERE path = ?", (path,))
-        if row:
-            row = dict(row)
-            row["verdict"] = loads(row.get("verdict"), {})
-        return row
-
-    def save_folder(self, path: str, place: str, fingerprint: str, summary: str,
-                    verdict: Dict[str, Any]) -> None:
-        self.db.execute(
-            "INSERT INTO learn_folders (path, place, fingerprint, summary, verdict, at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET place = excluded.place, "
-            "fingerprint = excluded.fingerprint, summary = excluded.summary, "
-            "verdict = excluded.verdict, at = excluded.at",
-            (path, place, fingerprint, summary, dumps(verdict), now()))
 
     # -- cases ----------------------------------------------------------------
     def case(self, case_id: str) -> Optional[Dict[str, Any]]:
@@ -320,8 +308,10 @@ class LearningStore:
         rows = self._all("learn_updates", "1 = 1 ORDER BY started_at DESC LIMIT 1")
         return rows[0] if rows else None
 
-    def last_finished(self) -> Optional[Dict[str, Any]]:
-        rows = self._all("learn_updates", "state = 'done' ORDER BY cutoff DESC LIMIT 1")
+    def last_ended(self) -> Optional[Dict[str, Any]]:
+        """The update that ended last - done or failed - by when it ended (the clock: service.py)."""
+        rows = self._all("learn_updates", "state IN ('done', 'failed') ORDER BY "
+                         "COALESCE(NULLIF(finished_at, ''), started_at) DESC LIMIT 1")
         return rows[0] if rows else None
 
     def save_update(self, update: Dict[str, Any]) -> str:

@@ -177,32 +177,6 @@ class Retriever:
         self.index = StageIndex(db, scope)
         self.library = library
 
-    # -- the step, as a question ---------------------------------------------------
-    def profile_of_stage(self, stage: Dict[str, Any], unit_tasks: Sequence[str] = (),
-                         text: str = "") -> Dict[str, Any]:
-        """A step of work asked about as a stage - a proposed one, or one in
-        the record: its kind, type, place in its card, environment, project
-        and words."""
-        from .index import stage_terms
-        cards = {card["id"]: card for card in self.store.cards()}
-        card = cards.get(stage.get("card_id") or "")
-        before = [_place_of(one) for one in self.store.stages()
-                  if one.get("card_id") == stage.get("card_id") and card
-                  and str(one.get("began") or "") < str(stage.get("began") or "~")
-                  and one["id"] != stage.get("id")]
-        from .stages import depth_of, level_of
-        return {"kind": stage.get("kind", ""),
-                "type": (card or {}).get("type") or stage.get("medium") or "",
-                "before": before[-PLACE_DEPTH:],
-                "level": level_of(depth_of(card, cards)) if card else "",
-                "environment": [term for term in stage_terms(stage, card)
-                                if term.startswith("env:")
-                                and not term.startswith("env:medium:")],
-                "tasks": list(unit_tasks),
-                "text": text or " ".join(filter(None, [
-                    stage.get("summary", ""), (card or {}).get("title", ""),
-                    (card or {}).get("statement", "")]))}
-
     # -- looking ---------------------------------------------------------------------
     def retrieve(self, query: str, kinds: Sequence[str] = (),
                  medium: str = "", steps: int = STEPS_AROUND,

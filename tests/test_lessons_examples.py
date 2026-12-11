@@ -53,14 +53,14 @@ class EveryAnswerTests(Base):
 
     def test_each_of_a_notifications_own_buttons(self) -> None:
         self.app.remind_later(self._notice("Later one").id)
-        self.app.notification_to_todo(self._notice("To do one").id)
         self.app.notification_got_it(self._notice("Seen one").id)
         said = {one["action"]: one for one in self._examples()}
-        self.assertEqual(set(said), {"remind_later", "to_todo", "got_it"})
+        # (No "Add to to-do": the list went - the user, 2026-11-28.)
+        self.assertEqual(set(said), {"remind_later", "got_it"})
         self.assertIn("the moment was wrong", said["remind_later"]["summary"])
-        self.assertLess(said["got_it"]["weight"], said["to_todo"]["weight"], "a weak sign")
-        content = json.loads(said["to_todo"]["content"])
-        self.assertEqual(content["notification"]["title"], "To do one", "kept exactly")
+        self.assertLess(said["got_it"]["weight"], said["remind_later"]["weight"], "a weak sign")
+        content = json.loads(said["remind_later"]["content"])
+        self.assertEqual(content["notification"]["title"], "Later one", "kept exactly")
 
     def test_a_question_answered(self) -> None:
         from personalized_agent.agent.feedback.store import TaskQuestion
@@ -154,14 +154,13 @@ class OneWayOfFindingThemTests(Base):
         self.engine._new_rule("general", {"statement": "Be brief"}, "x")
         # BY WHAT IT IS ABOUT, NO QUOTA (the user, 2026-11-07): a moment like the lessons finds
         # them; "anything" is like none of them, and is given none.
-        notices = self.app.calendar_nature.relevant_text("say it in the morning, be brief")
+        notices = self.retriever.text(("notifications", "recommendations", "general"), "say it in the morning, be brief")
         self.assertIn("Say it in the morning", notices)
         self.assertIn("Be brief", notices, "general lessons bear on every decision")
-        people = self.app.connections.lessons_text("keep colleagues apart, be brief")
-        self.assertIn("Keep colleagues apart", people)
-        self.assertIn("Be brief", people)
+        # (The contacts are given no lessons any more: the user, 2026-11-22.)
+        self.assertFalse(hasattr(self.app.connections, "lessons_text"))
         self.assertNotIn("Say it in the morning",
-                         self.app.calendar_nature.relevant_text("anything"))
+                         self.retriever.text(("notifications", "recommendations", "general"), "anything"))
 
     def test_every_type_is_looked_at_its_own_first(self) -> None:
         # The user, 2026-11-04: what was learned elsewhere bears on it too.
@@ -197,18 +196,13 @@ class OneWayOfFindingThemTests(Base):
 
 class FromTheChatTests(Base):
 
-    def test_what_the_user_says_kept_like_any_other_lesson(self) -> None:
-        tools = self.app.agent.tools
-        self.assertIn("error", tools.call("lesson_add", {"user_said": " ", "about": "general"}))
-        said = tools.call("lesson_add", {
-            "user_said": "以后开会时不要提醒我", "about": "notifications",
-            "situation": "They were talking about a reminder during a meeting",
-            "rule": "When the user is in a meeting, do not remind them."})
-        one = self._examples()[-1]
-        self.assertEqual((one["action"], one["reason"]), ("told_in_chat", "以后开会时不要提醒我"))
-        rule = self.engine.rule(said["rule"])
-        self.assertEqual(rule["state"], "active", "said by the user: in force at once")
-        self.assertIn("in a meeting", tools.call("lesson_find", {"moment": "a meeting"})["lessons"])
+    def test_the_chat_has_no_lesson_tools(self) -> None:
+        """The user, 2026-11-22: the main chat keeps its own memory (agent/memory_files.py) and
+        neither keeps nor finds lessons with tools of its own."""
+        names = {spec.name for spec in self.app.agent.tools.specs}
+        self.assertNotIn("lesson_add", names)
+        self.assertNotIn("lesson_find", names)
+        self.assertIn("memory_write", names)
 
 
 if __name__ == "__main__":

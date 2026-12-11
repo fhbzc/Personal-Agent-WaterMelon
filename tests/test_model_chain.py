@@ -114,12 +114,17 @@ class TheModelsInOrderTests(unittest.TestCase):
     def test_a_usage_limit_passes_on_and_a_timeout_does_not(self) -> None:
         self.first.fails = LIMIT
         self.assertEqual(self._ask().text, "from second")
+        # Spent: passed over until the recheck finds it back (models/manager.py `recheck`), not asked again.
+        self.assertEqual(self._ask().text, "from second")
+        self.assertEqual(self.first.calls, 1)
+        self.agent.app.config.set("models_spent", {})
         self.models.invalidate()
+        self.second.calls = 0
         self.first.fails = TIMEOUT
         with self.assertRaises(ModelUnavailable) as caught:
             self._ask()
         self.assertIn("did not answer", str(caught.exception))
-        self.assertEqual(self.second.calls, 1, "a timeout is tried again, not passed on")
+        self.assertEqual(self.second.calls, 0, "a timeout is tried again, not passed on")
 
     def test_none_can_answer_the_first_ones_failure(self) -> None:
         for one in (self.first, self.second, self.third):

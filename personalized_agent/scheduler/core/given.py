@@ -86,8 +86,9 @@ def time_given(entry: Dict[str, Any],
     written = entry.get("zone")
     unread = named_again = ""
     try:
-        zones.place_zone(written)
-        zone = written
+        placed = zones.place_zone(written)
+        # The place it names (zones.ALIASES: "巴黎时间" is Europe/Paris); the user's own kept as said.
+        zone = written if zones.is_own(written) else placed
     except ValueError as exc:
         said = str(written).strip()[:60]
         if again is None:
@@ -135,3 +136,44 @@ def time_given(entry: Dict[str, Any],
     if as_written:
         note["as_written"] = as_written
     return when, note, ""
+
+
+#: HOW A DUE IS GIVEN (the user, 2026-11-28: a time a model writes is its place's clock and the place - "at_local" +
+#: "zone" - code turns it; prose times only kept as words). Said to each step that writes one.
+DUE_RULE = ('`due`: {"at_local": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM", "zone": "user"} - the date or time as the '
+            'words give it, on the user\'s clock ("user"), or on the clock of the place it is set in when the words '
+            'say one ("Europe/Paris", "北京时间", "Tokyo"); only when no date can be told ("等下", "next week"), '
+            'those words as text; else "".')
+
+
+def due_given(value: Any, again: Optional[Callable[[str, str], str]] = None) -> Tuple[str, Dict[str, Any]]:
+    """A DUE AS IT IS KEPT, from what a model wrote (`DUE_RULE`) or what was kept before: (kept, note).
+    A date alone stays a date (a day is a day wherever it is); a time on a place's clock is turned by that place's
+    rules (its summer time too - `time_given`) into its moment, kept in UTC; one with an offset is that moment; one
+    with none is on the user's clock; words that tell no date are kept as words. A zone refused is asked once more
+    with `again`; with none, or refused again, the time is on the user's clock and the note says so. Never raises."""
+    import re as _re
+    from ...common.times import utc_text
+    date_only = _re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    if isinstance(value, dict):
+        text = str(value.get("at_local") or value.get("date") or value.get("at") or "").strip()
+        zone = str(value.get("zone") or "user").strip() or "user"
+        if not text:
+            return "", {}
+        if date_only.match(text):
+            return text, {}
+        when, note, error = time_given({"at_local": text, "zone": zone}, again)
+        if when is None and error.startswith(ZONE_REFUSED):
+            when, note, error = time_given({"at_local": text, "zone": "user"})
+            note = dict(note, zone_unread=zone[:60])
+        if when is None:
+            return text[:80], {"unread": error}
+        return when.astimezone(timezone.utc).isoformat(), note
+    text = str(value or "").strip()
+    if not text or date_only.match(text):
+        return text, {}
+    if _re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}", text):
+        kept = utc_text(text, naive_is_local=True)
+        if kept != text or str(kept).endswith("+00:00"):
+            return str(kept), {}
+    return text[:80], {}

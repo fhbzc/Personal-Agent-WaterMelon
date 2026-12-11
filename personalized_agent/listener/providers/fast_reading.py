@@ -22,8 +22,8 @@ WHICH WINDOWS: the applications in `listener_fast_applications` (by name -
 "Weixin.exe" and "WeChat" alike), and any window whose title holds one of
 `listener_fast_titles` - a web mail or a chat or a social site in a browser,
 known by the title its page gives the tab; any page whose title says it is
-an inbox, too. Every other window is read as before, at
-`listener_screen_interval_seconds`.
+an inbox, too. Every other window is read as before, every 5 seconds
+(screen.ScreenProvider.READ_EVERY_SECONDS).
 """
 from __future__ import annotations
 
@@ -73,12 +73,25 @@ BATTERY_SECONDS = 5.0
 SLOWER = ((30.0, 5.0),)
 #: Typing in the last this many seconds is the user at work in the window.
 TYPING_SECONDS = 5.0
+#: READ ONCE IT STANDS STILL (the user, 2026-12-06: "可以的，加到to do" - "一起改"): a window whose picture changed is read
+#: only once it has stood SETTLE_SECONDS unchanged, looked at that often meanwhile - a page scrolled through is not read
+#: under the user's hand (WeChat's Moments stuttered, read every 3-4 s while scrolled, its every reading answered by
+#: WeChat's own thread). What is scrolled past without a pause is not read: the user took that. One still changing after
+#: LONGEST_UNSETTLED_SECONDS - a video, an animation - is read then all the same; typing in it is read as before.
+SETTLE_SECONDS = 1.0
+LONGEST_UNSETTLED_SECONDS = 10.0
 #: Over budget, or on battery: never more often than these.
 OVER_BUDGET_SECONDS = 5.0
 #: The half minute the budget is counted over.
 BUDGET_WINDOW_SECONDS = 30.0
-#: Fingerprints this many bits apart (of 64) are the same picture.
-SAME_PICTURE_BITS = 2
+#: A WINDOW'S PICTURE IN SMALL SQUARES (the user, 2026-12-02: "可以，做细"): its grey picture as GRID squares, each the
+#: mean of what is in it. The 64-bit difference hash this replaced took a page scrolled by three lines, and a new chat
+#: message at the bottom, for the same picture (measured on drawn pages) - so a message that came while the user did
+#: not type waited for something bigger to change before it was read.
+GRID = (64, 40)
+#: Two pictures differ when at least CHANGED_SQUARES squares moved more than SQUARE_MOVED grey levels (of 255) - one or
+#: two are a blinking cursor - or any one square moved more than SQUARE_JUMPED (a small coloured bubble, a new icon).
+SQUARE_MOVED, CHANGED_SQUARES, SQUARE_JUMPED = 6, 3, 40
 
 
 def _name(application: str) -> str:
@@ -138,28 +151,30 @@ def _on_battery() -> bool:
     return battery is not None and battery.power_plugged is False
 
 
-def fingerprint(image: Any) -> Optional[int]:
-    """64 bits that change little when the picture does: a difference hash
-    of a small grey copy of it."""
+def fingerprint(image: Any) -> Optional[bytes]:
+    """The picture as GRID small squares of grey, each the mean of what is in it (the window's size aside)."""
     if image is None:
         return None
     try:
-        grey = image.convert("L")
-        grey.thumbnail((160, 160))
-        tiny = grey.resize((9, 8))
-        values = list(tiny.getdata())
+        from PIL import Image
+        return image.convert("L").resize(GRID, Image.BOX).tobytes()
     except Exception:
         return None
-    bits = 0
-    for row in range(8):
-        for col in range(8):
-            bits = (bits << 1) | (values[row * 9 + col] < values[row * 9 + col + 1])
-    return bits
 
 
-def same_picture(one: Optional[int], other: Optional[int]) -> bool:
-    return one is not None and other is not None \
-        and bin(one ^ other).count("1") <= SAME_PICTURE_BITS
+def same_picture(one: Optional[bytes], other: Optional[bytes]) -> bool:
+    if one is None or other is None or len(one) != len(other):
+        return False
+    moved = 0
+    for a, b in zip(one, other):
+        apart = abs(a - b)
+        if apart > SQUARE_JUMPED:
+            return False
+        if apart > SQUARE_MOVED:
+            moved += 1
+            if moved >= CHANGED_SQUARES:
+                return False
+    return True
 
 
 class Pace:
@@ -168,12 +183,19 @@ class Pace:
     def __init__(self, config: Any) -> None:
         self.config = config
         self.window: Any = None
-        self.print: Optional[int] = None
+        self.print: Optional[bytes] = None
         self.changed_at = 0.0
         self.reads: Deque[Tuple[float, float]] = collections.deque()
         self.looks = 0
         self.looks_unchanged = 0
         self.held_by_budget = 0
+        #: Since when a change waits to be read, once the picture stands still (SETTLE_SECONDS); None: none waits.
+        self.unread_since: Optional[float] = None
+        #: Whether the last look had a picture: without one, no standing still can be seen - read as before.
+        self.saw = False
+        #: Whether the last look was of another window than the one before: come to the front, read at once.
+        self.new_window = False
+        self.held_unsettled = 0
 
     def _setting(self, key: str, default: float, low: float, high: float) -> float:
         try:
@@ -199,10 +221,12 @@ class Pace:
     def over_budget(self, now: float) -> bool:
         return self.spent(now) > self.budget_share() * BUDGET_WINDOW_SECONDS
 
-    def looked(self, window: Any, picture: Optional[int], now: float) -> bool:
+    def looked(self, window: Any, picture: Optional[bytes], now: float) -> bool:
         """A look taken: whether the window changed since the last - a new
         window, or a different picture (or none to compare)."""
         self.looks += 1
+        self.saw = picture is not None
+        self.new_window = window != self.window
         changed = (window != self.window or picture is None
                    or not same_picture(picture, self.print))
         if changed:
@@ -212,13 +236,23 @@ class Pace:
         return changed
 
     def read_now(self, changed: bool, typing: bool, now: float) -> bool:
-        """Whether to read the window now: it changed, or the user is typing
-        in it - and the reads are within their budget."""
-        if not (changed or typing):
+        """Whether to read the window now: it changed and has stood still
+        since (SETTLE_SECONDS: this look's picture the last one's), or kept
+        changing LONGEST_UNSETTLED_SECONDS, or it has just come to the front,
+        or the user is typing in it - and the reads are within their budget."""
+        if changed and self.unread_since is None:
+            self.unread_since = now
+        waiting = self.unread_since is not None
+        if not (changed or typing or waiting):
             return False
+        if not typing and self.saw and not self.new_window:
+            if changed and now - self.unread_since < LONGEST_UNSETTLED_SECONDS:
+                self.held_unsettled += 1
+                return False
         if self.over_budget(now):
             self.held_by_budget += 1
             return False
+        self.unread_since = None
         return True
 
     def took(self, now: float, seconds: float) -> None:
@@ -227,7 +261,10 @@ class Pace:
     def interval(self, typing: bool, now: float) -> float:
         """Seconds to the next look."""
         between = self.fastest()
-        if not typing:
+        if self.unread_since is not None and self.saw and not typing:
+            # A change waiting for the picture to stand still: looked at again soon (a look is a picture, not a reading).
+            between = SETTLE_SECONDS
+        elif not typing:
             unchanged = now - self.changed_at if self.changed_at else 0.0
             for after, slower in SLOWER:
                 if unchanged >= after:
@@ -241,6 +278,7 @@ class Pace:
 
     def forget(self) -> None:
         self.window, self.print, self.changed_at = None, None, 0.0
+        self.unread_since = None
 
     def status(self, now: Optional[float] = None) -> dict:
         now = time.monotonic() if now is None else now
@@ -251,4 +289,5 @@ class Pace:
                 "reading_seconds_last_30s": round(self.spent(now), 2),
                 "over_budget": self.over_budget(now), "looks": self.looks,
                 "looks_unchanged": self.looks_unchanged,
-                "held_by_budget": self.held_by_budget}
+                "held_by_budget": self.held_by_budget,
+                "settle_seconds": SETTLE_SECONDS, "held_while_changing": self.held_unsettled}

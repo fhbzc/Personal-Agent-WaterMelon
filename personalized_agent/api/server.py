@@ -35,7 +35,7 @@ from ..version import __version__
 from .access import (EXTERNAL, SIGN_IN_PATH, TICKET_PARAM, ApiAccess, key_file_for,
                      scrub_sign_in)
 from .errors import ApiError, Raw, Stream
-from .routes import build_routes
+from .routes import build_routes, find_route
 
 log = logging.getLogger(__name__)
 
@@ -72,9 +72,11 @@ Open the page again from the agent's icon beside the clock, or its window.</p>
 
 class Request:
     def __init__(self, method: str, path: str, query: Dict[str, list], body: Any,
-                 headers: Any, authorized: bool = True) -> None:
+                 headers: Any, authorized: bool = True, params: Optional[Dict[str, str]] = None) -> None:
         self.method = method
         self.path = path
+        #: The places in its path ("<id>" in the route), by name - never from its body or query.
+        self.params = dict(params or {})
         self.query = query
         self.body = body if isinstance(body, dict) else {}
         self.raw_body = body
@@ -330,7 +332,7 @@ class ApiServer:
                     self._refuse(401, {"error": "this needs the agent's key: open the "
                                               "page from the agent's icon or window"})
                     return
-                handler = server.routes.get((method, path))
+                handler, params = find_route(server.routes, method, path)
                 if handler is None:
                     self._json(404, {"error": f"no route for {method} {path}"})
                     return
@@ -343,7 +345,7 @@ class ApiServer:
                 try:
                     body = self._read_body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
                     request = Request(method, path, query, body, self.headers,
-                                      authorized=authorized)
+                                      authorized=authorized, params=params)
                     result = handler(request)
                     if isinstance(result, Raw):
                         self._send(200, result.body, result.content_type)

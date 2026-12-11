@@ -110,23 +110,21 @@ class AtItsCapACallHandsOverTests(_RunsBase):
         self.assertFalse([one for one in run["log"]
                           if one.get("what") == "builder call handed over"])
 
-    def test_a_round_gone_on_from_a_progress_point_goes_on_from_its_note(self) -> None:
+    def test_a_round_cut_off_after_a_handover_goes_on_from_its_note(self) -> None:
         from personalized_agent.agent.work.runner import INTERRUPTED
         run, folder = self._run(_TwoAgents(rounds_to_complete=99, full_review="never"),
                                 limits={"calls": 14, "minutes": 0, "tokens": 0})
-        store = VersionStore(folder / "runs" / run["id"])
-        point = store.resume_point()
-        state = store.get_json(point["state"])
-        done = int(state["plan"].get("round") or 0)
-        state["plan"]["handover"] = {"round": done + 1, "calls": 2, "note": NOTE,
-                                     "written": [str(folder / "notes.md")]}
-        store.save_resume(f"in round {done + 1}, at 10:00", point["files"], {}, [],
-                          store.put_json(state), {"round": done, "in_round": done + 1})
-        self.app.db.execute("UPDATE work_runs SET status = ? WHERE id = ?",
-                            (INTERRUPTED, run["id"]))
+        # Cut off after a call handed over: its note in the run's plan as last kept - gone on with IN PLACE
+        # (2026-11-30: nothing goes back to a save point).
+        import json as _json
+        plan = dict(run["plan"])
+        done = int(plan.get("round") or 0)
+        plan["handover"] = {"round": done + 1, "calls": 2, "note": NOTE, "written": [str(folder / "notes.md")]}
+        self.app.db.execute("UPDATE work_runs SET status = ?, plan = ? WHERE id = ?",
+                            (INTERRUPTED, _json.dumps(plan), run["id"]))
         agents = _TwoAgents(rounds_to_complete=1)
         said, _after = self._continue(run["id"], agents)
-        self.assertTrue(said["rolled_back"]["resume_point"])
+        self.assertNotIn("rolled_back", said)
         told = {str(request.messages[0]["content"]) for request in agents.asked
                 if "GOES ON FROM AN EARLIER CALL" in str(request.messages[0]["content"])}
         self.assertEqual(len(told), 1, "told once, in the round it was handed over in")
@@ -151,9 +149,9 @@ class TheMinutesAreTheModelsOwnTests(_RunsBase):
         models = _LongBuilder(then=3)
         real = runner_module._run_calls
 
-        def slow(tools, batch):
+        def slow(tools, batch, **kw):
             _time.sleep(0.6)                  # code running: 1.8 s over three
-            return real(tools, batch)
+            return real(tools, batch, **kw)   # with the run, its failures kept (the user, 2026-11-24)
         with mock.patch.object(runner_module, "_run_calls", slow):
             models.calls_without_note = 3
             run, _folder = self._run(_Finishes(models))
@@ -246,6 +244,29 @@ class NativeToolsStopAtTheCapTests(unittest.TestCase):
         start = text.index("{")
         note = json.loads(text[start:])["handover"]
         self.assertEqual(set(note), {"card", "done", "next", "files", "read", "problems", "checks"})
+
+
+
+class ByWhatACallReadsTests(unittest.TestCase):
+    """2026-11-22 ("单次会话的上下文设上限 ... 这个做"): one quick-way call read 13-30 million tokens - a call hands over by
+    what it holds and reads again, the quick way too."""
+
+    def test_what_a_call_holds_is_measured_by_its_text(self) -> None:
+        tokens = runner_module._tokens_of
+        self.assertEqual(tokens("abcd" * 100), 100)
+        self.assertEqual(tokens(None), 0)
+        self.assertEqual(tokens({"image": "x" * 10_000_000}), runner_module.RESULT_MOST_TOKENS, "bytes are not tokens")
+        self.assertGreater(tokens([{"role": "user", "content": "y" * 4000}]), 1000)
+
+    def test_the_caps_and_the_quick_way_capped(self) -> None:
+        import inspect
+        self.assertEqual(runner_module.CALL_MOST_CONTEXT_TOKENS, 250_000)
+        self.assertEqual(runner_module.CALL_MOST_READ_TOKENS, 4_000_000)
+        source = inspect.getsource(runner_module.Run._alone_turns)
+        self.assertIn("cap=(CALL_MOST_STEPS, CALL_MOST_MINUTES)", source)
+        self.assertIn("ALONE_HANDED_OVER.format(", source)
+        capped = inspect.getsource(runner_module.Run._ask)
+        self.assertIn('steps.get("read", 0) >= CALL_MOST_READ_TOKENS', capped)
 
 
 if __name__ == "__main__":

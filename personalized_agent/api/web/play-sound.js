@@ -38,8 +38,11 @@ const PLAY_TUNES = {
   civic: { tempo: 108, instrument: "piano", accompaniment: "bass", style: "bounce", mode: "major",
            melody: "C5 E5 G5 E5 F5 A5 G5 - E5 G5 C6 - B5 G5 E5 -", bass: "C3 A2 F2 G2" },
   // A line's station ground (agent/playworld.py _stations): the chime before an announcement, people coming and going.
-  terminal: { tempo: 100, instrument: "vibraphone", accompaniment: "piano", style: "bossa", mode: "major",
-              melody: "C5 E5 G5 - C6 - - - A5 G5 E5 - F5 E5 D5 -", bass: "C3 A2 F2 G2" },
+  // LOWER AND SMOOTHER (the user, 2026-11-21, at an airport, a tram stop, a sky port: "很吵"; "音调很高，而且一卡一卡的" - a
+  // vibraphone up to C6 over clipped bossa chords): an octave down, long notes over a held pad, slower.
+  // (then "你现在terminal 声音也太轻了": in the middle, held strings - heard, neither shrill nor dull)
+  terminal: { tempo: 76, instrument: "strings", accompaniment: "pad", style: "pad", mode: "major",
+              melody: "E5 - G5 - - - A5 - G5 - E5 - D5 - - -", bass: "C3 A2 F2 G2" },
   garden: { tempo: 80, instrument: "flute", accompaniment: "harp", style: "arpeggio", mode: "major",
             melody: "G5 E5 C5 E5 G5 A5 G5 - E5 G5 A5 - C6 - A5 -", bass: "C3 E3 F2 G2" },
   snow: { tempo: 70, instrument: "celesta", accompaniment: "pad", style: "pad", mode: "major",
@@ -239,6 +242,13 @@ const PLAY_SCENE_TUNES = {
                        melody: "G5 A5 C6 - A5 G5 E5 - D5 E5 G5 - E5 - D5 -", bass: "G2 D3 C3 D3" },
   water_town: { tempo: 68, instrument: "flute", accompaniment: "koto", style: "arpeggio", mode: "major",
                 melody: "E5 - G5 A5 - G5 E5 - D5 - C5 D5 E5 - - -", bass: "C3 G2 A2 G2" },
+  // the abandoned city: sparse, minor, a music box left playing; green coming back; the yard's slow clank
+  abandoned_city: { tempo: 60, instrument: "celesta", accompaniment: "pad", style: "ambient", mode: "minor",
+                    melody: "A4 - - C5 - B4 - - E4 - - G4 - A4 - -", bass: "A2 F2 C3 E2" },
+  overgrown_downtown: { tempo: 66, instrument: "piano", accompaniment: "strings", style: "arpeggio", mode: "minor",
+                        melody: "E5 - D5 - C5 - E5 - G5 - - - E5 - D5 -", bass: "A2 F2 C3 G2" },
+  rust_yard: { tempo: 72, instrument: "guitar", accompaniment: "bass", style: "ballad", mode: "minor",
+               melody: "D5 - - F5 E5 - D5 - A4 - - C5 D5 - - -", bass: "D2 Bb2 F2 A2" },
 };
 /* RECORDED MUSIC (the user, 2026-11-17: "你的音乐也可以自己去网上搜索"; CC0 tracks, play/ASSETS.txt): a place has one
    only where the agent chose it as the right fit (agent/playworld.py TRACKS) - else its own written tune; looped,
@@ -379,7 +389,21 @@ function playSoundSettle() {
   playSoundRoomNow(pending.zone);
 }
 
+/* A STATION'S CHIME, ONCE (the user, 2026-11-21: "你现在在terminal留一个 当当当当 是可以的，就弹一次就行"): four bell notes, as
+   before an announcement, on coming into a station - not again while in it; again only on coming in once more. */
+function playSoundStationChime() {
+  if (!playSound.ctx) return;
+  const now = playSound.ctx.currentTime;
+  ["E5", "C5", "D5", "G4"].forEach((note, n) => {
+    const f = playFrequency(note), at = now + 0.15 + n * 0.42;
+    playEffectNote(f, at, 1.1, "sine", 0.16);
+    playEffectNote(f * 2, at, 0.5, "sine", 0.035);           // its bell's ring above
+  });
+}
 function playSoundRoomNow(zone) {
+  const station = Boolean(zone && zone.kind === "terminal");
+  if (station && playSound.chimedAt !== zone.id) playSoundStationChime();
+  playSound.chimedAt = station ? zone.id : "";
   playSound.lastZone = zone;
   // THE AGENT'S CHOICE (the user, 2026-11-17: "我觉得要模型选什么地方用什么，看匹配和合适度"): a recorded track where it
   // chose one for the place; else the tune it wrote for it; else its kind's own made tune.
@@ -785,6 +809,22 @@ function playSoundStep(material) {
   }
 }
 
+/* THUNDER after lightning (play-sky.js playSevereDraw): a low roll of noise, swelling and fading, from the side. */
+function playSoundThunder() {
+  if (!playSound.ctx || !playSound.noise) return;
+  const ctx = playSound.ctx, at = ctx.currentTime;
+  const source = ctx.createBufferSource();
+  source.buffer = playSound.noise; source.loop = true;
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass"; filter.frequency.setValueAtTime(320, at); filter.frequency.exponentialRampToValueAtTime(90, at + 2.4);
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(0.5, at + 0.12);
+  gain.gain.exponentialRampToValueAtTime(0.18, at + 0.9);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + 2.8);
+  source.connect(filter).connect(gain).connect(playSound.effects);
+  source.start(at); source.stop(at + 3);
+}
 function playSoundChime() {
   if (!playSound.ctx) return;
   const now = playSound.ctx.currentTime;
@@ -1003,27 +1043,32 @@ function playSoundPanel(box) {
    its pitch a little up coming and down going; a horn or a bell once as it comes near. Ridden, heard as from inside.
    Looked at ten times a second with the rest of the sound (playSoundAhead), each made only while it is in hearing. */
 const PLAY_PASSING = {
-  train: { rumble: ["lowpass", 170, 0.8, 0.9], beat: [2.4, 0.55], horn: [311, 370], far: 36 },
-  tram: { rumble: ["lowpass", 240, 0.8, 0.7], beat: [3.2, 0.45], bell: 1568, far: 30 },
+  // QUIETER (the user, 2026-11-21: "你现在铁路的声音特别吵"): its rumble half, its clack softer, heard from less far off.
+  train: { clack: true, rumble: ["lowpass", 150, 0.8, 0.4], beat: [2.4, 0.3], horn: [311, 370], far: 22 },
+  // QUIETER (the user, 2026-11-21: "那个声音很响好像是电车站的声音"): its bell lower and softer, its rumble half.
+  tram: { clack: true, rumble: ["lowpass", 220, 0.8, 0.35], beat: [3.2, 0.25], bell: 1047, far: 20 },
   sleigh: { rumble: ["highpass", 5200, 0.7, 0.25], jingle: true, beat: [5.5, 0.7], far: 28 },
   caravan: { rumble: ["lowpass", 260, 0.7, 0.25], beat: [1.6, 0.6], bell: 523, far: 26 },
-  coaster: { rumble: ["bandpass", 900, 1.2, 0.8], beat: [13, 0.6], far: 32 },
-  mine_cart: { rumble: ["bandpass", 600, 1.1, 0.8], beat: [9, 0.55], far: 30 },
+  coaster: { clack: true, rumble: ["bandpass", 900, 1.2, 0.8], beat: [13, 0.6], far: 32 },
+  mine_cart: { clack: true, rumble: ["bandpass", 600, 1.1, 0.8], beat: [9, 0.55], far: 30 },
   ferry: { rumble: ["bandpass", 480, 0.7, 0.6], tone: ["sawtooth", 52, 0.35, 320], horn: [98, 147], far: 40 },
   sailboat: { rumble: ["bandpass", 520, 0.6, 0.65], beat: [0.35, 0.5], far: 30 },
-  airship: { rumble: ["lowpass", 380, 0.7, 0.35], tone: ["sawtooth", 72, 0.4, 420], beat: [9, 0.5], far: 44 },
-  plane: { rumble: ["lowpass", 1500, 0.6, 1.0], tone: ["sine", 1900, 0.06, 4000], far: 64 },
-  metro: { rumble: ["lowpass", 300, 0.9, 0.8], tone: ["sine", 620, 0.05, 1200], beat: [4.2, 0.35], bell: 988, far: 30 },
+  // QUIETER (the user, 2026-11-21, at a sky port: "音效好像是和机场一样，也很吵"): its engine's buzz a third, its propellers softer.
+  airship: { rumble: ["lowpass", 340, 0.7, 0.3], tone: ["sawtooth", 72, 0.13, 300], beat: [9, 0.3], far: 26 },
+  // QUIETER (the user, 2026-11-21, at an airport: "那个声音还是很吵"): its roar half, its whine less, heard from less far.
+  plane: { rumble: ["lowpass", 1100, 0.6, 0.5], tone: ["sine", 1900, 0.025, 4000], far: 34 },
+  metro: { rumble: ["lowpass", 260, 0.9, 0.4], tone: ["sine", 620, 0.04, 1200], beat: [4.2, 0.25], bell: 988, far: 22 },
   bus: { rumble: ["lowpass", 220, 0.8, 0.55], tone: ["sawtooth", 46, 0.25, 260], horn: [392, 494], far: 26 },
   taxi: { rumble: ["lowpass", 320, 0.8, 0.45], tone: ["sawtooth", 62, 0.18, 300], horn: [523], far: 22 },
-  helicopter: { rumble: ["lowpass", 260, 0.7, 0.6], tone: ["sawtooth", 55, 0.3, 500], beat: [11, 0.75], far: 50 },
+  helicopter: { rumble: ["lowpass", 240, 0.7, 0.35], tone: ["sawtooth", 55, 0.18, 500], beat: [11, 0.45], far: 30 },
   spaceship: { rumble: ["lowpass", 700, 0.5, 1.0], tone: ["sine", 140, 0.2, 2000], far: 70 },
   submarine: { rumble: ["lowpass", 160, 0.9, 0.5], tone: ["sine", 440, 0.08, 900], beat: [0.6, 0.4], far: 30 },
   balloon: { rumble: ["bandpass", 900, 0.5, 0.25], beat: [0.25, 0.6], far: 26 },
   rocket: { rumble: ["lowpass", 500, 0.6, 1.0], tone: ["sawtooth", 90, 0.25, 1600], far: 70 },
   ufo: { rumble: ["highpass", 1800, 0.5, 0.2], tone: ["sine", 980, 0.15, 3000], beat: [6, 0.5], far: 40 },
 };
-const PLAY_PASSING_LEVEL = 0.22, PLAY_SOUND_SPEED = 22;   // the sound's speed, in tiles a second: what bends its pitch
+// A LITTLE LOUDER (the user, 2026-11-21: "交通工具声音都稍微响点没事的").
+const PLAY_PASSING_LEVEL = 0.33, PLAY_SOUND_SPEED = 22, PLAY_PASSING_MOST = 2;   // the sound's speed, in tiles a second: what bends its pitch
 function playPassingSpec(line) {
   return PLAY_PASSING[line.look] || PLAY_PASSING[line.kind] || (line.kind === "road" ? PLAY_PASSING.bus : PLAY_PASSING.train);
 }
@@ -1068,7 +1113,9 @@ function playPassingVoice(spec) {
   if (spec.beat) {
     const [rate, depth] = spec.beat;
     const lfo = ctx.createOscillator();
-    lfo.type = "square"; lfo.frequency.value = rate;
+    // A CLACK ONLY FOR WHEELS ON RAILS (the user, 2026-11-21: "听起来音调很高，而且一卡一卡的" - an airship's propellers beaten
+    // on and off nine times a second): a square beat for the wheels of what runs on rails, a soft swell for the rest.
+    lfo.type = spec.clack ? "square" : "sine"; lfo.frequency.value = rate;
     const amount = ctx.createGain();
     amount.gain.value = depth / 2;
     body.gain.value = 1 - depth / 2;
@@ -1102,7 +1149,8 @@ function playPassingCall(spec, level, k) {
   if (spec.horn) {                                     // two notes together, held, then a second blast
     for (const [start, length] of [[0, 0.55], [0.7, 0.9]]) for (const f of spec.horn) ring(f, now + start, length, "square", 0.05 * level);
   } else if (spec.bell) {
-    for (const start of [0, 0.32]) { ring(spec.bell, now + start, 0.9, "sine", 0.12 * level); ring(spec.bell * 2.76, now + start, 0.4, "sine", 0.04 * level); }
+    // Softer, its sharp overtone gone down (2026-11-21, "很响"): a ding, not a clang.
+    for (const start of [0, 0.32]) { ring(spec.bell, now + start, 0.7, "sine", 0.05 * level); ring(spec.bell * 2, now + start, 0.3, "sine", 0.012 * level); }
   }
 }
 function playSoundPassing() {
@@ -1114,31 +1162,45 @@ function playSoundPassing() {
   playSound.passing = playSound.passing || new Map();
   const nowMs = performance.now(), now = ctx.currentTime;
   const seen = new Set();
-  playLines().forEach((line, n) => {
-    const key = `${n}:${line.kind}:${line.look || ""}`;
-    const spec = playPassingSpec(line);
+  // THE NEAREST ONLY (the user, 2026-11-21: "铁路的声音特别吵"): of the vehicles in hearing, PLAY_PASSING_MOST heard - the
+  // nearest (and the one ridden); every line's train at once was a din.
+  const lines = playLines().map((line, n) => {
     const riding = Boolean(play.ride && play.ride.line === line);
     // Where its vehicle is: as it is drawn (play-act.js playLinesDraw) - the engine's place along its line.
-    const at = riding ? [play.me.x, play.me.y] : playLineAt(line, (nowMs / 1000) * PLAY_LINE_SPEED[line.kind] * 0.35 + line.length * 0.37);
-    const dx = at[0] - play.me.x, dy = at[1] - play.me.y, dist = Math.hypot(dx, dy);
+    const at = riding ? [play.me.x, play.me.y] : playVehicleWhere(line, (nowMs / 1000) * PLAY_LINE_SPEED[line.kind] * 0.35 + line.length * 0.37);
+    return { line, n, riding, at, dist: riding ? 0 : Math.hypot(at[0] - play.me.x, at[1] - play.me.y) };
+  }).sort((a, b) => a.dist - b.dist);
+  lines.forEach(({ line, n, riding, at, dist }, rank) => {
+    const key = `${n}:${line.kind}:${line.look || ""}`;
+    const spec = playPassingSpec(line);
+    const dx = at[0] - play.me.x;
     let voice = playSound.passing.get(key);
-    if (dist > spec.far + 6) { if (voice) { playPassingLetGo(voice); playSound.passing.delete(key); } return; }
+    if (dist > spec.far + 6 || rank >= PLAY_PASSING_MOST) { if (voice) { playPassingLetGo(voice); playSound.passing.delete(key); } return; }
     seen.add(key);
     if (!voice) { voice = playPassingVoice(spec); voice.dist = dist; voice.at = nowMs; playSound.passing.set(key, voice); }
     // Coming or going: the pitch bent by how fast it nears - as the sound of a thing going by is.
     const seconds = Math.max(0.05, (nowMs - voice.at) / 1000);
-    const nearing = riding ? 0 : (voice.dist - dist) / seconds;
+    // How fast it nears, smoothed (a vehicle standing at its stop jittered, its pitch jumping up and back): its pitch bent
+    // by that, steady once it stands.
+    voice.nearing = (voice.nearing || 0) * 0.85 + (riding ? 0 : (voice.dist - dist) / seconds) * 0.15;
+    const nearing = (voice.idle || 0) > 0.5 ? 0 : voice.nearing;
     const k = Math.max(0.75, Math.min(1.3, PLAY_SOUND_SPEED / (PLAY_SOUND_SPEED - Math.max(-PLAY_SOUND_SPEED / 2, Math.min(PLAY_SOUND_SPEED / 2, nearing)))));
+    // STANDING AT ITS STOP, IT IDLES (the user, 2026-11-21: "我听到的不是飞机的声音，而是机场的声音" - a plane or a tram
+    // waiting at its station kept its whole roar beside the walker): not moving, a fifth of its sound.
+    const moved = voice.where ? Math.hypot(at[0] - voice.where[0], at[1] - voice.where[1]) / seconds : 1;
+    voice.where = at;
+    voice.idle = (voice.idle || 0) * 0.7 + (moved < 0.3 ? 0.3 : 0);
     voice.dist = dist; voice.at = nowMs;
     const fade = Math.max(0, 1 - dist / spec.far);
-    const level = riding ? 0.55 : fade * fade / (1 + (dist / 9) ** 2) * 1.6;
+    const level = (riding ? 0.55 : fade * fade / (1 + (dist / 9) ** 2) * 1.6) * (1 - 0.8 * Math.min(1, voice.idle));
     voice.out.gain.setTargetAtTime(PLAY_PASSING_LEVEL * Math.min(1, level), now, 0.15);
     if (voice.pan) voice.pan.pan.setTargetAtTime(riding ? 0 : Math.max(-0.9, Math.min(0.9, dx / 10)), now, 0.15);
     for (const [osc, f] of voice.tones) osc.frequency.setTargetAtTime(f * k, now, 0.15);
     for (const [filter, f] of voice.filters) filter.frequency.setTargetAtTime(f * k, now, 0.15);
     for (const source of voice.sources) if (source.playbackRate) source.playbackRate.setTargetAtTime(k, now, 0.15);
     // Its call once as it comes near (a horn, a bell) - not again for a while.
-    if (!riding && nearing > 0.5 && dist < 14 && nowMs - (voice.called || 0) > 25000) {
+    // Not again for a minute (a stop's trams came by one after another, each ringing: 2026-11-21).
+    if (!riding && nearing > 0.5 && dist < 14 && nowMs - (voice.called || 0) > 60000) {
       voice.called = nowMs;
       playPassingCall(spec, Math.min(1, level * 1.4), k);
     }

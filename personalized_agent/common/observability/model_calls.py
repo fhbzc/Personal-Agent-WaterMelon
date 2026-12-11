@@ -71,25 +71,34 @@ class ModelCalls:
                estimated_cost: Optional[float] = None,
                cached_input_tokens: int = 0,
                cache_written_tokens: int = 0, language: str = "",
-               by_user: bool = False, module: str = "") -> None:
+               by_user: bool = False, module: str = "", run: str = "",
+               project: str = "") -> Optional[str]:
+        """The row written; its id (the Debugger's cache record is keyed to it, models/call_cache.py), None when
+        it could not be."""
+        ident = new_id("call")
         try:
             self.db.execute(
                 "INSERT INTO model_calls (id, created_at, provider, model, task, "
                 "input_tokens, output_tokens, total_tokens, latency_ms, ok, "
                 "error, estimated_cost, cached_input_tokens, cache_written_tokens, "
-                "language, by_user, module) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id("call"), iso(utcnow()), str(provider or ""),
+                "language, by_user, module, run, project) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ident, iso(utcnow()), str(provider or ""),
                  str(model or ""), str(task or "general"),
                  int(input_tokens or 0), int(output_tokens or 0),
                  int(input_tokens or 0) + int(output_tokens or 0),
                  round(float(latency_ms or 0), 2), 1 if ok else 0,
                  str(error or ""), estimated_cost,
                  int(cached_input_tokens or 0), int(cache_written_tokens or 0),
-                 str(language or ""), 1 if by_user else 0, str(module or "")),
+                 str(language or ""), 1 if by_user else 0, str(module or ""),
+                 # THE RUN AND THE PROJECT IT WAS MADE IN, where it said (the usage panel's Work sessions per
+                 # project; the user, 2026-11-22, the redesign's section 39: "work sessions ALSO per project").
+                 str(run or "")[:80], str(project or "")[:120]),
             )
+            return ident
         except Exception:            # pragma: no cover - measurement, not work
             log.debug("could not record a model call", exc_info=True)
+            return None
 
     def prune(self, keep_days: int = KEEP_DAYS) -> int:
         if keep_days <= 0:
@@ -152,14 +161,20 @@ class ModelCalls:
     def over_time(self, since: Optional[datetime] = None,
                   limit: int = MAX_POINTS) -> List[Dict[str, Any]]:
         """The points a chart is drawn from, oldest first."""
+        from ..modules import module_name, module_of
         rows = self._rows(since, limit)
         out = []
         for r in reversed(rows):
             read = _read_whole(r)
+            keys = r.keys() if hasattr(r, "keys") else ()
+            # ITS CLASS, BY NAME (common/modules.py; the redesign's section 39), as the chart's per-day rows say it.
+            key = module_of(r["task"], bool(r["by_user"]) if "by_user" in keys else False,
+                            str(r["module"] or "") if "module" in keys else "")
             out.append({"timestamp": r["created_at"],
                         "total_tokens": read + int(r["output_tokens"] or 0),
                         "input_tokens": read, "output_tokens": r["output_tokens"],
                         "task": r["task"], "model": r["model"],
+                        "module": key, "module_name": module_name(key),
                         "estimated_cost": r["estimated_cost"]})
         return out
 

@@ -13,9 +13,9 @@ kept in words - "Renamed the group "Reviews" to "ICLR reviews"" - the 100
 newest of each list (older ones deleted), and handed to the next grouping
 as THE USER'S PREFERENCES, put above everything else (the user: "告诉model
 human的preference 优先"). Only the model is told: the code does not hold
-an item where the user put it. EACH IS A LESSON TOO (the user, 2026-11-04),
-and a grouping is told the lessons like its items, so what was done to one
-list, or to a project's name, bears on the other.
+an item where the user put it. EACH IS KEPT AS A LESSON'S EVIDENCE TOO (the
+user, 2026-11-04) - but no lessons are given to a grouping (the user,
+2026-11-22): it is told the user's own changes to that list, and nothing else.
 
 OTHERS, AND GROUPS OF THEIR OWN (the user, 2026-11-03): what fits no group
 well is in "Others", always last, never renamed or deleted - an item taken
@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ...common.events.models import new_id, utcnow
 from ...common.languages import in_display
+from ...common.times import shown as time_shown
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,10 @@ LISTS = ("todo", "assigned", "collection")
 KEEP_CHANGES = 100
 #: How long after a change the grouping waits, for more to come.
 WAIT_SECONDS = 4.0
+#: GROUPED ONLY WHEN SOMETHING WAS ADDED, A WHILE AFTER (the user, 2026-11-25: "remove的时候不重新group, 只在add to
+#: collection的grouping, 但是要等2min再grouping (因为可能误加，之后又取消了"): a list here is grouped again only for an
+#: item new to it, this many seconds after - one taken out meanwhile, nothing is grouped; one taken out, never.
+ADDED_ONLY_WAIT = {"collection": 120.0}
 #: Fewer items than this are not grouped.
 LEAST_ITEMS = 2
 #: What fits no group well (the user, 2026-11-03: "有一个others group, 没有特别好
@@ -101,9 +106,7 @@ the newest last: names they gave, items they put in a group, took out of
 one, or put in a new one. Follow them: keep the names they gave, keep apart
 what they took apart, and group new items the way they would. Where two
 of their changes disagree, the newer wins. An item they put in "{others}"
-stays there unless a newer change says otherwise. "what_the_user_did_elsewhere",
-when given, is how they named and grouped other things: group the way it shows,
-after their changes here.
+stays there unless a newer change says otherwise.
 
 Answer with JSON alone:
 {{"groups": [{{"name": "...", "items": ["<id>", ...]}}, ..., {{"name": "{others}", "items": [...]}}]}}"""
@@ -129,9 +132,9 @@ class ListGroups:
         #: Each list's count of the user's changes to its groups: one made
         #: while a grouping runs is not written over by it.
         self._version: Dict[str, int] = {}
-        #: Set by the application: where what the user does is kept, and found.
+        #: Set by the application: where what the user does is kept, as evidence - nothing of
+        #: the lessons is given back to a grouping (the user, 2026-11-22).
         self.lessons: Any = None
-        self.retriever: Any = None
         with self.db.write() as conn:
             conn.executescript(SCHEMA)
 
@@ -164,14 +167,23 @@ class ListGroups:
         here = [str(one.get("id")) for one in items]
         present = set(here)
         placed = set()
-        groups, others = [], []
+        groups, others, emptied = [], [], []
         for group in kept["groups"]:
             ids = [one for one in group.get("items") or [] if one in present and one not in placed]
             placed.update(ids)
             if group.get("name") == OTHER:
                 others.extend(ids)
+            elif which in ADDED_ONLY_WAIT and group.get("items") and not ids:
+                # EMPTIED BY WHAT WAS TAKEN OUT, GONE (the user, 2026-11-25: "remove到把一个group的东西全部删光之后那个
+                # group自动删除（others这个group例外)") - one the user made with nothing in it yet stays.
+                emptied.append(group.get("name"))
             else:                                # kept when emptied: the user deletes it
                 groups.append({"name": str(group.get("name") or ""), "items": ids})
+        if emptied:
+            with self._lock:
+                now = self._kept(which)
+                self._keep(which, [one for one in now["groups"] if one.get("name") not in emptied
+                                   or [i for i in one.get("items") or [] if i in present]], now["loose"])
         others.extend(one for one in kept["loose"] if one in present and one not in placed)
         placed.update(others)
         if groups or others:
@@ -190,17 +202,26 @@ class ListGroups:
         with self._lock:
             # Compared HERE, under the lock a grouping keeps its result under: before it, a
             # grouping ending in between was taken for one still to do, and asked for again.
-            if seen == self._kept(which)["seen"]:
+            before = self._kept(which)["seen"]
+            if seen == before:
                 return
+            if which in ADDED_ONLY_WAIT and not set(seen) - set(before):
+                return                           # only taken out (or reworded): not grouped again
             if self._running.get(which):
                 self._again[which] = True
                 return
             if which in self._timers:
                 return
-            timer = threading.Timer(WAIT_SECONDS, self._group_now, args=(which,))
+            timer = threading.Timer(ADDED_ONLY_WAIT.get(which, WAIT_SECONDS), self._group_now, args=(which,))
             timer.daemon = True
             self._timers[which] = timer
             timer.start()
+
+    def look_again(self) -> None:
+        """EACH LIST LOOKED AT AGAIN AS IT IS NOW - one changed since it was last grouped (a grouping the subscription's
+        room held among them) grouped in a few seconds (the user, 2026-11-23: resumed once the room comes back)."""
+        for which, items in self._items.items():
+            self.notice(which, items())
 
     #: Stopped with the application: no grouping begun after (2026-11-16: one waiting its few seconds ran on
     #: after the application - and its database - were gone, and said so in a traceback).
@@ -219,6 +240,10 @@ class ListGroups:
             self._timers.pop(which, None)
             if self._stopped:
                 return
+            if which in ADDED_ONLY_WAIT:         # what was added taken out again meanwhile: nothing to group
+                here = {str(one.get("id")) for one in self._items[which]()}
+                if not here - set(self._kept(which)["seen"]):
+                    return
             self._running[which] = True
         try:
             self.group(which)
@@ -270,18 +295,10 @@ class ListGroups:
             # a group emptied is there, with none.
             "the_groups_now": [dict(group, items=[one for one in group["items"] if one in seen])
                                for group in self._with_others(kept)],
-            "the_users_changes_newest_last": [f"{one['at'][:16].replace('T', ' ')} - {one['said']}"
+            "the_users_changes_newest_last": [f"{time_shown(one['at'])} - {one['said']}"
                                               for one in self.changes(which)]}
-        if self.retriever is not None:
-            # WHAT THE ITEMS ARE ABOUT (the user, 2026-11-07): their words - those to place now,
-            # new or edited, first - not which list it is.
-            placing = [seen[ident] for ident in seen if changed(ident)]
-            rest = [seen[ident] for ident in seen if not changed(ident)]
-            elsewhere = self.retriever.the_users_own(
-                " ".join(placing + sorted(rest))[:2000], "list_grouping",
-                site=f"list grouping {which}")
-            if elsewhere:
-                handed["what_the_user_did_elsewhere"] = elsewhere
+        # (NO LESSONS - "what_the_user_did_elsewhere", the lessons like its items - given to a
+        # grouping any more: the user, 2026-11-22. Their own changes to this list come first.)
         response = self._models().invoke(ModelRequest(
             messages=[{"role": "user", "content": json.dumps(handed, ensure_ascii=False,
                                                              indent=1)[:60000]}],
@@ -289,7 +306,7 @@ class ListGroups:
             task="list_grouping",
             language=in_display("each group's name - but \"Others\" stays exactly as it is")),
             role="heartbeat")
-        from ...heartbeat.states.heartbeat import _as_json
+        from ...heartbeat.states.answers import _as_json
         from ...models import answers
         answer = answers.read(response, parse=_as_json, wants=("groups",))
         if not answer.ok:

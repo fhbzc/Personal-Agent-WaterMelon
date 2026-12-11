@@ -171,6 +171,33 @@ def open_panel(url: str, size: Tuple[int, int] = (780, 900), title: str = TITLE,
         return False
 
 
+def show_panel(title: str) -> bool:
+    """A panel made before and only put away (`hide_panel`), titled `title`, brought back in front - False when there is
+    none (shut by its own button, or never made)."""
+    try:
+        import AppKit
+        for one in _open:
+            if str(one[0].title()) == title:
+                AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                one[0].makeKeyAndOrderFront_(None)
+                return True
+    except Exception:
+        log.debug("the panel could not be brought back", exc_info=True)
+    return False
+
+
+def hide_panel(title: str) -> bool:
+    """The panel titled `title` put away, kept as it is for `show_panel` - False when there is none."""
+    try:
+        for one in _open:
+            if str(one[0].title()) == title:
+                one[0].orderOut_(None)
+                return True
+    except Exception:
+        log.debug("the panel could not be put away", exc_info=True)
+    return False
+
+
 #: THE PANELS DOWN THE SIDE OF THE SCREEN (the waiting notifications, the user, 2026-11-13: "直接占满整个
 #: 侧边框的那种"; "有没有更natural的方式从侧边弹出"; "Mac上的面板为什么不改呢"): by title - slid in from the
 #: right edge as tall as the screen, slid out and kept (ordered out), slid back in at once.

@@ -81,6 +81,20 @@ class _DebugAsking(_Models):
         return super().invoke(request, role)
 
 
+class _DebugSeeing(_DebugAsking):
+    """What each reviewer call was asked, kept as it was asked: a request's
+    messages go on growing after it."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.seen = []
+
+    def invoke(self, request, role=""):
+        if _reviewer(request):
+            self.seen.append(_as_asked(request)[0])
+        return super().invoke(request, role)
+
+
 def _everything_said(request):
     return (request.system or "") + json.dumps(request.messages, default=str)
 
@@ -121,12 +135,14 @@ class TheUsersOwnWorkKeepsNoCardTests(unittest.TestCase):
                     if "BEFORE YOU WRITE THE CRITERIA OF THIS CONTRACT" in said]
         self.assertTrue(step_one)
         self.assertEqual(step_one[0], set())
-        # Its question put before the contract's review, with what was
-        # learned for it and how it is to be answered - the web there too.
+        # Its question put before the contract's review, with how it is to be
+        # answered - by itself, nothing the learning read given (the user,
+        # 2026-11-24) - the web there too.
         review = [(said, tools) for said, tools in models.seen if "REVIEW THIS CONTRACT" in said]
         self.assertTrue(review)
         self.assertIn(QUESTION, review[0][0])
-        self.assertIn("ANSWER YOUR QUESTIONS AS YOU WRITE", review[0][0])
+        self.assertIn("NO RECORD OF THE USER'S WORK is given for your questions", review[0][0])
+        self.assertNotIn("ANSWER YOUR QUESTIONS AS YOU WRITE", review[0][0])
         self.assertIn("web_search", review[0][1])
         # Logged with the run, the answer beside it - never a card.
         asked = LearningStore(self.app.db).questions(run["id"])
@@ -152,14 +168,16 @@ class TheUsersOwnWorkKeepsNoCardTests(unittest.TestCase):
 
 class ADebuggerWayIsGivenNoCardTests(_DebuggerBase):
 
-    def test_the_full_way_is_given_what_was_learned_and_b_answers_itself(self) -> None:
+    def test_both_ways_answer_themselves_nothing_learned_given(self) -> None:
+        """The full way was given what was learned for its questions; since the user's 2026-11-24 ("reviewer和builder
+        都不需要其它learning的lesson") it answers them itself, as the way with no context does."""
         cards = LessonCards(self.app.db)
         mine = cards.write(OLD_QUESTION, "Short plain notes.",
                            [{"type": "user_code", "ref": "notes/today.md"}],
                            context={"project": "elsewhere"})["card"]
         project = self._project()
         for variant in ("full", "noctx"):
-            models = _DebugAsking()
+            models = _DebugSeeing()
             self.app.work.models = models
             self._start(project, variant)
             run = self._finished(project, variant)
@@ -171,20 +189,15 @@ class ADebuggerWayIsGivenNoCardTests(_DebuggerBase):
                 self.assertNotIn(mine["id"], said, variant)
                 self.assertNotIn("LESSON CARD", said, variant)
                 self.assertNotIn("replaces", said, variant)
-            reviews = [_as_asked(r)[0] for r in reviewer
-                       if "REVIEW THIS CONTRACT" in _as_asked(r)[0]]
+            reviews = [said for said in models.seen if "REVIEW THIS CONTRACT" in said]
             self.assertTrue(reviews, variant)
-            if variant == "full":
-                self.assertIn("ANSWER YOUR QUESTIONS AS YOU WRITE", reviews[0])
-            else:
-                self.assertIn("NO RECORD OF THE USER'S WORK is given for your questions",
-                              reviews[0])
-                self.assertNotIn("ANSWER YOUR QUESTIONS AS YOU WRITE", reviews[0])
+            self.assertIn("NO RECORD OF THE USER'S WORK is given for your questions",
+                          reviews[0], variant)
+            self.assertNotIn("ANSWER YOUR QUESTIONS AS YOU WRITE", reviews[0], variant)
             # Logged with its run; nothing kept, no use recorded.
             asked = LearningStore(self.app.db).questions(run["id"])
             self.assertEqual([one["question"] for one in asked], [QUESTION], variant)
-            if variant == "noctx":
-                self.assertEqual(asked[0]["found"], {"given": "nothing"})
+            self.assertEqual(asked[0]["found"], {"given": "nothing"}, variant)
             self.assertEqual([one["id"] for one in cards.cards()], [mine["id"]])
             self.assertEqual(cards.uses(mine["id"]), [])
 

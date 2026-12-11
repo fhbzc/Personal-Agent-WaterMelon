@@ -14,7 +14,6 @@ import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest import mock
 
 from support import TemporaryAgent
 
@@ -30,6 +29,17 @@ NOT_WHOLE = {
     "empty": ("", "end_turn"),
     "not JSON": ("I could not decide what the user was doing.", "end_turn"),
 }
+
+# THE NOTIFICATIONS STEP IS NOT RUN ANY MORE (the user, 2026-12-03: "你直接切换" - agent/things/notices.py): its code is
+# kept to go back to, and tested here as it would run - the pause lifted while these tests run.
+def setUpModule() -> None:
+    global _PAUSED_BEFORE
+    _PAUSED_BEFORE = beat.PAUSED_STEPS
+    beat.PAUSED_STEPS = tuple(one for one in beat.PAUSED_STEPS if one != "step_notify")
+
+
+def tearDownModule() -> None:
+    beat.PAUSED_STEPS = _PAUSED_BEFORE
 
 
 def _reply(text, stop="end_turn"):
@@ -265,7 +275,8 @@ class AStepNotAnsweredWholeIsAskedAgainInHalvesTests(unittest.TestCase):
         def notify(request):
             # The states it was given, not the line saying what the steps before wrote.
             text = self._said(request)
-            barn, orchard = "open  Barn ledger" in text, "open  Orchard survey" in text
+            # (written before it is asked, 2026-12-01: each by its id, marked as this round's)
+            barn, orchard = "just now)  Barn ledger" in text, "just now)  Orchard survey" in text
             if barn and orchard:
                 return ('{"notifications": [{"title": "Feed', "max_tokens")
             if barn:
@@ -428,175 +439,7 @@ class ALessonAnswerNotWholeIsRecordedAsFailedTests(unittest.TestCase):
 
 # -- 4. the state heartbeat ----------------------------------------------------------------------
 
-class TheStateHeartbeatTakesOnlyWholeAnswersTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.beat = self.app.state_heartbeat
-
-    def _answering(self, said):
-        self.beat.models = _Models(default=said)
-
-    def _summarise(self, group, **patches):
-        with mock.patch.object(self.beat, "_sample_for", return_value=[]), \
-                mock.patch.object(self.beat, "_prompt", return_value="THE STATES"), \
-                mock.patch.object(self.beat, "_show_the_prompt"), \
-                mock.patch.object(self.beat, "_look", return_value=("0 matches", [])):
-            return self.beat._summarise([], dict(group), "trace", self.beat.where("live"), {}, {})
-
-    GROUP = {"id": "g1", "size": 3, "members": [],
-             "described": {"title": "Orchard survey", "summary": "Counting the trees."}}
-
-    def test_a_summary_not_whole_is_not_filled_with_the_old_name(self) -> None:
-        for name, said in NOT_WHOLE.items():
-            with self.subTest(name):
-                self._answering((said[0].replace("states", "title"), said[1]))
-                out = self._summarise(self.GROUP)
-                self.assertTrue(out["not_taken"])
-                self.assertNotIn("title", out)
-                self.assertNotIn("record_id", out)
-
-    def test_a_summary_still_asking_to_look_is_not_taken(self) -> None:
-        self._answering((json.dumps({"need": {"keywords": ["orchard"], "ids": []}}), "end_turn"))
-        out = self._summarise(self.GROUP)
-        self.assertIn("still asking", out["not_taken"])
-        self.assertNotIn("title", out)
-
-    def test_a_failed_summary_is_recorded_on_the_task_and_moved_past(self) -> None:
-        from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-        kept = Kept(self.app.db)
-        task = Task(id="task-survey", members=["s1", "s2", "s3"], summary_id="rec_1",
-                    described={"title": "Orchard survey", "summary": "Counting the trees.",
-                               "concrete": True, "waiting": True})
-        kept.save([task])
-        report = {}
-        self.beat._failed_summary(task, {"not_taken": "the answer was empty"}, kept,
-                                  self.beat.where("live"), report)
-        again, = kept.by_ids(["task-survey"])
-        self.assertEqual(again.described["why_failed"], "the answer was empty")
-        self.assertTrue(again.described["failed_at"])
-        self.assertNotIn("waiting", again.described)
-        self.assertEqual(again.described["title"], "Orchard survey", "its name, untouched")
-        self.assertEqual(again.summary_members, 3, "counted from here")
-        self.assertEqual(report["failed"], [{"task": "task-survey",
-                                             "why": "the answer was empty"}])
-
-    def test_a_status_not_whole_is_recorded_and_keeps_the_users_changes(self) -> None:
-        task = SimpleNamespace(id="task_orchard", described={"status": "Counting rows."},
-                               profiled=False)
-        asking = {"asked": "WHERE IT STANDS", "instruction": "SAY", "arrived": 1, "left": 0,
-                  "todo": {"items": []}, "todo_scope": "live"}
-        self._answering(NOT_WHOLE["JSON left open"])
-        said = self.beat._status_asked({}, task, asking)
-        self.assertTrue(said["not_taken"])
-        landed = []
-        with mock.patch.object(self.beat, "_land_todo",
-                               lambda *a, **k: landed.append(k.get("failed"))), \
-                mock.patch.object(self.beat, "_also_status") as marked:
-            report = {}
-            self.beat._keep_status(report, task, {}, said, self.beat.where("live"))
-        self.assertEqual(landed, [True], "the user's changes were not seen")
-        marked.assert_called_once_with("task_orchard")
-        self.assertEqual(task.described["status"], "Counting rows.")
-        self.assertTrue(task.described["why_status_failed"])
-        self.assertTrue(report["status_calls"][0]["failed"])
-        self.assertTrue(report["failed"])
-
-    def test_a_project_question_not_whole_says_so(self) -> None:
-        for name, said in NOT_WHOLE.items():
-            with self.subTest(name):
-                self._answering((said[0].replace("states", "status"), said[1]))
-                out = self.beat._ask_project("SAY WHERE IT STANDS.", "the project", {})
-                self.assertTrue(out["not_taken"])
-                self.assertNotIn("status", out)
-
-    def test_a_same_or_not_cut_off_is_not_a_no(self) -> None:
-        self._answering(('{"same": false, "why": "different', "end_turn"))
-        out = self.beat._ask_whether("SAME?", "A and B", {}, "merged part")
-        self.assertTrue(out["not_taken"])
-        self.assertFalse(out["same"])
-
-    def test_a_merge_not_answered_is_not_split_and_is_moved_past(self) -> None:
-        from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-        kept = Kept(self.app.db)
-        survey = Task(id="task-survey", members=["s1", "s2"],
-                      described={"title": "Orchard survey", "concrete": True, "summary": "trees"},
-                      retired_at="2026-10-04T00:00:00+00:00")
-        jam = Task(id="task-jam", members=["s3", "s4"],
-                   described={"title": "Plum jam", "concrete": True, "summary": "jam"},
-                   retired_at="2026-10-04T00:00:00+00:00")
-        merged = Task(id="task-merged", members=["s1", "s2", "s3", "s4"],
-                      described={"title": "Orchard survey", "concrete": True},
-                      born_of={"kind": "merged from", "from": ["task-survey", "task-jam"]})
-        kept.save([survey, jam, merged])
-        self._answering(("", "end_turn"))
-        report = {}
-        with mock.patch.object(self.beat, "_work_in", return_value=1e9):
-            back = self.beat._undo_old_merges([merged], kept, report, self.beat.where("live"))
-        self.assertEqual(back, [])
-        again = kept.by_ids(["task-merged"])[0]
-        self.assertEqual(sorted(again.members), ["s1", "s2", "s3", "s4"])
-        self.assertTrue(again.born_of.get("rechecked"), "moved past")
-        self.assertTrue(report["failed"])
-        asked = len(self.beat.models.asked)
-        self.beat._undo_old_merges([again], kept, {}, self.beat.where("live"))
-        self.assertEqual(len(self.beat.models.asked), asked, "not asked again")
-
-
 # -- 5. the plan of what is left -------------------------------------------------------------------
-
-class APlanCutOffIsRecordedAsFailedTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.hb = self.app.state_heartbeat
-        self.kept = Kept(self.app.db, "live")
-        row = Task(id="proj_orchard", number=7, seat=1)
-        row.profile = {"scheme": tp.SCHEME, "last_seen": "2026-11-04T10:00:00+00:00"}
-        row.described = {"title": "Orchard survey", "line": "A survey", "summary": "Counting",
-                         "minutes": 60.0, "kind": "work", "plan_due": True,
-                         "todo_changes": {"added": ["Count row 4"]}}
-        self.kept.save([row])
-
-    def _plan(self, stop):
-        from personalized_agent.heartbeat.states import task_plan as plan
-        from personalized_agent.heartbeat.states.project_round import ProjectRound
-
-        self.hb.models = _Models(default=("", stop))
-        with mock.patch.object(self.hb, "_going", return_value=True):
-            round_ = ProjectRound(self.hb, self.hb.where("live"), {})
-            self.assertTrue(plan.Planner(self.hb, round_).plan(self.kept.by_ids(["proj_orchard"])[0]))
-        return round_.report, self.kept.by_ids(["proj_orchard"])[0].described
-
-    def test_cut_off_it_is_moved_past_said_failed_and_the_users_changes_stay(self) -> None:
-        from personalized_agent.heartbeat.states import task_plan as plan
-
-        report, said = self._plan("max_tokens")
-        self.assertFalse(said.get("plan_due"), "moved past")
-        self.assertTrue(said.get("todo_at"))
-        self.assertEqual(said.get("todo_changes"), {"added": ["Count row 4"]}, "not seen")
-        self.assertIn("cut off", said["plan_why_failed"])
-        self.assertTrue(said["plan_failed_at"])
-        self.assertIn("cut off", report["plans"][0]["failed"])
-        self.assertTrue(report["failed"])
-        self.assertNotIn(self.kept.by_ids(["proj_orchard"])[0],
-                         plan.Planner.due(self.kept.by_ids(["proj_orchard"])))
-
-    def test_ended_whole_it_is_gone_through(self) -> None:
-        _report, said = self._plan("end_turn")
-        self.assertFalse(said.get("plan_due"))
-        self.assertTrue(said.get("todo_at"))
-        self.assertFalse(said.get("todo_changes"))
-        self.assertNotIn("plan_why_failed", said)
-
 
 # -- 6. the tasks and projects of a run --------------------------------------------------------------
 
@@ -612,169 +455,6 @@ class _Embed:
         import contextlib
         return contextlib.nullcontext()
 
-
-class ARunAsksAShorterQuestionOrMovesPastTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.app.config.set("state_projects_enabled", True)
-        self.beat = self.app.state_heartbeat
-        self.beat.embedder = _Embed()
-        self.calls = []
-
-    def _state(self, title, hours_ago):
-        from personalized_agent.agent.states.store import State
-
-        return self.app.states.add(State(
-            title=title, detail="", starts_at=utcnow() - timedelta(hours=hours_ago),
-            ends_at=utcnow() - timedelta(hours=hours_ago) + timedelta(minutes=15),
-            metadata={"minutes": 12, "kind": "work"}))
-
-    def _models(self, writes_at_most, names_at_most=99, names=True, unreadable=False):
-        test = self
-
-        def answer(request):
-            prompt = request.messages[0]["content"]
-            if '"lines"' in request.system and "STEP 2" not in request.system:
-                labels = [part.split()[0] for part in re.split(r"^== ", prompt, flags=re.M)[1:]]
-                test.calls.append(("name", len(labels)))
-                if not names:
-                    return ("not JSON at all", "end_turn")
-                if len(labels) > names_at_most:
-                    return ('{"lines": {"P1": {"title": "Orch', "max_tokens")
-                return (json.dumps({"lines": {label: {"title": f"Orchard survey {label}",
-                                                      "line": "A made-up survey"}
-                                              for label in labels}}), "end_turn")
-            rows = _rows_in(prompt)
-            test.calls.append(("write", len(rows)))
-            if len(rows) > writes_at_most:
-                if unreadable:
-                    return ("I wrote the tasks down somewhere.", "end_turn")
-                return ('{"lines": {}, "tasks": [{"title": "Orchard', "max_tokens")
-            return (json.dumps({"lines": {}, "tasks": [
-                {"title": "Count the orchard trees", "summary": "Counted.", "kind": "work",
-                 "continues": "", "states": rows}]}), "end_turn")
-
-        self.beat.models = _Models(default=answer)
-
-    def _placed(self):
-        return sorted(sid for task in tp.RunTasks(self.app.db, "live").window(24 * 30)
-                      for sid in task.get("states") or [])
-
-    def _writes(self):
-        return [n for kind, n in self.calls if kind == "write"]
-
-    def test_a_cut_stretch_is_written_in_halves(self) -> None:
-        made = [self._state(f"They count orchard row {n}.", 3) for n in range(4)]
-        self._models(writes_at_most=1)
-        report = self.beat.run_once(trigger="manual_debug")
-        self.assertTrue(report.get("round_complete"), report)
-        self.assertEqual(self._writes()[:3], [4, 2, 1])
-        self.assertEqual(self._placed(), sorted(str(getattr(one, "id", one)) for one in made))
-        self.assertEqual(report["stretches"][-1].get("parts"), 4)
-        self.assertNotIn("failed", report)
-
-    def test_an_unreadable_stretch_is_asked_once_more_in_two_halves(self) -> None:
-        for n in range(4):
-            self._state(f"They count orchard row {n}.", 3)
-        self._models(writes_at_most=2, unreadable=True)
-        report = self.beat.run_once(trigger="manual_debug")
-        self.assertEqual(self._writes()[:3], [4, 2, 2])
-        self.assertEqual(len(self._placed()), 4)
-        self.assertNotIn("failed", report)
-
-    def test_still_not_whole_at_its_smallest_it_is_recorded_failed_and_moved_past(self) -> None:
-        # A first run that wrote tasks: with none at all, every run is the scheme's first,
-        # which reads the whole last week.
-        self._state("They prune the plum trees.", 5)
-        self._models(writes_at_most=9)
-        self.beat.run_once(trigger="manual_debug")
-        before = self._placed()
-        made = [self._state(f"They count orchard row {n}.", 1) for n in range(2)]
-        self.calls.clear()
-        self._models(writes_at_most=0)
-        report = self.beat.run_once(trigger="manual_debug")
-        self.assertTrue(report.get("round_complete"), "moved past")
-        self.assertEqual(self._placed(), before)
-        failed = sorted(sid for one in report["failed"] if "states" in one
-                        for sid in one["states"])
-        self.assertEqual(failed, sorted(str(getattr(one, "id", one)) for one in made))
-        self.assertTrue(all(one["why"] for one in report["failed"]))
-        self.assertEqual([n for n in self._writes() if n], [2, 1, 1])
-        self.calls.clear()
-        self._models(writes_at_most=9)
-        self.beat.run_once(trigger="manual_debug")
-        self.assertEqual([n for n in self._writes() if n], [],
-                         "the failed states are not asked again")
-
-    def test_an_unreadable_naming_is_recorded_failed_and_moved_past(self) -> None:
-        self._state("They count orchard row 1.", 3)
-        self._models(writes_at_most=9, names=False)
-        report = self.beat.run_once(trigger="manual_debug")
-        from personalized_agent.heartbeat.states.tasks import Kept
-        projects = [one for one in Kept(self.app.db).live()
-                    if one.profile.get("scheme") == tp.SCHEME]
-        self.assertTrue(projects)
-        for one in projects:
-            self.assertNotIn("name_due", one.described)
-            self.assertTrue(one.described["why_name_failed"])
-            self.assertTrue(one.described["name_failed_at"])
-        self.assertTrue(any("named" in one for one in report["failed"]))
-
-    def test_a_cut_naming_is_asked_in_halves(self) -> None:
-        from personalized_agent.heartbeat.states.project_round import ProjectRound
-        from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-        kept = Kept(self.app.db, "live")
-        rows = []
-        for n in range(3):
-            row = Task(id=f"proj_{n}", number=n + 1, seat=n + 1)
-            row.profile = {"scheme": tp.SCHEME}
-            row.described = {"kind": "work", "minutes": 30.0,
-                             "name_due": {"why": "new", "minutes": 30.0}}
-            rows.append(row)
-        kept.save(rows)
-        self._models(writes_at_most=9, names_at_most=1)
-        round_ = ProjectRound(self.beat, self.beat.where("live"), {})
-        round_._name_what_is_new()
-        self.assertEqual([n for kind, n in self.calls if kind == "name"], [3, 1, 2, 1, 1])
-        named = [one for one in kept.live() if not (one.described or {}).get("name_due")]
-        self.assertEqual(len(named), 3)
-        self.assertFalse(any((one.described or {}).get("why_name_failed") for one in named))
-
-    def test_a_relink_not_whole_changes_nothing_and_says_so(self) -> None:
-        from personalized_agent.heartbeat.states.project_round import ProjectRound
-        from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-        kept = Kept(self.app.db)
-        tasks = tp.RunTasks(self.app.db)
-        for pid, title, archived in (("p-old", "The orchard survey", True),
-                                     ("p-new", "The orchard survey again", False)):
-            kept.save([Task(id=pid, number=len(pid) + (1 if archived else 2),
-                            profile={"scheme": tp.SCHEME},
-                            described={"title": title, "line": "An orchard", "kind": "work",
-                                       "in_english": {"title": title, "what_it_is": "An orchard"}},
-                            archived_at="2026-01-10T00:00:00+00:00" if archived else "")])
-            tasks.add([{"id": f"t-{pid}", "title": "Count trees", "kind": "work", "minutes": 60,
-                        "project_id": pid, "ends_at": "2026-01-20T10:00:00+00:00"}])
-        self.beat.models = _Models(default=('{"links": {"N1": {"same_as": "E1", "continues"',
-                                            "end_turn"))
-        round_ = ProjectRound(self.beat, SimpleNamespace(scope="live"), {})
-        round_._named = {"p-new"}
-        round_._made = {"p-new"}
-        round_._relink()
-        self.assertEqual(len(self.beat.models.asked), 1)
-        self.assertTrue(round_.report["relinked"]["failed"])
-        self.assertTrue(round_.report["failed"])
-        old, = kept.by_ids(["p-old"])
-        new, = kept.by_ids(["p-new"])
-        self.assertTrue(old.archived_at)
-        self.assertFalse(new.retired_at)
-
-
-# -- 7. the English copies -------------------------------------------------------------------------
 
 class ACutBatchOfCopiesIsAskedInHalvesTests(unittest.TestCase):
 

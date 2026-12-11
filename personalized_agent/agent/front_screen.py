@@ -52,9 +52,10 @@ def _ours(data: Dict[str, Any]) -> bool:
     return str(data.get("window_title") or "").rstrip().endswith(APP_NAME)
 
 
-def front_now(db: Any, config: Any) -> Dict[str, str]:
+def front_now(db: Any, config: Any, most: int = MOST_TEXT) -> Dict[str, str]:
     """The last window that was not this application's: "application",
-    "title", and where they can be told "address", "file" and "text"."""
+    "title", and where they can be told "address", "file" and "text" - its
+    whole reading, at most `most` characters of it."""
     if db is None or not config.get("listener_enabled", True):
         return {}
     # NOTHING OF THE SCREEN in private mode, or while a file in a privacy folder is open (the
@@ -68,26 +69,101 @@ def front_now(db: Any, config: Any) -> Dict[str, str]:
         return {}
     title = str(window["data"].get("window_title") or "")
     said = {"application": str(window["application"] or ""), "title": title}
-    # A page and a file are known to be this window's by their name in its title.
-    for one in _rows(db, "browser.navigation", 50):
-        page = str(one["data"].get("title") or "")
-        if page and page in title and one["data"].get("url"):
-            said["address"] = str(one["data"]["url"])
-            break
+    # ITS PROGRAM, to find the window again (agent/two_speed.py look_at_screen: its elements, 2026-11-29) - never said.
+    if window["data"].get("pid"):
+        said["pid"] = str(window["data"]["pid"])
+    # A PAGE'S ADDRESS, BY ITS WINDOW'S TITLE (heartbeat/activity/page_addresses.py; the user, 2026-11-29: "有extension的
+    # 输入就用这个，没有用现在这个标题->网址"): the browser extension's word on the tab in front, else every page the
+    # history saw, by its title - a tab open for days too (only the last 50 visits were looked at till then).
+    # A file is known to be this window's by its name in its title.
+    try:
+        from ..heartbeat.activity.page_addresses import address_for
+        found = address_for(db, title, said["application"] or "?")
+    except Exception:
+        log.debug("the page's address could not be looked up", exc_info=True)
+        found = {}
+    if found.get("url"):
+        said["address"] = found["url"]
     for one in _rows(db, "filesystem.opened", 200):
         path = str(one["data"].get("path") or "")
         name = re.split(r"[\\/]", path)[-1]
         if name and name in title:
             said["file"] = path
             break
-    for one in _rows(db, "screen.text", 20):
-        if (one["timestamp"] >= window["timestamp"]
-                and one["data"].get("window_title") == title):
-            text = str(one["data"].get("text") or "").strip()
-            if text and not shows_credentials(text):
-                said["text"] = text[:MOST_TEXT]
-            break
+    found = _reading_of(db, window, title)
+    if found is not None:
+        if found["data"].get("handle"):
+            said["handle"] = str(found["data"]["handle"])        # its window, to find again - never said
+        text = _shown(_whole(db, found["data"]).strip(), _in_view(found["data"]), most)
+        if text and not shows_credentials(text):
+            said["text"] = text
     return said
+
+
+def _in_view(data: Dict[str, Any]) -> str:
+    """What was in view at the window's last reading (listener/providers/screen.py "in_view"); before it was kept,
+    what was new in it - read where the user was."""
+    return str(data.get("in_view") or data.get("text") or "").strip()
+
+
+def _shown(whole: str, in_view: str, most: int) -> str:
+    """THE PART ON THE SCREEN, NOT THE PAGE'S TOP (the user, 2026-12-03: "是屏幕在显示的部分，不是从头开始"): the whole
+    window when it fits; longer, what is in view first, then each of the page's sections with its start
+    (common/long_text.py `shown`, nothing kept from here)."""
+    if len(whole) <= most:
+        return whole
+    try:
+        from ..common.long_text import shown
+        return str(shown(whole, most, None, focus="visible", visible=in_view or whole[:most],
+                         readable=False).get("text") or "")[:most]
+    except Exception:
+        log.debug("a long window could not be shown in parts", exc_info=True)
+        return (in_view or whole)[:most]
+
+
+#: A title's own marks of a moment, before its words - a coding agent's spinner in its terminal's title ("✳ ", "◑ ").
+_MARKS = re.compile(r"^[^\w(\[\"'“《【]+")
+#: The screen's readings looked through for the window in front.
+READINGS_LOOKED = 80
+
+
+def _bare(title: Any) -> str:
+    return _MARKS.sub("", str(title or "")).strip()
+
+
+def _reading_of(db: Any, window: Dict[str, Any], title: str) -> Any:
+    """THE WINDOW'S LAST READING (the user, 2026-12-03: "屏幕一直是存全部内容"): found by its title without the marks a
+    moment puts before it, else - its title changed since it came to the front - the program's own reading since then;
+    then that window's latest, by its handle, whatever its title says now. Not only one made since it came to the front:
+    a window that did not change is read once, before."""
+    rows = _rows(db, "screen.text", READINGS_LOOKED)
+    bare = _bare(title)
+    program = str(window.get("application") or "").lower()
+    found = next((one for one in rows if bare and _bare(one["data"].get("window_title")) == bare), None)
+    if found is None:
+        found = next((one for one in rows if one["timestamp"] >= window["timestamp"] and program
+                      and str(one.get("application") or one["data"].get("application") or "").lower() == program),
+                     None)
+    if found is None:
+        return None
+    handle = found["data"].get("handle")
+    if handle:
+        found = next((one for one in rows if one["data"].get("handle") == handle), found)
+    return found
+
+
+def _whole(db: Any, data: Dict[str, Any]) -> str:
+    """A reading's words: THE WHOLE WINDOW as it was read (`full`, common/long_text.py) - its `text` is what was new in
+    it, for the heartbeat - else its text, which was the whole."""
+    if data.get("full"):
+        try:
+            from ..common.long_text import kept
+            whole = str((kept(db, str(data["full"])) or {}).get("text") or "")
+            if whole:
+                return whole
+        except Exception:
+            log.debug("a window's whole reading could not be read", exc_info=True)
+    return str(data.get("text") or "")
 
 
 def shown_line(said: Dict[str, str]) -> str:

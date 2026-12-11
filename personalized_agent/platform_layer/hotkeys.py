@@ -1,11 +1,14 @@
 """KEYBOARD SHORTCUTS that work in every program (Settings > Shortcuts).
 
-Two today, each on the keys the user chose, else its own:
+Each on the keys the user chose, else its own:
 
-* DELEGATE WORK, Ctrl+Alt+D - the Delegate work box, empty, on the screen,
-  for the user to write what they want done;
 * CHAT BUBBLE, Ctrl+Alt+C - the chat bubble opened beside the avatar, and the
-  same keys close it (the user, 2026-11-08), what is half written kept.
+  same keys close it (the user, 2026-11-08), what is half written kept;
+* SIDE PANEL, Ctrl+Alt+Space; A PART OF THE SCREEN INTO THE SMALL SCREEN, Ctrl+Alt+S.
+
+NO DELEGATE WORK SHORTCUT ANY MORE (Ctrl+Alt+D, its quick box; the user, 2026-11-23:
+"全部在chat里说就行", then "Remove them all"): work is started in the chat. Its setting,
+kept from before, is dropped as the settings are read (ConfigStore.RETIRED).
 
 Nothing is read from the program in front.
 
@@ -26,16 +29,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
+#: How long before keys another program held are tried again (Shortcuts._retry_later).
+RETRY_SECONDS = 180
+
 #: Each shortcut: its setting, its default, what it does.
 SHORTCUTS: List[Dict[str, str]] = [
-    {"key": "delegate_work", "setting": "shortcut_delegate_work",
-     "default": "Ctrl+Alt+D", "name": "Delegate work",
-     "what": "Opens an empty Delegate work box, from any program, for you to say what "
-             "you want done."},
     {"key": "open_chat", "setting": "shortcut_open_chat",
-     "default": "Ctrl+Alt+C", "name": "Open or close the chat bubble",
-     "what": "Opens the chat bubble beside the avatar, from any program; pressed again, "
-             "closes it, keeping what you have written but not sent."},
+     # THE CHAT IS THE SIDE PANEL (the chat bubble beside the avatar gone, 2026-11-23).
+     "default": "Ctrl+Alt+C", "name": "Open or close the chat",
+     "what": "Opens the chat - the side panel on the right - from any program; pressed again, puts it away."},
     # THE SIDE PANEL AT A KEY (the user, 2026-11-16: "用户可以点击之后随时召唤sidebar").
     {"key": "side_panel", "setting": "shortcut_side_panel",
      "default": "Ctrl+Alt+Space", "name": "Open or close the side panel",
@@ -47,6 +49,11 @@ SHORTCUTS: List[Dict[str, str]] = [
      "default": "Ctrl+Alt+S", "name": "Cut a part of the screen into the small screen",
      "what": "Freezes the screen; drag over a part of it and it goes into the side panel's small screen, to "
              "draw on and send. Esc cancels."},
+    # A SCREENSHOT, AS WECHAT TAKES ONE (the user, 2026-11-30: "内置一个截图快捷键，默认是ctrl + alt + A ... 拖动矩形选择要截屏
+    # 哪里，对全屏幕有效（参考wechat的截屏)") - ui/snip.py over every screen, onto the clipboard.
+    {"key": "screenshot", "setting": "shortcut_screenshot",
+     "default": "Ctrl+Alt+A", "name": "Take a screenshot",
+     "what": "Freezes every screen; drag over what to take and it is copied, to paste anywhere. Esc cancels."},
 ]
 BY_KEY = {one["key"]: one for one in SHORTCUTS}
 
@@ -308,6 +315,14 @@ class _MacHotkey:
         """Nothing to wait for: it has no thread."""
 
 
+def parse_or_none(combo: str) -> Optional[Tuple[int, int]]:
+    """The keys of `combo` (its modifiers and its key), however it is written - None where it is none."""
+    try:
+        return parse(combo)[1:]
+    except ShortcutError:
+        return None
+
+
 class Shortcuts:
     """The shortcuts the user has, held while the agent runs. `on_main`: how something is done
     on the main thread, which a Mac asks of keys held."""
@@ -320,6 +335,29 @@ class Shortcuts:
         self._held: Dict[str, Any] = {}
         self._said: Dict[str, str] = {}
         self._lock = threading.Lock()
+        self._retries: Dict[str, threading.Timer] = {}
+        self._warned: set = set()
+        self._stopped = False
+
+    def _retry_later(self, key: str, combo: str) -> None:
+        """`combo` tried again for `key` in RETRY_SECONDS - until it is held, the user chose other keys, or the agent
+        stops."""
+        if self._stopped:
+            return
+        old = self._retries.pop(key, None)
+        if old is not None:
+            old.cancel()
+        timer = threading.Timer(RETRY_SECONDS, self._retry, args=(key, combo))
+        timer.daemon = True
+        self._retries[key] = timer
+        timer.start()
+
+    def _retry(self, key: str, combo: str) -> None:
+        self._retries.pop(key, None)
+        if self._stopped or key in self._held or parse_or_none(self.combo_of(key)) != parse_or_none(combo):
+            return
+        if self._hold(key, combo):
+            log.info("the shortcut %s (%s) is held now", key, combo)
 
     def combo_of(self, key: str) -> str:
         one = BY_KEY[key]
@@ -331,6 +369,10 @@ class Shortcuts:
             self._hold(one["key"], self.combo_of(one["key"]))
 
     def stop(self) -> None:
+        self._stopped = True
+        for timer in list(self._retries.values()):
+            timer.cancel()
+        self._retries.clear()
         with self._lock:
             for held in self._held.values():
                 held.stop()
@@ -367,6 +409,14 @@ class Shortcuts:
             if not held.held:
                 self._said[key] = (getattr(held, "why", "")
                                    or "another program already uses these keys")
+                # SAID, AND TRIED AGAIN (the user, 2026-12-02: "快捷键登记失败时写进日志，并在几分钟后自动重试，抢回来"):
+                # a program started a moment before the agent - WeChat, by its start time - may hold the keys; when
+                # it lets them go, they are taken back.
+                if (key, combo) not in self._warned:          # said once, not at every try
+                    self._warned.add((key, combo))
+                    log.warning("the shortcut %s (%s) could not be held: %s - tried again every %d s",
+                                key, combo, self._said[key], RETRY_SECONDS)
+                self._retry_later(key, combo)
                 return False
             self._held[key] = held
             self._said[key] = ""

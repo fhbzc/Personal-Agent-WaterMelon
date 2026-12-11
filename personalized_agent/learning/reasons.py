@@ -280,15 +280,6 @@ Return ONLY this JSON object:
  "judgments": {"J-...": "the new term, or \\"\\" to leave it"}}"""
 
 
-def _days_between(a: str, b: str) -> float:
-    try:
-        one = datetime.fromisoformat(a[:10])
-        two = datetime.fromisoformat(b[:10])
-    except ValueError:
-        return 0.0
-    return (two - one).days
-
-
 def _users_own(judgment: Dict[str, Any]) -> bool:
     """The user's own word: what they wrote for the agents, what an agent
     noted from their words, or what they said in so many words."""
@@ -465,11 +456,12 @@ class Reasons:
 
     @staticmethod
     def _enough(supports: Sequence[Dict[str, Any]]) -> bool:
-        """One rule the user wrote, or a reference they endorsed for it; two
+        """One rule the user wrote (or an agent noted from their words); two
         cases they changed or approved - or two the earlier learning found, each
         from several pieces of their work (activity.py, 2026-11-07) - or three
-        they let stand."""
-        if any(one["strength"] in ("written", "noted", "endorsed") for one in supports):
+        they let stand. (A reference they endorsed went with the learning list,
+        2026-11-22.)"""
+        if any(one["strength"] in ("written", "noted") for one in supports):
             return True
         strong = {one["case_id"] for one in supports
                   if one["strength"] in ("changed", "approved", "earlier")}
@@ -1254,15 +1246,6 @@ class Reasons:
 
     # -- one update's reasoning ---------------------------------------------------
     # -- every lesson, not only the work (from_lessons.py) ---------------------
-    def _context_of(self, reason_id: str) -> set:
-        """Where a reason comes from: the work, or the kind of thing the user answered."""
-        out = set()
-        for row in self.db.query(
-                "SELECT c.unit_id AS unit, c.title AS title FROM learn_links l JOIN learn_judgments j "
-                "ON j.id = l.judgment_id JOIN learn_cases c ON c.id = j.case_id WHERE l.reason_id = ? "
-                "AND l.role = 'supports'", (reason_id,)):
-            out.add(str(row["title"]).split(":")[0] if row["unit"] == from_lessons.UNIT else "work")
-        return out
 
     def _on_answers(self, reason: Dict[str, Any], news: Sequence[Dict[str, Any]]) -> List[str]:
         """What the user answered that changed a reason of their work: the model's to do, and kept

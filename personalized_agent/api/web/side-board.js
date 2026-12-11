@@ -143,7 +143,8 @@ function sideBoardEl() {
 /* WHERE IT BEGINS: under the panel's head - and under the search, while it is open (the user, 2026-11-17: "search应该是
    在画图板的下方" - it was hidden under it); followed as the search opens, closes, or its results grow. */
 function sideBoardTop() {
-  const below = [...document.querySelectorAll("#notes-page .notes-head, #side-search")]
+  // AND UNDER THE NOTIFICATIONS' PULL-DOWN, put up or pulled down (notes.js sideNotesOpen, 2026-12-06).
+  const below = [...document.querySelectorAll("#notes-page .notes-head, #side-search, #side-notes-drop")]
     .filter((one) => !one.hidden && one.offsetParent !== null)
     .map((one) => one.getBoundingClientRect().bottom);
   return below.length ? Math.max(...below) : 0;
@@ -153,11 +154,12 @@ function sideBoardWatchAbove() {
   if (sideBoardWatching || typeof ResizeObserver === "undefined") return;
   const search = document.getElementById("side-search");
   const head = document.querySelector("#notes-page .notes-head");
+  const drop = document.getElementById("side-notes-drop");
   if (!search && !head) return;
   sideBoardWatching = true;
   const again = () => { if (sideBoard.open) sideBoardPlace(); };
   const watch = new ResizeObserver(again);
-  [search, head].filter(Boolean).forEach((one) => watch.observe(one));
+  [search, head, drop].filter(Boolean).forEach((one) => watch.observe(one));
   if (search) new MutationObserver(again).observe(search, { attributes: true, attributeFilter: ["hidden"] });
 }
 
@@ -207,7 +209,14 @@ function sideBoardClose() {
 }
 
 function sideBoardToggle() {
-  if (sideBoard.open) sideBoardClose(); else sideBoardOpen();
+  // THE WHOLE SCREEN TO MARK UP, NOT THE SMALL SCREEN (the user, 2026-11-22: "之前的窗口变成点一下之后，整个屏幕可以画图"):
+  // the desktop lays the screen over itself with the tools (ui/annotate.py); where it cannot, the small screen as before.
+  if (sideBoard.open) { sideBoardClose(); return; }
+  // ITS TOOLS BESIDE THE BUTTON PRESSED (the user, 2026-11-25): where the button is, down the panel, as a share of it.
+  const button = document.querySelector(".side-rail button[data-drawer=\"picture\"]");
+  const box = button ? button.getBoundingClientRect() : null;
+  const down = box && window.innerHeight ? (box.top + box.height / 2) / window.innerHeight : null;
+  api.post("/api/markup/start", down === null ? {} : { button: down }).catch(() => sideBoardOpen());
 }
 
 /* A NEW PAGE: a picture put in it (`blob` its file, kept with it), a drawing of its own - shown, first in the strip. */
@@ -620,7 +629,9 @@ function sideBoardPictures(button) {
   const pick = board.querySelector(".side-board-pick");
   if (!pick.hidden) { pick.hidden = true; return; }
   const log = document.getElementById("side-chat-log");
-  const found = log ? [...new Set([...log.parentElement.querySelectorAll(".side-msg-files img, .side-shot img")]
+  // THE NOTIFICATIONS' TOO (their pull-down, notes.js SIDE_NOTES_LOG).
+  const found = log ? [...new Set([...document.querySelectorAll(["#notes-page .notes-scroll", "#side-notes-log"]
+    .map((where) => `${where} .side-msg-files img, ${where} .side-shot img`).join(", "))]
     .map((one) => one.getAttribute("src")).filter(Boolean))].reverse() : [];
   pick.innerHTML = found.length ? "" : `<p class="side-board-none">${escapeHtml("No pictures in this conversation yet.")}</p>`;
   found.forEach((url) => {

@@ -46,9 +46,11 @@ class _Base(unittest.TestCase):
 class ThePromptTests(_Base):
 
     def test_told_that_different_names_are_someone_else_and_that_it_may_split(self) -> None:
-        self.assertIn("A DIFFERENT PERSON IS NOT AN UPDATE", people.INSTRUCTION)
-        self.assertIn('"split"', people.INSTRUCTION)
-        self.assertIn("never give one person's id to another", people.INSTRUCTION)
+        # The instructions made shorter (524f917): its words as they are now, read as one line.
+        said = " ".join(people.INSTRUCTION.split())
+        self.assertIn("A DIFFERENT PERSON IS NOT AN UPDATE", said)
+        self.assertIn('"split"', said)
+        self.assertIn("never one person's id for another", said)
         self.assertIn("split", people.RETURNS)
 
     def test_each_piece_of_activity_is_listed_with_its_id(self) -> None:

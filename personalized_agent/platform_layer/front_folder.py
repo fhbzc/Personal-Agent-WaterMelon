@@ -24,21 +24,27 @@ log = logging.getLogger(__name__)
 
 #: How long its window is looked for, and how often.
 LOOK_SECONDS, LOOK_EVERY = 4.0, 0.15
+#: A program started takes longer to show its window.
+PROGRAM_LOOK_SECONDS = 20.0
 
 
-def opened_in_front(path: Any, select: bool = False) -> None:
+def opened_in_front(path: Any, select: bool = False, program: bool = False) -> None:
     """`path` opened as the system opens it - a folder in its file manager, a file in its program;
-    `select`: its folder shown with it chosen - and, on Windows, its window brought in front."""
+    `select`: its folder shown with it chosen; `program`: a program or a shortcut, started as by a
+    double click on the desktop, in its own folder - and, on Windows, its window brought in front."""
     path = Path(str(path))
     if sys.platform.startswith("win"):
         if select:
             subprocess.Popen(["explorer", f"/select,{path}"])
+        elif program:
+            os.startfile(str(path), cwd=str(path.parent))  # type: ignore[attr-defined,call-arg]
         else:
             os.startfile(str(path))                       # type: ignore[attr-defined]
-        named = path.parent.name if select else path.name
+        named = path.parent.name if select else path.stem if program else path.name
         if os.environ.get("PA_NO_DIALOGS"):
             return                               # the tests': nothing on the screen moved
         threading.Thread(target=_bring_forward, args=(named, time.monotonic()),
+                         kwargs={"seconds": PROGRAM_LOOK_SECONDS if program else None},
                          name="open-in-front", daemon=True).start()
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(path)] if select else ["open", str(path)])
@@ -80,10 +86,10 @@ def _windows() -> list:
 
 
 def _bring_forward(named: str, since: float,
-                   find: Optional[Callable[[], list]] = None) -> bool:
+                   find: Optional[Callable[[], list]] = None, seconds: Optional[float] = None) -> bool:
     """Its window looked for until it is there, and brought in front - True when it was."""
     find = find or _windows
-    while time.monotonic() - since < LOOK_SECONDS:
+    while time.monotonic() - since < (LOOK_SECONDS if seconds is None else seconds):
         try:
             handle = window_named(named, find())
             if handle:

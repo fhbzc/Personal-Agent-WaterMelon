@@ -429,6 +429,10 @@ class BuilderAndReviewerTests(_DebuggerBase):
         # Nothing learned is looked at for it: no check of whether a reason
         # holds.
         self.assertFalse(any(self._holds_check(r) for r in models.asked))
+        # Nor told where the user's own folders and conversation records are
+        # (the user, 2026-11-22): the user's own work only, never a debugger way.
+        from personalized_agent.agent.work.runner import WHERE_THINGS_ARE
+        self.assertFalse(any(WHERE_THINGS_ARE in (r.system or "") for r in models.asked))
         # Nothing written to the user's experience.
         self.assertEqual(self._live_rows(), before)
         self.assertGreater(self.app.db.query(
@@ -459,24 +463,22 @@ class BuilderAndReviewerTests(_DebuggerBase):
         self._start(project, "full")
         run = self._finished(project, "full")
         self.assertEqual(run["status"], "done", run["log"][-6:])
-        # What was learned of the user's work: its reviewer's - the reason,
-        # by its id, and the tools to open more - never the work agent's.
+        # What was learned of the user's work: NO ONE'S since the user's 2026-11-24 ("reviewer和builder都不需要其它
+        # learning的lesson") - not its reviewer's either: no reason, no tools to open more.
         reviewer = self._reviewer(models)
-        self.assertTrue(any("ZEBRAQUOKKA" in json.dumps(r.messages, default=str)
-                            and self.reason in json.dumps(r.messages, default=str)
-                            for r in reviewer))
-        self.assertTrue(any({"open_case", "open_reason"} <= {s.name for s in r.tools or []}
-                            for r in reviewer))
+        self.assertTrue(reviewer)
         for request in models.asked:
             said = json.dumps(request.messages, default=str)
             # The old record of stages: read by no one.
             self.assertNotIn("OKAPIWOMBAT", said)
-            if "You review a work agent" not in request.system \
-                    and not self._holds_check(request):
-                self.assertNotIn("ZEBRAQUOKKA", said)
-                self.assertNotIn(self.reason, said)
-                self.assertFalse({"open_case", "open_reason", "search_stages", "open_stage"}
-                                 & {s.name for s in request.tools or []})
+            self.assertNotIn("ZEBRAQUOKKA", said)
+            self.assertNotIn(self.reason, said)
+            self.assertFalse({"open_case", "open_reason", "search_stages", "open_stage"}
+                             & {s.name for s in request.tools or []})
+        # Not pointed to the user's conversation records (the user, 2026-11-22): those since
+        # the try began would undo its copy as of then (as_of.py).
+        from personalized_agent.agent.work.runner import WHERE_THINGS_ARE
+        self.assertFalse(any(WHERE_THINGS_ARE in (r.system or "") for r in models.asked))
         self.assertEqual(self._live_rows(), before)
         # Nor recorded as the agent's activity, which the heartbeats read.
         events = [e for e in self.app.raw_store.recent_events(limit=200)
@@ -502,7 +504,7 @@ class SideBySideTests(_DebuggerBase):
             self._start(project, "single")
         # The user's own work starts beside them - and its one-at-a-time rule
         # holds among its own runs.
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         unit = experience.unit(experience.store.create_work_project("Mine")["unit_id"])
         mine = self.app.work.start(unit, "write mine")
         self.assertNotIn("error", mine, mine)
@@ -832,10 +834,9 @@ class StartingAWayTests(_DebuggerBase):
 
 class TheReadoutListsWhatIsGoingTests(_DebuggerBase):
     """A run goes on with its panel closed - the debugger's too - and the
-    status readout lists every one going."""
+    agent's state lists every one going."""
 
-    def test_a_going_way_is_in_the_agent_state_and_its_readout(self) -> None:
-        from personalized_agent.ui.desktop import _work_lines
+    def test_a_going_way_is_in_the_agent_state(self) -> None:
         models = _Models(gate=True)
         self.app.work.models = models
         project = self._project()
@@ -846,15 +847,9 @@ class TheReadoutListsWhatIsGoingTests(_DebuggerBase):
         self.assertEqual(going[0]["name"], "Notes")
         self.assertEqual(going[0]["way"], "Full")
         self.assertTrue(going[0]["debugger"])
-        lines = _work_lines(going)
-        self.assertEqual(lines[0], "Work going: 1")
-        self.assertIn("Notes · Full", lines[1])
-        self.assertIn(" in / ", lines[1])
 
     def test_nothing_going_says_nothing(self) -> None:
-        from personalized_agent.ui.desktop import _work_lines
         self.assertEqual(self.app.agent_state()["work"], [])
-        self.assertEqual(_work_lines([]), [])
 
 
 class NeutralFolderNamesTests(unittest.TestCase):

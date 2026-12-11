@@ -41,7 +41,23 @@ class RawStore:
         self.wechat = WechatStore(db)
 
     # -- raw events ---------------------------------------------------------
+    def _shelve_whole(self, event: ListenerEvent) -> None:
+        """A WINDOW'S WHOLE PAGE (listener/providers/screen.py "full_text"; the user, 2026-11-29: "要改存整页全文"): kept
+        once by its words in long_texts (common/long_text.py), the event keeping only its id ("full") - a raw event
+        stays small."""
+        whole = event.data.pop("full_text", None) if isinstance(event.data, dict) else None
+        if not whole:
+            return
+        try:
+            from ...common.long_text import keep
+            event.data["full"] = keep(self.db, str(whole), source="screen",
+                                      title=str(event.data.get("window_title") or ""))
+            event.data["full_characters"] = len(str(whole))
+        except Exception:
+            log.debug("a window's whole page could not be kept", exc_info=True)
+
     def add_event(self, event: ListenerEvent) -> Optional[ListenerEvent]:
+        self._shelve_whole(event)
         with self.db.write() as conn:
             capture_id = None
             if event.source == 'screen' and event.event_type == 'screen.text' and isinstance(event.data.get('wechat_capture'), dict):
@@ -77,6 +93,8 @@ class RawStore:
     def add_events(self, events: List[ListenerEvent]) -> int:
         if any(isinstance(e.data.get('wechat_capture'), dict) for e in events):
             return sum(self.add_event(event) is not None for event in events)
+        for event in events:
+            self._shelve_whole(event)
         rows = [
             (
                 e.id, e.event_type, e.source, iso(e.timestamp), e.application,
@@ -244,6 +262,16 @@ class RawStore:
             removed[table.replace("raw_", "")] = count
         if going is not None and not going():
             return removed
+        # A WINDOW'S WHOLE PAGE (common/long_text.py) goes with the activity it came with.
+        try:
+            from ...common.long_text import ready
+            ready(self.db)
+            with self.db.write() as conn:
+                gone = conn.execute("DELETE FROM long_texts WHERE at < ?", (cutoff,)).rowcount
+            if gone:
+                removed["long_texts"] = gone
+        except Exception:
+            log.debug("the whole pages kept could not be let go", exc_info=True)
         removed.update({k: v for k, v in self.wechat.prune(self.db, cutoff, going).items() if v})
         if any(removed.values()):
             log.info("pruned raw activity older than %d days: %s", keep_days, removed)

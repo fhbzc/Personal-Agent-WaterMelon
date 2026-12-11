@@ -70,6 +70,8 @@
     "castle": [["heraldic_banner", "banner", "#a8202a", "#e8b83a"], ["iron_chandelier", "lantern", "#3a3a40", "#ffcf70"]],
     "castle_keep": [["crest_shield_banner", "banner", "#2a4a8a", "#e8c050"], ["sconce_lantern", "lantern", "#5a4030", "#ffb050"]],
     "chinese": [["hall_gate_lantern", "lantern", "#c8282a", "#ffd060"], ["jade_wind_chime", "bell", "#5fa88a", ""]],
+    "wasteland": [["barrel_fire_lamp", "lantern", "#5a4a36", "#ff8a2a"], ["rusted_gear", "gear", "#8a4b2a", ""], ["bare_bulb", "bulb", "#b8b0a0", "#ffe08a"]],
+    "broken_skyline": [["flickering_bulb", "bulb", "#9a9a90", "#d8ff8a"], ["torn_flags", "flags", "#7a6a5a", ""]],
     "chinese_garden": [["silk_lantern", "lantern", "#e85a4a", "#ffe08a"], ["bamboo_wind_chime", "bell", "#8ab060", ""]],
     "candy_garden": [["sugar_bead_garland", "ball", "#ff9cc8", ""], ["pink_paper_lantern", "lantern", "#ffb6d5", "#fff0f6"]]
   }

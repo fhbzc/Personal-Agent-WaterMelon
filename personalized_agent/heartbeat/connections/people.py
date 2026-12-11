@@ -4,9 +4,11 @@ The user's decision: step 2 - who the user is - was paused, and its place is
 this. From the same window step 1 read, and the states it wrote: who appears
 (written to, met, read about, talked about), what they are to the user, and
 what they are doing - each fact resting on the window's events, matched to
-the people already known, and given the user's own changes to their contacts
-(the connection lessons, dated) so a person the user deleted is not added
-back on a hunch.
+the people already known, and given the user's own changes as they stand on
+the contacts (a person they deleted, dated, with their reason; what they set
+themselves) so a person the user deleted is not added back on a hunch. NO
+LESSONS (the user, 2026-11-22: the heartbeat judges from the user's activity
+only): nothing learned of the contacts is searched for it or given.
 
 Only what the user had in front of them: the agent signs in to nothing.
 """
@@ -14,124 +16,124 @@ Only what the user had in front of them: the agent signs in to nothing.
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 
-from .store import RELATIONSHIPS, ConnectionsStore, name_key
+from .store import RELATIONSHIPS, ConnectionsStore, name_key, url_key
 
 log = logging.getLogger(__name__)
 
-#: At most this many organisations and platforms are listed to be reused,
-#: and this many people written from one window.
-MOST_NAMES = 120
+#: At most this many people are written from one window.
 MOST_WRITTEN = 30
-#: EVERY CONTACT is given, with their details and their latest activity
-#: (`RECENT_ACTIVITY` items) - up to `MOST_CONTEXT_CHARS` of it; past that,
-#: the rest one line each, and past `MOST_LISTED_CHARS` not at all (they are
-#: still matched by name and account when the answer is written).
+#: ONLY THOSE THIS WINDOW NAMES IN FULL, THE REST AS AN INDEX OF NAMES (the user, 2026-11-24:
+#: "1是可以做的" - the step was sent all 393 contacts every time, ~110K characters of a ~130K
+#: prompt, to answer "no one" most of the time): the contacts named in the window or its states,
+#: and the one each WeChat chat in it is with, are given whole - their details, accounts and
+#: latest activity (`RECENT_ACTIVITY` items) - at most `MOST_WHOLE` of them and
+#: `MOST_WHOLE_CHARS` of text; every other contact one short line, their name and other names
+#: (all of them), so someone the window means by another name is still recognised, and
+#: looked up whole with `look_up_contacts` (`look_up`). Anyone left out is still matched by name
+#: and account when the answer is written.
+#: NOTHING CUT (the user, 2026-12-02: "上限字数截断...统一删掉"): each one given in full has every other name, tag
+#: and piece of their latest activity whole - and how many more there are, for `look_up_contacts`; the index every
+#: contact, every other name. The characters are a SAFETY BOUND only, far above what it holds (~25k now).
 RECENT_ACTIVITY = 5
-MOST_CONTEXT_CHARS = 80000
-MOST_LISTED_CHARS = 120000
+MOST_WHOLE = 30
+MOST_WHOLE_CHARS = 400_000
+MOST_INDEX_CHARS = 400_000
+#: Looked up at once, and found for one name, at most.
+MOST_LOOKED_UP = 20
+MOST_FOUND_EACH = 5
 
-INSTRUCTION = """FIND THE PEOPLE IN THIS WINDOW - who appears in what the user did, what
-they are to the user, and what they are doing - for the user's contacts.
+INSTRUCTION = """KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES - who they are,
+what they are to the user, and the two lines that say so.
 
-A NAME ON THE SCREEN IS NOT A CONTACT. What counts is the CONTEXT it is in:
-the person is in the user's own life or work, and the window shows that.
+You work from THE PEOPLE IN THE STATES: for each state, who the user dealt
+with in it (a listed contact's id, or a name not listed yet), what they did,
+and what was seen of who they are, with the events it rests on. Nothing else
+of the screen is given or needed. `open_by_id` reads an event or a state
+whole; `look_up_contacts` reads a contact whole by a name, another name, an
+account or an id. Nothing beyond them can be searched.
 
-A person counts when the user DEALS WITH THEM: someone the user wrote to or
-had a message, a mail, a comment or an invitation from; met, called or has a
-meeting with; works with on a shared document, a repository, a paper, a
-project or a task; whose own page or profile the user went to as someone
-they know, or are about to deal with (a recruiter, a reviewer, a new
-collaborator).
+FOR EACH PERSON YOU WRITE (the user, 2026-11-25), written again only when what
+you were given changes them:
+  - "relationship_line": one sentence - who they are and how they stand to the
+    user ("A sociology professor at the university, the user's advisor").
+  - "recent": one sentence - what has been going on with them lately, from the
+    states and what they already had.
+  - "knows": a field or skill each, in a few English words ("DNS setup", "US
+    visa forms"), with the ids of the events that SHOW it (a paper of theirs,
+    an answer they gave that was right, work of theirs the user used); one
+    already listed, seen again, is said again with its new evidence. What
+    they very likely know from WHO THEY ARE - their job, where they work and
+    as what, their papers' or projects' topics as the window shows them ("a
+    PhD student in NLP" -> "natural language processing") - is written too,
+    with "inferred": true and "basis" saying from what; never from a name or
+    a guess beyond what such a person surely knows.
 
-A person does NOT count when the user only READ or WATCHED about them: a name
-in the news, an article, a blog, a video or a podcast; the author of a
-paper, a post or a book the user read; a public figure, an executive, a
-politician or a celebrity they read about; a name in search results, in a
-feed or a list of strangers; a fictional character; a name in code, data or
-an example. Unless the window ALSO shows the user dealing with them. When in
-doubt, leave them out. Not the user themselves.
+A NAME ON THE SCREEN IS NOT A CONTACT. Someone counts when the user DEALS WITH
+THEM: wrote to or had a message, mail, comment or invitation from; met,
+called, has a meeting with; works with on a document, repository, paper,
+project or task; went to their page as someone they know or are about to deal
+with (a recruiter, a reviewer, a new collaborator). Not someone only READ or
+WATCHED about - in the news, an article, a video; the author of what they
+read; a public figure; a name in search results, a feed, code, data or an
+example; a fictional character - unless the window ALSO shows the user dealing
+with them. In doubt, leave them out. Never the user themselves.
 
-FOR EACH PERSON, only what the window shows:
-  - who they are: their name as written, other names (an English name, a
-    nickname, a handle), and any account or profile address seen (a LinkedIn
-    page, a GitHub profile, an email address). A WeChat chat's name (its
-    "wechat chat" line) is THE USER'S OWN REMARK for the person in it - the
-    name the user chose for them, which says best how the user calls them.
-    THEIR MAIN NAME COMES FROM IT: the person's name in it ("林小雨 Rain
-    lab" -> 林小雨), its other words - an English name, a school, a role -
-    among their other names or tags. A WeChat nickname, a group nickname or a
-    name seen on the web is one of their OTHER names, not the main one. Where
-    the remark holds no name ("爱笑的小林"), choose the name that suits best. A WORD THE USER CALLS THEM
-    BY THAT IS NOT A NAME - how they stand to the user: 学姐, 师兄, 老师,
-    "my advisor" - is never one of their names (the user may have several
-    学姐): put it in "called", once you can tell whom it means;
-  - what they are to the user, when the window shows it - ONE OR MORE (a
-    colleague who is a friend too), THE MAIN ONE FIRST: family, partner,
-    friend, colleague, manager, report, mentor, student, classmate,
-    collaborator, client, recruiter, acquaintance, other - or one of those
-    the user already uses (below);
-  - their job or profession ("software engineer", "PhD student", "doctor");
-  - where they work or study - EACH ORGANISATION, with their role there, THE
-    MAIN ONE FIRST - and where they are;
-  - WHAT THEY ARE DOING: each thing the window shows them doing, saying, or
-    that happened to them - with when it happened, and the ids of the events
-    that show it. "Sent the revised budget", "started at Google as a PM",
-    "asked the user to review her paper by Friday".
+ONLY WHAT THE WINDOW SHOWS, for each:
+  - their name as written, other names (an English name, a nickname, a
+    handle), and any account or profile seen (LinkedIn, GitHub, an email).
+    A WeChat chat's name is THE USER'S OWN REMARK for the person: THEIR MAIN
+    NAME COMES FROM IT ("林小雨 Rain lab" -> 林小雨; its other words among their
+    other names or tags); a WeChat or group nickname or a name from the web is
+    one of their OTHER names. A remark with no name in it ("爱笑的小林"): the
+    name that suits best. A word that is not a name but how they stand to the
+    user (学姐, 师兄, 老师, "my advisor") is NEVER one of their names - the user
+    may have several 学姐 - it goes in "called", once you can tell whom it means.
+  - what they are to the user, ONE OR MORE, THE MAIN ONE FIRST: family,
+    partner, friend, colleague, manager, report, mentor, student, classmate,
+    collaborator, client, recruiter, acquaintance, other - or one the user
+    already uses (below);
+  - their job; each organisation with their role there, the main one first;
+    where they are. What they did is not written here: it is with the states.
 
-THE USER'S CONTACTS ARE ALL BELOW - each with their id, their details, their
-accounts and what they have been doing lately. KEEP THE LIST RIGHT, and
-WITHOUT DUPLICATES. For each person you write, an "action":
-  - "update" - SOMEONE ALREADY LISTED ("person_id"): what is new about them,
-    and what they did. The same person under another name, in another
-    script (谭梅 / Mei Tan) or on another platform IS someone listed: check
-    every name, other name and account first. Activity already listed under
-    them is not written again - not in other words either. When their main
-    name as listed is not the one the user's remark gives them (a nickname
-    from a group, say, where the WeChat chat's remark names them), give
-    "rename_to" and "why": the main name becomes it, and the old one stays
-    among their other names. A name the user set themselves stays.
-  - "add" - someone NOT in the list at all.
+THE USER'S CONTACTS ARE BELOW: those the states name and the one each WeChat
+chat is with IN FULL; every other in the INDEX by name. Someone in the states
+who is in the index under any name IS listed: `look_up_contacts` them before
+writing. KEEP THE LIST RIGHT AND WITHOUT DUPLICATES - each person an "action":
+  - "update": someone listed ("person_id"): what is new, and their two lines.
+    The same person under another name, in another script (谭梅 / Mei Tan) or on
+    another platform IS listed: check every name and account first. When their
+    listed main name is not the one the user's remark gives them, "rename_to"
+    with "why" (the old one stays among their other names); a name the user
+    set stays.
+  - "add": someone not listed at all. A DIFFERENT PERSON IS NOT AN UPDATE: names
+    that cannot be one person's, or a different organisation, field or place
+    with nothing tying them, are someone else; two people seen together (one
+    email, one organisation, one paper) are two entries; never one person's id
+    for another. In doubt, "add" - a duplicate is merged later, two people made
+    one mixes their lives up.
+  - "merge": two listed entries are one person - "person_id" kept, "same_as"
+    the other, "why".
+  - "split": a listed entry is more than one person (look at every contact,
+    not only those here) - "person_id", "why", and "parts": each OTHER person
+    in it with their "name", "aliases", "accounts" and "activity" (the ids in
+    brackets); the entry keeps the rest.
+  - "delete": a listed person who is not a contact by the rules above, with
+    "why" - ONLY one marked "added by the agent, untouched".
 
-  A DIFFERENT PERSON IS NOT AN UPDATE. Names that cannot be one person's - a
-  different family name, a name in another script that is not the same
-  name - or a different organisation, field or place with nothing tying
-  them together, are SOMEONE ELSE: "add" them. Two people seen together -
-  in one window, one email (its sender and those copied), one organisation,
-  one paper or one topic - are still two people, each with their own entry;
-  never give one person's id to another. When you cannot tell, "add": a
-  duplicate is merged later, but two people made one mixes their lives up.
-  - "merge" - two listed entries are ONE person: "person_id" the one kept,
-    "same_as" the other, "why". Everything of the other comes over.
-  - "split" - a listed entry is MORE THAN ONE PERSON: its names, other
-    names, accounts or activity cannot all be one person's (look at every
-    contact listed, not only those in this window). "person_id" the entry,
-    "why", and "parts": each OTHER person in it - their "name", "aliases",
-    the "accounts" of theirs (each handle or address as listed) and the
-    "activity" of theirs (the ids in brackets, as listed). The entry keeps
-    what is left, as the person it was first.
-  - "delete" - a listed person who is NOT a contact by the rules above (a
-    name from the news, the author of something the user only read), with
-    "why" - ONLY one marked "added by the agent, untouched": never one the
-    user added or changed.
+THE USER'S OWN CHANGES are on the contacts below, and are their decisions: one
+they DELETED is not added back or written about unless this window holds
+strong evidence NEWER than the deletion that they matter now (working
+together again, a meeting set) - then "add_back_because"; what they corrected
+stays as they set it; what they removed as noise (a mailing list, a bot) is
+not added again.
 
-THE USER'S OWN CHANGES TO THEIR CONTACTS are below, each dated, with their
-reason when they gave one. They are the user's decisions - follow them:
-  - a person the user DELETED is not added back, nor written about, unless
-    this window holds strong evidence NEWER than the deletion that they
-    matter to the user now (they are working together again, a meeting is
-    set) - then give "add_back_because", saying what it is;
-  - what the user corrected (a relationship, an organisation) stays as they
-    set it;
-  - what they removed as noise (a mailing list, a bot) is not added again.
-
-YOU DECIDE WHAT YOU NEED TO SEE, WITHIN THIS WINDOW: `open_by_id` reads an
-event or a state of it whole - the full message, not its keywords. There is
-nothing to search beyond it.
-
-AN EMPTY LIST IS A GOOD ANSWER when no one appears. Nothing invented: a
-relationship, a job, a fact you did not see is left out."""
+AN EMPTY LIST IS A GOOD ANSWER when no one is in the states and nothing needs
+tidying. Nothing invented: a relationship, a job, a fact you did not see is
+left out."""
 
 RETURNS = """{
   "people": [
@@ -151,14 +153,15 @@ RETURNS = """{
      "affiliations": [{"org": "an organisation they are at", "role": "their role there"}],
      "location": "",
      "tags": ["a few words to find them by - a project, a topic, a group"],
-     "activity": [{"at": "ISO-8601 with the user's offset, when it happened",
-                   "what": "what they did, said or what happened to them, in a line",
-                   "evidence": ["the ids of the events that show it"]}],
+     "knows": [{"what": "a field or skill, in a few English words", "evidence": ["the ids of the events that show it"], "inferred": "true only when guessed from who they are", "basis": "inferred only: from what - their job, org, papers"}],
+     "relationship_line": "one sentence: who they are and how they stand to the user",
+     "recent": "one sentence: what has been going on with them lately",
      "evidence": ["the ids of the events this person rests on"],
      "called": ["a word the user calls them by that is not a name - 学姐, 师兄, \"my advisor\" - never among their aliases"],
      "user_wrote": ["what THE USER wrote to them, word for word as the window shows it - a WeChat message the window marks as the user's (本人), an email or a reply they wrote - never what the person wrote; none when the window shows none"],
      "add_back_because": "ONLY for a person the user deleted: the strong, newer evidence that they matter now"}
-  ]
+  ],
+  "md_edits": []
 }"""
 
 
@@ -199,25 +202,58 @@ def _named_in(person: Dict[str, Any], hay: str) -> bool:
     return False
 
 
+def _words(text: Any) -> str:
+    """Text as words alone, a space between each and around them all: " ana ruiz wrote ". A
+    line break escaped in JSON ("\\nAna") is a break, not an "n" of the name after it."""
+    folded = unicodedata.normalize("NFKC", re.sub(r"\\[nrt]", " ", str(text or ""))).casefold()
+    return " " + " ".join(re.findall(r"[^\W_]+", folded)) + " "
+
+
+def _named_whole(person: Dict[str, Any], words: str, hay: str) -> bool:
+    """Whether the window NAMES THEM, AS A WHOLE NAME (the user, 2026-11-24: who is given in
+    full rests on it): a name in the Latin script, or any other written with spaces, as whole
+    words - "Dan" is not in "and any", nor "Oran" in "for an hour", which the run-together
+    match of `_named_in` found - or run together as a handle is ("anaruiz", "ana.ruiz@");
+    a name of Chinese, Japanese or Korean characters within the text, as `_named_in` does.
+    `words` is the text through `_words`, `hay` through `name_key`."""
+    for name in [person["name"], *[one for one in person["aliases"] if not standing_word(one)]]:
+        if _wide(name):
+            key = name_key(name)
+            if len(key) >= 2 and key in hay:
+                return True
+            continue
+        parts = _words(name).split()
+        if len("".join(parts)) < 3:
+            continue
+        if f" {' '.join(parts)} " in words or f" {''.join(parts)} " in words:
+            return True
+    return False
+
+
 def _wide(text: str) -> bool:
     return any("\u3040" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" for ch in text)
 
 
 def _who_added(person: Dict[str, Any]) -> str:
+    # WHAT THE USER SET, AS DATA ON THE CONTACT (the user, 2026-11-22: no lessons given to the
+    # heartbeat): which of its fields they changed themselves - kept as they set them.
+    mine = [str(one) for one in person.get("user_set") or [] if str(one)]
     if person.get("added_by") == "user":
         return "added by the user"
-    return ("added by the agent, changed by the user" if person.get("user_set")
+    return (f"added by the agent, changed by the user ({', '.join(mine)})" if mine
             else "added by the agent, untouched")
 
 
-def _person_text(store: ConnectionsStore, person: Dict[str, Any], whole: bool) -> str:
+def _person_text(store: ConnectionsStore, person: Dict[str, Any], whole: bool,
+                 most_activity: int = RECENT_ACTIVITY, activity_chars: int = 0) -> str:
     """One contact as the step reads them: everything known of them - or,
-    `whole` False, a line."""
+    `whole` False, a line. `activity_chars`: each piece of their activity cut
+    to that many characters (0: whole)."""
     said = [f"[{person['id']}] {person['name']}"]
     if person["aliases"]:
         # Every other name: a name that is not theirs is how two people made
         # one are seen.
-        said.append("also " + ", ".join(person["aliases"][:30]))
+        said.append("also " + ", ".join(person["aliases"]))
     if person["deleted"]:
         said.append(f"DELETED by the {person['deleted_by'] or 'user'} on "
                     f"{person['deleted_at'][:10]}"
@@ -240,16 +276,25 @@ def _person_text(store: ConnectionsStore, person: Dict[str, Any], whole: bool) -
     if places:
         said.append("in " + " / ".join(places))
     if person["tags"]:
-        said.append("tags: " + ", ".join(person["tags"][:10]))
+        said.append("tags: " + ", ".join(person["tags"]))
+    # WHAT THEY KNOW, as kept - said again with new evidence, never lost (2026-12-01)
+    if person.get("knows"):
+        said.append("knows: " + "; ".join(str(one.get("what") or "") + (" (inferred)" if one.get("inferred") else "")
+                                          for one in person["knows"][-10:] if isinstance(one, dict)))
     accounts = [" ".join(filter(None, [one.get("platform"), one.get("handle"), one.get("url")]))
                 for one in store.accounts(person["id"])[:6]]
     if accounts:
         said.append("accounts: " + "; ".join(accounts))
     said.append(_who_added(person))
     lines = [" · ".join(said)]
-    for one in store.activity(person["id"], RECENT_ACTIVITY):
-        lines.append(f"    [{one['id']}] {str(one.get('at') or '')[:10] or 'undated'}: "
-                     f"{one['what']}")
+    shown = store.activity(person["id"], most_activity + 1)
+    for one in shown[:most_activity]:
+        what = " ".join(str(one["what"] or "").split())
+        if activity_chars and len(what) > activity_chars:
+            what = what[:activity_chars].rstrip() + "…"
+        lines.append(f"    [{one['id']}] {str(one.get('at') or '')[:10] or 'undated'}: {what}")
+    if len(shown) > most_activity:
+        lines.append(f"    (earlier activity: `look_up_contacts` with their id shows more)")
     return "\n".join(lines)
 
 
@@ -305,20 +350,10 @@ def named(store: ConnectionsStore, events: Any, activity_text: str) -> str:
     return "\n".join(lines[:MOST_NAMED])
 
 
-def names_in(store: ConnectionsStore, text: str) -> List[str]:
-    """The names, in every form they go by, of the contacts named in a text."""
-    hay = name_key(text)
-    out: List[str] = []
-    for person in store.people():
-        if _named_in(person, hay):
-            out += [person["name"], *(person.get("aliases") or []), *(person.get("called") or [])]
-    return out
-
-
 def _line(person: Dict[str, Any]) -> str:
     said = [f"[{person['id']}] {person['name']}"]
     if person["aliases"]:
-        said.append("also " + ", ".join(person["aliases"][:12]))
+        said.append("also " + ", ".join(person["aliases"]))
     if person["relationships"]:
         said.append("to the user: " + " / ".join(person["relationships"]))
     if person.get("called"):
@@ -366,45 +401,124 @@ def link_wechat(store: ConnectionsStore) -> Dict[str, int]:
     return {"linked": linked, "kept": kept}
 
 
-def context(store: ConnectionsStore, activity_text: str) -> str:
-    """What the step is given beside the window: EVERY CONTACT - those named
-    in it first, then the most recently active, those the user deleted last
-    - each with their details, accounts and latest activity, so a person is
-    updated rather than added again, and what they did is not written twice;
-    then the user's own changes, dated."""
-    hay = name_key(activity_text)
+def _recent(person: Dict[str, Any]) -> str:
+    return person.get("last_activity_at") or person.get("updated_at") or ""
+
+
+def _index_line(person: Dict[str, Any]) -> str:
+    """A contact in the index: their name and their other names - how they
+    are recognised - and nothing else; a word for how they stand to the user
+    (学姐) is not a name of theirs. One deleted says so, dated, with why, so
+    they are not added back on a hunch."""
+    aliases = [" ".join(str(one).split()) for one in person["aliases"]
+               if str(one).strip() and not standing_word(one)]
+    line = person["name"] + (f" ({', '.join(aliases)})" if aliases else "")
+    if person["deleted"]:
+        why = " ".join(str(person["deleted_reason"] or "").split())
+        line += (f" - DELETED by the {person['deleted_by'] or 'user'} on "
+                 f"{person['deleted_at'][:10]}"
+                 + (f": {why[:120]}{'…' if len(why) > 120 else ''}" if why else ""))
+    return line
+
+
+def in_full(store: ConnectionsStore, activity_text: str, events: Any = None,
+            states_text: str = "") -> List[Dict[str, Any]]:
+    """THE CONTACTS THIS WINDOW IS ABOUT, to be given whole (the user, 2026-11-24): the one each
+    WeChat chat in it is with (`contact_of_chat`), then every contact named in its activity or
+    in the states written from it, as a whole name (`_named_whole`) - the most recently active
+    first - at most `MOST_WHOLE`."""
+    text = f"{activity_text}\n{states_text}"
+    hay, words = name_key(text), _words(text)
     people = store.people(include_deleted=True)
-    named = [one for one in people if _named_in(one, hay)]
-    live = sorted((one for one in people if one not in named and not one["deleted"]),
-                  key=lambda one: one.get("last_activity_at") or one.get("updated_at") or "",
-                  reverse=True)
-    rest = live + [one for one in people if one not in named and one["deleted"]]
-    lines, used, short, left = [], 0, 0, 0
-    for one in [*named, *rest]:
-        text = _person_text(store, one, whole=used < MOST_CONTEXT_CHARS)
-        if used + len(text) > MOST_LISTED_CHARS:
-            left += 1
-            continue
-        short += int(used >= MOST_CONTEXT_CHARS)
+    chosen: List[Dict[str, Any]] = []
+    for chat in chats_in(events):
+        person = contact_of_chat(store, chat)
+        if person is not None and person["id"] not in {one["id"] for one in chosen}:
+            chosen.append(person)
+    seen = {one["id"] for one in chosen}
+    named = sorted((one for one in people
+                    if one["id"] not in seen and _named_whole(one, words, hay)),
+                   key=_recent, reverse=True)
+    return (chosen + named)[:MOST_WHOLE]
+
+
+def look_up(store: ConnectionsStore, queries: Any) -> Dict[str, Any]:
+    """`look_up_contacts` (the user, 2026-11-24): each name, other name, account (a handle, an
+    address) or id the step asks for, the contacts it is - whole, as those named in the window
+    are given, with their id - those it names exactly first (the deleted among them, marked so),
+    else those whose name, other names or details hold its words (`store.search`)."""
+    asked = queries if isinstance(queries, list) else [queries]
+    asked = [" ".join(str(one or "").split()) for one in asked]
+    out: Dict[str, Any] = {}
+    people = store.people(include_deleted=True)
+    accounts = store.db.query("SELECT person_id, handle, url FROM connection_accounts")
+    for query in [one for one in asked if one][:MOST_LOOKED_UP]:
+        key = name_key(query)
+        found: List[Dict[str, Any]] = []
+        if query.startswith("person_"):
+            person = store.get(query)
+            found = [person] if person is not None and not person.get("is_self") else []
+        elif key:
+            address = url_key(query)
+            owners = {row["person_id"] for row in accounts
+                      if key == name_key(row["handle"])
+                      or (address and address == url_key(row["url"]))}
+            found = [one for one in people if one["id"] in owners or key in {
+                name_key(one["name"]), *[name_key(alias) for alias in one["aliases"]]}]
+            if not found:
+                found = store.search(query, most=MOST_FOUND_EACH)
+        out[query] = ([_person_text(store, one, whole=True, most_activity=2 * RECENT_ACTIVITY)
+                       for one in found[:MOST_FOUND_EACH]]
+                      or "no contact by this name, other name, account or id")
+    return out
+
+
+def context(store: ConnectionsStore, activity_text: str, events: Any = None,
+            states_text: str = "") -> str:
+    """What the step is given beside the window: THE CONTACTS IT IS ABOUT IN FULL - the one each
+    WeChat chat in it is with, and those named in it or its states (`in_full`) - each with their
+    details, accounts and latest activity, so a person is updated rather than added again, and
+    what they did is not written twice; EVERY OTHER CONTACT IN AN INDEX, their names only (the
+    user, 2026-11-24), to be recognised by and looked up whole (`look_up`); the user's own
+    changes as they stand on them (deleted, dated, with why; what they set). No lessons (the
+    user, 2026-11-22)."""
+    people = store.people(include_deleted=True)
+    lines, used = [], 0
+    whole_ids = set()
+    for one in in_full(store, activity_text, events, states_text):
+        text = _person_text(store, one, whole=True)
+        if lines and used + len(text) > MOST_WHOLE_CHARS:
+            break
         used += len(text) + 1
         lines.append(text)
-    known = "\n".join(lines) or "None yet."
-    if short or left:
-        known += (f"\n({short} listed in a line only, {left} not listed: they are still "
-                  "matched by their names and accounts when you add someone.)")
-    # ONE SPELLING FOR EACH THING: an organisation, or the platform of an
-    # account, that means one already written is written as it is there.
-    orgs = ", ".join(one["name"] for one in store.names_in_use("org")[:MOST_NAMES]) \
-        or "None yet."
-    labels = ", ".join(one["name"] for one in store.names_in_use("label")[:MOST_NAMES])
+        whole_ids.add(one["id"])
+    rest = sorted((one for one in people if one["id"] not in whole_ids and not one["deleted"]),
+                  key=_recent, reverse=True)
+    index, used, left = [], 0, 0
+    for one in [*rest, *[one for one in people if one["id"] not in whole_ids and one["deleted"]]]:
+        text = _index_line(one)
+        if used + len(text) > MOST_INDEX_CHARS:
+            left += 1
+            continue
+        used += len(text) + 1
+        index.append(text)
+    known = "\n".join(lines) or "None named in this window."
+    if index:
+        known += (f"\n\nTHE INDEX - every other contact ({len(index)}), a line each: their name, "
+                  "and their other names in brackets. Someone the window means by one of these "
+                  "is this contact: `look_up_contacts` with the name shows them whole, with "
+                  "their id.\n" + "\n".join(index))
+    if left:
+        known += (f"\n({left} not listed: they are still matched by their names and accounts "
+                  "when you add someone, and found by `look_up_contacts`.)")
+    # THE RELATIONSHIPS ONLY (the user, 2026-12-04: "people 步去掉单位名、平台名清单，只留关系的固定选项" - "可以的"):
+    # an organisation's or a platform's spelling is made one by code as it is written (store.canonical, with what
+    # the Connections step merged), and a new one is merged by that step the next day.
     relationships = ", ".join(store.relationships_in_use())
-    return (f"THE USER'S CONTACTS ({len(people)} - those named in this window first):\n"
-            f"{known}\n\nLESSONS ABOUT THE USER'S CONTACTS - learned from their own "
-            f"changes, each with how sure and how many cases back it; follow the sure "
-            f"ones:\n{store.lessons_text(activity_text)}\n\nSPELLINGS ALREADY IN USE - "
-            f"an organisation or an account's platform that means one of these is "
-            f"written as it is here:\n  organisations: {orgs}\n  platforms: {labels}\n"
-            f"  relationships: {relationships}")
+    return (f"THE USER'S CONTACTS ({len(people)} - those this window is about in full, "
+            f"{len(lines)}; the rest by name):\n"
+            f"{known}\n\nRELATIONSHIPS IN USE - one that means one of these is written as it is here: "
+            f"{relationships}")
 
 
 def apply(store: ConnectionsStore, people: Any, evidence_known: Optional[set] = None,
@@ -449,6 +563,14 @@ def apply(store: ConnectionsStore, people: Any, evidence_known: Optional[set] = 
                 continue
             fields = {key: entry.get(key) for key in ("org", "role", "location", "profession")
                       if str(entry.get(key) or "").strip()}
+            # THEIR TWO LINES (the user, 2026-11-25): who they are to the user (the contact's summary - one
+            # the user wrote themselves stays theirs), and what has been going on with them lately.
+            line = " ".join(str(entry.get("relationship_line") or "").split())
+            if line and not (person is not None and "summary" in (person.get("user_set") or [])):
+                fields["summary"] = line
+            recent = " ".join(str(entry.get("recent") or "").split())
+            if recent:
+                fields["recent"] = recent
             # What they are to the user - the main one first: the usual ones,
             # or one the user already uses; never a new word of the model's.
             known = set(store.relationships_in_use())
@@ -517,6 +639,11 @@ def apply(store: ConnectionsStore, people: Any, evidence_known: Optional[set] = 
                                   source="the user's activity", found_at=found_at)
             if called:
                 store.add_called(person["id"], called)
+            # WHAT THEY KNOW, SEEN (the user, 2026-12-01: "全加上"): each with what shows it, first and last seen
+            knows = [one for one in entry.get("knows") or [] if isinstance(one, dict) and str(one.get("what") or "").strip()]
+            if knows:
+                store.know(person["id"], knows, by=by, source="seen in the user's activity", at=found_at)
+                row["knows"] = len(knows)
             # HOW THE USER WRITES TO THEM (2026-10-31): their own words, verbatim.
             wrote = 0
             for words in entry.get("user_wrote") or []:
@@ -526,18 +653,9 @@ def apply(store: ConnectionsStore, people: Any, evidence_known: Optional[set] = 
                     wrote += 1
             if wrote:
                 row["user_wrote"] = wrote
-            added = 0
-            for item in entry.get("activity") or []:
-                if not isinstance(item, dict):
-                    continue
-                ids = [str(one) for one in item.get("evidence") or [] if str(one).strip()]
-                if evidence_known is not None and ids and not set(ids) & evidence_known:
-                    continue          # rests on nothing this window holds
-                if store.add_activity(person["id"], str(item.get("what") or ""),
-                                      str(item.get("at") or ""), "the user's activity",
-                                      evidence=ids, found_at=found_at):
-                    added += 1
-            row.update(ok=True, person_id=person["id"], name=person["name"], activity=added)
+            # NO ACTIVITY WRITTEN ANY MORE (the user, 2026-11-25): what a person did is kept with the states
+            # that name them (who is in which project - agent/states/items.py); the activity kept before stays.
+            row.update(ok=True, person_id=person["id"], name=person["name"], activity=0)
         except Exception as exc:          # one person's failure is not the step's
             log.warning("could not write a person from the activity", exc_info=True)
             row["error"] = f"{type(exc).__name__}: {exc}"[:300]

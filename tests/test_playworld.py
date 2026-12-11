@@ -20,10 +20,15 @@ WEB = support.ROOT / "personalized_agent" / "api" / "web"
 def setUpModule() -> None:
     # What grows in a world already open (2026-11-19: a new world begins as a house alone - see test_play_muse).
     pw.PlayWorld.START_CLOSED = False
+    # THE OLD FILLER'S OWN WORKINGS, TESTED AS THEY WERE (a room's card things, the story's stations, the materials'
+    # things, the ground thickened, the news): the keepsake way (agent/playkeepsakes.py; the user, 2026-11-24) - only
+    # the bare structure laid as plain things - is tested in test_play_keepsakes.py.
+    pw.PlayWorld.KEEPSAKE_WAY = False
 
 
 def tearDownModule() -> None:
     pw.PlayWorld.START_CLOSED = True
+    pw.PlayWorld.KEEPSAKE_WAY = True
 
 
 class Models:
@@ -163,7 +168,9 @@ class CaughtUpAPartAtATimeTests(unittest.TestCase):
             for _ in range(3):
                 keeper.grow(now.isoformat(timespec="seconds"))
             began = now.astimezone().strftime("%Y-%m-%d")         # the start of the user's own today
-            self.assertEqual(asked, [("2026-10-08", "2026-10-22"), ("2026-10-22", "2026-11-05"), ("2026-11-05", began)])
+            # FIFTEEN DAYS A PART, AS LONG AS THE LAND'S LOOK (the user, 2026-11-24: "land expansion 每15天做一个check").
+            self.assertEqual(pw.STEP_DAYS, 15)
+            self.assertEqual(asked, [("2026-10-08", "2026-10-23"), ("2026-10-23", "2026-11-07"), ("2026-11-07", began)])
             world = keeper.load()
             self.assertEqual(world["caught_up"][:10], began)
             self.assertFalse(keeper.behind(world, now.isoformat()))
@@ -172,8 +179,8 @@ class CaughtUpAPartAtATimeTests(unittest.TestCase):
             self.assertEqual(keeper.window({"caught_up": (now - timedelta(days=9)).isoformat()}, now.isoformat())[1][:10], began,
                              "drawn up to the day before")
             plant = world["items"][-1]
-            self.assertEqual(plant["days"], ["2026-11-05", began], "the days it comes from, kept with it")
-            self.assertEqual(world["growths"][0]["days"], ["2026-10-08", "2026-10-22"])
+            self.assertEqual(plant["days"], ["2026-11-07", began], "the days it comes from, kept with it")
+            self.assertEqual(world["growths"][0]["days"], ["2026-10-08", "2026-10-23"])
 
     def test_never_further_back_than_half_a_year(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -369,6 +376,16 @@ class PlacesGrowGrandTests(unittest.TestCase):
         from personalized_agent.agent import playplaces as pp
         for n in range(12):
             self.keeper._add_item(self.world, self.home, {"kind": "plant", "name": f"p{n}", "why": "x"}, "2026-11-17")
+        # ONLY A PLACE MARKED FULL (2026-11-22: "我觉得可以"): not yet - passed over, nothing changed.
+        self.assertFalse(self.keeper._redesign(self.world, self.home, {"style": "mansion", "scale": "estate", "why": "w"},
+                                               "2026-11-18"))
+        self.assertEqual(self.home.get("style"), pw.FIRST_STYLE.get("home", ""))
+        self.keeper._enlarge(self.world, self.home, "its fullest", "2026-11-18")
+        for n in range(80):
+            if self.keeper._full(self.world, self.home) or self.keeper._add_item(
+                    self.world, self.home, {"kind": "sofa", "name": f"s{n}", "why": "x"}, "2026-11-18") is None:
+                break
+        self.assertTrue(self.keeper._full(self.world, self.home))
         before = sorted(one["id"] for one in self.world["items"])
         self.assertTrue(self.keeper._redesign(self.world, self.home, {"style": "mansion", "scale": "estate", "why": "w"},
                                               "2026-11-19"))
@@ -441,7 +458,9 @@ class DrawnFromWhatTheAgentKnowsTests(unittest.TestCase):
             # 2026-11-18: then its words put in both languages ("让他做双语翻译").
             # The home's room designed once (2026-11-19); written in the language shown, nothing translated.
             # 2026-11-20: then the world's looks as a whole ("在交通规划之后加一个stage, 是整体美学规划").
-            self.assertEqual(tasks, [pw.TASK_LOOK, pw.TASK_THEMES, pw.TASK, pw.muse.TASK_ROOM, pw.muse.TASK_AESTHETICS])
+            # 2026-11-22: each room design's call says why it is made - the home's first design, "new".
+            self.assertEqual(tasks, [pw.TASK_LOOK, pw.TASK_THEMES, pw.TASK, pw.muse.TASK_ROOM + ":new",
+                                     pw.muse.TASK_AESTHETICS])
             self.assertIn("looked_up", [a for a in keeper.models.asked if a.task == pw.TASK][-1].messages[0]["content"])
         from personalized_agent.common import modules
         self.assertEqual(modules.module_of(pw.TASK_LOOK), "play_world", "its tokens the world's")
@@ -668,6 +687,7 @@ class CaughtUpWithoutWaitingTests(unittest.TestCase):
                 return len(waits) > 5
 
         keeper._stop = Stop()
+        keeper._held_told = None             # as __init__ sets it: no hold told yet (a8fd0d9)
         keeper.behind = lambda *a, **k: next(behind, False)
         keeper.due = lambda: True
         keeper.grow = lambda: grown.append(1) or next(results)
@@ -1213,7 +1233,8 @@ class ThePageTests(unittest.TestCase):
         web = ROOT / "personalized_agent" / "api" / "web"
         source = "".join((web / name).read_text(encoding="utf-8")
                          for name in ("play.js", "play-regions.js", "play-sky.js", "play-sound.js", "play-act.js"))
-        defined = set(re.findall(r"function (play\w+)\s*\(", source)) | set(re.findall(r"(?:const|let) (play\w+)\s*=", source))
+        # a generator too (function* playLaySteps - laid a little each frame, 2026-11-24)
+        defined = set(re.findall(r"function\*? ?(play\w+)\s*\(", source)) | set(re.findall(r"(?:const|let) (play\w+)\s*=", source))
         called = set(re.findall(r"(play[A-Z]\w+)\s*\(", source))
         self.assertEqual(sorted(called - defined), [])
 

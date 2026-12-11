@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -24,6 +25,26 @@ try:
     import psutil
 except Exception:  # pragma: no cover
     psutil = None
+
+_DISPLAY_HELD = re.compile(r"pid\s+(\d+)\(([^)]*)\).*PreventUserIdleDisplaySleep")
+
+
+def video_held_by_front(assertions: str, window: ActiveWindow) -> bool:
+    """Whether `pmset -g assertions` shows the program in front keeping the display awake - what
+    a player or a browser does while a video plays. Safari's video is played by WebKit's own
+    process, so for Safari a WebKit holder counts."""
+    front = str(window.application or "").strip().lower()
+    for line in assertions.splitlines():
+        found = _DISPLAY_HELD.search(line)
+        if not found:
+            continue
+        pid, holder = int(found.group(1)), found.group(2).strip().lower()
+        if window.pid and pid == int(window.pid):
+            return True
+        if front and (holder == front or (front == "safari" and "webkit" in holder)):
+            return True
+    return False
+
 
 _FRONT_APP_SCRIPT = """
 tell application "System Events"
@@ -185,6 +206,21 @@ class MacActivityProvider(PlatformActivityProvider):
                 Quartz.kCGAnyInputEventType))
         except (ImportError, AttributeError):
             return None
+
+    def media_playing_in_front(self, window: ActiveWindow) -> Optional[bool]:
+        """A video playing in the program in front: a player or a browser keeps the display
+        awake while one plays, and `pmset -g assertions` says who (read only)."""
+        pmset = which("pmset")
+        if not pmset:
+            return None
+        try:
+            done = children.run_short([pmset, "-g", "assertions"], capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace", timeout=3)
+        except Exception:
+            return None
+        if done.returncode != 0:
+            return None
+        return video_held_by_front(done.stdout or "", window)
 
     def seconds_since_keyboard_input(self) -> Optional[float]:
         """Age only, no event monitor, key codes, characters or stored input."""

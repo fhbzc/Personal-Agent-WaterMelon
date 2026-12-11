@@ -42,19 +42,31 @@ class WhatItMayDoTests(unittest.TestCase):
         code = re.sub(r"//[^\n]*", "", code)
         for pattern in FORBIDDEN:
             self.assertIsNone(re.search(pattern, code), f"fill.js holds {pattern!r}")
-        # A PRESS IN ONE PLACE ONLY (the user, 2026-11-13: "可以动单选和网页自制的下拉框 ... 只选选项，绝不按按钮"):
-        # `choose`, which looks first that it is an option or a radio, inside no button or link.
+        # A PRESS IN TWO PLACES ONLY (the user, 2026-11-13: "可以动单选和网页自制的下拉框 ... 只选选项，绝不按按钮"):
+        # `choose`, which looks first that it is an option or a radio, inside no button or link; and since 0.0.9
+        # (the user, 2026-11-23: "Multi-page Next: 可以的") `pressNext`, which looks first that its words are not
+        # final (FINAL) and are Next (NEXT) - never the final submit.
         start = code.index("function choose(el)")
         chooser = code[start:code.index("\n  }\n", start)]
-        self.assertEqual(code.count("MouseEvent"), chooser.count("MouseEvent"), "a press only in choose")
+        start = code.index("function pressNext(el)")
+        presser = code[start:code.index("\n  }\n", start)]
+        self.assertEqual(code.count("MouseEvent"), chooser.count("MouseEvent") + presser.count("MouseEvent"),
+                         "a press only in choose and pressNext")
         self.assertIn('role !== "option"', chooser)
         self.assertIn('el.closest("a, button, [type=submit], [role=button], [role=link]")', chooser)
         self.assertLess(chooser.index("return false"), chooser.index("MouseEvent"), "looked at first")
+        self.assertLess(presser.index("FINAL.test(said)) return false"), presser.index("MouseEvent"),
+                        "the final step looked for first")
+        self.assertLess(presser.index("NEXT.test(said)) return false"), presser.index("MouseEvent"))
+        self.assertEqual(code.count("pressNext("), 2, "defined, and pressed from the chat's fill alone")
         events = re.findall(r"new\s+Event\s*\(\s*['\"](\w+)['\"]", code)
         self.assertEqual(set(events), {"input", "change"}, "only that its words changed")
-        # ITS FILES NEVER PUT INTO THE PAGE (the user, 2026-11-13: "所有附件不上传").
-        self.assertNotIn("DataTransfer", code)
-        self.assertNotIn(".files", code)
+        # A FILE ONLY AS THE CHAT HANDED IT OVER (0.0.9; the user's plan, 2026-11-23: "file uploads of a local file
+        # the user named"): its bytes from the agent, put in its box in `attachFile` alone.
+        start = code.index("function attachFile(box, file)")
+        attacher = code[start:code.index("\n  }\n", start)]
+        self.assertEqual(code.count("DataTransfer"), attacher.count("DataTransfer"))
+        self.assertEqual(code.count(".files ="), attacher.count(".files ="))
         self.assertIn('addEventListener("submit"', code, "the page's own submit stopped a while")
 
     def test_only_the_agents_order_starts_it(self) -> None:
@@ -63,8 +75,10 @@ class WhatItMayDoTests(unittest.TestCase):
         path = background[at:at + 600]
         self.assertIn('onLine({ type: "fill-ask", url: message.url })', path)
         self.assertNotIn("executeScript", path)
-        external = background[background.index("onMessageExternal.addListener"):]
-        self.assertNotIn("fill", external[:900], "no page, not even the agent's own, orders a fill")
+        # No page, not even the agent's own, orders a fill: none may talk to the extension at all since
+        # 0.0.8 - only the Delegate work box's sign-in did (the user, 2026-11-23).
+        self.assertNotIn("onMessageExternal", background)
+        self.assertNotIn("externally_connectable", extension.manifest("chromium"))
         built = extension.manifest("chromium")
         self.assertIn("fill.js", built["content_scripts"][0]["js"])
         self.assertEqual(built["incognito"], "not_allowed")
@@ -100,15 +114,13 @@ class TheOrderTests(unittest.TestCase):
         filled none - the form after the sign-in was given nothing."""
         extension.leave_fill_order(self.dir, "https://forms.example.org/apply",
                                    [{"field": "Review", "text": "Clear and kind."}])
-        ask = lambda url: native_host.answer({"type": "fill-ask", "url": url}, self.dir,
-                                             lambda *a, **k: None)
+        ask = lambda url: native_host.answer({"type": "fill-ask", "url": url}, self.dir)
         signing_in = ask("https://forms.example.org/login")
         self.assertEqual(signing_in["order"]["parts"][0]["field"], "Review")
         # It filled nothing: it says nothing - the form after it is given the order still.
         form = ask("https://forms.example.org/apply")
         self.assertEqual(form["order"]["id"], signing_in["order"]["id"])
-        done = native_host.answer({"type": "fill-done", "id": form["order"]["id"]}, self.dir,
-                                  lambda *a, **k: None)
+        done = native_host.answer({"type": "fill-done", "id": form["order"]["id"]}, self.dir)
         self.assertTrue(done["ok"])
         self.assertNotIn("order", ask("https://forms.example.org/apply"), "filled: let go of")
         self.assertNotIn("order", ask("https://x.example/"))
@@ -295,10 +307,14 @@ class FullScreenBesideThePanelTests(unittest.TestCase):
         import tempfile
         from personalized_agent.platform_layer import native_host
         with tempfile.TemporaryDirectory() as folder:
-            ask = lambda: native_host.answer({"type": "side-docked"}, Path(folder), lambda *a: None)
+            ask = lambda: native_host.answer({"type": "side-docked"}, Path(folder))
             self.assertEqual(ask(), {"ok": True, "docked": False})
             (Path(folder) / "side_panel_dock.json").write_text("{}", encoding="utf-8")
             self.assertEqual(ask(), {"ok": True, "docked": True})
+            # Off in Settings > Display (the user, 2026-12-01): the browser's own full screen, as before.
+            (Path(folder) / "settings").mkdir()
+            (Path(folder) / "settings" / "settings.json").write_text('{"extension_fullscreen": false}', encoding="utf-8")
+            self.assertEqual(ask(), {"ok": True, "docked": False})
 
     @unittest.skipUnless(HAS_SOURCE, SOURCES)                  # the extension's source is private: not in the public repo
     def test_its_scripts_read_and_send_nothing_of_the_page(self) -> None:
@@ -351,7 +367,8 @@ class APageFittedBesideThePanelTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node here to run the extension's background in")
     def test_the_tab_zoomed_down_in_steps_put_back_after_and_the_users_own_zoom_left_alone(self) -> None:
         background = (WEB / "background.js").read_text("utf-8")
-        start, end = background.index("const FIT_LEAST"), background.index("function sayVisible")
+        # (Up to its messages: "sayVisible" before it went with visible.js, 0.0.9 - 2026-11-23.)
+        start, end = background.index("const FIT_LEAST"), background.index("ext.runtime.onMessage.addListener(")
         script = """
 const zooms = {7: 1.0};
 const set = [];

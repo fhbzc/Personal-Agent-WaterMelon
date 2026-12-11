@@ -208,20 +208,6 @@ class SchedulerStore:
                         (json.dumps(held, ensure_ascii=False), task_id))
         self.delay(task_id, until, note)
 
-    def await_verification(self, task_id: str, result: str = "") -> None:
-        """Park a task whose execution could not tell whether it finished."""
-        self.db.execute(
-            f"""
-            UPDATE scheduled_tasks
-            SET status = '{AWAITING_VERIFICATION}', lease_token = NULL,
-                last_error = NULL,
-                metadata = json_set(COALESCE(NULLIF(metadata,''),'{{}}'),
-                                    '$.last_result', ?)
-            WHERE id = ?
-            """,
-            (result[:2000], task_id),
-        )
-
     def awaiting_verification(self, limit: int = 20) -> List[ScheduledTask]:
         """The tasks the data heartbeat still has to settle, oldest first."""
         rows = self.db.query(

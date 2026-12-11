@@ -114,6 +114,8 @@ from ...heartbeat.experience.store import description_of, input_of
 from ...models.base import ModelRequest, ToolSpec
 from ...models import answers as model_answers
 from ...common.languages import in_display, in_english
+from ...common.md_words import md_line
+from ...common.times import shown as time_shown
 
 #: WHICH LANGUAGE A WORK RUN WRITES IN, unless a call says otherwise (the
 #: search words do). The user's decision (2026-10-18): what it DELIVERS -
@@ -138,7 +140,8 @@ first, and did not watch the work. In short headed sections of plain Markdown:
 Write only what the files show: open them with your tools before you write,
 and do not give a step you have not checked.{unfinished}
 
-Return ONLY this JSON object: {{"readme": "the whole README, as Markdown"}}"""
+Change no file for it - it is written from what you return. Return ONLY this
+JSON object: {{"readme": "the whole README, as Markdown"}}"""
 #: The first line of a README a run wrote - one without it is the user's,
 #: never written over.
 README_MARK = "<!-- written by the agent's run: how to check and use what it made -->"
@@ -159,7 +162,6 @@ from .tools import WorkTools, compact_experience, experience_text, stage_key_inf
 from ...learning.find import QUESTION_KINDS, Finder
 from ...learning.vocab import DIMENSIONS, Vocabulary
 from .transcript import Transcript, answer_text, ensure_readme, transcript_files
-from ...version import APP_NAME
 from .versions import (LOGS_DIR, SLIDES_DIR, VERSIONS_DIR, VersionError, VersionStore,
                        file_changes, keep_files, keep_granted, keep_tree, restore_files,
                        restore_granted, restore_tree, sha_of_file, with_message)
@@ -217,6 +219,15 @@ WORK_TOOL_ROUNDS = 40
 #: nor the run held paused, nor waiting for the model to come back.
 CALL_MOST_STEPS = 40
 CALL_MOST_MINUTES = 15
+#: AND BY WHAT IT READS (the user, 2026-11-22: "单次会话的上下文设上限 ... 这个做" - one call of the quick way read 13-30
+#: million tokens: every step reads the whole call so far, and big files made it so before 40 steps): past this much
+#: context, or this much read again over its steps - measured by the text, four characters a token - it hands over.
+CALL_MOST_CONTEXT_TOKENS = 250_000
+CALL_MOST_READ_TOKENS = 4_000_000
+#: What one tool's answer counts at most (a picture's bytes are not its tokens).
+RESULT_MOST_TOKENS = 60_000
+#: Handovers in one quick-way run before its last call is let finish.
+ALONE_HANDOVERS_MOST = 20
 #: Handovers in one round before the last call is let finish its round.
 HANDOVERS_PER_ROUND = 6
 #: THE REVIEWER'S CHECKS THAT DO NOT DEPEND ON ONE another, side by side
@@ -366,15 +377,33 @@ CHECK_FAILED = "failed a final check"
 #: Set in a run's child process (child.py): its application settles no run - the others are going
 #: in children of their own (2026-11-11).
 CHILD_ENV = "PA_WORK_CHILD"
+#: PAUSED FOR THE USER'S ANSWER (the user, 2026-11-24: "可以" - a work session that had asked them a question went on
+#: re-checking for 267 turns): a run with a question of its own open stops making calls as soon as a turn makes no
+#: progress, or says it can do nothing until answered - its folder, plan and report kept; their answer carries it on
+#: from there (app.py `_work_question_answered`).
+WAITING_ANSWER = "waiting for your answer"
+#: WAITING ON SOMEONE ELSE'S MOVE (agent/work_stage/waits.py; the user, 2026-11-26: "对这种waiting的task, 应该是个loop, 每次
+#: 看，而不是这轮一直卡着"): a wait set, and nothing more to do now - the run ends so; the wait's own look (every minute, in
+#: code) wakes the session when it comes, or when its day is past. Never "stalled" for looking again.
+WAITING_OTHERS = "waiting on others"
 CONTINUABLE = (NOT_FINISHED, STALLED, STOPPED_BY_REVIEW, BLOCKED, INTERRUPTED,
-               CHECK_FAILED, "needs the thorough way", STOPPED_AT_ONCE, "failed")
-#: THE RUNS THAT DID NOT STOP CLEANLY (the user, 2026-10-26): cut off by the
-#: application closing, stopped at once, or failed. Continued, each GOES BACK
-#: to its last save point - its latest progress point after its last
-#: version, else that version - and the work after it is given up; it is
-#: Resume on the page. A run that stopped cleanly - wrapped up, at Stop or
-#: at a limit - goes on from where it stopped.
-GOES_BACK = (INTERRUPTED, STOPPED_AT_ONCE, "failed")
+               CHECK_FAILED, "needs the thorough way", STOPPED_AT_ONCE, "failed", WAITING_ANSWER, WAITING_OTHERS)
+#: WHAT IS PROGRESS IN A TURN (the same, 2026-11-24): a file written (`Run._changed`), or one of these tools carried out -
+#: something handed over, sent, put on the calendar, installed, fetched, delegated, a reference judged; a question NEW
+#: to the user (ask_user without same_as) and a wait NEW for a to-do (set_waiting). Reading, searching, listing, a web
+#: page, waiting on a job - looking again - is not.
+PROGRESS_TOOLS = frozenset({"write_file", "edit_file", "edit_notebook", "delete_file", "install_packages", "download",
+                            "git_fetch", "run_outside", "request_approval", "hand_over", "society_write", "society_group_write",
+                            "society_calendar_act", "calendar_add", "calendar_close", "delegate", "design_loop",
+                            "use_account", "request_action_approval", "run_with_my_login", "judge_reference"})
+#: THE RUNS THAT DID NOT STOP CLEANLY: cut off by the application closing, stopped at once, or failed.
+CUT_OFF = (INTERRUPTED, STOPPED_AT_ONCE, "failed")
+#: NONE GOES BACK ANY MORE (the user, 2026-11-30: "如果work就相当于在操纵claude cli, 那退出了就相当于claude cli用一半关机了呗，之后
+#: 重新捡起来继续干不就行了" - "1-4都做吧"): one cut off goes on IN PLACE, as a Claude CLI session picked up again - its
+#: files as it left them, its plan as last kept, told the last steps it took (`_cut_off_steps`, MIDWAY) - nothing undone,
+#: nothing done twice. Going back is the user's own choice of a version alone (from 2026-10-26 to 2026-11-30 a run cut
+#: off went back to its last save point, the work after it given up - and done again, an upload's approval asked twice).
+GOES_BACK: tuple = ()
 
 #: A quick run that found the work too big for the quick way: carried on
 #: the thorough way (`WorkRuns.thorough`), or continued as it is.
@@ -382,6 +411,9 @@ NEEDS_THOROUGH = "needs the thorough way"
 
 #: A run waiting for the user to answer a request to install packages.
 WAITING = "waiting for you"
+#: ONE STOPPED WAITING FOR THE USER - their click, an account - IS CARRIED ON IN PLACE TOO (the user, 2026-11-29: "可以续上
+#: 这个不是各种都应可以吗"): never a work of its own begun beside it.
+CONTINUABLE = CONTINUABLE + (WAITING,)
 
 #: A run the user paused: held at its next safe point until they resume it.
 #: Only ever the status of a run that is going - one the application closed
@@ -400,6 +432,8 @@ SESSION_EVENTS = 2000
 SESSION_BATCH = 500
 SESSION_DIR = ".session"
 SESSION_FILE = "events.jsonl"
+#: How much of the instruction given to the agent its log keeps - for its line, opened.
+INSTRUCTION_KEPT = 20_000
 #: How much of the end of the kept file is read back - a run continued many
 #: times has a long one, and only its last events are shown.
 SESSION_TAIL_BYTES = 2 * 1024 * 1024
@@ -426,7 +460,10 @@ CALL_WHO = {"worker": "builder", "reviewer": "reviewer", "learned": "what was le
 CHECK_TASKS = {"quality": "work_quality_check", "privacy": "work_privacy_check",
                # The quick way's monitor: a kind of its own in the charts too.
                "monitor": "work_monitor"}
-CHECK_LABELS = {"quality": "quality check", "privacy": "privacy check"}
+CHECK_LABELS = {"quality": "quality check", "privacy": "privacy check",
+                # A WORK SESSION'S FINAL CHECK (agent/work_stage/reviewer.py): the reviewer - privacy, the user's
+                # rules, the goal - in place of the privacy check alone.
+                "stage": "reviewer"}
 #: Rounds of fixes each check is given before the run ends failing it.
 CHECK_FIXES = 3
 
@@ -448,6 +485,8 @@ PENDING = "pending"
 APPROVED = "approved"
 DENIED = "denied"
 UNANSWERED = "not approved"
+#: A request kept on a card of its own (common/action_requests.py "outside"), no call of the run waiting for it just now.
+ON_ITS_CARD = "its card waits"
 INSTALLED = "installed"
 FAILED = "failed"
 
@@ -702,6 +741,15 @@ WAYS = (QUICK, FULL)
 #: it began. On a WorkRuns as `thorough_open`; the tests switch it on.
 THOROUGH_OPEN = False
 
+#: WHAT THE LEARNING READ, GIVEN TO NO RUN (the user, 2026-11-24: "我觉得是不是只需要留着example library和learning
+#: from my feedback就行了，reviewer和builder都不需要其它learning的lesson。"): no reviewer, builder, quick agent or monitor
+#: is given the cases, judgments and reasons the 12-hour learning read (learning/find.py `Finder`) - no package of
+#: them in a prompt, no open_case / open_reason, no call to weigh them (`_learned_ask`), no past work proposed as
+#: references from them (learning/references.py). Its reviewer asks its questions and answers them itself
+#: (SELF_ANSWER), as the way with no context does. The user's example library (find_examples, the reference step) and
+#: everything else of a run stay. The code is kept; with this False, `Run.finder` is None.
+LEARNED_FOR_WORK = False
+
 #: THE QUICK WAY'S MONITOR (the user, 2026-10-31): beside the agent, it
 #: looks again - when the agent writes, runs or ends a turn - at what it is
 #: doing, looks up what bears on it, and reminds it where it differs from
@@ -710,13 +758,21 @@ THOROUGH_OPEN = False
 MONITOR_EVERY = 90.0
 MONITOR_MOST = 30
 MONITOR_ROUNDS = 6
-#: What sets it looking: a file written or deleted, something run.
-MONITOR_ON = ("write_file", "edit_file", "edit_notebook", "delete_file",
-              "run_command", "run_python", "run_tests", "install_packages")
+#: What sets it looking: ONLY WHAT IS MADE FOR THE USER - a file written, something handed over (the user, 2026-11-25:
+#: 430 looks in two weeks, 57 reminders, every one about what was written or handed over - "好的": looked at only at
+#: those moments, half or more of its cost gone, nothing it catches lost). Something run, a package installed, a file
+#: deleted, a turn ended no longer set it looking; a turn's report is kept for its next look.
+MONITOR_ON = ("write_file", "edit_file", "edit_notebook", "hand_over")
+#: THE MONITOR, LEAN (the user, 2026-11-29: "永久lean吧"): asked with the agent's own tools alone - its MONITOR_TOOLS are
+#: all the agent's - never the client's own reading (claude_code_provider LEAN_WITH_ITS_TOOLS "work_monitor"). The
+#: live A/B of 2026-11-25..28 (half the runs lean, "work_monitor:lean"): as before 6 looks, 0 reminders, ~$0.30 and
+#: ~151k tokens in a look, 26 s; lean 10 looks, 1 reminder (sound, with the record's evidence), ~$0.18, ~73k, 16 s.
+
+
 #: Its tools: looking things up and reading, nothing else.
 MONITOR_TOOLS = ("list_dir", "read_file", "find_files", "find_in_files",
-                 "search_records", "search_files", "open_case", "open_reason",
-                 "search_people", "open_person")
+                 "search_context", "read_found", "around", "open_case", "open_reason",
+                 "open_person")
 #: What it is shown of the agent's tools since it last looked, at most.
 MONITOR_SEEN = 16
 
@@ -996,17 +1052,26 @@ def network_rules(browser: bool = False) -> str:
 
 #: WITHOUT THE SANDBOX (unconfined.py): what the work agent - and its helpers
 #: - are told when the user chose it for this session.
-UNCONFINED_RULES = """WITHOUT THE SANDBOX - the user chose it for this session. Your own
-tools, if your client has them (a shell, file tools, the web), run on this
-computer as the user's account, from the work's folder; and run_outside runs a
-command here too. Both under a permission system: what would change or
-delete anything outside the work's folder, install software, send anything
-out or keep running afterwards needs the user's approval - and is REFUSED at
-once, for no one is there to answer. A refusal is not an error to repeat:
-find ANOTHER WAY (in the work's folder, in the sandbox's tools, a different
-command). Only when you have tried other ways - at least two - and none can
-do it, ask the user with request_approval: the exact command, why, and what
-you tried. Never, approved or not: the agent's own data, where sign-ins are
+UNCONFINED_RULES = """WITHOUT THE SANDBOX - the user chose it, or handed this work over in
+the chat themselves. Your own tools, if your client has them (a shell, file
+tools, the web), run on this computer as the user's account, from the work's
+folder; and run_outside runs a command here too - WSL, this computer's
+folders, the devices on its network. Run such commands yourself: never hand
+them to the user's screen or ask the user to run them. Both under a
+permission system: what would change or delete anything outside the work's
+folder, install software, send anything out or keep running afterwards
+needs the user's approval - and is REFUSED at once, for no one is there to
+answer. A refusal is not an error to repeat: find ANOTHER WAY (in the work's
+folder, in the sandbox's tools, a different command). Only when you have
+tried other ways - at least two - and none can do it, ask the user with
+request_approval: the exact command, why, and what you tried.
+ASK FIRST, NEVER RUN UNASKED (the user, 2026-12-08), whatever any check
+lets through: a command that makes a device or machine move or act - a
+robot, a printer, anything on the network or plugged in, over ssh too
+(reading its state is fine) - installs or removes software, or deletes
+anything outside the work's folder. Ask with request_approval and acts
+(what it does), straight away: no refusal or other ways needed.
+Never, approved or not: the agent's own data, where sign-ins are
 kept (browser profiles, .ssh, credentials), anything written out with the
 user's accounts (a push, a publish, a post, a message, an upload)."""
 
@@ -1043,6 +1108,19 @@ END with ONE JSON object, nothing else:
 empty when nothing is"}"""
 
 
+#: WHERE THINGS ARE (the user, 2026-11-22: the local index removed - "remove it" - and
+#: the agents search the user's folders directly): given in place of {where_things_are}
+#: to the user's own work (`Run._system`) - never a way of the Work debugger.
+WHERE_THINGS_ARE = """WHERE THINGS ARE. Find what the work needs where it points: the project's
+own resources - the folders its tasks were done in - and the user's work
+folders you are told of; what the user did, with search_context. What they
+said and decided with their coding agents is kept under their home: Claude
+Code's conversations in ~/.claude/projects (a folder a project, a .jsonl
+file a conversation), Codex's in ~/.codex/sessions. When their past
+instructions or decisions would help, search them directly - find_in_files
+or find_files, the project's own folder there as root. What you may not
+read (THE ENVIRONMENT) stays closed."""
+
 AGENT_SYSTEM = """You are working on a piece of the user's work - a project -
 for them. You work from THIS PROJECT alone: its goal and what the user asked,
 its record so far, its files and folders, and the web.
@@ -1053,7 +1131,7 @@ listed and read with your tools, and so can web pages. Read them to help you
 work: look at the actual files before you decide, and model what you make on
 what is there. A card's LOOK AT lines are the user's own past work chosen for
 it: open each, and take from it what its line says.
-
+{where_things_are}
 THE WORK IS A TREE OF CARDS:
   - the ROOT is the goal - fixed by the contract, and not changed;
   - under it the DELIVERABLES - pieces of the result the user would name;
@@ -1270,6 +1348,16 @@ knows nothing else of this call. Return ONLY this JSON object:
                "read": ["each file you READ that the next call will need: its full path, what it holds, and WHERE - the lines of each part that matters (e.g. lines 120-210: the estimation; line 340: the table's columns) - so it reads only those"],
                "problems": ["what is open or not working, and what you know of why - what you tried"],
                "checks": ["what you ran to check, and what it gave"]}}}}"""
+
+#: A fresh quick-way call going on from the note of the one before (the caps above).
+ALONE_HANDED_OVER = """THIS TASK GOES ON FROM AN EARLIER CALL OF YOURS, handed over to you because
+that call had grown long (call {calls} of this run); the files are as it left them. Its note:
+{note}
+Go on from there - open the files where you need to: its "read" says what
+each file it read holds and at which lines, so read only the part you need
+(read_file from_line and to_line), or find it with find_in_files; do not
+read again whole what it read, nor do again what is done. Then answer each
+turn as the task above asks."""
 
 #: A fresh builder call going on from the note of the one before.
 HANDED_OVER = """THIS ROUND GOES ON FROM AN EARLIER CALL OF YOURS, handed over to you
@@ -1769,12 +1857,15 @@ WHERE THE WORK STANDS, AS THE APPLICATION SEES IT (for "full_review"):
 """
 
 #: A ROUND GONE ON FROM A PROGRESS POINT IN ITS MIDDLE: what it had done.
-MIDWAY = """THIS ROUND WAS CUT OFF IN ITS MIDDLE and goes on from its last progress
-point: the files are as they were then. What you had done in it, before
-that point ({tools} tool calls, the latest shown):
+MIDWAY = """YOU WERE CUT OFF IN THE MIDDLE OF THIS ROUND (the application closed,
+you were stopped, or a call failed) and go on IN PLACE: nothing was undone -
+your files and everything you did are as you left them. The last steps you
+took ({tools} tool calls, the latest shown, each with what came of it):
 {did}
-Go on from there - check the files where you need to, and do not do again
-what is done."""
+First check how the last of them actually stands - it may have been cut off
+halfway (a file half written, a call sent with no answer seen) - then go on.
+Never do again what is done: an upload, a message, a payment step or anything
+sent once is not sent again without looking whether it went."""
 
 #: THE FULL REVIEW, the reviewer's to ask for at a milestone: everything
 #: done since the last checkpoint, in one answer with room for it - or, when
@@ -1905,15 +1996,27 @@ what the user asked, the core promises it must keep, and where it is.
 You can read files and run code (run_python)."""
 
 # -- the two final checks: every way, every run of the user's own work too -----------------
-QUALITY_SYSTEM = """You CHECK THE QUALITY of a finished piece of work, independently. You
-never saw how it was built, and you are not told what its builder claims of
-it: only what the user asked, what it was to do, and where it is.
+#: WHETHER IT IS CORRECT, FIRST (the user, 2026-11-30: "那个最后的review 不要写check the quality, 就写类似你这样的check
+#: if it's correct, and of high quality" - "改").
+QUALITY_SYSTEM = """You CHECK whether a finished piece of work is CORRECT, and of high
+quality, independently. You never saw how it was built, and you are not told
+what its builder claims of it: only what the user asked, what it was to do,
+and where it is.
 
-  - OPEN IT AND TRY IT: read the files, run what can be run, open what the
-    user would open. Reading a description of it is not checking it.
-  - Judge it as the user will receive it: does it do what they asked,
-    correctly and completely? Is it clear, well made, and free of the
-    mistakes a careful expert would catch?
+  1. IS IT RIGHT? Look for what in it is wrong: every claim, step, command,
+     address, name and number, and THE FACTS IT RESTS ON - who controls
+     what, where a thing is changed, what is installed, what a page or
+     service says now, a version. CHECK EACH ONE THAT CAN BE CHECKED: read
+     the files, run the code, look it up (run_python: a DNS lookup, a
+     version, a live page). A fact it depends on that you could not check
+     (a menu's name behind a sign-in, say) is a problem ONLY WHEN THE USER
+     IS NOT TOLD: listed in that item's "Check" - what they check before
+     they use it - it passes; not listed, say it, and that it belongs there.
+  2. IS IT WELL MADE? OPEN IT AND TRY IT: read the files, run what can be
+     run, open what the user would open. Reading a description of it is not
+     checking it. Judge it as the user will receive it: does it do what they
+     asked, completely? Is it clear, well made, and free of the mistakes a
+     careful expert would catch?
   - SAY WHAT THE RESULT SHOULD BE, NOT HOW TO WRITE IT: each problem says
     what is wrong or missing in the result and what it should become -
     never which code to write.
@@ -1990,6 +2093,13 @@ the work goes on - so check it as the finished thing. Its words are all
 there is to it: there is nothing else to open or run.
 
 """
+
+#: THE REVIEWER PASSED IT, WITH SMALL THINGS (the user, 2026-12-02: "数字措辞这类小问题让会话顺手改掉，不再审第二遍").
+SMALL_FIXES = """THE REVIEWER PASSED YOUR WORK, AND NOTED SMALL THINGS IN ITS DELIVERABLES:
+{findings}
+
+Fix those that hold - each a small change where it says - then say "done": true
+again, with your final report. It is not reviewed again for them."""
 
 ALONE_CHECKS_FAILED = """INDEPENDENT CHECKS LOOKED AT YOUR FINISHED WORK - {which} - AND IT HAS NOT
 PASSED YET:
@@ -2078,6 +2188,52 @@ NO_CONTEXT_WORDS = (
      "- from what they asked and the work itself -"),
 )
 
+#: THE THOROUGH WAY'S REVIEWER WITH NOTHING THE LEARNING READ (`LEARNED_FOR_WORK` off; the user, 2026-11-24: "reviewer
+#: 和builder都不需要其它learning的lesson"): no reasons or cases are given it, so it is not told of them - it judges by
+#: what the user asked, their words, the contract, the evidence and the user's own earlier work it is shown or finds.
+REVIEWER_SYSTEM_UNLEARNED = """You review a work agent's work ON THE USER'S BEHALF. Judge as the
+user would: by what they asked, their own words, the contract and the
+evidence - and, where it bears, the user's own earlier work you are shown or
+find (their files, their own examples). You ask your questions first, and
+answer them yourself.
+
+  - EVERYTHING YOU SAY SAYS WHAT IT RESTS ON: the user's own words, the task,
+    the contract, a file, an example of theirs, a web address - or "own
+    judgement" when it rests on none.
+  - Be specific: what is wrong, and what it should become.
+  - CHECK, DO NOT TRUST: open the files and the evidence. Judge what was
+    made, not the reasons given for it.
+  - WHAT THEY ASKED COMES FIRST: the core promises. Judge whether the work
+    gives the user what they asked, the way they would want it - never add
+    work they did not ask for. What bears on no core promise is polish at
+    most.
+  - WHAT YOU WRITE IS YOURS, NOT THE USER'S: a criterion or a need resting
+    on no word or decision of theirs says so.
+  - THE USER'S EARLIER WORK IS EVIDENCE, NOT A STANDARD: follow their ways
+    where it shows them, use your own judgement as well, and do not carry
+    over a weakness of it.
+  - WHAT THE WORK AGENT READS: criteria and approach notes are plain
+    requirements and instructions.
+  - You decide. The user is not asked.""" + REVIEWER_SYSTEM[REVIEWER_SYSTEM.index("\n\nYou can open cards"):].replace(
+    "open cards, cases and reasons,", "open cards,")
+
+#: The criteria's note, to that reviewer: nothing of reasons or cases shown above.
+CRITERIA_NOTE_UNLEARNED = """Criteria come from what the user asked, their own words, the contract,
+the user's own earlier work where you were shown it or found it, and the
+answers to your questions. "backed_by": check - something that can be run
+or opened settles it; experience - the user's own earlier work says so; own
+judgement - neither. Approach notes say how the user would go about it, as
+plain instructions."""
+
+#: What its questions say of what was learned, said instead to it (`Review.ask`).
+UNLEARNED_WORDS = (
+    (CRITERIA_NOTE, CRITERIA_NOTE_UNLEARNED),
+    ('"ids, or own judgement"', '"the task, the contract, the user\'s words, a file, or own judgement"'),
+    ('"because": ["ids"]', '"because": ["the task, the contract, the user\'s words, a file, or own judgement"]'),
+    ("- from the user's past work shown\nabove and from what they asked -",
+     "- from what they asked, the work itself and the user's own earlier work\nyou found -"),
+)
+
 # -- one model on its own: the Experience debugger's first way ----------------------------
 ALONE_SYSTEM = """You are doing a piece of work for the user, on your own: there
 is no reviewer and no contract - how you go about it is yours to decide. A
@@ -2091,7 +2247,7 @@ more than they did, do what they asked.
 YOU MAY OPEN THE REFERENCES. Every file and folder the task points to - and
 any file or folder under the user's home - can be listed and read with your
 tools, and so can web pages. Look at the actual files before you decide.
-
+{where_things_are}
 {environment}
 
 PYTHON PACKAGES can be installed with install_packages - wheels from PyPI
@@ -2108,18 +2264,22 @@ final report to the user. "commit" names the version saved after the turn,
 as a good commit message does: "title" one line of at most 72 characters in
 the imperative ("Add the parser for the survey's free-text answers") - what
 changed, not what was attempted; "body" two to six short lines, each one
-concrete change."""
+concrete change. WAITING ON THE USER'S ANSWER to a question you asked
+(ask_user), with nothing else you can do meanwhile: add "until_answered":
+true - the work is paused, costing nothing, and goes on by itself with their
+answer. Never look again and again for what only their answer brings."""
 
 #: QUICK: what is added to the single model's system - the user's own
 #: context, and when the work is more than a quick piece of work.
 QUICK_RULES = """THIS IS THE USER'S OWN WORK, done the quick way: you on your own, told
 everything at the start. Do it as THEY would - what was learned of how
 they work on things like it is given with the task; take what holds here.
-Look further when the work needs it: search_files (their own files),
-search_records (what they did), search_people and open_person (their
-contacts - who anyone the work involves is, what they are to the user, how
-the user writes to them), open_case and open_reason (their past work and
-their reasons, by the ids given), the web.
+Look further when the work needs it: find_in_files and find_files (their
+own folders - WHERE THINGS ARE, above), search_context (what they did, their
+things, their contacts - who anyone the work involves is, what they are to
+the user) and open_person (how the user writes to them),
+open_case and open_reason (their past work and their reasons, by the ids
+given), the web.
 
 {too_big}A README.md only when you made more than one file.
 
@@ -2144,7 +2304,7 @@ WRITING_RULES = """WHAT YOU WRITE FOR SOMEONE - an email, a message, a reply, a 
   do in a conversation already going on.
 - FOLLOW THE USER'S TONE: write as the user writes to that person - the
   greeting, the register, the length, the sign-off, their own turns of
-  phrase (WHO IT IS FOR, in the task; search_records by their name for
+  phrase (WHO IT IS FOR, in the task; search_context by their name for
   more). No phrase the user does not use with them: stock courtesies
   ("your kind offer", "I am following up on", "I hope this finds you
   well") are what a person writing as themselves seldom says. With nothing
@@ -2174,13 +2334,14 @@ job: catch where what it is doing NOW differs from what the user asked, or
 from how the user does such things - and say it to the agent, briefly,
 with the evidence.
 
-LOOK THINGS UP BEFORE YOU JUDGE, with your tools: search_records (what the
-user did), search_files (the user's own files), search_people and
-open_person (the user's contacts - who someone is, what they are to the
-user, how the user writes to them), open_case and open_reason
-(what was learned of their past work and the reasons behind how they judge
-it, by the ids given below), read_file, list_dir, find_files and
-find_in_files (the work's files). Search by what the agent is doing now -
+LOOK THINGS UP BEFORE YOU JUDGE, with your tools: search_context (what the
+user did, their things, their contacts - who someone is, what they are to the
+user), open_person (how the user writes to them), open_case and
+open_reason (what was learned of their past work and the reasons behind how
+they judge it, by the ids given below), read_file, list_dir, find_files and
+find_in_files (the work's files, the user's own folders, and their Claude
+Code and Codex conversations in ~/.claude/projects and ~/.codex/sessions).
+Search by what the agent is doing now -
 the files, the commands, the libraries, the choices it made - not by the
 task's name alone.
 
@@ -2191,7 +2352,7 @@ or that things stand otherwise now than the agent takes them to.
 
 WHAT IT WRITES TO SOMEONE - an email, a message, a reply, a letter - IS
 WRITTEN AS THE USER WRITES TO THAT PERSON. Look up the user's own words to
-them, and theirs to the user (search_records by the person's name; the
+them, and theirs to the user (search_context by the person's name; the
 latest first), and compare the draft with how the user writes to them: the
 greeting, the register, the length, the sign-off, the attitude - the user
 modest and courteous where the draft is curt, transactional or talks down
@@ -2263,6 +2424,31 @@ here; where nothing of theirs bears on a question, go by common practice.
 
 {found}"""
 
+#: THE QUICK WAY AND ITS MONITOR WITH NOTHING THE LEARNING READ (`LEARNED_FOR_WORK` off; the user, 2026-11-24): what
+#: QUICK_RULES and MONITOR_SYSTEM say of it - given with the task, open_case and open_reason - not said
+#: (`_unlearned`). Each pair's first is in its prompt word for word (a test holds it so).
+QUICK_UNLEARNED_WORDS = (
+    ("Do it as THEY would - what was learned of how\nthey work on things like it is given with the task; "
+     "take what holds here.", "Do it as THEY would."),
+    (",\nopen_case and open_reason (their past work and their reasons, by the ids\ngiven), the web.", ", the web."),
+    ("the user's records, their files, what\nwas learned of their past work -", "the user's records, their files -"),
+)
+MONITOR_UNLEARNED_WORDS = (
+    ("open_case and\nopen_reason (what was learned of their past work and the reasons behind how\nthey judge it, by "
+     "the ids given below), read_file", "read_file"),
+    ("a choice their past work or their reasons show\nthey make otherwise", "a choice their past work shows\nthey "
+     "make otherwise"),
+)
+
+
+def _unlearned(text: str, words: Sequence[Tuple[str, str]], finder: Any) -> str:
+    """`text` as it is - or, with no finder (nothing the learning read given), with `words` said instead."""
+    if finder is not None:
+        return text
+    for said, instead in words:
+        text = text.replace(said, instead)
+    return text
+
 ALONE_GO_ON = """GO ON with the work. When the whole task is done, say so -
 "done": true, with your final report."""
 
@@ -2275,6 +2461,65 @@ ALONE_RESUMED = """THIS WORK WAS BEGUN BEFORE, and is continued now. Your files 
 WHAT YOU REPORTED LAST:
 {last}
 {next}"""
+
+#: WHAT THE WORK ASKED THE USER AND STILL WAITS FOR (the user, 2026-11-24: "不需要code backstop, 其它都可以" - a work
+#: session asked them the same thing three times: once more "in English", once after its conversation was started again).
+ASKED_OPEN = """YOU ASKED THE USER - STILL WAITING FOR THEIR ANSWER (it reaches this work by
+itself when they answer; until then, do what does not need it):
+{questions}
+Do NOT ask any of these again. To word one better, in another language or
+with other choices: ask_user with same_as its id - that question and its card
+are changed, nothing new pops up for the user."""
+
+
+def asked_open_text(tools: Any) -> str:
+    """THE QUESTIONS THIS WORK STILL HAS OPEN WITH THE USER, each with its id (WorkTools.asked_questions) - "" when
+    none, or where none can be known."""
+    decided = decided_text(tools)
+    listing = getattr(tools, "asked_questions", None)
+    if not callable(listing):
+        return decided
+    try:
+        open_ones = listing()
+    except Exception:
+        log.debug("the questions still open could not be read", exc_info=True)
+        return decided
+    if not open_ones:
+        return decided
+    return ASKED_OPEN.format(questions="\n".join(
+        f"  - [{one['id']}] asked {time_shown(one.get('at'))}: {_clip(one['question'], 400)}"
+        + (f" (choices: {' | '.join(one['choices'])})" if one.get("choices") else "")
+        for one in open_ones[:8])) + ("\n\n" + decided if decided else "")
+
+
+DECIDED = """WHAT THE USER ALREADY DECIDED ON WHAT THIS WORK ASKED OF THEM (lately; the user, 2026-11-29):
+{decided}
+Do not ask for any of these again - unless their own words with it say to (then do as they say)."""
+
+
+def decided_text(tools: Any) -> str:
+    """WHAT THE USER DECLINED, OR LEFT TO RUN OUT, OF WHAT THIS WORK ASKED (common/action_requests.py decided_for) - in
+    every brief, so a later run of the same work never asks it again unaware (2026-11-29: a run carried on asked for the
+    same account a second time)."""
+    store = getattr(tools, "action_requests", None)
+    asked = getattr(tools, "asked_for", None) or {}
+    if store is None or not hasattr(store, "decided_for"):
+        return ""
+    try:
+        rows = store.decided_for(str(asked.get("project") or ""), str(getattr(tools, "run_id", "") or ""))
+    except Exception:
+        log.debug("what the user decided could not be read", exc_info=True)
+        return ""
+    if not rows:
+        return ""
+    lines = []
+    for one in rows[:8]:
+        note = str(one.get("note") or "")
+        theirs = note.split(" - their words: ", 1)[1].strip() if " - their words: " in note else ""
+        lines.append(f"  - {time_shown(one.get('answered_at') or one.get('created_at'))}: {_clip(one.get('what'), 200)} - "
+                     + ("DECLINED" if one.get("status") == "declined" else "no click in 24 hours (a weak no)")
+                     + (f"; their words: \"{_clip(theirs, 300)}\"" if theirs else ""))
+    return DECIDED.format(decided="\n".join(lines))
 
 ALONE_RESTARTED = """YOUR CONVERSATION GREW TOO LONG, and was started again here.
 Your files are as you left them. WHAT YOU REPORTED, TURN BY TURN:
@@ -2415,6 +2660,28 @@ def reserve_of(name: str, limit: int) -> float:
     if not limit:
         return 0
     return min(max(RESERVE_FLOOR[name], RESERVE_SHARE * limit), limit / 2)
+
+
+def _deliverables_of(files: List[str]) -> List[str]:
+    """WHAT A WORK SESSION HANDS TO THE USER, of what it changed (the user, 2026-12-02: "审查应该看的就是deliverable和文件
+    要求"): its deliverables/ folder's - else all but its evidence/ and its README."""
+    made = [one for one in files if "deliverables" in Path(one).parts]
+    return made or [one for one in files if "evidence" not in Path(one).parts
+                    and not Path(one).name.lower().startswith("readme")]
+
+
+def _prints_of(files: List[str], handed: str) -> Dict[str, str]:
+    """The deliverables as they are now - each file's hash, and what is handed's: the same, nothing to look at again."""
+    import hashlib
+    out: Dict[str, str] = {}
+    for one in files:
+        try:
+            out[str(one)] = hashlib.sha1(Path(one).read_bytes()).hexdigest()
+        except OSError:
+            out[str(one)] = "unread"
+    if handed:
+        out["(handed)"] = hashlib.sha1(handed.encode("utf-8")).hexdigest()
+    return out
 
 
 def _where(path: Any) -> str:
@@ -2626,6 +2893,20 @@ def commit_message(said: Any, title: str, body: Any = ()) -> Dict[str, Any]:
     return {"title": commit_title(title), "body": lines[:6]}
 
 
+def _tokens_of(value: Any) -> int:
+    """What a call holds of something, in tokens - four characters a token; a tool's answer that is not plain text
+    or a list counted at most RESULT_MOST_TOKENS (a picture's bytes are not its tokens)."""
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value) // 4
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(value)
+    return len(text) // 4 if isinstance(value, list) else min(len(text) // 4, RESULT_MOST_TOKENS)
+
+
 def _clip(text: Any, most: int = 120) -> str:
     """One line of at most `most` characters - for a terminal-like view,
     where a line that wraps or runs on hides the next one."""
@@ -2640,7 +2921,7 @@ _KEY_ARGUMENT = {"list_dir": "path", "read_file": "path", "write_file": "path",
                  "run_python": "code",
                  "run_command": "command", "download": "url", "git_fetch": "url",
                  "web_search": "query", "fetch_url": "url", "open_card": "ids",
-                 "search_stages": "query", "install_packages": "packages"}
+                 "search_context": "words", "install_packages": "packages"}
 
 
 def _card_shown(card: Dict[str, Any]) -> str:
@@ -2665,15 +2946,43 @@ def _side_by_side(calls: List[Any]) -> List[List[Any]]:
     return out
 
 
-def _run_calls(tools: Any, batch: List[Any]) -> List[Any]:
+def _run_calls(tools: Any, batch: List[Any], run: Any = None, who: str = "") -> List[Any]:
     """The calls of a batch, each on a thread of its own when there are
     several - the tools' gate keeps them within the computer's limits -
-    their answers in the order they were asked."""
+    their answers in the order they were asked. With `run`: each failure
+    logged and kept with it (`_watched`)."""
+    def one(call: Any) -> Any:
+        if run is None:
+            return tools.call(call.name, call.arguments or {})
+        return _watched(run, who, call.name, call.arguments,
+                        lambda: tools.call(call.name, call.arguments or {}))
     if len(batch) == 1:
-        return [tools.call(batch[0].name, batch[0].arguments or {})]
+        return [one(batch[0])]
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=len(batch), thread_name_prefix="read") as pool:
-        return list(pool.map(lambda call: tools.call(call.name, call.arguments or {}), batch))
+        return list(pool.map(one, batch))
+
+
+def _failures_kept(run: Any) -> Optional[List[Dict[str, Any]]]:
+    """Where a run keeps its tools' failures - its plan's "tool_failures" (None: a run with no plan)."""
+    plan = getattr(run, "plan", None)
+    return plan.setdefault("tool_failures", []) if isinstance(plan, dict) else None
+
+
+def _watched(run: Any, who: str, name: str, arguments: Any, do: Callable[[], Any]) -> Any:
+    """A TOOL'S CALL OF A RUN, ITS FAILURE WRITTEN DOWN (the user, 2026-11-24: a card said a "write tool timed out"
+    and nobody could find why): raised, timed out, refused or an error answered - to the log, with the run, the tool,
+    its arguments' names (never their values) and how long it took, and kept in the run's plan (tool_failures.py)."""
+    from . import tool_failures
+    return tool_failures.watched(_failures_kept(run), f"a work run's {who or 'call'}",
+                                 str(getattr(run, "id", "") or ""), name, arguments, do)
+
+
+def _refused(run: Any, who: str, name: str, arguments: Any, said: Dict[str, Any]) -> Dict[str, Any]:
+    """A tool of a run not run - refused before it began: written down as `_watched` writes a failure."""
+    from . import tool_failures
+    return tool_failures.refused(_failures_kept(run), f"a work run's {who or 'call'}",
+                                 str(getattr(run, "id", "") or ""), name, arguments, said)
 
 
 def _short_args(name: str, arguments: Any) -> str:
@@ -2820,8 +3129,11 @@ def _note_as_event(entry: Dict[str, Any], whole: bool = False
             return "; ".join(_whole(one) for one in list(items or []))
         return "; ".join(_clip(one, 120) for one in list(items or [])[:3])
 
+    # THE INSTRUCTION GIVEN TO THE AGENT, said as such - written by the chat, the work scheduler or the work's own
+    # start from what the user asked, never the user's own words (the user, 2026-11-30: "这里要显示agent到底给了什么
+    # instruction"); opened, the whole of it.
     if what == "instruction":
-        return "you", "start", f"You asked: {_clip(said('text'), 300)}", {}
+        return "run", "start", f"The instruction given to the agent: {_clip(said('text'), 300)}", {}
     if what == "continued":
         return "run", "milestone", f"Continued - the {said('phase') or 'work'} goes on", {}
     # A PROGRESS POINT SAVED, said where it happens (the user, 2026-10-27):
@@ -2837,7 +3149,7 @@ def _note_as_event(entry: Dict[str, Any], whole: bool = False
         return ("reviewer", "verdict", f"The contract: {said('verdict') or 'reviewed'}"
                 + (f" - {comments}" if comments else ""), {"verdict": said("verdict")})
     if what == "branch instruction":
-        return ("you", "start", f"You asked, from here: {_clip(said('text'), 300)}",
+        return ("run", "start", f"The instruction given to the agent, from here: {_clip(said('text'), 300)}",
                 {"words": said("text")})
     if what == "references chosen":
         given = said("given") or {}
@@ -2997,7 +3309,7 @@ def open_in_file_manager(folder: Path) -> None:
     Windows, Finder on a Mac, whatever opens folders elsewhere."""
     import subprocess
     import sys
-    from ..platform_layer.front_folder import opened_in_front
+    from ...platform_layer.front_folder import opened_in_front
     try:
         opened_in_front(folder)              # in front (the user, 2026-11-08)
     except OSError:
@@ -3028,6 +3340,90 @@ def read_session(log_dir: Path) -> List[Dict[str, Any]]:
         if isinstance(one, dict) and isinstance(one.get("seq"), int):
             out.append(one)
     return out[-SESSION_EVENTS:]
+
+
+#: The notes that begin a stretch of a run's work - what came before them is not "the last steps it took".
+_STRETCH_BEGUN = frozenset({"continued", "started"})
+
+
+def _written_to_before(db: Any, to: str) -> bool:
+    """Whether the user's side ever wrote to this one on the Agents Society - by their id or name (SecretaryCheck)."""
+    to = str(to or "").strip()
+    if not to:
+        return False
+    try:
+        return db.query_one("SELECT 1 FROM society_messages WHERE direction = 'out' AND (peer_id = ? OR "
+                            "lower(peer_name) = lower(?)) LIMIT 1", (to, to)) is not None
+    except Exception:
+        return False
+
+
+def handed_so_far(items: List[Dict[str, Any]]) -> str:
+    """WHAT THIS WORK HANDED OVER ALREADY, for its brief: each its kind, title, to whom and where, when, and its
+    opening words - and how to change one."""
+    lines = []
+    for one in items[-12:]:
+        if not isinstance(one, dict):
+            continue
+        to = one.get("to") or one.get("recipients") or ""
+        to = ", ".join(str(x) for x in to) if isinstance(to, list) else str(to)
+        where = str(one.get("app") or one.get("where") or one.get("channel") or "")
+        body = " ".join(str(one.get("body") or one.get("text") or one.get("content") or "").split())
+        lines.append(f"- [{one.get('kind') or 'item'}] \"{one.get('title') or ''}\""
+                     + (f" to {to}" if to else "") + (f" in {where}" if where else "")
+                     + (f", handed {str(one.get('at') or '')[:16]}" if one.get("at") else "")
+                     + (f": \"{body[:200]}{'...' if len(body) > 200 else ''}\"" if body else ""))
+    if not lines:
+        return ""
+    return ("WHAT YOU HANDED OVER ALREADY (the user has these cards):\n" + "\n".join(lines) + "\n"
+            "Nothing new for one of them: do not hand it again - say what it waits for. To change one, hand it with "
+            "EXACTLY ITS TITLE above: it replaces that card. A new card only for something truly new.")
+
+
+def _cut_off_steps(row: Dict[str, Any]) -> Dict[str, Any]:
+    """THE LAST STEPS A RUN CUT OFF TOOK, FROM ITS OWN RECORD (the user, 2026-11-30: it goes on in place - `MIDWAY`):
+    its tool calls since its stretch began, each with what came of it - for the round it goes on with."""
+    log_ = [one for one in (row.get("log") or []) if isinstance(one, dict)]
+    start = 0
+    for n, one in enumerate(log_):
+        if one.get("what") in _STRETCH_BEGUN:
+            start = n + 1
+    did = []
+    for one in log_[start:]:
+        if one.get("what") != "tool":
+            continue
+        name = str(one.get("tool") or "")
+        result = one.get("result")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                pass
+        try:
+            outcome, _ok = _short_result(name, result)
+        except Exception:
+            outcome = _clip(str(result or ""), 120)
+        did.append(f"{name}({_short_args(name, one.get('arguments'))}) -> {outcome}")
+    number = int((row.get("plan") or {}).get("round") or 0) + 1
+    return {"round": number, "did": did[-PROGRESS_POINT_TOOLS:], "tools": len(did), "in_place": True}
+
+
+def _moved_by(name: str, said: Dict[str, Any]) -> bool:
+    """A TOOL THAT MOVED THE WORK (PROGRESS_TOOLS; the user, 2026-11-24): carried out, not refused or failed - and a
+    question to the user only when it is new (asked without same_as, not answered already)."""
+    if not isinstance(said, dict) or "result" not in said:
+        return False
+    result = said.get("result")
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            result = {}
+    if isinstance(result, dict) and result.get("error"):
+        return False
+    if name == "ask_user":
+        return isinstance(result, dict) and result.get("asked") is True and not result.get("same_as")
+    return name in PROGRESS_TOOLS
 
 
 def _exchanges_text(response: Any) -> str:
@@ -3121,12 +3517,13 @@ class WorkRuns:
         #: off only where the tests drive runs with models of their own that
         #: are not about them (tests/support.py).
         self.final_checks = True
+        #: WHETHER A MATTER IS A TASK BEGUN FROM THE CHAT (app.py: ChatWork.owns) - asked here, in the application's
+        #: own process, and written into the run's plan (`work_stage.chat`): its run has no reviewer and no monitor
+        #: (the user, 2026-11-30: "对chat 发起的工作，不需要审核/监督，对后台work还是审核监督").
+        self.chat_owned: Optional[Callable[[str], bool]] = None
         #: THE THOROUGH WAY OPEN (THOROUGH_OPEN): off, the user's own work is
         #: done the quick way alone - the tests switch it on (tests/support.py).
         self.thorough_open = THOROUGH_OPEN
-        #: THE USER'S OWN FILES, searchable by their words (index/service.py)
-        #: - set by the application; None: no index to search.
-        self.local_index: Any = None
         self.paths: Any = None
         #: How much of the computer the runs may have (governor.py), and the
         #: runs asked for while there was no room, first asked first started
@@ -3408,6 +3805,26 @@ class WorkRuns:
                         "work_folder": place == str(row.get("folder") or "")})
         return out
 
+    def in_its_works(self, path: str) -> Optional[Path]:
+        """A FILE OR FOLDER OF ANY WORK, NAMED WITHOUT ITS RUN (the user, 2026-12-02: the chat wrote
+        "agent_work/<its folder>/<file>", backslashed, and it could not be pressed - "这个要改"): in the works' own
+        folder, <workspace>/agent_work - a path from the workspace taken from there; None for anything else."""
+        text = str(path or "").strip()
+        if not text:
+            return None
+        workspace = Path(self.app_policy.workspace_root)
+        try:
+            target = Path(text)
+            if not target.is_absolute():
+                target = workspace / text.replace("\\", "/")
+            target = target.resolve()
+            root = (workspace / WORK_DIR).resolve()
+        except (OSError, ValueError):
+            return None
+        if (target == root or root in target.parents) and target.exists():
+            return target
+        return None
+
     def readable_by(self, run_id: str, path: str) -> Optional[Path]:
         """A file or folder of a run - in its folder or a folder it was
         granted - for the page to show; None for anything else."""
@@ -3418,7 +3835,12 @@ class WorkRuns:
         roots = [Path(rows[0]["folder"]), *[Path(one) for one in
                                             self.folders(rows[0]["unit_id"])]]
         try:
-            target = Path(path).resolve()
+            # A PATH IN ITS FOLDER, AS THE CHAT LINKS IT (agent://file/<run>/<path>; the user, 2026-11-29: "这种文本什么的，
+            # 都要用超链接显示"): taken from the run's own folder.
+            target = Path(path)
+            if not target.is_absolute():
+                target = Path(rows[0]["folder"]) / target
+            target = target.resolve()
         except (OSError, ValueError):
             return None
         for root in roots:
@@ -3628,8 +4050,11 @@ class WorkRuns:
               sound: Any = False, given_room: bool = False,
               unconfined: Any = False, way: Any = FULL,
               folder: str = "", tree: str = "", attempt: int = 0,
-              started_by: str = "") -> Dict[str, Any]:
-        """Start a run. `packages` is "ask" - the user approves each install,
+              started_by: str = "", call_task: str = "", live_key: str = "",
+              stage: Any = None, from_chat: Any = False) -> Dict[str, Any]:
+        """Start a run. `stage`: a work session's ({"project", "title"} - agent/work_stage/): its reviewer, its
+        waits and its design loop (`Run._session_parts`). `from_chat`: handed over from the chat - its every call
+        foreground (`Run._call`; the user, 2026-11-23). `packages` is "ask" - the user approves each install,
         the default - or "auto". `sound`: a sound is played when this
         session ends (see `Run._ring`). `given_room`: started from the
         queue, its turn come (`start_waiting`). `way`: QUICK or FULL - the
@@ -3659,9 +4084,14 @@ class WorkRuns:
                     "packages": packages, "sound": sound})
                 if waits:
                     return waits
+            stage = self._chat_marked(stage)
             if self.in_subprocess:
                 tried = {k: v for k, v in (("folder", folder), ("tree", tree),
-                                           ("attempt", attempt), ("started_by", started_by)) if v}
+                                           ("attempt", attempt), ("started_by", started_by),
+                                           # a work session's (agent/work_stage/): its calls' task, its live key
+                                           ("call_task", call_task), ("live_key", live_key),
+                                           ("stage", stage if isinstance(stage, dict) else None),
+                                           ("from_chat", bool(from_chat))) if v}
                 return self._apart("start", unit, instruction=instruction,
                                    limits=limits, packages=packages, sound=sound,
                                    unconfined=unconfined, way=way, **tried)
@@ -3669,7 +4099,9 @@ class WorkRuns:
             run = Run(self, unit, instruction, self._runtime(unit, folder),
                       limits_of(limits), packages=mode_of(packages) if packages not in (None, "") else None,
                       sound=wants_sound(sound), unconfined=unconfined, way=way,
-                      tree=str(tree or ""), attempt=int(attempt or 0))
+                      tree=str(tree or ""), attempt=int(attempt or 0),
+                      call_task=str(call_task or ""), live_key=str(live_key or ""),
+                      stage=stage if isinstance(stage, dict) else None, from_chat=bool(from_chat))
             self._running[run.id] = run
             if started_by:                   # its calls, by their run: that module's
                 from ...common.observability.started import mark
@@ -3719,7 +4151,7 @@ class WorkRuns:
                      from_version: str = "", instruction: str = "",
                      sound: Any = False, given_room: bool = False,
                      unconfined: Any = False, started_by: str = "",
-                     approved_plan: str = "") -> Dict[str, Any]:
+                     approved_plan: str = "", call_task: str = "") -> Dict[str, Any]:
         """Carry a run on from where it stopped, with new limits - and, if
         `packages` is given, a new choice of asking; else the one it had.
         `sound` is this session's own choice: whether one is played when it
@@ -3744,13 +4176,13 @@ class WorkRuns:
         nothing to go on with.
 
         A RUN THAT DID NOT STOP CLEANLY - interrupted (the application
-        closed), stopped at once, or failed (`GOES_BACK`) - goes back to its
-        LAST SAVE POINT unless another version is asked for: its latest
-        progress point after its last version, else that version. Where it
-        was in its round was never said, so its files and state are put back
-        as they were there, and it goes on from there; the work after it is
-        given up (the user, 2026-10-26)."""
+        closed), stopped at once, or failed (`CUT_OFF`) - goes on IN PLACE, as
+        a Claude CLI session picked up again: its files and plan as it left
+        them, told the last steps it took (`_cut_off_steps`) - nothing given
+        up, nothing done twice (the user, 2026-11-30; it went back to its last
+        save point from 2026-10-26)."""
         unconfined = bool(unconfined) and not unit.get("debug")
+        self._mark_chat_run(run_id)
         apart = self._way_apart("continue", unit, given_room, {
             "run_id": run_id, "limits": limits, "packages": packages,
             "from_version": from_version, "instruction": instruction, "sound": sound})
@@ -3773,7 +4205,8 @@ class WorkRuns:
                                    instruction=instruction, sound=sound,
                                    unconfined=unconfined,
                                    **({"started_by": started_by} if started_by else {}),
-                                   **({"approved_plan": approved_plan} if approved_plan else {}))
+                                   **({"approved_plan": approved_plan} if approved_plan else {}),
+                                   **({"call_task": call_task} if call_task else {}))
             rows = self.db.query("SELECT * FROM work_runs WHERE id = ?", (run_id,))
             if not rows:
                 return {"error": "no such run"}
@@ -3786,6 +4219,9 @@ class WorkRuns:
             store = VersionStore(self.run_dir_of(row), runtime.policy)
             milestone = (not from_version and row["status"] in GOES_BACK
                          and bool(store.index()["head"]))
+            # CUT OFF, IT GOES ON IN PLACE (GOES_BACK none; the user, 2026-11-30): told the last steps it took.
+            if not from_version and row["status"] in CUT_OFF:
+                row = dict(row, plan=dict(row["plan"] or {}, resumed_mid_round=_cut_off_steps(row)))
             # Cut off: from the latest round that advanced, when there is one
             # after the last version - else from that version.
             point = store.resume_point() if milestone else None
@@ -3822,7 +4258,7 @@ class WorkRuns:
                       limits_of(limits), resumed=row,
                       packages=mode_of(packages) if packages not in (None, "") else None,
                       amend=instruction, sound=wants_sound(sound), unconfined=unconfined,
-                      approved_plan=approved_plan)
+                      approved_plan=approved_plan, call_task=str(call_task or ""))
             self._running[run.id] = run
             if started_by:
                 from ...common.observability.started import mark
@@ -4336,6 +4772,88 @@ class WorkRuns:
         run.release(now)
         return True
 
+    def _chat_marked(self, stage: Any) -> Any:
+        """A work stage's matter begun from the chat, marked so in what its run is given (`chat`)."""
+        if not isinstance(stage, dict) or not callable(self.chat_owned):
+            return stage
+        try:
+            return dict(stage, chat="1") if self.chat_owned(str(stage.get("project") or "")) else stage
+        except Exception:
+            log.debug("whether a matter is the chat's could not be told", exc_info=True)
+            return stage
+
+    def _mark_chat_run(self, run_id: str) -> None:
+        """A run carried on of a matter begun from the chat: marked so in its kept plan, before it goes on."""
+        if not callable(self.chat_owned):
+            return
+        row = self.db.query_one("SELECT plan FROM work_runs WHERE id = ?", (str(run_id or ""),))
+        try:
+            plan = json.loads((row or {}).get("plan") or "{}") or {}
+        except ValueError:
+            return
+        stage = plan.get("work_stage") if isinstance(plan.get("work_stage"), dict) else None
+        if not stage or stage.get("chat") == "1":
+            return
+        marked = self._chat_marked(stage)
+        if marked is not stage:
+            plan["work_stage"] = marked
+            self.db.execute("UPDATE work_runs SET plan = ? WHERE id = ?", (json.dumps(plan, ensure_ascii=False),
+                                                                          str(run_id)))
+
+    def interrupt(self, run_id: str) -> bool:
+        """STOPPED NOW BY THE USER, AS Esc IN A CLAUDE CLI SESSION (a task's panel; the user, 2026-11-30: "可以随时中断"):
+        stopped at once; carried on, it goes on in place (CUT_OFF) - nothing undone. Whether it was going."""
+        run = self._running.get(str(run_id or ""))
+        if run is None or not run.alive():
+            return False
+        return self.stop_by_user(run_id, now=True)
+
+    def stop_by_user(self, run_id: str, now: bool = False) -> bool:
+        """STOPPED BY THE USER'S OWN PRESS: the command it asked them to approve no longer asked (the user, 2026-12-10) -
+        not so when the application closes, or a run is set aside for another: its card waits on."""
+        stopped = self.stop(run_id, now=now)
+        store = getattr(self, "action_requests", None)
+        if stopped and store is not None:
+            try:
+                store.void_of_runs([run_id], "its work was stopped by the user", kind="outside")
+            except Exception:
+                log.debug("a stopped work's command could not be let go", exc_info=True)
+        return stopped
+
+    def tell(self, run_id: str, words: str) -> bool:
+        """WORDS FOR A RUN WHILE IT GOES - as one types into a Claude CLI session at work (the user, 2026-11-29): given
+        with its next tool's result. False when it is not going here (then it is carried on with them instead)."""
+        run = self._running.get(str(run_id or ""))
+        if run is None or not run.alive() or not str(words or "").strip():
+            return False
+        telling = getattr(run, "tell_words", None)              # a run in a process of its own (child.py)
+        if callable(telling):
+            return bool(telling(words))
+        tools = getattr(run, "tools", None)
+        if tools is None:
+            return False
+        with tools._log_lock:
+            tools.incoming.append(str(words)[:6000])
+        return True
+
+    def let_go(self, run_id: str, why: str) -> bool:
+        """A RUN PAUSED FOR THE USER, NO LONGER WANTED (the user, 2026-11-29: "拒绝或者不拒绝应该都会wake" - a work said "not
+        needed" left its run "waiting for you" for good): ended, `why` kept as its status. Whether it was paused."""
+        if self.run_going(run_id):
+            return False
+        done = self.db.execute("UPDATE work_runs SET status = ?, updated_at = ? WHERE id = ? AND status IN (?, ?)",
+                               (f"stopped: {' '.join(str(why or '').split())[:160]}", _now(), str(run_id),
+                                WAITING, WAITING_ANSWER))
+        let = getattr(done, "rowcount", 0) == 1
+        # LET GO AS NOT NEEDED, ITS CARDS TOO (the user, 2026-12-01: "这两个")
+        store = getattr(self, "action_requests", None) if let else None
+        if store is not None:
+            try:
+                store.void_of_runs([run_id], f"its work was let go: {' '.join(str(why or '').split())[:160]}")
+            except Exception:
+                log.debug("a let-go work's cards could not be let go", exc_info=True)
+        return let
+
     def close(self, why: str, seconds: float = CLOSE_SECONDS) -> List[str]:
         """THE APPLICATION CLOSING (the user, 2026-10-28): every run going
         stops cleanly, each keeping where it stands (`Run.close_for`) - side
@@ -4485,6 +5003,20 @@ class WorkRuns:
         return out
 
     # -- the record ---------------------------------------------------------
+    def _status_changed(self, run_id: str, status: str) -> None:
+        """A RUN'S STATUS CHANGED - told once per change (`on_status`: the Work panel's cards follow their work; the
+        user, 2026-11-26: "你这件事情变了之后你应该去更新卡片状态")."""
+        known = self.__dict__.setdefault("_statuses", {})
+        if known.get(run_id) == status:
+            return
+        known[run_id] = status
+        hook = getattr(self, "on_status", None)
+        if hook is not None:
+            try:
+                hook(run_id, status)
+            except Exception:
+                log.debug("a run's change of status could not be told", exc_info=True)
+
     def save(self, run: "Run") -> None:
         # A version's slides are drawn on a thread of their own while the
         # reviewer reviews: what one thread changes in the plan as the other
@@ -4509,6 +5041,7 @@ class WorkRuns:
             "UPDATE SET status = excluded.status, plan = excluded.plan, log = "
             "excluded.log, final = excluded.final, ended_at = "
             "excluded.ended_at, updated_at = excluded.updated_at", row)
+        self._status_changed(run.id, run.status)
 
     @staticmethod
     def _row(row: Any) -> Dict[str, Any]:
@@ -4596,6 +5129,24 @@ class WorkRuns:
         rows = self.db.query("SELECT * FROM work_runs WHERE id = ?", (run_id,))
         return self._row(rows[0]) if rows else None
 
+    def handed_of(self, run_id: str) -> Optional[List[Any]]:
+        """WHAT A RUN HANDED, ALONE - its plan's "handed", read by SQLite itself, never its log nor the rest of its plan
+        (the user, 2026-12-08: the Work list 1.1-1.4 s, a thing's 22 runs read whole for it - "3个都改"); None for no
+        such run. Its plan not JSON SQLite can read: the whole run read, as `run`."""
+        try:
+            rows = self.db.query("SELECT json_extract(plan, '$.handed') AS handed FROM work_runs WHERE id = ?",
+                                 (run_id,))
+        except Exception:
+            run = self.run(run_id)
+            return None if run is None else list((run.get("plan") or {}).get("handed") or [])
+        if not rows:
+            return None
+        try:
+            handed = json.loads(rows[0]["handed"] or "null")
+        except (TypeError, ValueError):
+            handed = None
+        return handed if isinstance(handed, list) else []
+
     def work_folders(self, unit: Dict[str, Any]) -> List[Path]:
         """WHAT THIS PROJECT'S WORK MADE ITS OWN (the user, 2026-10-31): its
         folder in agent_work and each try's - only folders inside agent_work,
@@ -4667,6 +5218,17 @@ class WorkRuns:
         """Whether that run is working this moment."""
         live = self._running.get(run_id)
         return live is not None and live.alive()
+
+    def add_handed(self, run_id: str, item: Dict[str, Any]) -> bool:
+        """ONE MORE THING ON AN ENDED RUN'S LIST, BY CODE (the user, 2026-12-08: the reviewer's last points "也做 作为一个特殊
+        deliverable") - in place of one of the same kind and title; never while the run goes on. False when not added."""
+        row = self.run(run_id)
+        if row is None or self.run_going(run_id):
+            return False
+        plan = dict(row.get("plan") or {})
+        plan["handed"] = handed.kept(list(plan.get("handed") or []), dict(item, at=_now()))
+        self.db.execute("UPDATE work_runs SET plan = ? WHERE id = ?", (json.dumps(plan, ensure_ascii=False), run_id))
+        return True
 
     def save_handed(self, run_id: str, n: int, words: Any) -> Optional[Dict[str, Any]]:
         """WHAT WAS HANDED OVER, AS THE USER CHANGED IT (the user, 2026-11-01:
@@ -4775,6 +5337,10 @@ def _contract_brief(in_force: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
             "amended": bool(in_force.get("instructions"))}
 
 
+#: The longest command asked on a card: shown whole, and what is shown is what runs.
+OUTSIDE_SHOWN_MOST = 6000
+
+
 def _settle_requests(plan: Dict[str, Any], why: str) -> bool:
     """Every request still waiting for an answer, ended as not approved.
     Whether there was one."""
@@ -4782,6 +5348,12 @@ def _settle_requests(plan: Dict[str, Any], why: str) -> bool:
     for request in (plan.get("packages") or {}).get("requests") or []:
         if request.get("status") == PENDING:
             request.update(status=UNANSWERED, answered_at=_now(), note=why)
+            settled = True
+    # A COMMAND ASKED TO BE APPROVED: one on a card waits on there (2026-12-10) - one kept here alone, nobody to answer.
+    for request in plan.get("approvals") or []:
+        if isinstance(request, dict) and request.get("status") == PENDING:
+            request.update(**({"status": ON_ITS_CARD} if request.get("card") else
+                              {"status": UNANSWERED, "answered_at": _now(), "note": why}))
             settled = True
     # A wait on the model, too: a session continued looks at the model anew.
     for ask in plan_waits(plan):
@@ -4974,11 +5546,10 @@ class _Monitor:
                                cards=None, find=None, stages=None)
         self.tools.only = MONITOR_TOOLS
         self.tools.records_db = run.tools.records_db
-        self.tools.files_index = run.tools.files_index
-        self.tools.as_of = run.tools.as_of
         self.tools.leave_out = run.tools.leave_out
         self.tools.learned = run.tools.learned
         self.tools.people = run.tools.people
+        self.tools.searcher = run.tools.searcher
         self.tools.know_addresses(run.instruction)
         # The run ended or stopped: a look under way ends at its next tool.
         self.tools.stopped = lambda: self.stopped or run.stop_now or run.stopping
@@ -4987,6 +5558,10 @@ class _Monitor:
         """Something to look at: a tool of the agent's that writes or runs,
         or a turn ended (`turn`: its report and what is next)."""
         if self.stopped or (tool and tool not in MONITOR_ON):
+            return
+        if turn is not None and not tool:
+            with self._lock:                  # a turn ended: its report kept for the next look, none begun for it
+                self._turn = turn
             return
         with self._lock:
             self._due = True
@@ -5039,7 +5614,8 @@ class _Monitor:
                    f"IT SAYS IT DOES NEXT: {_clip(turn.get('next', ''), 800)}\n" if turn else ""),
                 said="\n".join(f"  - {one}" for one in self.said) or "  (nothing yet)")
             run._event("monitor", "stage", "The monitor looks at what the agent did")
-            said = run._ask(MONITOR_SYSTEM, [{"role": "user", "content": content}], self.tools,
+            said = run._ask(_unlearned(MONITOR_SYSTEM, MONITOR_UNLEARNED_WORDS, getattr(run, "finder", None)),
+                            [{"role": "user", "content": content}], self.tools,
                             writing=False, rounds=MONITOR_ROUNDS, work=False, who="monitor",
                             quiet=True,
                             language=in_english("the reminder, as the work agent reads it"))
@@ -5147,7 +5723,9 @@ class Run:
                  packages: Optional[str] = None, amend: str = "",
                  sound: bool = False, unconfined: bool = False,
                  approved_plan: str = "",
-                 way: str = FULL, tree: str = "", attempt: int = 0) -> None:
+                 way: str = FULL, tree: str = "", attempt: int = 0,
+                 call_task: str = "", live_key: str = "",
+                 stage: Optional[Dict[str, Any]] = None, from_chat: bool = False) -> None:
         from ...heartbeat.experience.stages import StageWriter
         from ...heartbeat.experience.store import ExperienceStore, LIVE
         self.owner = owner
@@ -5169,6 +5747,10 @@ class Run:
         #: The single model's tool calls so far - a turn with none, that does
         #: not say it is done, has not moved the work.
         self._worker_tools = 0
+        #: WHAT MOVED THE WORK, counted (PROGRESS_TOOLS; the user, 2026-11-24): files written, tools that change
+        #: something, questions new to the user - a turn that moved none of them only looked again.
+        self._writes_made = 0
+        self._progress_marks = 0
         #: The run's own minutes at its last progress point, and where in
         #: the log the round in progress began (None between rounds).
         self._point_minutes = 0.0
@@ -5289,9 +5871,10 @@ class Run:
         #: the full way's reviewer - a debugger way's too; nothing for the
         #: way with no context. Nothing a run does is learned. A debugger
         #: way is given nothing of its project's folders (debug "leave_out"),
-        #: and nothing learned after its try began (`_user_db`).
+        #: and nothing learned after its try began (`_user_db`). NONE WHILE `LEARNED_FOR_WORK` IS OFF (the user,
+        #: 2026-11-24): what the learning read is given to no reviewer or builder.
         self.finder = Finder(self._user_db(), _left_out(unit)) \
-            if self.variant in (FULL, QUICK) and \
+            if LEARNED_FOR_WORK and self.variant in (FULL, QUICK) and \
             self._user_db() is not None else None
         #: The questions asked last and not answered yet: their number in
         #: the asking answer -> their row in work_run_questions.
@@ -5310,6 +5893,29 @@ class Run:
             self.plan["attempt"] = self.attempt
         if not self.debug:
             self.plan["way"] = self.variant
+        # A WORK SESSION'S RUN (agent/work_stage/; the user, 2026-11-22: the redesign's work sessions): its calls made
+        # under the session's own task - its tier in the subscription's room (models/usage_budget.py: an urgent one
+        # important, the rest background) - and the work agent's turns in one live Claude Code process
+        # (live_turns.py). Kept in the plan: carried on, a run keeps them unless told again.
+        if call_task and not self.debug:
+            self.plan["call_task"] = str(call_task)
+        if live_key and not self.debug:
+            self.plan["live_key"] = str(live_key)
+        # HANDED OVER FROM THE CHAT (app.py assign_work; the user, 2026-11-23: "通过chat启动的事情，都算前台"): its every
+        # call foreground in the subscription's room (`_call`). Kept in the plan: a run carried on stays so.
+        if from_chat and not self.debug:
+            self.plan["started_from"] = "chat"
+        # ITS PROJECT, FOR ITS REVIEWER, ITS WAITS AND ITS DESIGN LOOP (agent/work_stage/, item 2b) - kept in the plan:
+        # a run carried on keeps it.
+        if stage and not self.debug:
+            self.plan["work_stage"] = {key: str(stage.get(key) or "") for key in ("project", "title", "chat")
+                                       if key != "chat" or stage.get("chat")}
+        self._live = None
+        if self.plan.get("live_key") and not self.debug:
+            from .live_turns import LiveStore, LiveTurns
+            db = getattr(owner, "db", None)
+            self._live = LiveTurns(str(self.plan["live_key"]), getattr(owner, "models", None),
+                                   store=LiveStore(db) if db is not None else None)
         self.plan["granted"] = [str(one) for one in runtime.policy.extra_writable]
         # Packages: how the user wants to be asked - kept from the run's
         # last session unless they chose again - and every request made.
@@ -5369,30 +5975,68 @@ class Run:
         self.tools.stopped = lambda: self.stop_now or self.stopping
         # WHAT THE USER GETS, AND HOW (handed.py): kept in the plan.
         self.tools.on_hand_over = self._hand_over
-        # The user's own records, to search while it plans in detail and works
-        # - and their own files (the local index). Neither for the single
-        # model, nor for the way with no context: what is compared there is
-        # what the user's own context brings.
+        # The user's own records, to search while it plans in detail and works.
+        # Neither for the single model, nor for the way with no context: what is
+        # compared there is what the user's own context brings. (Their own files
+        # are searched directly - no local index any more: the user, 2026-11-22.)
         local = self.variant not in (SINGLE, NO_CONTEXT)
         self.tools.records_db = self._user_db() if local else None
-        # A debugger way's: nothing written after its try began - of the
-        # files the local index finds, as of its records (`_user_db`).
-        self.tools.as_of = as_of.cutoff_of(self._user_db()) \
-            if local and self.debug and self._user_db() is not None else None
         # A debugger way's: nothing that rests on its project's folders, the
         # agent's own, or those the user named (debug "leave_out").
         self.tools.leave_out = _left_out(unit) if local else None
-        self.tools.files_index = getattr(owner, "local_index", None) if local else None
         # THE USER'S CONTACTS, to look people up in (the user, 2026-10-31) -
         # their own work only, never a way of the Work debugger.
         self.tools.people = self._contacts() if local and not self.debug else None
+        # THE ONE SEARCH OF THE USER'S RECORD (agent/search/; the user, 2026-11-28: "我觉得应该收拢search") - their own
+        # work only, never a way of the Work debugger.
+        self.tools.searcher = getattr(owner, "searcher", None) if local and not self.debug else None
         # THE AGENTS SOCIETY, to ask another person's agent (the user, 2026-11-10) - the user's own
         # work only.
         self.tools.society = getattr(owner, "society", None) if local and not self.debug else None
-        # THE MONITOR, changed as the chat changes it - never a protected one (the user, 2026-11-14) - the
-        # user's own work only.
-        self.tools.monitor = getattr(owner, "monitor", None) if local and not self.debug else None
+        # THE ACCOUNTS THE USER KEPT FOR THE AGENT (common/accounts.py, 2026-11-21) - the user's own work only.
+        self.tools.accounts = getattr(owner, "accounts", None) if local and not self.debug else None
+        self.tools.site_browser = getattr(owner, "site_browser", None) if local and not self.debug else None
+        # THE USER'S OWN CALENDAR, READ, ADDED TO AND CLOSED - NEVER DELETED (scheduler/core/agent_calendar.py; the user,
+        # 2026-11-23: "我的work agent是不是允许close calender event ... 所有的calender都以自己的为准") - the user's own
+        # work only; added through the chat's own schedule_task. A session's adds and closes pass its reviewer first.
+        self.tools.calendar = getattr(owner, "calendar", None) if local and not self.debug else None
+        self.tools.calendar_schedule = getattr(owner, "calendar_add", None) if local and not self.debug else None
+        # THE APPROVALS QUEUE'S HELD REMINDERS, EVENTS AND TO-DOS, APPROVED OR DECLINED WITH A REASON (agent/approvals.py
+        # decide_by_agent; the user, 2026-11-27: "要给work approve和拒绝request的工具") - the user's own work only.
+        self.tools.approvals_queue = getattr(owner, "approvals_queue", None) if local and not self.debug else None
+        # ROUTINES IT MAY ASK FOR (agent/routines.py; the user, 2026-11-26) - the user's own work only.
+        self.tools.routine = getattr(owner, "routine", None) if local and not self.debug else None
+        # EVERY SIGN-IN, EVERY PURCHASE AND THE LIKE, THE USER'S CLICK IN THE SIDE PANEL (common/action_requests.py; the
+        # user, 2026-11-22: "work里可以request") - the user's own work only; asked for this run and its project.
+        self.tools.action_requests = getattr(owner, "action_requests", None) if local and not self.debug else None
+        self.tools.asked_for = {"project": str(self.unit.get("id") or ""), "title": str(self.unit.get("name") or "")}
+        self.tools.await_action = self._await_action
+        # COMMANDS RUN AS THE USER, WITH THEIR OWN SIGN-INS (common/local_commands.py; the user, 2026-11-29) - the user's
+        # own work only.
+        self.tools.run_as_user = getattr(owner, "run_as_user", None) if local and not self.debug else None
+        self.tools.command_rules_config = getattr(owner, "command_rules_config", None)
+        self.tools.forbidden_folders = list(getattr(owner, "forbidden_folders", None) or [])
+        # A QUESTION FOR THE USER, TOLD WHEN THEY ARE NOT BUSY (app.ask_from_work; the user, 2026-11-22).
+        asking = getattr(owner, "ask_from_work", None) if local and not self.debug else None
+        self.tools.ask_user = ((lambda question, why, choices=None, kind="", same_as="", _run=self.id:
+                                asking(_run, question, why, choices=choices, kind=kind,
+                                       **({"same_as": same_as} if same_as else {})))
+                               if callable(asking) else None)
+        # WHAT IT STILL HAS OPEN WITH THE USER - this run's questions and its work's (app.work_questions; the user,
+        # 2026-11-24: one work session asked the same thing three times): in its brief and its ask_user's answer, each with
+        # its id - asked again only as same_as, never anew.
+        listing = getattr(owner, "work_questions", None) if local and not self.debug else None
+        self.tools.asked_questions = ((lambda also="", _run=self.id, _unit=str(self.unit.get("id") or ""):
+                                       listing(_run, _unit, also=also))
+                                      if callable(listing) else None)
         self.tools.run_id = self.id
+        # A WORK SESSION'S RUN (agent/work_stage/, item 2b): the reviewer before each outside step, set_waiting, the
+        # design loop.
+        if self.plan.get("work_stage") and local and not self.debug:
+            self._session_parts()
+        elif self.plan.get("started_from") == "chat" and local and not self.debug:
+            # HANDED OVER FROM THE CHAT: the same reference step as a session's (the user, 2026-11-23).
+            self._reference_step()
         #: Its versions, kept in its own folder - written through the work's
         #: policy, like everything else it writes.
         self.versions = VersionStore(self.run_dir, runtime.policy)
@@ -5432,6 +6076,7 @@ class Run:
                                           name, said, who="reviewer"),
                                       cards=self._open_cards, find=None, stages=None)
         self.review_tools.locked = list(self.tools.locked)
+        self.review_tools.searcher = self.tools.searcher       # the one search of the user's record
         self.review_tools.runs_code = ("run_python", "run_tests")
         # Tests that ran on exactly the same files: the work agent's, given
         # the reviewer, and the reviewer's, the work agent (tools.TestRuns).
@@ -5439,14 +6084,13 @@ class Run:
         self.review_tools.test_runs = self.tools.test_runs
         # And code that ran, by what it ran on (reuse.py) - the same way.
         self.review_tools.python_runs = self.tools.python_runs
+        # The user's example library, as the work agent has it (a work session's run; item 9).
+        self.review_tools.examples = getattr(self.tools, "examples", None)
         if self.finder is not None:
             self.review_tools.learned = _Learned(self.finder, lambda: self._facets)
             if self.variant == QUICK:
                 # No reviewer: the quick model opens them itself.
                 self.tools.learned = self.review_tools.learned
-        # The user's own files, searched by their words: the full way's
-        # reviewer, as its builder.
-        self.review_tools.files_index = self.tools.files_index
         self.review_tools.know_addresses(self.instruction)
         # The user's words for this line - said now, or when it was amended
         # before - are theirs too: the addresses in them exist.
@@ -5711,6 +6355,40 @@ class Run:
             self._note(("approval " if request.get("kind") == "action" else "package request ")
                        + request["status"], request=request["id"])
 
+    def _await_action(self, request_id: str, seconds: float) -> Optional[Dict[str, Any]]:
+        """THE USER'S CLICK WAITED FOR (common/action_requests.py; the user, 2026-11-22): the run says it waits for you
+        - in the side panel - while the asking call waits, up to `seconds`; its helpers and jobs go on. Looked at in
+        the database every ACTION_LOOK_SECONDS - the click comes in the agent's own process. Never answered here: no
+        answer to a run (`answer`) reaches one of these. Stopped, the wait ends. The request as it stands."""
+        from .tools import ACTION_LOOK_SECONDS
+        store = getattr(self.tools, "action_requests", None)
+        if store is None:
+            return None
+        row = store.get(request_id)
+        if row is None or row.get("status") != PENDING:
+            return row
+        event = threading.Event()                 # only says the run waits for you: nothing sets it
+        with self._answer_lock:
+            self._answers[request_id] = event
+        self.status = WAITING
+        self.activity = "waiting for you: your click in the side panel - " + _clip(str(row.get("what") or ""), 90)
+        self.owner.save(self)
+        began = time.time()
+        try:
+            while time.time() - began < seconds and not (self.stop_now or self.stopping):
+                event.wait(ACTION_LOOK_SECONDS)
+                row = store.get(request_id) or row
+                if row.get("status") != PENDING:
+                    break
+        finally:
+            with self._answer_lock:
+                self._answers.pop(request_id, None)
+            self.waited += time.time() - began
+            self.status = PAUSED if self.pause_asked else "running"
+            self.activity = ""
+            self._note("the user's click " + str(row.get("status") or ""), request=request_id)
+        return row
+
     def answer(self, request_id: str, allow: bool, note: str = "") -> Optional[Dict[str, Any]]:
         """The user's answer to a request; None for no such request. For a
         wait on the model, yes is "try again now", no "end the run"."""
@@ -5810,6 +6488,8 @@ class Run:
     def _tool_used(self, name: str, said: Dict[str, Any], who: str = "worker") -> None:
         if who == "worker":
             self._worker_tools += 1
+            if _moved_by(name, said):
+                self._progress_marks = int(getattr(self, "_progress_marks", 0) or 0) + 1
         result = json.dumps(said.get("result"), ensure_ascii=False, default=str)
         # Where its time went (tools.WorkTools.call): kept with it.
         timing = said.get("timing") if isinstance(said.get("timing"), dict) else None
@@ -6073,6 +6753,7 @@ class Run:
         try:
             self.owner.db.execute("UPDATE work_runs SET status = ?, updated_at = ? "
                                   "WHERE id = ?", (self.status, _now(), self.id))
+            self.owner._status_changed(self.id, self.status)
         except Exception:        # pragma: no cover - shown from memory anyway
             log.debug("could not write the status of %s", self.id, exc_info=True)
 
@@ -6205,10 +6886,13 @@ class Run:
                 "resumes_from": None}
 
     def _changed(self, action: str, paths: List[str], said: Dict[str, Any]) -> None:
-        """What the agent did, recorded as ITS activity - so the heartbeats
-        write it down as the agent's and draw nothing of the user's from it -
-        and kept for the final review."""
+        """What the agent did, kept for the final review - and NEVER put in the user's record of activity (the user,
+        2026-11-27: "这个为什么不能直接用代码保证不读呢" - put there as the agent's, the heartbeat wrote "The agent worked
+        on ..." states, and a deadline the work itself wrote came back from one as news). What it did is in its own
+        run's log, the Work panel and its thing's log."""
         changed = self.plan.setdefault("changed_files", [])
+        if paths:
+            self._writes_made = int(getattr(self, "_writes_made", 0) or 0) + 1      # progress (PROGRESS_TOOLS)
         if not hasattr(self, "_round_writes"):
             self._round_writes = set()
         self._round_writes.update(_where(one) for one in paths)
@@ -6226,23 +6910,6 @@ class Run:
                 target = Path(path).resolve()
                 if any(target == root or root in target.parents for root in granted):
                     written[str(target)] = sha_of_file(target) if target.is_file() else None
-        raw = self.owner.raw_store
-        # The Experience debugger's runs are kept apart from everything the
-        # heartbeats read: not even as the agent's own activity.
-        if raw is None or self.debug:
-            return
-        from ...common.events.models import ListenerEvent
-        try:
-            raw.add_event(ListenerEvent(
-                event_type=f"agent.work.{action.replace(' ', '_')}",
-                source="agent", application=APP_NAME,
-                data={"by": "agent", "run": self.id,
-                      "project": self.unit.get("name", ""),
-                      "action": action, "paths": list(paths)[:50],
-                      **({"path": paths[0]} if paths else {}),
-                      **{k: v for k, v in said.items() if k in ("url", "query")}}))
-        except Exception:        # pragma: no cover - a record, not the work
-            log.debug("could not record the agent's activity", exc_info=True)
 
     def _version(self, kind: str, label: str, message: Optional[Dict[str, Any]] = None,
                  **details: Any) -> Optional[Dict[str, Any]]:
@@ -6997,6 +7664,10 @@ class Run:
         #: What the text gives - its reasons and cases (`Review` names them
         #: and does not give them again).
         self.learned_found = {}
+        if not LEARNED_FOR_WORK:
+            # What was given of the learning before - kept with a run begun earlier - is given no more (the user,
+            # 2026-11-24).
+            return ""
         for one in keys:
             said = self.experience_given(one)
             if said and said.get("text"):
@@ -7143,7 +7814,9 @@ class Run:
         that review is using, left as they are."""
         key = f"criteria:{card.get('id', '')}" if card else (
             "contract" if "AMENDED" not in on else f"amendment:{int(time.time())}")
-        kept = self.experience_given(key) if not review.plain else None
+        # What was kept of the learning for it before, not given while `LEARNED_FOR_WORK` is off (2026-11-24).
+        kept = self.experience_given(key) if not review.plain and getattr(self, "finder", None) is not None \
+            else None
         if kept and kept.get("text"):
             if ahead:
                 return ""
@@ -7442,7 +8115,9 @@ class Run:
                                                + str(last_message.get("content") or ""))
         local.cut = False
         steps = {"n": 0, "began": time.time(), "asked": False, "tools": 0.0,
-                 "paused": self._paused_seconds(), "waited": float(getattr(self, "waited", 0.0))}
+                 "paused": self._paused_seconds(), "waited": float(getattr(self, "waited", 0.0)),
+                 # What the call holds now, and what it has read again over its steps (the caps by reading).
+                 "ctx": _tokens_of(system) + _tokens_of(messages), "read": 0}
 
         def model_seconds() -> float:
             """The call's own time: not its tools', the pauses' or the waits'."""
@@ -7452,7 +8127,9 @@ class Run:
 
         def capped() -> bool:
             return bool(cap) and not steps["asked"] and (
-                steps["n"] >= cap[0] or model_seconds() >= cap[1] * 60)
+                steps["n"] >= cap[0] or model_seconds() >= cap[1] * 60
+                or steps.get("ctx", 0) >= CALL_MOST_CONTEXT_TOKENS
+                or steps.get("read", 0) >= CALL_MOST_READ_TOKENS)
 
         def hand_over() -> str:
             steps["asked"] = True
@@ -7509,7 +8186,9 @@ class Run:
                 web_guard=getattr(tools, "guard", None),
                 # Without the sandbox: the work agent's calls, and its helpers'.
                 unconfined=self._unconfined_for(tools) if specs else None,
-                cancelled=lambda: self.stop_now, on_usage=self._usage_so_far))
+                cancelled=lambda: self.stop_now, on_usage=self._usage_so_far,
+                # A WORK SESSION'S RUN: the work agent's turns in one live Claude Code process (live_turns.py).
+                live=self._live_request(who, messages, system) if specs else None))
             self._turn(who, response, spent)
             calls = getattr(response, "tool_calls", None) or []
             if not calls:
@@ -7526,17 +8205,21 @@ class Run:
                 # its answer, so the exchange stays whole.
                 self._hold(f"before {batch[0].name}")
                 if self.stop_now or (work and self.stopping):
-                    answers: List[Any] = [{"error": "not run: the user stopped the run"}
-                                          for _ in batch]
+                    answers: List[Any] = [_refused(self, who, call.name, call.arguments,
+                                                   {"error": "not run: the user stopped the run"})
+                                          for call in batch]
                 else:
                     self.activity = f"{who}: {batch[0].name} " + _short_args(
                         batch[0].name, batch[0].arguments) + (
                         f" (and {len(batch) - 1} more read side by side)" if len(batch) > 1
                         else "")
                     ran_from = time.time()
-                    answers = _run_calls(tools, batch)
+                    answers = _run_calls(tools, batch, run=self, who=who)
                     steps["tools"] += time.time() - ran_from
                     steps["n"] += len(batch)
+                    # Read again by the next step: what the tools answered, the whole call so far.
+                    steps["ctx"] = steps.get("ctx", 0) + sum(_tokens_of(one) for one in answers)
+                    steps["read"] = steps.get("read", 0) + steps["ctx"]
                 # A picture it read goes as a picture (models/vision.py).
                 for call, said in zip(batch, answers):
                     results.append({"type": "tool_result", "tool_use_id": call.id,
@@ -7553,6 +8236,9 @@ class Run:
         # again in the same context (a deck sent back), it knows what it did.
         messages.append({"role": "assistant",
                          "content": _exchanges_text(response) + text})
+        live = getattr(self, "_live", None)
+        if live is not None and (getattr(response, "session", None) or {}).get("live"):
+            live.answered(messages[-1])              # said by the live process: it has heard it
         said = _as_json(text)
         # CUT OFF (2026-11-07): by the model's word, or by JSON left open - kept for the caller
         # (`_last_cut`), noted, and said to the model in its next turn on these messages.
@@ -7568,6 +8254,7 @@ class Run:
             said["interrupted"] = True
         # How long the call took, by its steps: the handovers measured.
         _MEASURED.last = {"steps": steps["n"],
+                          "context_tokens": int(steps.get("ctx", 0)), "read_tokens": int(steps.get("read", 0)),
                           "minutes": round((time.time() - steps["began"]) / 60, 1),
                           "model_minutes": round(model_seconds() / 60, 1),
                           "tool_minutes": round(steps["tools"] / 60, 1)}
@@ -7576,6 +8263,242 @@ class Run:
     #: The most tool calls one call that runs its tools itself may make, for
     #: each round of tools the run's own loop would have given it.
     NATIVE_CALLS_PER_ROUND = 3
+
+    def _live_request(self, who: str, messages: List[Dict[str, Any]], system: str) -> Optional[Dict[str, Any]]:
+        """`ModelRequest.live` for a work session's run (live_turns.py): the work agent's own turns only - never a
+        helper's, the reviewer's or the monitor's. None for every other run."""
+        live = getattr(self, "_live", None)
+        if live is None or who != "worker":
+            return None
+        try:
+            return live.request(messages, system)
+        except Exception:                      # pragma: no cover - the call goes as it always did
+            log.debug("the live session of %s could not be asked for", self.id, exc_info=True)
+            return None
+
+    # -- A WORK SESSION'S RUN (agent/work_stage/, the redesign's item 2b) ---------------------------------------------
+    def _session_parts(self) -> None:
+        """THE WORK STAGE'S PARTS OF A SESSION'S RUN (the user, 2026-11-22, the redesign's sections 3, 15, 17, 30): its
+        REVIEWER before each outside step - a fresh call of the run's own model, never its live session, given the
+        project's md, work.md and the project's context (agent/work_stage/reviewer.py) - its waits (`set_waiting`)
+        and its design loop (`design_loop`). Its final check is the same reviewer (`_final_checks`)."""
+        from ..work_stage import design as _design, reviewer as _reviewer, waits as _waits
+        tools = self.tools
+        book = self.plan.setdefault("stage_review", {})
+        if book.get("stopped") or book.get("final"):
+            # A SESSION OF ITS OWN (carried on with new to-dos, or begun again): its checkpoints counted afresh - what
+            # stopped the one before is kept beside.
+            book.setdefault("earlier", []).append({key: book.pop(key) for key in ("stopped", "final", "points")
+                                                   if key in book})
+            book["earlier"] = book["earlier"][-5:]
+            (self.plan.get("check_fixes") or {}).pop(_reviewer.KIND, None)
+        # NO REVIEWER BEFORE EACH OUTSIDE STEP ANY MORE (the user, 2026-11-30: "只有监督，最后deliverable出来的时候审核一下
+        # 就行"): the monitor watches while it works; its reviewer looks once, at its end (`_final_checks`). Each step
+        # that sends, publishes or deletes with a kept account still waits for the user's own click. THE SECRETARY'S
+        # QUESTION ALONE stays (2026-11-30: "只把'秘书式提问'加回来 ... 可以的"): before a message or an invitation on
+        # the Agents Society - a work from the chat's too - held for their click where a secretary would ask first.
+        # A STEP ON THE USER'S SCREEN HANDED TO THE MAIN CHAT AGENT - a work begun from the chat (tools.py
+        # hand_screen_step_to_chat; the user, 2026-11-30).
+        tools.hand_to_chat = getattr(self.owner, "hand_to_chat", None) if self._chat_task() else None
+        # ITS REPORTS FOR THE MAIN AGENT, which knows it by them alone (tools.py report_to_chat; the user, 2026-11-30).
+        tools.report_to_chat = getattr(self.owner, "report_to_chat", None) if self._chat_task() else None
+        db = getattr(self.owner, "db", None)
+        tools.before_outside = _reviewer.SecretaryCheck(
+            book,
+            call=lambda request: self._call(_reviewer.KIND, request), context=self._session_context,
+            work=self._session_work, requests=tools.action_requests,
+            ask=tools._ask_action if tools.action_requests is not None else None,
+            stop=self._session_stop, save=lambda: self.owner.save(self), run_id=self.id,
+            call_task=str(self.plan.get("call_task") or ""),
+            written_before=(lambda to: _written_to_before(db, to)) if db is not None else None)
+        tools.extra["set_waiting"] = (_waits.SPEC, self._session_wait)
+        tools.extra["waiting_done"] = (_waits.DONE_SPEC, self._session_wait_done)
+        # WHAT IT HANDED THAT NO LONGER MATTERS, marked at its summary (agent/work_stage/work_record.py; 2026-12-01)
+        from ..work_stage.work_record import OBSOLETE_SPEC
+        tools.extra["deliverables_obsolete"] = (OBSOLETE_SPEC, self._session_obsolete)
+        # THE USER'S EXAMPLE LIBRARY (learning/examples.py, item 9; the user, 2026-11-22, the redesign's sections 12 and
+        # 17): `find_examples` for the worker - its project's own a little first - and the same for its reviewer and its
+        # design loop. None where the application has none.
+        library = getattr(getattr(self.owner, "work_stage", None), "examples", None)
+        project = str((self.plan.get("work_stage") or {}).get("project") or "")
+        tools.examples = library.finder(project) if library is not None else None
+        tools.extra["design_loop"] = (_design.SPEC, _design.DesignLoop(
+            self.folder, self.plan.setdefault("design", {}), readable=tools._readable, own=self._session_own,
+            check_url=tools.check_address, save=lambda: self.owner.save(self), examples=tools.examples))
+        # THE ITEMS AND THE PEOPLE, TO LOOK AT (the user, 2026-11-25; agent/states/lookups.py): the items, a state
+        # whole, a person's card and their whole history - none that the run's own tools already name.
+        lookups_for = getattr(getattr(self.owner, "work_stage", None), "lookups_for", None)
+        if callable(lookups_for):
+            try:
+                lookups = lookups_for(project)
+            except Exception:
+                lookups = None
+                log.debug("the items and people could not be offered to the session", exc_info=True)
+            if lookups is not None:
+                own = {one.name for one in tools._all_specs()}
+                for spec in lookups.specs():
+                    if spec.name not in own:
+                        tools.extra[spec.name] = (spec, lambda args, _name=spec.name: lookups.run(_name, args))
+        # WHOM TO ASK, AND WHAT PASSED WITH THEM (agent/people_ask.py; the user, 2026-12-01): this run's own - the user's
+        # rules for dealing with people given with its first search
+        people_for = getattr(self.owner, "people_ask_for", None)
+        if callable(people_for):
+            try:
+                people = people_for(f"a work: {project or self.id}")
+            except Exception:
+                people = None
+                log.debug("whom to ask could not be offered to the session", exc_info=True)
+            if people is not None:
+                for spec in people.specs():
+                    tools.extra[spec.name] = (spec, lambda args, _name=spec.name: people.run(_name, args))
+        # THE USER'S CODING SESSIONS (agent/coding_sessions.py; the user, 2026-12-06): listed, read, spoken into - one open
+        # in a terminal handed to the chat to type (a work never takes the screen).
+        sessions_for = getattr(self.owner, "coding_sessions_for", None)
+        if callable(sessions_for):
+            try:
+                sessions = sessions_for(screen=False)
+            except Exception:
+                sessions = None
+                log.debug("the coding sessions could not be offered to the session", exc_info=True)
+            if sessions is not None:
+                for spec in sessions.specs():
+                    tools.extra[spec.name] = (spec, lambda args, _name=spec.name: sessions.run(_name, args))
+        self._reference_step()
+
+    def _reference_step(self) -> None:
+        """THE REFERENCE STEP (agent/work_stage/references.py; the user, 2026-11-23: "原则上每个task都要找至少1个reference"):
+        each candidate opened is judged - fits or not, and why - into the run's plan; its hand-over waits for one. A work
+        session's run, and work handed over from the chat (the user, 2026-11-23: "这个工作agent也是要和work一样有reference
+        (相当于开始一个work agent)"). THE USER'S OWN EARLIER WORK OF THE SAME TYPE offered and judged first, before the web
+        (`own_earlier`: "他做的时候有用我的lesson吗，有找example reference吗")."""
+        from ..work_stage import references as _refs
+        tools = self.tools
+        if getattr(tools, "examples", None) is None:
+            library = getattr(getattr(self.owner, "work_stage", None), "examples", None)
+            tools.examples = library.finder("") if library is not None else None
+        book = self.plan.setdefault("references", {})
+        if "own_first" not in book:
+            try:
+                book["own_first"] = _refs.own_earlier(getattr(tools, "examples", None), getattr(self.owner, "db", None),
+                                                      self.instruction[:3000], besides=self.id)
+            except Exception:
+                log.debug("the user's own earlier work could not be looked for", exc_info=True)
+                book["own_first"] = []
+        if self.plan.get("started_from") == "chat" and not self.plan.get("work_stage"):
+            # WORK FROM THE CHAT: one of the user's own earlier work judged before the web, held by code (references.py).
+            book["own_first_held"] = True
+        tools.extra[_refs.TOOL] = (_refs.SPEC, _refs.ReferenceJudge(
+            book, tools, self.folder / "evidence" / _refs.SNAPSHOTS,
+            save=lambda: self.owner.save(self), run_id=self.id))
+        giving = tools.handlers.get("hand_over")
+        if giving is not None:
+            # A RESULT HANDED TO THE USER WAITS FOR IT TOO (hand_over) - the same rule as saying it is done.
+            def _hand_over_judged(args: Dict[str, Any], _give: Any = giving) -> Any:
+                why = _refs.ready(self.plan.get("references"))
+                if why:
+                    return {"error": f"NOT HANDED OVER - THE REFERENCE STEP first ({why}): judge a reference with "
+                                     "judge_reference - or say none_found after looking - then hand it over again"}
+                return _give(args)
+            tools.handlers["hand_over"] = _hand_over_judged
+
+    def _session_context(self) -> str:
+        """The user's rules and the project's context, as the session's reviewer reads them - from the work stage of
+        the application this run is in (its own process's)."""
+        stage = getattr(self.owner, "work_stage", None)
+        project = str((self.plan.get("work_stage") or {}).get("project") or "")
+        if stage is None or not project:
+            return "(the user's rules could not be read here)"
+        # With what the run does: the user's own examples that match it are given too (item 9) - and the references it
+        # judged "fits" and used, to check their form borrowed and their content not copied (the user, 2026-11-23).
+        from ..work_stage.references import used_text
+        used = used_text(self.plan.get("references"))
+        return stage.review_context(project, work=self._session_work()) + ("\n\n" + used if used else "")
+
+    def _session_work(self) -> str:
+        """What the session's run is doing - the to-dos it was given, and those it was carried on with."""
+        text = self.instruction or ""
+        at = text.find("WHAT TO DO NOW")
+        parts = [text[at:at + 3000] if at >= 0 else text[:3000]]
+        parts += [_clip(str(one), 2000) for one in (self.plan.get("words") or [])[-2:]]
+        return "\n\n".join(one for one in parts if one.strip())
+
+    def _session_todos(self) -> List[str]:
+        words = "\n".join([self.instruction or "", *[str(one) for one in self.plan.get("words") or []]])
+        return list(dict.fromkeys(re.findall(r"to-do ([\w.:-]+?):", words)))
+
+    def _session_stop(self, why: str) -> None:
+        """STOPPED BY THE REVIEWER (three fails at one checkpoint): every tool refuses from now - the agent answers
+        with what it has - and the run ends so (`_alone_turns`)."""
+        self.stop_reason = str(why or "stopped by the reviewer")
+        self.tools.halted = lambda: True
+        self._event("reviewer", "verdict", f"Stopped by the reviewer: {_clip(self.stop_reason, 200)}",
+                    verdict="stopped")
+        self._note("stopped by the reviewer", why=self.stop_reason)
+
+    def _session_wait(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """`set_waiting`: one of the session's to-dos waits - kept with the run, taken by the work stage with its
+        report (agent/work_stage/waits.py)."""
+        from ..work_stage import waits as _waits
+        wait, why = _waits.checked(args, self._session_todos())
+        if why:
+            return {"error": why}
+        self.plan.setdefault("stage_waits", []).append(wait)
+        self._note("waiting", todo=wait["todo"], waits_for=wait["for"], until=wait["until"])
+        self.owner.save(self)
+        # TAKEN AT ONCE (the user, 2026-12-01: "上传之后能不能马上更新waiting for XX的状态" - "可以的"): the thing waiting
+        # from now, not when the run ends - its report takes it no second time (the same key)
+        scheduler = getattr(getattr(self.owner, "work_stage", None), "wait_scheduler", None)
+        stage = self.plan.get("work_stage") or {}
+        if scheduler is not None and stage.get("project"):
+            try:
+                scheduler.take_now(wait, str(stage["project"]), str(stage.get("title") or ""), str(self.id))
+            except Exception:
+                log.warning("a wait could not be taken at once", exc_info=True)
+        return {"waiting": wait["todo"], "until": wait["until"], "how": wait["how"],
+                "said": "Kept: it is not worked while it waits; its arrival wakes this project's session. End your "
+                        "turn with your report, saying what it waits for."}
+
+    def _session_obsolete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """`deliverables_obsolete`: what this thing's work handed, marked as no longer mattering (or again mattering)."""
+        record = getattr(self.owner, "work_record", None)
+        thing = str((self.plan.get("work_stage") or {}).get("project") or "")
+        if record is None or not thing:
+            return {"error": "only a work on a thing keeps a record of what it handed"}
+        titles = [str(one) for one in args.get("titles") or [] if str(one).strip()][:40]
+        if not titles:
+            return {"error": "give the titles, as they were handed"}
+        return record.mark(thing, titles, str(args.get("why") or ""), undo=bool(args.get("undo")))
+
+    def _session_wait_done(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """`waiting_done`: what came of a to-do's wait - the parts that came, or the whole wait over - kept with the run,
+        taken by the work stage with its report (agent/work_stage/stage.py `_take_wait_done`)."""
+        from ..work_stage import waits as _waits
+        said, why = _waits.done_checked(args, self._session_todos())
+        if why:
+            return {"error": why}
+        # AT ONCE, TO THE WAIT SCHEDULER (the user, 2026-12-01): its panel changes now; a wait not taken yet (set in this
+        # same run) - with the report, as before.
+        scheduler = getattr(getattr(self.owner, "work_stage", None), "wait_scheduler", None)
+        try:
+            if scheduler is not None and scheduler.done_now(said, ""):
+                said = dict(said, taken=True)
+        except Exception:
+            log.warning("what came of a wait could not be taken at once", exc_info=True)
+        self.plan.setdefault("stage_waits_done", []).append(said)
+        self._note("waiting done", todo=said["todo"], came=said["came"], all=said["all"])
+        self.owner.save(self)
+        return {"kept": said["todo"], "said": "Kept: taken with your report - the parts not marked keep waiting."}
+
+    def _session_own(self, path: Any) -> bool:
+        try:
+            target = Path(str(path)).resolve()
+        except (OSError, ValueError):
+            return False
+        for root in self.tools.writable:
+            root = Path(root).resolve()
+            if target == root or root in target.parents:
+                return True
+        return False
 
     def _tool_runner(self, tools: WorkTools, specs: List[Any], who: str, work: bool,
                      quiet: bool, rounds_left: int, steps: Optional[Dict[str, Any]] = None,
@@ -7593,27 +8516,34 @@ class Run:
         made = {"n": 0}
 
         def run(name: str, arguments: Dict[str, Any]) -> Any:
+            # Each refusal and each failure written down (`_refused`, `_watched`; the user, 2026-11-24).
+            def no(said: Dict[str, Any]) -> Dict[str, Any]:
+                return _refused(self, who, name, arguments, said)
             if name not in offered:
-                return {"error": f"no tool {name} here"}
+                return no({"error": f"no tool {name} here"})
             self._hold(f"before {name}")
             if self.stop_now or (work and self.stopping):
-                return {"error": "not run: the user stopped the run - answer now, "
-                                 "with the JSON object"}
+                return no({"error": "not run: the user stopped the run - answer now, "
+                                    "with the JSON object"})
             if not self._going(work=work, quiet=True):
-                return {"error": "not run: the run has no room left - answer now, "
-                                 "with the JSON object, from what you have"}
+                return no({"error": "not run: the run has no room left - answer now, "
+                                    "with the JSON object, from what you have"})
             if capped is not None and hand_over is not None and (
                     capped() or (steps or {}).get("asked")):
-                return {"error": "not run: " + hand_over()}
+                return no({"error": "not run: " + hand_over()})
             made["n"] += 1
             if made["n"] > most:
-                return {"error": "That is all the room for tools: answer now, "
-                                 "with the JSON object."}
+                return no({"error": "That is all the room for tools: answer now, "
+                                    "with the JSON object."})
             self.activity = f"{who}: {name} {_short_args(name, arguments)}"
             if steps is not None:
                 steps["n"] += 1
             ran_from = time.time()
-            said = tools.call(name, arguments or {})
+            said = _watched(self, who, name, arguments, lambda: tools.call(name, arguments or {}))
+            if steps is not None:
+                # Each native step reads the whole call so far, and what this tool answered joins it.
+                steps["ctx"] = steps.get("ctx", 0) + _tokens_of(said)
+                steps["read"] = steps.get("read", 0) + steps["ctx"]
             if steps is not None:
                 # Its tools' time is not the model's (the cap's minutes).
                 steps["tools"] = steps.get("tools", 0.0) + time.time() - ran_from
@@ -7645,9 +8575,12 @@ class Run:
         call is made in this session (`ModelShut`).
 
         Anything else ends the run, as before. Stopping now ends any wait."""
+        # THE MONITOR, LEAN (the user, 2026-11-29: "永久lean吧"; MONITOR_ON): with the agent's own tools alone, sent
+        # without the client's own words and tools (claude_code_provider LEAN_WITH_ITS_TOOLS).
+        lean_monitor = who == "monitor"
         # A call with tools may read with the client's own reading tools -
         # denied every place this run may not read.
-        if request.tools and request.native_read is None and not request.unconfined:
+        if request.tools and request.native_read is None and not request.unconfined and not lean_monitor:
             unreadable = self._unreadable()
             if unreadable is not None:
                 request = replace(request, native_read=unreadable)
@@ -7660,6 +8593,19 @@ class Run:
         # token chart (CHECK_TASKS); asked as any call of the run is.
         if who in CHECK_TASKS and request.task == "work_run":
             request = replace(request, task=CHECK_TASKS[who])
+        # A WORK SESSION'S REVIEWER (agent/work_stage/reviewer.py): under the session's own tier - an urgent one's
+        # important, the rest background.
+        if who == "stage" and request.task == "work_run":
+            from ..work_stage.reviewer import task_for
+            request = replace(request, task=task_for(self.plan.get("call_task")))
+        # A WORK SESSION'S RUN: its calls under the session's own task (its tier in the subscription's room).
+        if request.task == "work_run" and self.plan.get("call_task"):
+            request = replace(request, task=str(self.plan["call_task"]))
+        # A RUN HANDED OVER FROM THE CHAT: every call of it - the worker's, its reviewer's, its final quality and
+        # privacy checks - carries it, foreground, never held for the room (models/usage_budget.py tier_of; the user,
+        # 2026-11-23: "通过chat启动的事情，都算前台").
+        if self.plan.get("started_from") == "chat":
+            request = replace(request, metadata={**(request.metadata or {}), "started_from": "chat"})
         attempt = 0
         # Since when this call has failed for the moment; and whether you
         # were already asked about it - then a failure waits for you again.
@@ -7988,14 +8934,19 @@ class Run:
                     "They are installed without asking the user, and each install "
                     "is recorded for them: ask only for what the work needs.")
         system = ALONE_SYSTEM if self.alone else AGENT_SYSTEM
+        # WHERE THINGS ARE (the user, 2026-11-22): for the user's own work - never a way of the Work
+        # debugger, given the user only as they were when its try began (as_of.py), which their
+        # conversation records since would undo.
+        where_things_are = ("\n" + WHERE_THINGS_ARE + "\n"
+                            if self.variant not in (SINGLE, NO_CONTEXT) and not self.debug else "")
         return system.replace("{environment}", self._environment_text()).replace(
-            "{packages}", packages) \
+            "{packages}", packages).replace("{where_things_are}", where_things_are) \
             + "\n\n" + handed.HAND_OVER_RULES \
             + "\n\n" + (handed.PROJECT_GUIDE_RULES if self._a_whole_project()
                          else handed.MANY_RESULTS_GUIDE_RULES) \
             + "\n\n" + WRITING_RULES \
             + self._what_they_use() \
-            + ("\n\n" + QUICK_RULES.replace(
+            + ("\n\n" + _unlearned(QUICK_RULES, QUICK_UNLEARNED_WORDS, getattr(self, "finder", None)).replace(
                 "{too_big}", QUICK_TOO_BIG if getattr(self.owner, "thorough_open", True) else "")
                if self.variant == QUICK else "") \
             + ("\n\n" + UNCONFINED_RULES if self.unconfined else "") \
@@ -8209,7 +9160,8 @@ class Run:
             return command, shell, cwd, f"not a folder: {cwd}"
         from .unconfined import forbidden
         places = self._unconfined_places()
-        why = forbidden(command, places) or forbidden(str(cwd), places)
+        # where its words lead from that folder, however written (the user, 2026-12-05: "work也可以一起改")
+        why = forbidden(command, places, cwd) or forbidden(str(cwd), places)
         return command, shell, cwd, why
 
     def _judge(self, command: str, cwd: Path) -> Tuple[str, str]:
@@ -8233,7 +9185,9 @@ class Run:
             raise
         except Exception as exc:              # judged unsure: ask
             said = {"verdict": "ask", "why": f"it could not be judged ({exc})"[:200]}
-        verdict = "allow" if str(said.get("verdict") or "").lower() == "allow" else "ask"
+        said_verdict = str(said.get("verdict") or "").lower()
+        # "refuse": the agent's own data or where sign-ins are kept, however written (the user, 2026-12-05: "可以的")
+        verdict = said_verdict if said_verdict in ("allow", "refuse") else "ask"
         answer = (verdict, _clip(str(said.get("why") or ""), 300))
         self._judged[key] = answer
         return answer
@@ -8249,6 +9203,10 @@ class Run:
             self._denied("run_outside", {"command": command}, never)
             return {"error": f"refused: {never}", "refused": True}
         verdict, why = self._judge(command, cwd)
+        if verdict == "refuse":
+            self._denied("run_outside", {"command": command}, why)
+            return {"error": f"refused: {why} - the agent's own data or where sign-ins are kept, never "
+                             "reached here, not even with the user's approval", "refused": True}
         if verdict != "allow":
             self._denied("run_outside", {"command": command}, why)
             return {"error": f"refused - it needs the user's approval: {why}. Find another "
@@ -8312,17 +9270,60 @@ class Run:
     def _request_approval(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """request_approval: ONE exact command, asked of the user - only
         after the run has seen something refused, and the model has tried
-        other ways; never what is never done. Approved, run once."""
+        other ways; never what is never done. Approved, run once.
+        ON A CARD OF ITS OWN (the user, 2026-12-10: "把卡存进数据库，重启后还是同一张。你点了就跑一次，结果交回给 work"): kept in
+        the database (common/action_requests.py `request_outside`), run by the application at the click (app.py), what
+        came of it read here - a restart between loses nothing: the same card is waited for again, by its id or by
+        the same command; another command while one waits is told of it. Only a run with no cards (a debugger way's)
+        asks as before, in its own memory."""
         from .unconfined import TRIED_AT_LEAST
+        tools = getattr(self, "tools", None)
+        store = getattr(tools, "action_requests", None)
+        ident = str(args.get("id") or "").strip()
+        if ident:
+            row = store.get(ident) if store is not None else None
+            if row is None or row.get("kind") != "outside" or row.get("run") != self.id:
+                return {"error": f"no command of this work waits under {ident}"}
+            return self._on_its_card(row)
         command, shell, cwd, never = self._command_asked(args)
+        judged = self._judged.get(f"{cwd}\n{command}") or ("", "")
+        if not never and judged[0] == "refuse":
+            never = judged[1] or "it reaches the agent's own data or where sign-ins are kept"
         if never:
             return {"error": f"refused: {never} - not even with the user's approval",
                     "refused": True}
+        instead = str(args.get("instead_of") or "").strip()
+        if store is not None:
+            if len(command) > OUTSIDE_SHOWN_MOST or len(str(cwd)) > 300:
+                return {"error": f"too long to show the user whole (at most {OUTSIDE_SHOWN_MOST} characters; its folder's "
+                                 "path 300) - make it shorter"}
+            mine = [one for one in store.of_run(self.id) if one.get("kind") == "outside"]
+            same = store.outside_print(self.id, command, shell, str(cwd))
+            for one in reversed(mine):
+                if one["fingerprint"] == same and (one["status"] in ("pending", "approved") or (
+                        one["status"] in ("used", "declined") and not one["asks"].get("heard")
+                        and not one["asks"].get("told"))):
+                    return self._on_its_card(one)
+            waiting = [one for one in mine if one["status"] == "pending" and one["id"] not in self._answers]
+            if instead and instead not in [one["id"] for one in waiting]:
+                return {"error": f"instead_of: no command of this work waits under {instead}"}
+            if [one for one in waiting if one["id"] != instead]:
+                return {"error": "a card of yours still waits for the user - one at a time: wait for it (id alone), or, "
+                                 "this command in its place, ask with instead_of",
+                        "waiting": [{"id": one["id"], "command": str(one["asks"].get("shows") or "")[:600]}
+                                    for one in waiting]}
         why = str(args.get("why") or "").strip()
         tried = [str(one).strip() for one in (args.get("tried") or []) if str(one).strip()]
         tried = list(dict.fromkeys(one for one in tried if len(one) >= 10))
         refused_since = int(self.plan.get("denials_made") or 0) - int(
             self.plan.get("denials_at_ask") or 0)
+        # WHAT IS ASKED FIRST (UNCONFINED_RULES; the user, 2026-12-08): a device moved, software installed, something
+        # deleted - asked straight away, nothing refused or tried before.
+        acts = str(args.get("acts") or "").strip()
+        if acts:
+            refused_since, tried = max(refused_since, 1), tried + [f"asked first: {acts}"] * TRIED_AT_LEAST
+        if instead:                                  # the one it takes the place of was refused before it was asked
+            refused_since = max(refused_since, 1)
         if refused_since < 1:
             return {"error": "nothing has been refused since you last asked - try it first "
                              "(run_outside, or your own tools): ask only for what was refused"}
@@ -8333,11 +9334,19 @@ class Run:
         if not why:
             return {"error": "say why it is needed (why)"}
         self.plan["denials_at_ask"] = int(self.plan.get("denials_made") or 0)
+        if store is not None:
+            if instead:
+                store.withdraw(instead, "asked again with another command", run=self.id)
+            asked = getattr(tools, "asked_for", None) or {}
+            return self._on_its_card(store.request_outside(
+                command, shell, str(cwd), why, acts=_clip(acts, 200), tried=None if acts else tried, run=self.id,
+                project=str(asked.get("project") or ""), project_title=str(asked.get("title") or "")))
         request = {"id": f"act_{uuid.uuid4().hex[:10]}", "kind": "action",
                    "command": command[:4000], "shell": shell, "cwd": str(cwd),
-                   "why": why[:600], "tried": [_clip(one, 300) for one in tried[:6]],
+                   "why": why[:600], "tried": [] if acts else [_clip(one, 300) for one in tried[:6]],
+                   **({"acts": _clip(acts, 200)} if acts else {}),
                    "asked_at": _now(), "status": PENDING,
-                   "what": "run outside the sandbox: " + _clip(command, 80)}
+                   "what": (_clip(acts, 60) + ": " if acts else "run outside the sandbox: ") + _clip(command, 80)}
         self.plan.setdefault("approvals", []).append(request)
         self._note("asked to approve a command", command=_clip(command, 300),
                    why=_clip(why, 300), request=request["id"])
@@ -8361,6 +9370,36 @@ class Run:
                       {"command": _clip(command, 200)})
         return dict(said, approved=True)
 
+    def _on_its_card(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """A COMMAND'S CARD WAITED FOR, with no end but the user's answer or the run's own: the application runs it at
+        their click, and what came of it is given here. The run's plan keeps a line of it, for its session."""
+        from .tools import ACTION_LOOK_SECONDS, RUN_MOST_SECONDS, outside_unfinished
+        store, asks = self.tools.action_requests, row.get("asks") or {}
+        kept = self.plan.setdefault("approvals", [])
+        request = next((one for one in kept if one.get("id") == row["id"]), None)
+        if request is None:
+            request = {"id": row["id"], "card": True, "kind": "action"}
+            kept.append(request)
+        request.update(command=str(asks.get("shows") or ""), shell=asks.get("shell", ""), cwd=asks.get("cwd", ""),
+                       why=row["why"], tried=list(asks.get("tried") or []), asked_at=row["created_at"],
+                       status=PENDING, note="", what=row["what"])
+        self._note("asked to approve a command", command=_clip(request["command"], 300), why=_clip(row["why"], 300),
+                   request=row["id"])
+        self._event("worker", "permission", f"asks you to approve: {_clip(request['command'], 120)}", request=row["id"])
+        row = self._await_action(row["id"], float("inf")) or row
+        ends = time.monotonic() + RUN_MOST_SECONDS + 60
+        while outside_unfinished(row) and time.monotonic() < ends and not (self.stop_now or self.stopping):
+            time.sleep(ACTION_LOOK_SECONDS)
+            row = store.get(row["id"]) or row
+        result = (row.get("asks") or {}).get("result") or {}
+        request.update(status={"pending": ON_ITS_CARD, "approved": APPROVED, "declined": DENIED, "used":
+                               ("done" if result.get("ok") else FAILED) if result else APPROVED}.get(row["status"], UNANSWERED),
+                       answered_at=row.get("answered_at") or "", returncode=result.get("returncode"),
+                       note="" if row["status"] in ("used", "pending") else str(row.get("note") or ""))
+        if row["status"] == "used":
+            self._changed("ran outside the sandbox, approved", [], {"command": _clip(request["command"], 200)})
+        return self.tools._action_said(row)
+
     def _helper_tools(self, parent: WorkTools, kind: str, who: str,
                       halted: Dict[str, bool]) -> WorkTools:
         """A helper's tools: the parent's - its sandbox, the files it may not
@@ -8373,7 +9412,7 @@ class Run:
                           install=parent.install if kind == "worker" else None,
                           stages=parent.stages)
         for name in ("packages_dir", "locked", "guard", "test_runs", "python_runs", "records_db",
-                     "files_index", "learned", "as_of", "runs_code", "only"):
+                     "learned", "runs_code", "only", "searcher"):
             setattr(tools, name, getattr(parent, name))
         tools.stopped = lambda: parent.stopped() or halted["halt"]
         tools.halted = lambda: halted["halt"]
@@ -8619,6 +9658,8 @@ class Run:
                 self.tools.stop_jobs()
             except Exception:        # pragma: no cover - each ends at its time
                 log.debug("could not stop the jobs of %s", self.id, exc_info=True)
+            # THE WORK'S SESSION OUTLIVES THE RUN (live_turns.py; the user, 2026-11-30: one session a work): not ended
+            # here - its next run resumes it by its record.
             self._wait_ahead()
             # KEY POINT: the session ended - finished, paused, stopped.
             self._end_version()
@@ -8701,6 +9742,15 @@ class Run:
         if learned:
             parts.append("\n" + learned)
         parts.append("\nYOU MAY WRITE IN: " + str(self.folder))
+        if self._judged_work() and "judge_reference" in self.tools.extra:
+            # THE REFERENCE STEP (agent/work_stage/references.py): a session's opening says its rule; work from the chat
+            # is told it here - and both their own earlier work of the same type, first.
+            from ..work_stage import references as _refs
+            if not plan.get("work_stage"):
+                parts.append("\n" + _refs.SESSION_RULE)
+            own = _refs.own_first_text(plan.get("references"))
+            if own:
+                parts.append("\n" + own)
         # WHAT THE USER CHANGED of what it handed over: gone on from (handed.py).
         changed = handed.users_version(list(plan.get("handed") or []))
         if changed:
@@ -8710,13 +9760,109 @@ class Run:
                 folder=str(self.folder), last=str(plan.get("last_report"))[:12000],
                 next=f"WHAT YOU SAID YOU WOULD DO NEXT: {plan['next']}"
                 if plan.get("next") else ""))
+        # WHAT IT HANDED OVER ALREADY - in every brief, so a run carried on (a restart, the scheduler, the user's
+        # answer) never hands the same again as new (the user, 2026-11-30: "每次Pick up的时候都要说明之前的完成的卡的内容，
+        # 告诉他之前做过了就append或者不做" - "改").
+        made = handed_so_far(list(plan.get("handed") or []))
+        if made:
+            parts.append("\n" + made)
+        # WHAT IT ASKED THE USER AND STILL WAITS FOR - in every brief: at the start, continued, started again when its
+        # conversation grew too long, handed over (the user, 2026-11-24: a session asked the same thing three times).
+        asked = asked_open_text(getattr(self, "tools", None))
+        if asked:
+            parts.append("\n" + asked)
         return "\n".join(filter(None, parts))
+
+    def _asked_open_text(self) -> str:
+        return asked_open_text(getattr(self, "tools", None))
+
+    # -- paused for the user's answer (the user, 2026-11-24: "可以") ---------------------------------------------------
+    def _progress_mark(self) -> tuple:
+        """Where what moves the work stands now (PROGRESS_TOOLS): files written, tools that changed something, the
+        to-dos waited for, what was handed over."""
+        waits = frozenset(str((one or {}).get("todo") or "") for one in self.plan.get("stage_waits") or []
+                          if isinstance(one, dict))
+        return (int(getattr(self, "_writes_made", 0) or 0), int(getattr(self, "_progress_marks", 0) or 0), waits,
+                len(self.plan.get("handed") or []))
+
+    def _progressed_since(self, mark: tuple) -> bool:
+        """Anything moved since `mark` - a file, a change, a question new to the user, a wait new for a to-do (a wait
+        set again for the same one is not), something handed over."""
+        now = self._progress_mark()
+        return now[0] > mark[0] or now[1] > mark[1] or bool(now[2] - mark[2]) or now[3] > mark[3]
+
+    def _open_questions(self) -> List[Dict[str, Any]]:
+        """The questions this work still has open with the user (WorkTools.asked_questions) - [] where none can be
+        known (a debugger's way, a test)."""
+        listing = getattr(self.tools, "asked_questions", None)
+        if not callable(listing):
+            return []
+        try:
+            return [one for one in listing() or [] if isinstance(one, dict) and one.get("id")]
+        except Exception:
+            log.debug("the questions still open could not be read", exc_info=True)
+            return []
+
+    def _waits_left(self) -> List[Dict[str, Any]]:
+        """WHAT IT STILL WAITS FOR, AS THE WAITS' OWN RECORD SAYS (agent/work_stage/waits.py; the user, 2026-12-10: "决定要不要
+        停时，改看公告板"). The run's own list (`stage_waits`) is what it ever set: a thing keeps one run (2026-11-29), and a
+        run carried on ended waiting for what had come two days before. Whether one came is the model's to say, kept
+        there; here only what is left is read. One the record has not taken yet counts as set."""
+        own = [one for one in self.plan.get("stage_waits") or [] if isinstance(one, dict)]
+        kept = getattr(getattr(getattr(self.owner, "work_stage", None), "wait_scheduler", None), "waits", None)
+        if not own or kept is None:
+            return own
+        try:
+            taken = {str(one.get("key") or "") for one in kept.all()}
+            going = {str(one.get("todo") or ""): one for one in kept.active()}
+        except Exception:
+            log.warning("the waits' record could not be read", exc_info=True)
+            return own
+        left: Dict[str, Dict[str, Any]] = {}
+        for one in own:
+            todo = str(one.get("todo") or "")
+            if f"{self.id}|{one.get('set_at')}|{one.get('todo')}" not in taken:
+                left[todo] = one
+            elif todo in going:
+                left[todo] = going[todo]
+        return list(left.values())
+
+    def _all_waiting(self) -> bool:
+        """Every to-do this run was given waits still (none named in its brief: the waits set are all it has)."""
+        waited = {str(one.get("todo") or "") for one in self._waits_left()}
+        todos = self._session_todos()
+        return bool(waited) and (not todos or set(todos) <= waited)
+
+    def _paused_for_wait(self, why: str) -> str:
+        """ENDED WAITING ON SOMEONE ELSE (WAITING_OTHERS): no more model calls; its folder, plan and report kept - the wait
+        it set wakes its session when what it waits for comes (agent/work_stage/waits.py `arrival`, every minute in code)
+        or its day is past."""
+        wait = (self._waits_left() or [{}])[-1]
+        self.stop_reason = (f"waiting for {_clip(wait.get('for'), 200)}"
+                            + (f" from {_clip(wait.get('from'), 80)}" if wait.get("from") else "")
+                            + (f" until {wait.get('until')}" if wait.get("until") else "") + f" ({why})")
+        self._note("ended waiting on others", waits_for=wait.get("for"), until=wait.get("until"), why=why)
+        self._event("run", "waiting", "Ended for now - waiting for " + _clip(wait.get("for"), 160))
+        self.owner.save(self)
+        return "waiting on others"
+
+    def _paused_for_answer(self, waiting: List[Dict[str, Any]], why: str) -> str:
+        """PAUSED FOR THE USER'S ANSWER: no more model calls; the run ends WAITING_ANSWER, its folder, plan and report
+        kept - their answer carries it on from here (app.py `_work_question_answered`, `WorkRuns.continue_run`)."""
+        asked = waiting[-1]
+        self.stop_reason = f"waiting for your answer to: {_clip(asked.get('question'), 200)} ({why})"
+        self.plan["waiting_on"] = [str(one["id"]) for one in waiting][:8]
+        self._note("paused for the user's answer", questions=self.plan["waiting_on"], why=why)
+        self._event("run", "waiting", "Paused - waiting for your answer: " + _clip(md_line(asked.get("question")), 160))
+        self.owner.save(self)
+        return "waiting for answer"
 
     def _monitor_brief(self) -> str:
         """What the monitor is told of the work: the task, the user's
         instruction and words, and what was learned of how they work."""
         words = [str(one) for one in self.plan.get("words") or []]
-        learned = str((self.experience_given("quick") or {}).get("text") or "")
+        # Nothing the learning read, while `LEARNED_FOR_WORK` is off (the user, 2026-11-24).
+        learned = str((self.experience_given("quick") or {}).get("text") or "") if self.finder is not None else ""
         return "\n".join(filter(None, [
             f"THE TASK: {self.unit.get('name', '')}", self._description_text(),
             f"WHAT THE USER ASKED: {_clip(self.instruction or 'carry the work forward', 8000)}",
@@ -8792,18 +9938,31 @@ class Run:
         if self.resumed:
             self._note("continued", phase="work")
         else:
-            self._note("instruction", text=self.instruction[:500])
+            # THE WHOLE INSTRUCTION GIVEN TO IT (the user, 2026-11-30: "这里要显示agent到底给了什么instruction") - the
+            # line shows its start, opened its whole.
+            self._note("instruction", text=self.instruction[:INSTRUCTION_KEPT])
         if self.amend_words:
             # No contract to amend: the words join the task, as said.
             self._note("branch instruction", text=self.amend_words)
             self.plan["words"] = [*[str(one) for one in self.plan.get("words") or []],
                                   self.amend_words]
+            if self.plan.get("work_stage"):
+                # A SESSION CARRIED ON WITH NEW TO-DOS: a hand-over of its own - its references judged afresh
+                # (agent/work_stage/references.py).
+                from ..work_stage.references import new_hand_over
+                new_hand_over(self.plan)
+                judge = (self.tools.extra.get("judge_reference") or (None, None))[1]
+                if judge is not None:
+                    judge.book = self.plan["references"]
+                    judge.book.setdefault("verdicts", [])
         self._stage("alone", "Quick: one agent with what was learned of your work, on "
                     "its own judgement - it works until it says it is done"
                     if self.variant == QUICK else
                     "One model on its own: no contract, no reviewer, no "
                     "stages - it works until it says it is done")
         messages: List[Dict[str, Any]] = [{"role": "user", "content": self._alone_brief()}]
+        # A WORK FROM THE CHAT WATCHED TOO (the user, 2026-11-30, after a draft told someone to change DNS where it is
+        # not kept: "从chat开始的work也要加monitor 和reviewer").
         if self.variant == QUICK and self.monitor is None:
             self.monitor = _Monitor(self)
             # Its reminders go with the agent's next tool result.
@@ -8824,10 +9983,43 @@ class Run:
             number = int(self.plan.get("round") or 0) + 1
             self._stage(f"turn {number}", f"Turn {number}")
             tools_before = self._worker_tools
+            mark = self._progress_mark()
+            # CAPPED AS A BUILDER CALL IS, by its steps, minutes and what it reads (2026-11-22) - till
+            # ALONE_HANDOVERS_MOST, then the last call is let finish.
+            handovers = int(self.plan.get("handovers") or 0)
             said = self._ask(self._system(), messages, self.tools, writing=True,
-                             rounds=WORK_TOOL_ROUNDS, pause=ALONE_PAUSE)
+                             rounds=WORK_TOOL_ROUNDS, pause=ALONE_PAUSE,
+                             cap=(CALL_MOST_STEPS, CALL_MOST_MINUTES)
+                             if handovers < ALONE_HANDOVERS_MOST else None)
             if not said:
                 return "paused"
+            if (self.plan.get("stage_review") or {}).get("stopped"):
+                # STOPPED BY THE SESSION'S REVIEWER at an outside step (agent/work_stage/reviewer.py): its answer is
+                # its report; nothing more is done.
+                report = str(said.get("report") or "").strip() if isinstance(said, dict) else ""
+                if report:
+                    self.plan["last_report"] = report[:20000]
+                self.owner.save(self)
+                return "review stopped"
+            note = said.get("handover") if isinstance(said, dict) else None
+            if isinstance(note, dict) and not said.get("interrupted") and self._going():
+                # HANDED OVER: a fresh call goes on from the brief and the note - not from all that was read.
+                measured = dict(getattr(_MEASURED, "last", None) or {})
+                self.plan["handovers"] = handovers + 1
+                self.plan["handover"] = {"calls": handovers + 1, "note": note}
+                self._note("call handed over", call=handovers + 1, steps=measured.get("steps"),
+                           context_tokens=measured.get("context_tokens"), read_tokens=measured.get("read_tokens"),
+                           minutes=measured.get("minutes"),
+                           next=[_clip(str(one), 160) for one in note.get("next") or []][:3])
+                self._event("worker", "handover",
+                            f"Call {handovers + 1} handed over after {measured.get('steps', '?')} tool steps, "
+                            f"about {round((measured.get('read_tokens') or 0) / 1e6, 1)}M tokens read "
+                            "- a fresh call goes on from its note",
+                            full=json.dumps(note, ensure_ascii=False, indent=1))
+                messages[:] = [{"role": "user", "content": self._alone_brief() + "\n\n" + ALONE_HANDED_OVER.format(
+                    calls=handovers + 2, note=_plain(json.dumps(note, ensure_ascii=False, indent=1))[:12000])}]
+                self.owner.save(self)
+                continue
             answer = messages[-1].get("content") if messages[-1].get("role") == "assistant" \
                 else ""
             report = str(said.get("report") or "").strip() or str(answer or "").strip()
@@ -8839,9 +10031,11 @@ class Run:
             if cut:
                 report = (report + " [cut off at the output limit]").strip()
             done = said.get("done") is True and not interrupted and not cut
+            # MOVED, OR ONLY LOOKED AGAIN (PROGRESS_TOOLS; the user, 2026-11-24).
+            moved = self._progressed_since(mark)
             progress = ("done" if done else "interrupted" if interrupted
                         else "cut off" if cut
-                        else "went on" if used else "no tool used")
+                        else "went on" if moved else "looked again only" if used else "no tool used")
             self.plan["round"] = number
             self.plan.setdefault("rounds", []).append({
                 "n": number, "card": f"Turn {number}", "objective": _clip(report, 300),
@@ -8874,6 +10068,19 @@ class Run:
                         notes="\n".join(f"  - {one}" for one in notes))})
                     quiet = 0
                     continue
+            if done and self._judged_work() and "judge_reference" in self.tools.extra:
+                # THE REFERENCE STEP, ENFORCED BY CODE (agent/work_stage/references.py; the user, 2026-11-23: "这个每个
+                # task都要有"): not handed over until a reference was judged "fits", or none could be found after
+                # looking - sent back at most MOST_REFUSALS times, then let finish with the want in its report.
+                from ..work_stage.references import refusal
+                refused = refusal(self.plan.setdefault("references", {}))
+                if refused and self._going():
+                    self._note("sent back for a reference", times=self.plan["references"].get("refused"))
+                    self._event("reviewer", "verdict", "Not handed over yet: no reference judged to fit",
+                                verdict="not passed")
+                    self.owner.save(self)
+                    messages.append({"role": "user", "content": refused})
+                    continue
             if done:
                 if not self._checks_on():
                     return "complete"
@@ -8881,13 +10088,22 @@ class Run:
                 # both pass - what they found goes back to it to fix.
                 checked, findings = self._final_checks()
                 if checked == "passed":
+                    if findings and self.plan.get("work_stage") and self._going():
+                        self.plan["small_fixes_told"] = True
+                        messages.append({"role": "user", "content": SMALL_FIXES.format(findings="\n".join(
+                            f"  - {_plain(one.get('say', ''))}{' - ' + one['file'] if one.get('file') else ''}"
+                            for one in findings))})
+                        quiet = 0
+                        continue
                     return "complete"
                 if checked == "failed":
                     return "check failed"
                 if not self._going():
                     return "paused"
                 messages.append({"role": "user", "content": ALONE_CHECKS_FAILED.format(
-                    which=("whether it keeps the user's private information private"
+                    which=("the reviewer: privacy, the user's rules in the mds, and the goal"
+                           if self.plan.get("work_stage") else
+                           "whether it keeps the user's private information private"
                            if self.variant == QUICK else "its quality, and whether it "
                            "keeps the user's private information private"),
                     findings="\n".join(
@@ -8896,10 +10112,30 @@ class Run:
                         for one in findings))})
                 quiet = 0
                 continue
-            quiet = 0 if used else quiet + 1
+            # NO SPINNING (the user, 2026-11-24: "可以" - 267 turns re-checking for a file only the user could bring):
+            # a turn that only looked again counts as one that did nothing; STALLS_TO_STOP of them in a row, and the run
+            # stops - noted in its log. With a question of its own open, it pauses at the first: nothing more is asked
+            # of the model until the user answers (`_paused_for_answer`).
+            quiet = 0 if moved else quiet + 1
+            waiting = self._open_questions()
+            if waiting and (not moved or said.get("until_answered") is True):
+                self._version("turn", f"Turn {number}: {progress}",
+                              message=commit_message(said, re.split(r"(?<=[.!?。])\s", report)[0]
+                                                     or f"Turn {number}"),
+                              round=number, progress=progress)
+                return self._paused_for_answer(waiting, "it said it can do nothing more until answered"
+                                               if said.get("until_answered") is True and moved
+                                               else "its last turn made no progress")
+            # SUSPENDED AT ONCE (the user, 2026-11-26: "如果是认为要等待那就应该挂起等待loop呀"): at the end of the turn that
+            # set the wait when every to-do of its own waits; else at the first turn that does not move - never a turn
+            # spent looking again for what it waits for.
+            if self._waits_left() and (self._all_waiting() or not moved):
+                return self._paused_for_wait("every to-do of it waits" if self._all_waiting()
+                                             else "nothing more to do but wait")
             if quiet >= STALLS_TO_STOP:
-                self.stop_reason = (f"{STALLS_TO_STOP} turns in a row without a tool "
-                                    "used or the work said to be done")
+                self.stop_reason = (f"{STALLS_TO_STOP} turns in a row with no progress - nothing written, changed, "
+                                    "asked anew or done, only looked again - and the work not said to be done")
+                self._note("stopped: no progress", turns=quiet)
                 return "stalled"
             # KEY POINT: a turn ended, and the work goes on.
             self._version("turn", f"Turn {number}: {progress}",
@@ -8931,8 +10167,10 @@ class Run:
         done, and its report - the run's final word, as it wrote it."""
         finished = ended == "complete"
         self.status = {"complete": DONE, "paused": NOT_FINISHED, "stalled": STALLED,
-                       "check failed": CHECK_FAILED,
-                       "thorough": NEEDS_THOROUGH}.get(ended, NOT_FINISHED)
+                       "check failed": CHECK_FAILED, "review stopped": STOPPED_BY_REVIEW,
+                       "thorough": NEEDS_THOROUGH,
+                       "waiting for answer": WAITING_ANSWER,
+                       "waiting on others": WAITING_OTHERS}.get(ended, NOT_FINISHED)
         if finished:
             self.plan["phase"] = "done"
             self._hand_over_its_report()
@@ -8942,9 +10180,11 @@ class Run:
                                  "final_review": []}
         report = str(self.plan.get("last_report") or "")
         # The README of what was made, when anything was - quick work only
-        # when it made more than one file: an email needs none.
+        # when it made more than one file: an email needs none. AND ONLY WHEN THIS RUN WROTE SOMETHING (the user,
+        # 2026-12-02: "README 只在这次续跑改了文件时才重写。 可以的") - a run carried on that changed nothing leaves it.
         made = [one for one in self.plan.get("changed_files") or [] if Path(one).exists()]
-        if (len(made) > 1 if self.variant == QUICK else (finished or made)):
+        wrote = int(getattr(self, "_writes_made", 0) or 0) > 0
+        if (len(made) > 1 and wrote if self.variant == QUICK else (finished or made)):
             self._readme(finished, alone=True)
         total = {k: int((self.plan.get("total") or {}).get(k, 0)) + int(self.used.get(k, 0))
                  for k in ("calls", "tokens_in", "tokens_out")}
@@ -8962,8 +10202,18 @@ class Run:
             f"{self.used['tokens_in'] + self.used['tokens_out']} tokens "
             f"({self.used['tokens_in']} in, {self.used['tokens_out']} out), "
             f"{round(self._minutes(), 1)} minutes", "",
-            "## Its report", "", report or "(none)"]))
+            "## Its report", "", report or "(none)"]
+            # A WORK SESSION'S RUN: the references it used and every verdict (agent/work_stage/references.py).
+            + (["", "## Its references", ""] + self._references_lines() if self._judged_work() else [])))
         self._note("ended", status=self.status, reason=self.stop_reason)
+
+    def _judged_work(self) -> bool:
+        """A run whose hand-over waits for a judged reference: a work session's, or work handed over from the chat."""
+        return bool(self.plan.get("work_stage")) or self.plan.get("started_from") == "chat"
+
+    def _references_lines(self) -> List[str]:
+        from ..work_stage.references import summary, summary_lines
+        return summary_lines(summary(self.plan.get("references")))
 
     def _record_instruction(self, root: Dict[str, Any]) -> None:
         """What the user asked, kept as the goal they set: a stage of the
@@ -9851,6 +11101,15 @@ class Run:
         if judged.get("complete") and not fix:
             self.plan["stalls"] = 0
             return "complete"
+        # PAUSED FOR THE USER'S ANSWER (the user, 2026-11-24: "可以"): a question of its own open, and a round that wrote
+        # nothing or did not move - no more rounds until they answer. (Without one, STALLS_TO_STOP rounds that do not
+        # move end it, as before - `_after_stall`.)
+        waiting = self._open_questions()
+        if waiting and (progress in ("stalled", "regressed") or not getattr(self, "_round_writes", None)):
+            return self._paused_for_answer(waiting, "its last round made no progress")
+        if self._waits_left() and (self._all_waiting() or progress in ("stalled", "regressed")):
+            return self._paused_for_wait("every to-do of it waits" if self._all_waiting()
+                                         else "nothing more to do but wait")
         if progress in ("stalled", "regressed"):
             return self._after_stall(number)
         self.plan["stalls"] = 0
@@ -10624,13 +11883,24 @@ class Run:
             self.tester_tools.label = "the tester"
             self.tester_tools.test_runs = self.tools.test_runs
             self.tester_tools.python_runs = self.tools.python_runs
+            # A work session's final reviewer looks in the user's example library too (item 9): "does it look like
+            # the user's?"
+            self.tester_tools.examples = getattr(self.tools, "examples", None)
         return self.tester_tools
 
     def _checks_on(self) -> bool:
         """Whether the two final checks are made: for every run - each way of
         the Work debugger, and the user's own work alike. (Off only where the
-        application is driven by its tests with models of their own.)"""
+        application is driven by its tests with models of their own.) A WORK FROM THE CHAT TOO (the user, 2026-11-30:
+        "从chat开始的work也要加monitor 和reviewer")."""
         return bool(getattr(self.owner, "final_checks", True))
+
+    def _chat_task(self) -> bool:
+        """A TASK BEGUN FROM THE CHAT (`work_stage.chat`): the user talks to it in its panel; its screen steps and
+        reports go to the main chat agent. Watched and reviewed as any work (the user, 2026-11-30: "从chat开始的work也要加
+        monitor 和reviewer" - it was "对chat 发起的工作，不需要审核/监督" earlier that day)."""
+        stage = self.plan.get("work_stage") if isinstance(self.plan.get("work_stage"), dict) else {}
+        return str(stage.get("chat") or "") == "1"
 
     def _final_checks(self) -> Tuple[str, List[Dict[str, Any]]]:
         """THE TWO FINAL CHECKS, quality and privacy, each by a context of its
@@ -10656,6 +11926,36 @@ class Run:
         # is the user's to read.
         kinds = ((("privacy", PRIVACY_SYSTEM),) if self.variant == QUICK
                  else (("quality", QUALITY_SYSTEM), ("privacy", PRIVACY_SYSTEM)))
+        # A WORK SESSION'S RUN (agent/work_stage/reviewer.py; the user, 2026-11-22): THE REVIEWER - privacy, the
+        # user's rules, the goal, with the project's md, work.md and the project's context - in place of the privacy
+        # check alone, whose list it carries; three fails and the run stops for the user.
+        session = bool(self.plan.get("work_stage"))
+        rules = ""
+        if session:
+            from ..work_stage import reviewer as _reviewer
+            kinds = ((_reviewer.KIND, _reviewer.FINAL_SYSTEM),)
+            rules = _reviewer.FINAL_RULES.format(rules=self._session_context())
+            # THE DELIVERABLES ONLY (the user, 2026-12-02: "审查应该看的就是deliverable和文件要求（task description)吧，工作的
+            # 步骤好像不需要") - looked at again only when they changed since it passed, and at most MOST_REVIEWS times a
+            # work, across its runs ("跨续跑也设一个总上限").
+            files = _deliverables_of(files)
+            book = self.plan.setdefault("stage_review", {})
+            prints = _prints_of(files, self._handed_text())
+            if self.plan.pop("small_fixes_told", None):
+                book["passed_prints"] = prints
+                self._note("final check", check=_reviewer.KIND, passed=True,
+                           problems=["its small things fixed - not reviewed again"])
+                return "passed", []
+            if prints and prints == book.get("passed_prints"):
+                self._event("reviewer", "verdict", "The reviewer: passed before, and the deliverables are unchanged "
+                            "since - not looked at again", verdict="passed", problems=0)
+                return "passed", []
+            if int(book.get("reviews") or 0) >= _reviewer.MOST_REVIEWS:
+                self.stop_reason = (f"the reviewer has looked at this work {int(book.get('reviews') or 0)} times across "
+                                    "its runs - what it made goes to the user as it is, not reviewed again")
+                _reviewer.final_stopped(book, int(book.get("reviews") or 0), [{"say": self.stop_reason}])
+                self._note("final check", check=_reviewer.KIND, passed=False, problems=[self.stop_reason])
+                return "failed", []
         if not self._going(work=False):
             return "fix", []
         own = self._own_plans_text()
@@ -10680,10 +11980,14 @@ class Run:
                     + (TESTED_FOR_QUALITY.format(tested=json.dumps(
                         {key: tested.get(key) for key in ("promises", "findings")},
                         ensure_ascii=False)[:8000]) if kind == "quality" and tested else "")
-                    + (OWN_PLAN_CHECK.format(plan=own) if kind == "privacy" and own else "")
+                    + (OWN_PLAN_CHECK.format(plan=own) if kind in ("privacy", "stage") and own else "")
+                    + (rules if kind == "stage" else "")
                     + beside}],
                 self._testing_tools(), writing=False, work=False, who=kind)
+        if session:
+            book["reviews"] = int(book.get("reviews") or 0) + 1
         answers = self._at_once([check(kind, system) for kind, system in kinds])
+        small: List[Dict[str, Any]] = []
         for (kind, system), said in zip(kinds, answers):
             said = said if isinstance(said, dict) else {}
             problems = [one for one in said.get("problems") or [] if isinstance(one, dict)]
@@ -10705,13 +12009,52 @@ class Run:
                 verdict="passed" if passed else "not passed", problems=len(serious))
             self._note("final check", check=kind, passed=passed,
                        problems=[one.get("say") for one in serious][:6])
+            # THE SMALL THINGS (a session's): sent back with what must change, or, passed, to be fixed once.
+            lows = [one for one in problems if one not in serious] if session else []
             if not passed:
                 failing.append(kind)
                 findings += [dict(one, say=f"[{label}] {one.get('say', '')}", by=kind)
-                             for one in serious]
+                             for one in serious + lows]
+            else:
+                small += [dict(one, say=f"[{label}] {one.get('say', '')}", by=kind) for one in lows]
+        if session:
+            # A REFERENCE'S CONTENT COPIED INTO THE WORK - found by the code itself, beside the reviewer's look (agent/
+            # work_stage/references.py; the user, 2026-11-23: "学习style, 方式什么的，不要学content"): a "high" problem
+            # of the reviewer's checkpoint.
+            from ..work_stage import references as _refs
+            try:
+                copies = _refs.copied(files, _refs.reference_texts(_refs.used(self.plan.get("references")),
+                                                                   getattr(self.tools, "examples", None)))
+            except Exception:
+                log.debug("the work could not be compared with its references", exc_info=True)
+                copies = []
+            if copies:
+                label = CHECK_LABELS[_reviewer.KIND]
+                findings += [dict(one, say=f"[{label}] {one['say']}", by=_reviewer.KIND) for one in copies]
+                if _reviewer.KIND not in failing:
+                    failing.append(_reviewer.KIND)
+                kept.setdefault(_reviewer.KIND, {})["passed"] = False
+                kept[_reviewer.KIND].setdefault("problems", []).extend(copies)
+                self._note("final check", check="references", passed=False,
+                           problems=[one["say"] for one in copies][:6])
         if not failing:
+            if session:
+                book["passed_prints"] = prints
+                return "passed", small
             return "passed", []
-        spent = [kind for kind in failing if int(fixes.get(kind) or 0) >= CHECK_FIXES]
+        # The session's reviewer: MOST_FAILS fails at this checkpoint - the first and the fixes after it - stop it.
+        most = {"stage": (_reviewer.MOST_FAILS - 1) if session else CHECK_FIXES}
+        spent = [kind for kind in failing if int(fixes.get(kind) or 0) >= most.get(kind, CHECK_FIXES)]
+        if session and "stage" in failing:
+            book = self.plan.setdefault("stage_review", {})
+            final = book.setdefault("final", {"fails": 0, "reasons": []})
+            final["fails"] = int(final.get("fails") or 0) + 1
+            final["reasons"] = (list(final.get("reasons") or []) + [
+                _clip(one.get("say"), 600) for one in findings if one.get("by") == "stage"])[-12:]
+            if "stage" in spent:
+                _reviewer.final_stopped(book, final["fails"], [
+                    {"say": one} for one in final["reasons"]],
+                    last=[one for one in findings if one.get("by") == "stage"])
         if spent:
             self.stop_reason = "; ".join(
                 f"the {CHECK_LABELS[kind]} did not pass after {CHECK_FIXES} rounds of fixes"
@@ -10784,7 +12127,9 @@ class Run:
         self.status = {"complete": DONE, "paused": NOT_FINISHED, "stalled": STALLED,
                        "stop": STOPPED_BY_REVIEW, "blocked": BLOCKED,
                        "no contract": NO_CONTRACT,
-                       "check failed": CHECK_FAILED}.get(ended, NOT_FINISHED)
+                       "check failed": CHECK_FAILED,
+                       "waiting for answer": WAITING_ANSWER,
+                       "waiting on others": WAITING_OTHERS}.get(ended, NOT_FINISHED)
         if self.stop_now and not finished:
             # Stopped at once: it did not wrap up, nor say where it was.
             self.status = STOPPED_AT_ONCE
@@ -10815,7 +12160,14 @@ class Run:
         if not self._going(work=False):
             return None
         self._stage("readme", "The README of what was made: how to check it and use it")
-        brief = ("\n".join([f"WHAT WAS ASKED: {self.instruction}",
+        # IN THE WORK'S OWN SESSION, AS ANY OTHER TURN (the user, 2026-12-02: "我觉得README就和其它的一样好了，不用单独操作"):
+        # the same instructions, the same tools and words as the work's - a call made otherwise was a session of its
+        # own, the work's ended for it and its record lost (none of 24 resumed, 2026-12-01/02); and where its process
+        # has heard the work, nothing of it told again.
+        live = getattr(self, "_live", None)
+        in_session = alone and live is not None and live.has_heard()
+        brief = "THE WORK IS AT ITS END FOR NOW." if in_session else (
+                "\n".join([f"WHAT WAS ASKED: {self.instruction}",
                             f"ITS REPORT: {self.plan.get('last_report') or '(none)'}",
                             "FILES IT CHANGED:",
                             *[f"  - {one}" for one in (self.plan.get("changed_files") or [])[:60]]])
@@ -10824,8 +12176,8 @@ class Run:
             unfinished="" if finished else (
                 "\nTHE WORK IS NOT FINISHED: say what exists so far, and what is left."))}]
         try:
-            said = self._ask(self._system(), messages, self.tools, writing=False, work=False,
-                             language=in_display("the README"))
+            said = self._ask(self._system(), messages, self.tools, writing=alone, work=False,
+                             language=WORK_LANGUAGE if alone else in_display("the README"))
         except Exception:        # pragma: no cover - the report is there anyway
             log.warning("the README of %s could not be written", self.id, exc_info=True)
             return None
@@ -11151,6 +12503,19 @@ class Run:
         self._event("worker", "milestone",
                     f"Handed to you: {item['kind']} - {_clip(item.get('title'), 160)}"
                     + (f" ({item['way']})" if item.get("way") else ""))
+        # A DELIVERABLE CHANGED, TOLD TO THE MAIN AGENT (the user, 2026-11-30: the email was fixed in its instructions, and
+        # the main agent, not knowing, fixed the copy in Gmail apart - "When a work changes a deliverable, report it to
+        # the main agent ... 就可以了"): a work from the chat, one of the same kind and title handed again, its words
+        # changed - what it says now.
+        if same and handed.shown(same[0]) != handed.shown(item):
+            reporting = getattr(self.owner, "report_to_chat", None)
+            if callable(reporting) and self._chat_task():
+                try:
+                    reporting({"run": self.id, "updated": {"kind": item.get("kind"), "title": item.get("title")},
+                               "report": f"DELIVERABLE CHANGED - {item.get('kind')} \u201c{item.get('title')}\u201d now "
+                                         f"reads (in its instructions panel):\n{handed.shown(item)[:3000]}"})
+                except Exception:
+                    log.debug("a deliverable's change could not be told to the main agent", exc_info=True)
         if item.get("ready"):
             try:
                 self.owner.save(self)                    # to open while the next is made
@@ -11167,6 +12532,10 @@ class Run:
         else False and what they found. Not made where the checks are off."""
         if not self._checks_on():
             return True, []
+        # A WORK SESSION'S: REVIEWED ONCE, AT ITS END (`_final_checks`; the user, 2026-11-30) - not each way as it is
+        # handed over.
+        if self.plan.get("work_stage"):
+            return True, []
         if not self._going(work=False):
             return False, ["the run is stopping - it opens once the run is done"]
         label = f"{item.get('title') or item.get('kind')} ({item.get('way')})"
@@ -11181,6 +12550,11 @@ class Run:
                  else (("quality", QUALITY_SYSTEM), ("privacy", PRIVACY_SYSTEM)))
         work = ("  (no files: only this one way, handed over now)\n\n" + WAY_CHECKED
                 + handed.shown(item)[:12000])
+        if self.plan.get("work_stage"):
+            # A WORK SESSION'S RUN: its reviewer, with the user's rules (agent/work_stage/reviewer.py).
+            from ..work_stage import reviewer as _reviewer
+            kinds = ((_reviewer.KIND, _reviewer.FINAL_SYSTEM),)
+            work += _reviewer.FINAL_RULES.format(rules=self._session_context())
 
         def check(kind: str, system: str) -> Callable[[], Dict[str, Any]]:
             beside = ("\n\n" + BESIDE.format(folder=self.checks_folder / f"way-{kind}")
@@ -11213,10 +12587,10 @@ class Run:
         return not found, found
 
     def _own_plans_text(self) -> str:
-        """WHAT IT SAYS IT WOULD DO ON ITS OWN (heartbeat/agenda/execute.py, OWN_PLAN_HEADING), as
+        """WHAT IT SAYS IT WOULD DO ON ITS OWN (agent/work/own_plan.py, OWN_PLAN_HEADING), as
         the one-click approval reads it: in what it hands over, and in its last report - each once;
         "" when it wrote none."""
-        from ...heartbeat.agenda.execute import own_plan
+        from .own_plan import own_plan
         texts = [str(one.get("text") or "") for one in self.plan.get("handed") or []
                  if isinstance(one, dict)]
         texts.append(str(self.plan.get("last_report") or ""))
@@ -11403,6 +12777,9 @@ class Review:
         #: nothing of the user's experience is retrieved for it, nor said to
         #: it - its questions are asked without what they say of it.
         self.plain = getattr(run, "variant", FULL) == NO_CONTEXT
+        #: GIVEN NOTHING THE LEARNING READ (`LEARNED_FOR_WORK` off, the user 2026-11-24 - or none to be had): told
+        #: nothing of reasons and cases (REVIEWER_SYSTEM_UNLEARNED, UNLEARNED_WORDS).
+        self.unlearned = not self.plain and getattr(run, "finder", None) is None
         self.shown_stages: set = set()
         #: What was learned for its questions is in its context already.
         self.attached = False
@@ -11471,13 +12848,17 @@ class Review:
         if self.plain:
             for said, instead in NO_CONTEXT_WORDS:
                 content = content.replace(said, instead)
+        elif self.unlearned:
+            for said, instead in UNLEARNED_WORDS:
+                content = content.replace(said, instead)
         last = self.messages[-1] if self.messages else None
         if last is not None and last["role"] == "user" and \
                 isinstance(last["content"], str):
             last["content"] = last["content"] + "\n\n" + content
         else:
             self.messages.append({"role": "user", "content": content})
-        system = REVIEWER_SYSTEM_NO_CONTEXT if self.plain else REVIEWER_SYSTEM
+        system = REVIEWER_SYSTEM_NO_CONTEXT if self.plain else (
+            REVIEWER_SYSTEM_UNLEARNED if self.unlearned else REVIEWER_SYSTEM)
         return self.run._ask(system.replace("{checks}", str(self.run.checks_folder))
                              + "\n\n" + zone_rule() + native_rule(),
                              self.messages, tools if tools is not None

@@ -69,6 +69,43 @@ class APartOfTheScreenCutOutTests(unittest.TestCase):
         self.assertIsNone(snip.box_of((5, 5), (8, 9), (100, 100)), "a press")
         self.assertEqual(snip.command(Path("o.png"))[-3:], ["-m", "personalized_agent.ui.snip", "o.png"])
 
+    def test_the_part_marked_is_moved_by_a_drag_inside_it(self) -> None:
+        """2026-12-02: "像微信截图一样，能够移动这个框" - its size kept, never past the screen's edge. No window opened."""
+        import inspect
+        from personalized_agent.ui import snip
+        self.assertEqual(snip.shifted((10, 10, 50, 40), (20, 5), (100, 100)), (30, 15, 70, 45))
+        self.assertEqual(snip.shifted((10, 10, 50, 40), (500, -30), (100, 100)), (60, 0, 100, 30), "kept on the screen")
+        self.assertTrue(snip.inside((10, 10, 50, 40), 10, 40))
+        self.assertFalse(snip.inside((10, 10, 50, 40), 51, 20))
+        self.assertFalse(snip.inside(None, 1, 1))
+        source = inspect.getsource(snip._Layers)
+        self.assertIn('state["moving"] = (state["chosen"], grip, event.x, event.y)', source, "pressed inside: moved")
+        # 2026-12-02: "加" - its edges and corners dragged too, the rest kept, never smaller than LEAST
+        box = (10, 10, 60, 50)
+        self.assertEqual([snip.grip_of(box, *at) for at in ((10, 10), (35, 50), (61, 30), (35, 30), (90, 90))],
+                         ["nw", "s", "e", "", ""])
+        self.assertEqual(snip.changed(box, "se", (20, 30), (100, 100)), (10, 10, 80, 80))
+        self.assertEqual(snip.changed(box, "w", (100, 0), (100, 100)), (60 - snip.LEAST, 10, 60, 50), "never too small")
+        self.assertEqual(snip.changed(box, "n", (0, -50), (100, 100)), (10, 0, 60, 50), "never past the screen")
+        self.assertEqual(snip.changed(box, "", (5, 5), (100, 100)), (15, 15, 65, 55), "no grip: moved whole")
+        self.assertEqual(set(snip.GRIP_CURSOR), {"n", "s", "e", "w", "nw", "ne", "sw", "se"})
+        # 2026-12-02: "我开始移动之后，旁边就不变灰了" - the screen as it was, pressed through the hole, never over the dimming
+        self.assertIn("_never_active(self.under)", source)
+        self.assertIn("0x08000000", inspect.getsource(snip._never_active))
+        self.assertIn("if event.widget is self.ground and state.get(\"frozen\"):", source)
+        self.assertIn("self.mask.after(1, self.in_order)", source)
+        # 2026-12-02: "我拖拉的时候屏幕的暗色会闪" - pressed on a lid of its own, the screen as it was never lifted
+        self.assertIn("self.lid = lid = window(LID_ALPHA)", source)
+        self.assertLess(snip.LID_ALPHA, 0.05)
+        self.assertEqual(source.count("self.lid_show(box)"), 2, "after a part marked and after it is moved or sized")
+        # 2026-12-02: "有的时候我按下快捷键了，鼠标自动是resize的那个箭头" - each shot begins with the cross
+        self.assertIn('for canvas in (self.veil, self.ground, self.lid_canvas):\n            canvas.configure(cursor="crosshair")',
+                      source)
+        in_order = inspect.getsource(snip._Layers.in_order)
+        self.assertNotIn("self.under.lift()", in_order)
+        self.assertIn('state["box"] = state["chosen"] = box             # still taken only by its tick', source)
+        self.assertIn('"fleur"', source, "the pointer to move it, over it")
+
     def test_its_keys_and_the_packaged_application_run_it(self) -> None:
         import inspect
 
@@ -113,7 +150,9 @@ class OneButtonAndTheModelToldTests(unittest.TestCase):
         the keys."""
         import inspect
         from personalized_agent.ui.desktop import DesktopAgent
-        self.assertIn("focus=not quietly", inspect.getsource(DesktopAgent.open_notifications))
+        opened = inspect.getsource(DesktopAgent.open_notifications)
+        self.assertIn("by_user = not (quietly or at_start)", opened)
+        self.assertIn("focus=by_user", opened)
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         # The keys to the chat's box - or, the Play view open, to the world (sideKeysHome, 2026-11-18).
         # 2026-11-20: "打开sidebar之后焦点自动回到Play上" - any of the head's buttons, not the search's only.
@@ -123,7 +162,16 @@ class OneButtonAndTheModelToldTests(unittest.TestCase):
 
     def test_one_button_on_the_edge(self) -> None:
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
-        self.assertIn('const SIDE_DRAWERS = { picture: "Small screen" };', notes)
+        # The instructions' tab (2026-11-22) and the Approvals tab (2026-11-22: what waits for the user's click) beside it.
+        # And Collections beside Approvals (2026-11-22: "侧边栏有个collections按钮").
+        # And Ongoing work after them (the user, 2026-11-23: "有一个ongoing work panel (在sidebar上)").
+        # And the Calendar last (the user, 2026-11-24: "这排按钮加一个calender 按钮").
+        self.assertIn('const SIDE_DRAWERS = { picture: "Draw on screen", handed: "Handed to you", actions: "Approvals", '
+                      'collections: "Collections",\n  // "Work" (the user, 2026-11-25: "ongiong work变成work").\n'
+                      '  ongoing: "Work", calendar: "Calendar",', notes)
+        # No Instructions button on the rail (the user, 2026-11-25): opened from the chat, it still comes out - nor a
+        # task's progress, opened from its own button (2026-11-29).
+        self.assertIn('const SIDE_RAIL_LEFT_OUT = new Set(["handed", "actions", "task"]);', notes)
         self.assertIn('<script src="/side-board.js"></script>', (WEB / "notes.html").read_text(encoding="utf-8"))
 
     def test_the_chat_model_draws_in_the_picture_panel_and_hears_the_marks(self) -> None:
@@ -317,6 +365,17 @@ const g = c.getContext('2d'); g.fillStyle = '#d9dee8'; g.fillRect(0, 0, 800, 450
         self.assertIn("the marks you drew on it", agent["said"])
         self.assertIn('named "Login sketch"', agent["saidMine"])
         self.assertEqual(said["dropped"], {"kind": "image", "dropped": True, "own": True, "blob": True, "boxGotIt": 0})
+
+
+class TheInputGrowsWithItsWords(unittest.TestCase):
+    def test_no_grip_its_height_follows_its_words(self) -> None:
+        """2026-11-23: "不需要支持手动拉伸，根据长度自动缩放就行了"."""
+        web = Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
+        self.assertNotIn("side-input-grip", (web / "notes.html").read_text(encoding="utf-8"))
+        self.assertNotIn("side-input-grip", (web / "styles.css").read_text(encoding="utf-8"))
+        notes = (web / "notes.js").read_text(encoding="utf-8")
+        self.assertNotIn("sideInputGrip", notes)
+        self.assertIn("const want = Math.max(SIDE_INPUT.least, Math.min(box.scrollHeight, SIDE_INPUT.grows));", notes)
 
 
 if __name__ == "__main__":

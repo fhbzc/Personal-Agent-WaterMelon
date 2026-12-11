@@ -61,8 +61,8 @@ class SmallModelTests(unittest.TestCase):
         self.assertEqual(self.models.small_effort_for("claude_code", "claude-haiku-5-5"), "", "none: the least")
 
     def test_the_watchers_ask_it(self) -> None:
-        from personalized_agent.heartbeat.monitor import co_play, heads_up
-        self.assertEqual((heads_up.ROLE, co_play.ROLE), ("fast_reply", "fast_reply"))
+        from personalized_agent.heartbeat.judgment import look
+        self.assertEqual(look.ROLE, "fast_reply", "the judgment system's look (the older watchers went with the Monitor)")
         self.assertIn("claude_code", mm.SMALL_MODELS)
 
 

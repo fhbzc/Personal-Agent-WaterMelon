@@ -80,6 +80,9 @@ def summarise(models: Any, answers: List[str], title: str = "",
         messages=[{"role": "user", "content": json.dumps({"title": title, "answers": answers},
                                                          ensure_ascii=False)}],
         task=TASK, max_tokens=8000, builtin_web=False,
+        # ASKED FOR IN THE CHAT: foreground, never held for the subscription's room (models/usage_budget.py; the user,
+        # 2026-11-23: "通过chat启动的事情，都算前台").
+        metadata={"started_from": "chat"},
         language=in_display("the document")), role="primary")
     from ..models.answers import read_text
     text, cut = read_text(response)

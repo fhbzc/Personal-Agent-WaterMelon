@@ -1,6 +1,7 @@
 {
   "name": "watermelon",
   "display_name": "Watermelon",
+  "description": "A round watermelon on leafy feet, drawn with light and shade. Its eyes follow your pointer, it smiles when you point at it and hops when you click it.",
   "version": "1.0.0",
   "author": "Personal Agent WaterMelon",
   "states": [

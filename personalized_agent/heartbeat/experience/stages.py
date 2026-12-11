@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .store import model_task
 from ...common.languages import in_english
+from ...common.times import shown as time_shown
 
 #: WHICH LANGUAGE A TASK'S STAGES ARE WRITTEN IN: English - every stage and
 #: card, all of their text, the natures and each stage's keywords - whatever
@@ -1129,7 +1130,7 @@ class StageWriter:
         no model was asked."""
         def listed(stages):
             return "\n".join(
-                f"- [{s['id']}] {s['began'][:16]} {s['kind']}: {s['summary'][:220]}"
+                f"- [{s['id']}] {time_shown(s['began'])} {s['kind']}: {s['summary'][:220]}"
                 for s in stages[-40:])
         asked = (f"THE PROJECT: {project.name}\n{project.why}\n\n"
                  f"ITS STAGES:\n{listed(theirs)}\n\n"
@@ -1351,7 +1352,7 @@ class StageWriter:
                 for stage in mine[-3:]:
                     verdict = (stage["evaluation"] or {}).get("verdict", "")
                     lines.append(
-                        f"{pad}    [{stage['id']}] {stage['began'][:16]} "
+                        f"{pad}    [{stage['id']}] {time_shown(stage['began'])} "
                         f"{stage['kind']}{' (' + verdict + ')' if verdict else ''}"
                         f": {stage['summary'][:300]}")
                 if len(mine) > 3:
@@ -1446,7 +1447,7 @@ class StageWriter:
                             "status": one["status"]}
                            for one in children.get(card["id"], [])],
                 "attempts": [{
-                    "id": stage["id"], "began": str(stage["began"])[:16],
+                    "id": stage["id"], "began": time_shown(stage["began"]),
                     "kind": stage["kind"],
                     "verdict": (stage["evaluation"] or {}).get("verdict", ""),
                     "summary": stage["summary"][:600],
@@ -1784,10 +1785,10 @@ class StageWriter:
         else:
             changed = workspace.files_changed(since, until)
             head += ["", f"FILES CHANGED SINCE: {len(changed)}"]
-            head += [f"  {one['modified'][:16]} {one['path']}"
+            head += [f"  {time_shown(one['modified'])} {one['path']}"
                      for one in changed[:200]]
             head += ["", f"COMMITS SINCE: {len(commits)}"]
-            head += [f"  {c['commit']} {c['date'][:16]} {c['subject']}"
+            head += [f"  {c['commit']} {time_shown(c['date'])} {c['subject']}"
                      for c in reversed(commits[:150])]
         if turns:
             head += ["", f"AGENT CONVERSATIONS IN THIS FOLDER: {len(turns)} turns, "

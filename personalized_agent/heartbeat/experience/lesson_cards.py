@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from pathlib import PurePath
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from ...index.tokens import words as _words
+from ...common.words import words as _words
 
 LIVE = "live"
 
@@ -283,11 +283,6 @@ class LessonCards:
         ranked.sort(key=lambda one: (one[0], one[1]), reverse=True)
         return [dict(card, score=round(score, 3), why=why)
                 for score, _at, card, why in ranked[:limit]]
-
-    def asked_before(self, question: str, project: str = "", limit: int = 10) -> List[str]:
-        """Only the QUESTIONS asked before on work like this - cheap to give,
-        and they prompt questions a reviewer would not think of."""
-        return [card["question"] for card in self.find(question, project, limit)]
 
 
 __all__ = ["LessonCards", "EVIDENCE_TYPES", "tier_of", "facets_of", "topics_of"]

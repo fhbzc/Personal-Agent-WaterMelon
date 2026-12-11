@@ -131,6 +131,41 @@ class Materials:
                 out.setdefault(row["state_id"], []).append(row)
         return out
 
+    #: The most of a kept copy's text read back for one event.
+    KEPT_TEXT_MOST = 20_000
+
+    def kept(self, event_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """WHAT WAS KEPT OF EVENTS, BY THEIR IDS (the user, 2026-12-01: "open_by_id 找不到原始事件时，应该退回去读
+        state_materials 里存的副本" - "可以"): the raw activity is let go after about a week, its copy is not - each
+        event's kind, title, where it was, and its kept text (or its picture's path). Ids with no copy are left out."""
+        out: Dict[str, Dict[str, Any]] = {}
+        ids = [str(one) for one in event_ids if str(one)]
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            holes = ", ".join("?" for _ in chunk)
+            for row in self.db.query(
+                    f"SELECT event_id, kind, title, location, copies, created_at FROM state_materials "
+                    f"WHERE event_id IN ({holes}) ORDER BY created_at", tuple(chunk)):
+                if row["event_id"] in out:
+                    continue
+                try:
+                    copies = json.loads(row["copies"] or "{}")
+                except ValueError:
+                    copies = {}
+                said: Dict[str, Any] = {"kept_copy": True, "kind": row["kind"], "title": row["title"],
+                                        "location": row["location"], "kept_at": row["created_at"]}
+                text_path = copies.get("text")
+                if text_path:
+                    try:
+                        said["text"] = Path(text_path).read_text(encoding="utf-8", errors="replace")[
+                            :self.KEPT_TEXT_MOST]
+                    except OSError:
+                        said["text_missing"] = True
+                if copies.get("picture"):
+                    said["picture"] = copies["picture"]
+                out[row["event_id"]] = said
+        return out
+
     def linked(self, event_id: str) -> bool:
         return bool(self.db.query("SELECT 1 FROM state_materials WHERE "
                                   "event_id = ? LIMIT 1", (event_id,)))

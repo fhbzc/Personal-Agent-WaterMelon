@@ -126,7 +126,8 @@ class StoreTests(unittest.TestCase):
 
 
 class TwoSpeedsTests(unittest.TestCase):
-    """THE USER, 2026-11-04: a quick reply at once, the full agent folded under it."""
+    """THE USER, 2026-11-04: a quick reply and the full agent - since 2026-11-22 ("快慢两个同时开始") begun at once,
+    and one answer shown: the quick one when it can answer alone (the full agent called off), else the full one."""
 
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
@@ -147,6 +148,12 @@ class TwoSpeedsTests(unittest.TestCase):
         def invoke(self, request, role="primary"):
             self.test.asked.append((role, request))
             text = self.test.quick if role == "fast_reply" else self.test.full
+            if role != "fast_reply" and isinstance(self.test.quick, str) and '"stop"' in self.test.quick:
+                # The quick voice will answer alone: the full agent is still at work when it does.
+                for _ in range(500):
+                    if request.cancelled is not None and request.cancelled():
+                        break
+                    time.sleep(0.01)
             if isinstance(text, Exception):
                 raise text
             return SimpleNamespace(text=text, tool_calls=[], usage=None, stop_reason="end_turn",
@@ -155,36 +162,53 @@ class TwoSpeedsTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.agent.cleanup()
 
+    # A CEILING, NOT A WAIT: on a machine busy with other tests a turn reading a file took more than six seconds.
     def _done(self, turn):
-        for _ in range(300):
+        for _ in range(1500):
             state = self.two.state(turn)
             if state["state"] != "running":
                 return state
             time.sleep(0.02)
         self.fail("the full agent never finished")
 
+    def _quiet(self, conversation):
+        for _ in range(1500):
+            if not self.two.working(conversation):
+                return
+            time.sleep(0.02)
+        self.fail("the full agent's turn never ended")
+
     def _messages(self, conversation):
         return self.app.conversations.messages(conversation, limit=None)
 
-    def test_stopped_only_the_quick_reply_and_no_full_turn(self) -> None:
+    def _asked(self, role):
+        return [request for one, request in self.asked if one == role]
+
+    def test_stopped_the_quick_reply_is_the_one_answer_and_the_full_turn_is_called_off(self) -> None:
         self.quick, self.full = json.dumps({"reply": "Hello!", "full_agent": "stop"}), "unused"
         said = self.two.send("hi")
         self.assertEqual((said["answer"], said["turn"]), ("Hello!", ""))
-        self.assertEqual([role for role, _ in self.asked], ["fast_reply"])
-        self.assertEqual(self._messages(said["conversation_id"])[-1]["metadata"]["layer"], "fast")
+        self.assertIn("fast_reply", [role for role, _ in self.asked])
+        self._quiet(said["conversation_id"])
+        kept = self._messages(said["conversation_id"])
+        self.assertEqual([(one["role"], one["metadata"].get("layer")) for one in kept],
+                         [("user", None), ("assistant", "fast")], "the full agent's never kept")
 
     def test_the_quick_model_has_no_tools_and_is_told_to_leave_the_full_agent_running(self) -> None:
         self.quick, self.full = json.dumps({"reply": "On it.", "full_agent": "run"}), "Done."
         said = self.two.send("Remember that I take tea at four")
         self._done(said["turn"])
-        request = self.asked[0][1]
+        request = self._asked("fast_reply")[0]
         self.assertEqual(request.tools, [], "only the full agent acts")
         self.assertIn("WHENEVER A TOOL MIGHT BE NEEDED", request.system)
         self.assertIn('"remember"', request.system)
-        self.assertIn("more will follow below", request.system)
+        self.assertIn("ONE ANSWER IS SHOWN", request.system)
+        self.assertIn("your reply is never shown", request.system)
         self.assertIn(self.app.agent._system_prompt()[:60], request.system, "who it is, as ever")
-        self.assertGreater(request.system.index("THE QUICK VOICE"), request.system.index("Workspace:"),
-                           "what is different comes last, and holds")
+        # ITS OWN LEAN SYSTEM TEXT, NOT THE FULL AGENT'S WHOLE PROMPT (the user, 2026-11-24: "1+2=?" took 10 s -
+        # agent/two_speed.py QUICK_PERSONA): who it is first, then its rules.
+        self.assertNotIn("Workspace:", request.system)
+        self.assertGreater(request.system.index("THE QUICK VOICE"), request.system.index("a personal desktop agent"))
 
     def test_the_quick_model_is_given_the_picture_of_the_screen_too(self) -> None:
         """The user, 2026-11-11: it said only "Hi Fang," of an email was visible - the window's
@@ -195,68 +219,35 @@ class TwoSpeedsTests(unittest.TestCase):
         said = self.two.send("What does this email mean?", front="\n\n[On the screen: Hi Fang,]",
                              seen=[picture])
         self._done(said["turn"])
-        content = self.asked[0][1].messages[-1]["content"]
+        content = self._asked("fast_reply")[0].messages[-1]["content"]
         self.assertIsInstance(content, list)
         self.assertIn("Hi Fang,", content[0]["text"])
         self.assertEqual(content[1]["source"]["data"], "aGVsbG8=")
         self.quick = json.dumps({"reply": "Hello.", "full_agent": "stop"})
-        self.two.send("hi again")
-        quick = [request for role, request in self.asked if role == "fast_reply"][-1]
+        self.two.send("hi again", said["conversation_id"])
+        quick = self._asked("fast_reply")[-1]
         self.assertIsInstance(quick.messages[-1]["content"], str, "no picture: words, as ever")
 
-    def test_the_full_agent_reads_what_was_said_and_is_folded_under_it(self) -> None:
+    def test_the_full_agents_answer_is_the_one_answer_and_is_never_told_of_a_quick_one(self) -> None:
         self.quick, self.full = json.dumps({"reply": "Looking.", "full_agent": "run"}), "The whole answer."
         said = self.two.send("What is on today?")
+        self.assertEqual(said["answer"], "", "the quick reply never shown")
         state = self._done(said["turn"])
         self.assertEqual((state["answer"], state["kind"]), ("The whole answer.", "more"))
-        full = self.asked[1][1]
-        self.assertEqual(self.asked[1][0], "primary")
-        self.assertIn("Looking.", str(full.messages[-1]["content"]))
+        full = self._asked("primary")[0]
+        self.assertNotIn("Looking.", str(full.messages[-1]["content"]), "no quick reply was shown to follow")
+        self.assertNotIn("A quick reply has already been shown", str(full.messages[-1]["content"]))
         messages = self._messages(said["conversation_id"])
         self.assertEqual([(one["role"], one["metadata"].get("layer")) for one in messages],
-                         [("user", None), ("assistant", "fast"), ("assistant", "slow")],
-                         "the user's words written once")
+                         [("user", None), ("assistant", "full")], "the user's words written once")
 
-    def test_what_it_changed_is_said_on_the_line_of_its_fold(self) -> None:
-        store = self.app.monitor.store
-        self.quick, self.full = json.dumps({"reply": "On it.", "full_agent": "run"}), "Done."
-        real = self.app.agent._reason
-
-        def acting(*args, **kwargs):
-            store.add_quiet("In a meeting", {"signal": "activity", "op": "==", "value": "meeting"},
-                            "chat", "asked")
-            said = real(*args, **kwargs)
-            said["tool_calls"] = [{"tool": "lesson_add"}]
-            return said
-        self.app.agent._reason = acting
-        said = self.two.send("Never remind me in meetings")
-        did = self._done(said["turn"])["did"]
-        self.assertEqual((did["remembered"], did["quiet"], did["rules"]), (1, 1, 0))
-        self.assertEqual(len(did["changes"]), 1, "to be taken back")
-        kept = self._messages(said["conversation_id"])[-1]
-        self.assertEqual(kept["metadata"]["did"], did)
-
-    def test_nothing_to_add_nothing_shown(self) -> None:
-        self.quick, self.full = json.dumps({"reply": "Paris.", "full_agent": "run"}), "NOTHING_TO_ADD"
-        said = self.two.send("Capital of France?")
-        state = self._done(said["turn"])
-        self.assertTrue(state["nothing"])
-        self.assertEqual(state["answer"], "")
-
-    def test_a_correction_is_said_to_be_one(self) -> None:
-        self.quick = json.dumps({"reply": "It is Lyon.", "full_agent": "run"})
-        self.full = "[CORRECTION] It is Paris."
-        said = self.two.send("Capital of France?")
-        state = self._done(said["turn"])
-        self.assertEqual((state["answer"], state["kind"]), ("It is Paris.", "correction"))
-
-    def test_a_file_always_goes_on_whatever_the_quick_model_says(self) -> None:
+    def test_a_file_always_goes_to_the_full_agent_and_the_quick_voice_is_not_asked(self) -> None:
         self.quick, self.full = json.dumps({"reply": "Nice.", "full_agent": "stop"}), "Read it."
         one = self.app.chat_files.save("notes.txt", b"plant in spring")
         said = self.two.send("Look", attachments=[one["id"]])
         self.assertTrue(said["turn"], "it cannot read it")
-        self.assertIn("notes.txt", self.asked[0][1].messages[-1]["content"])
         self._done(said["turn"])
+        self.assertEqual([role for role, _ in self.asked], ["primary"])
         self.assertIn("plant in spring", str(self.asked[-1][1].messages[-1]["content"]))
 
     def test_the_quick_model_failing_the_full_agent_answers(self) -> None:
@@ -265,12 +256,11 @@ class TwoSpeedsTests(unittest.TestCase):
         self.assertEqual(said["answer"], "")
         self.assertEqual(self._done(said["turn"])["answer"], "The answer.")
 
-    def test_not_json_the_full_agent_goes_on(self) -> None:
+    def test_not_json_the_full_agent_answers(self) -> None:
         self.quick, self.full = "Just words.", "More."
         said = self.two.send("Hello?")
-        self.assertEqual(said["answer"], "Just words.")
-        self.assertTrue(said["turn"])
-        self._done(said["turn"])
+        self.assertEqual(said["answer"], "", "words with no verdict are never the one answer")
+        self.assertEqual(self._done(said["turn"])["answer"], "More.")
 
     def test_written_while_it_works_they_are_taken_up_together(self) -> None:
         held, began = threading.Event(), threading.Event()
@@ -288,7 +278,7 @@ class TwoSpeedsTests(unittest.TestCase):
         self.assertTrue(began.wait(5))
         second = self.two.send("Two", first["conversation_id"])
         third = self.two.send("Three", first["conversation_id"])
-        self.assertTrue(second["answer"], "answered at once all the same")
+        self.assertEqual((second["answer"], third["answer"]), ("", ""), "one answer each, the full agent's")
         held.set()
         self.assertEqual(self._done(first["turn"])["answer"], "Answered.")
         self.assertEqual(self._done(second["turn"])["state"], "merged")
@@ -317,14 +307,14 @@ class TwoSpeedsTests(unittest.TestCase):
         held.set()
         self._done(first["turn"])
         self._done(second["turn"])
-        request = self.asked[-1][1]
+        request = self._asked("primary")[-1]
         said = str(request.messages[-1]["content"])
         self.assertIn("written BEFORE that answer existed", said)
         self.assertIn("Do you want me to add the talk", said, "told apart, as written after it")
         history = " ".join(str(one["content"]) for one in request.messages[:-1])
         self.assertNotIn("Do you want me to add the talk", history, "not before it, as asked first")
         # A message with nothing written while it waited is told nothing of the kind.
-        self.assertNotIn("written BEFORE", str(self.asked[1][1].messages[-1]["content"]))
+        self.assertNotIn("written BEFORE", str(self._asked("primary")[0].messages[-1]["content"]))
 
     def test_the_heartbeat_does_not_learn_from_the_quick_reply(self) -> None:
         self.quick, self.full = json.dumps({"reply": "A guess.", "full_agent": "stop"}), "x"
@@ -332,6 +322,7 @@ class TwoSpeedsTests(unittest.TestCase):
         source = (Path(support.ROOT) / "personalized_agent" / "heartbeat" / "core" / "heartbeat.py")
         self.assertIn('meta.get("layer") == "fast"', source.read_text(encoding="utf-8"))
         self.assertTrue(said["message_id"])
+        self._quiet(said["conversation_id"])
 
     def test_it_thinks_as_little_as_the_model_allows(self) -> None:
         from unittest import mock

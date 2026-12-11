@@ -21,6 +21,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
+from ...common.times import utc_text
+from ...common.times import shown as time_shown
+
 log = logging.getLogger(__name__)
 
 #: How many states are read to find the related ones among; how many are given.
@@ -38,10 +41,6 @@ DETAIL_CHARS = 280
 def _words(text: Any) -> set:
     from ..lessons.retrieve import COMMON_WORDS, words_of
     return words_of(str(text or "")) - COMMON_WORDS
-
-
-def _shared(asked: set, text: str) -> int:
-    return len(asked & _words(text))
 
 
 def _weighed(texts: Sequence[str]) -> Any:
@@ -76,7 +75,7 @@ def activity(db: Any, about: str, since: str = "", most: int = MOST_GIVEN,
     where, params = ["status != 'retired'", "about = 'user'", "source != 'task'"], []
     if since:
         where.append("COALESCE(starts_at, created_at) >= ?")
-        params.append(since)
+        params.append(utc_text(since))
     try:
         rows = db.query(f"SELECT id, title, detail, starts_at, created_at FROM states WHERE "
                         f"{' AND '.join(where)} ORDER BY COALESCE(starts_at, created_at) DESC "
@@ -91,12 +90,45 @@ def activity(db: Any, about: str, since: str = "", most: int = MOST_GIVEN,
         shared, weighs = len(asked & worded[n]), weight(asked, worded[n])
         if _enough(shared, weighs, asked, len(worded)):
             found.append((-weighs, n, {"id": row["id"],
-                                       "at": str(row.get("starts_at") or row.get("created_at") or "")[:16],
+                                       "at": time_shown(row.get("starts_at") or row.get("created_at")),
                                        "written": str(row.get("created_at") or "")[:19],
                                        "title": str(row.get("title") or "")[:200],
                                        "detail": " ".join(str(row.get("detail") or "").split())[:DETAIL_CHARS]}))
     found.sort(key=lambda one: (one[0], one[1]))
     return [one[2] for one in found[:most]]
+
+
+def earlier(db: Any, words: Sequence[str], since: str = "", until: str = "", most: int = 8) -> List[Dict[str, Any]]:
+    """THE USER'S ACTIVITY FURTHER BACK, BY ITS WORDS (the user, 2026-11-22: benefits enrolled on 2 November, asked about
+    for a week from the 13th - the look read only the newest MOST_READ, a few days of them): the records between `since`
+    and `until` holding the words - each cut as every search by words cuts them (Chinese in pairs) and RANKED BY THE
+    MATCH (common/keyword_rank.py; the user, 2026-11-28: "这个对所有关键词命中的search都是生效的")."""
+    from ...common.keyword_rank import like_patterns, rank_texts
+    query = " ".join(str(one).strip() for one in words or [] if str(one).strip())
+    picked = like_patterns(query)
+    if not picked:
+        return []
+    where = ["status != 'retired'", "about = 'user'", "source != 'task'",
+             "(" + " OR ".join("(title LIKE ? OR detail LIKE ?)" for _ in picked) + ")"]
+    params: List[Any] = [value for one in picked for value in (f"%{one}%", f"%{one}%")]
+    if since:
+        where.append("COALESCE(starts_at, created_at) >= ?")
+        params.append(utc_text(since))
+    if until:
+        where.append("COALESCE(starts_at, created_at) < ?")
+        params.append(utc_text(until))
+    try:
+        rows = [dict(row) for row in db.query(
+            f"SELECT id, title, detail, starts_at, created_at FROM states WHERE {' AND '.join(where)} "
+            "ORDER BY COALESCE(starts_at, created_at) DESC LIMIT 300", tuple(params))]
+    except Exception:                               # pragma: no cover - a look, not a step
+        return []
+    # THE BEST MATCH FIRST (the title counted twice), the newest of equals first - not merely the newest.
+    rows = [row for _score, row in rank_texts(query, rows, lambda row: {
+        "title": row.get("title"), "detail": row.get("detail")}, {"title": 2.0})][:most]
+    return [{"id": row["id"], "at": time_shown(row.get("starts_at") or row.get("created_at")),
+             "title": str(row.get("title") or "")[:200],
+             "detail": " ".join(str(row.get("detail") or "").split())[:DETAIL_CHARS]} for row in rows]
 
 
 def chat(db: Any, about: str, since: str = "", most: int = 4) -> List[Dict[str, Any]]:
@@ -115,7 +147,7 @@ def chat(db: Any, about: str, since: str = "", most: int = 4) -> List[Dict[str, 
         shared, weighs = len(asked & worded[n]), weight(asked, worded[n])
         if _enough(shared, weighs, asked, len(worded)):
             found.append((-weighs, row.get("role") != "user", n,
-                          {"id": row["id"], "at": str(row.get("created_at") or "")[:16],
+                          {"id": row["id"], "at": time_shown(row.get("created_at")),
                            "written": str(row.get("created_at") or "")[:19],
                            "who": "the user" if row.get("role") == "user" else "the agent",
                            "said": " ".join(str(row.get("content") or "").split())[:DETAIL_CHARS]}))
@@ -219,7 +251,7 @@ def search_words(models: Any, things: Sequence[Dict[str, str]], task: str) -> Di
             language=in_english('each thing\'s "english" list (its "as_written" list keeps the '
                                 'records\' own languages - Chinese and any other)')),
             role="heartbeat")
-        from ...heartbeat.states.heartbeat import _as_json
+        from ...heartbeat.states.answers import _as_json
         said = _as_json(str(getattr(response, "text", "") or "")) or {}
     except Exception:                               # pragma: no cover - its own words, then
         log.info("the search words could not be had", exc_info=True)

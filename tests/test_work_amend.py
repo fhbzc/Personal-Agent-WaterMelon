@@ -178,7 +178,12 @@ class AnAmendmentForTheBranchTests(_AmendBase):
         self.assertIn("  DELIVERABLE: The notes - notes.md says hello", diff)
         self.assertFalse([one for one in diff if one.startswith("- ")])
         self.assertEqual(amended[0]["detail"]["words"], WORDS)
-        self.assertTrue(any(e["who"] == "you" and "title line" in e["text"] for e in events))
+        # The words, said as the instruction given to the agent from here - not
+        # as the user's own (e0c66f6) - with the words whole in its detail.
+        given = [e for e in events if e["who"] == "run" and e["text"].startswith(
+            "The instruction given to the agent, from here:") and "title line" in e["text"]]
+        self.assertEqual(len(given), 1)
+        self.assertEqual(given[0]["detail"]["words"], WORDS)
         # The tree of versions: the old line as it was, the new line's
         # first version carrying the words and the diff.
         tree = self.routes[("GET", "/api/work/versions")](_Request({"run": run["id"]}))

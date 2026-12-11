@@ -74,9 +74,7 @@ class Looking:
     def run(self, name: str, arguments: Dict[str, Any]) -> Any:
         try:
             if name == "search_activity":
-                from ...agent.core.memory_tools import search_activity
-                return search_activity(self.db, dict(arguments or {}, limit=min(
-                    MOST_FOUND, int((arguments or {}).get("limit") or MOST_FOUND))))
+                return self._activity(dict(arguments or {}))
             if name == "search_mail":
                 return self._mail(str((arguments or {}).get("query") or ""))
             if name == "search_chat":
@@ -89,6 +87,33 @@ class Looking:
         except Exception as exc:                     # said to the model, which goes on
             return {"error": str(exc)[:300]}
         return {"error": f"no tool {name}"}
+
+    def _activity(self, arguments: Dict[str, Any]) -> Any:
+        """WHAT THE USER WAS DOING (their own states - never retired, never the agent's own): those whose span meets
+        the time asked for (their clock), ranked by the words as every search is (common/keyword_rank.py) - the chat's
+        search_activity it used went into search_context (the user, 2026-11-28)."""
+        from ...common.keyword_rank import rank_texts
+        from ...scheduler.core.given import time_given
+        where, params = ["status != 'retired'", "about = 'user'"], []
+        for key, clause in (("from_local", "COALESCE(ends_at, starts_at, created_at) >= ?"),
+                            ("until_local", "COALESCE(starts_at, created_at) <= ?")):
+            if str(arguments.get(key) or "").strip():
+                moment, _note, error = time_given({"at_local": str(arguments[key]), "zone": "user"})
+                if error or moment is None:
+                    return {"error": f"{key}: {error or 'not a time'}"}
+                where.append(clause)
+                params.append(moment.astimezone(timezone.utc).isoformat())
+        rows = [dict(row) for row in self.db.query(
+            f"SELECT id, title, detail, starts_at, ends_at FROM states WHERE {' AND '.join(where)} "
+            "ORDER BY COALESCE(starts_at, created_at) DESC LIMIT 2000", tuple(params))]
+        most = min(MOST_FOUND, int(arguments.get("limit") or MOST_FOUND))
+        query = str(arguments.get("query") or "").strip()
+        if query:
+            rows = [one for _score, one in rank_texts(query, rows, lambda one: {
+                "title": one.get("title"), "detail": one.get("detail")}, {"title": 2.0})]
+        return {"found": [{"id": one["id"], "from": local_time(one.get("starts_at")),
+                           "until": local_time(one.get("ends_at")), "title": one.get("title"),
+                           "detail": str(one.get("detail") or "")[:600]} for one in rows[:most]]}
 
     def _mail(self, query: str) -> Any:
         from ..core import related

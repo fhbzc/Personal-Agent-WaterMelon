@@ -24,7 +24,9 @@ log = logging.getLogger(__name__)
 #: Every event we make carries this, to be told from the user's.
 MARK = 0x50414741
 #: How long a move of the pointer takes, and how many steps it is made in; the pause between two typed letters.
-MOVE_SECONDS, MOVE_STEPS, TYPE_EVERY = 0.6, 30, 0.06
+# QUICKER (the user, 2026-12-01: "能不能让他做的快一点" - 0.6 s a move, 0.06 s a letter before): still seen moving and
+# typing, letter by letter.
+MOVE_SECONDS, MOVE_STEPS, TYPE_EVERY = 0.25, 15, 0.02
 
 
 def picture() -> Optional[Any]:
@@ -46,7 +48,25 @@ class Hands:
         self.at: Optional[Tuple[float, float]] = None   # where we last put the pointer (fractions)
         self.taken = threading.Event()                   # the user's hand was seen
         self._on_taken: Optional[Callable[[], None]] = None
+        # TIME TO LET GO (the user, 2026-11-29: "倒计时的时候鼠标键盘不会抢焦点，是给用户放开用的"): while set - the count
+        # after their Approve - only Esc takes the screen back; the mouse and the other keys are theirs to let go of.
+        self.grace = False
+        # AND A MOMENT AFTER A PRESS ON ITS QUESTION (the user, 2026-12-04: "我点击中途问题的按钮之后1s内的移动鼠标和键盘不取消
+        # 屏幕操作模式（容易误触）"): until this time.monotonic(), as while `grace` - Esc alone takes it back.
+        self.grace_until = 0.0
+        # ONLY COUNTED (agent/screen_control.py `review`; the user, 2026-12-02): while the user checks what was filled,
+        # their hand never takes the screen back - each move of it only kept (`last_touch`) to begin a count anew.
+        self.counting_only = False
+        self.last_touch = 0.0
         self._watching = None
+
+    @staticmethod
+    def work_on(box: Optional[Tuple[float, float, float, float]]) -> None:
+        """WHERE ITS SHARES OF THE SCREEN ARE TAKEN (platform_layer/displays.py `area`): on a Mac the screen the agent's last
+        picture or list was of - a second screen too (the user, 2026-11-29: "可以的"); None, the main one. Windows: always
+        the whole desktop (SendInput's virtual desktop), nothing set."""
+        global _MAC_AREA
+        _MAC_AREA = tuple(float(one) for one in box) if box else None
 
     # -- the user's hand -----------------------------------------------------------------------------------
     def watch(self, on_taken: Callable[[], None]) -> bool:
@@ -69,12 +89,26 @@ class Hands:
                 log.debug("the watch did not stop cleanly", exc_info=True)
         self._watching = None
 
-    def _seen(self) -> None:
+    def _seen(self, kind: str = "") -> bool:
+        """The user's hand: "mouse", "key" or "esc" - while `grace`, Esc alone. Whether it counted (a move let go of:
+        not - the pointer's mark moves with it, so the count's end starts from where the hand left it)."""
+        import time as _time
+        self.last_touch = _time.monotonic()
+        if self.counting_only:
+            return False
+        if self.letting_go() and kind != "esc":
+            return False
         if self.taken.is_set():
-            return
+            return True
         self.taken.set()
         if self._on_taken is not None:
             threading.Thread(target=self._on_taken, name="screen-taken-back", daemon=True).start()
+        return True
+
+    def letting_go(self) -> bool:
+        """Whether the user's mouse and keys are theirs to let go of now (`grace`, `grace_until`) - Esc alone counts."""
+        import time as _time
+        return bool(self.grace) or _time.monotonic() < self.grace_until
 
     def _stopped(self) -> bool:
         return self.taken.is_set()
@@ -298,16 +332,17 @@ class _WindowsWatch:
                 event = ctypes.cast(lparam, ctypes.POINTER(MSLL)).contents
                 ours = event.dwExtraInfo == MARK
                 if wparam == _WIN_MOUSE_MOVE:
-                    if pointer.moved(event.x, event.y, ours):
-                        self.seen()
+                    if pointer.moved(event.x, event.y, ours) and self.seen("mouse") is False:
+                        pointer.at = (event.x, event.y)
                 elif not ours and wparam in _WIN_MOUSE_PRESSES:
-                    self.seen()
+                    self.seen("mouse")
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
         def on_key(code: int, wparam: int, lparam: int) -> int:
-            if (code >= 0 and wparam in _WIN_KEY_DOWNS
-                    and ctypes.cast(lparam, ctypes.POINTER(KBDLL)).contents.dwExtraInfo != MARK):
-                self.seen()
+            if code >= 0 and wparam in _WIN_KEY_DOWNS:
+                pressed = ctypes.cast(lparam, ctypes.POINTER(KBDLL)).contents
+                if pressed.dwExtraInfo != MARK:
+                    self.seen("esc" if pressed.vkCode == 0x1B else "key")
             return user32.CallNextHookEx(None, code, wparam, lparam)
         self._procs = (PROC(on_mouse), PROC(on_key))          # kept: a callback let go of crashes the hook
         kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
@@ -345,12 +380,25 @@ _MAC_KEYS = {"a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c"
              "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111}
 
 
+#: WHERE THE AGENT WORKS ON A MAC (platform_layer/displays.py `area`; the user, 2026-11-29): the screen its last picture
+#: or list was of - (left, top, width, height) in points - set by `Hands.work_on`; None: the main screen, read now.
+_MAC_AREA: Optional[Tuple[float, float, float, float]] = None
+
+
 class _Mac:
     def __init__(self) -> None:
         import Quartz
         self.Q = Quartz
-        self.bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
         self.down: Optional[str] = None
+
+    @property
+    def bounds(self) -> Any:
+        """The screen it works on - as last set, else the main one READ NOW (never kept from the start: the user, 2026-11-29,
+        "如果一开始操作屏幕的时候是在大屏幕上，然后用户突然切到小屏幕上了")."""
+        if _MAC_AREA is not None:
+            x, y, w, h = _MAC_AREA
+            return self.Q.CGRectMake(x, y, w, h)
+        return self.Q.CGDisplayBounds(self.Q.CGMainDisplayID())
 
     def _point(self, x: float, y: float) -> Any:
         b = self.bounds
@@ -447,10 +495,13 @@ class _MacWatch:
                 ours = Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == MARK
                 if kind in moves:
                     at = Q.CGEventGetLocation(event)
-                    if pointer.moved(at.x, at.y, ours):
-                        self.seen()
+                    if pointer.moved(at.x, at.y, ours) and self.seen("mouse") is False:
+                        pointer.at = (at.x, at.y)
+                elif not ours and kind == Q.kCGEventKeyDown:
+                    code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+                    self.seen("esc" if code == _MAC_KEYS["esc"] else "key")
                 elif not ours:
-                    self.seen()
+                    self.seen("mouse")
             except Exception:
                 pass
             return event
@@ -474,7 +525,12 @@ class _MacWatch:
                 at, put = driver.where(), self.hands.at
                 put = put if put is not None else first
                 if put is not None and at is not None and abs(at[0] - put[0]) + abs(at[1] - put[1]) > 0.01:
-                    self.seen()
+                    if self.hands.letting_go():            # letting go: where it stands now is where it starts
+                        first = at
+                        self.hands.at = None
+                        time.sleep(0.1)
+                        continue
+                    self.seen("mouse")
                     return
                 time.sleep(0.1)
             return

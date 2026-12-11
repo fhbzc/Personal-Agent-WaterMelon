@@ -42,7 +42,7 @@ class _Base(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.experience = self.app.state_heartbeat.experience
+        self.experience = self.app.experience
         self.store = ExperienceStore(self.app.db)
 
     def tearDown(self) -> None:
@@ -722,6 +722,7 @@ class PatternsAndPrinciplesTests(_Base):
             return {"statement": "A way of working.", "detail": "d"}
         return _Models(answer)
 
+    @unittest.skip("v4-light (the user, 2026-11-25: embeddings off): the pattern rounds group by embedding")
     def test_records_become_patterns_and_patterns_principles(self) -> None:
         self._records()
         builder = self.experience.patterns_builder()
@@ -742,6 +743,7 @@ class PatternsAndPrinciplesTests(_Base):
         self.assertEqual(builder.models.asked, [])
 
 
+    @unittest.skip("v4-light (the user, 2026-11-25: embeddings off): the pattern rounds group by embedding")
     def test_a_build_stopped_part_way_carries_on_where_it_stopped(self) -> None:
         self._records()
         builder = self.experience.patterns_builder()
@@ -766,6 +768,7 @@ class PatternsAndPrinciplesTests(_Base):
         builder.build()
         self.assertEqual(builder.models.asked, [], "a finished build asked again")
 
+    @unittest.skip("v4-light (the user, 2026-11-25: embeddings off): the pattern rounds group by embedding")
     def test_new_records_are_appended_not_regrouped(self) -> None:
         from personalized_agent.data_manage.library import USER_NATURE, Record
 
@@ -1072,13 +1075,6 @@ class OnlyShownWorkIsLearntFromTests(_Base):
         self.assertNotIn("task-hidden", units)
         self.assertIsNone(self.experience.unit("task-hidden"))
 
-    def test_the_state_heartbeat_decides_what_is_shown(self) -> None:
-        # Too little work is not shown either.
-        short = Task(id="task-short", members=self._states(["c"] * 2),
-                     described={"title": "An errand"})
-        self.assertFalse(self.experience.is_shown(short))
-
-
 class WhatIsLeftOpenWaitsTests(_Base):
 
     def test_an_open_tail_alone_is_not_asked_about_again(self) -> None:
@@ -1128,6 +1124,7 @@ class PatternsAreBuiltBesideTheRoundTests(_Base):
 
 class APatternRoundIsFrozenWhenItOpensTests(PatternsAndPrinciplesTests):
 
+    @unittest.skip("v4-light (the user, 2026-11-25: embeddings off): the pattern rounds group by embedding")
     def test_a_resumed_round_keeps_its_cutoff(self) -> None:
         import time
         from personalized_agent.data_manage.library import USER_NATURE, Record
@@ -1261,28 +1258,6 @@ class TwoKindsOfNatureTests(_Base):
         found = {rule["id"] for rule in said["rules"]}
         self.assertNotIn(mine.id, found)
         self.assertTrue({work.id, both.id} & found, said["rules"])
-
-
-class ARoundIsTimedByItsPartsTests(unittest.TestCase):
-
-    def test_parts_at_once_count_once(self) -> None:
-        from personalized_agent.heartbeat.states.heartbeat import _add_part
-
-        held = {"visits": 0, "started_at": "x"}
-        _add_part(held, "tasks", 0, 100, {"calls": 3, "tokens_in": 1000,
-                                         "tokens_out": 100}, seconds=80)
-        _add_part(held, "stages", 80, 100, {"calls": 1, "tokens_in": 50,
-                                           "tokens_out": 5})
-        _add_part(held, "work", 10, 160, {"calls": 4, "tokens_in": 400,
-                                         "tokens_out": 40})
-        _add_part(held, "personal", 200, 230, {"calls": 1, "tokens_in": 10,
-                                              "tokens_out": 1})
-        # 0-160 and 200-230: 190 seconds, not the parts' 80+20+150+30.
-        self.assertEqual(held["seconds"], 190)
-        self.assertEqual(held["tokens_in"], 1460)
-        self.assertEqual(held["calls"], 9)
-        self.assertEqual(held["parts"]["tasks"]["seconds"], 80)
-        self.assertEqual(held["parts"]["work"]["seconds"], 150)
 
 
 class TheKindsAreBuiltBeforeEverythingIsSortedTests(_Base):
@@ -1585,16 +1560,6 @@ class LearningProjectByProjectTests(_Base):
                     "still_open": []}
         return _Spending(answer)
 
-    def test_a_round_leaves_no_stages_to_write(self) -> None:
-        beat = self.app.state_heartbeat
-        beat.models = beat.experience.models = _Models({"new_stages": [],
-                                                         "still_open": []})
-        self._finished_round("2026-03-03T00:00:00+00:00")
-        beat._how_much_is_blank = lambda: 0
-        self.assertNotIn("stages", beat._steps_left())
-        said = beat.run_if_due(trigger="timer")
-        self.assertNotIn("stages", said.get("carried_on") or [])
-
     def test_learning_writes_its_stages_and_counts_what_it_cost(self) -> None:
         self._a_task("task-a", ["asked for rows", "built them"], "Rows")
         xp = self.experience
@@ -1836,7 +1801,7 @@ class PatternsKnowWhenTheyWereLastActiveTests(_Base):
         self.store.save_pattern({"layer": "pattern", "statement": "Tries it",
                                  "members": [nature.id], "support": 1,
                                  "nature_kind": "work"})
-        self.app.state_heartbeat.experience.store.nature_kinds  # noqa: B018
+        self.app.experience.store.nature_kinds  # noqa: B018
         self.store.set_nature_kind(nature.id, "work", {})
         self.store.refresh_last_active(self.app.library)
         from personalized_agent.agent.work.tools import compact_experience
@@ -1928,34 +1893,6 @@ class OnlyTheLessonsNaturesAreKeptTests(WhatTheTestLearnedBecomesTheUsersTests):
             self.app.db, self.app.config, Path(self.app.library.root), self.internal), {})
 
 
-class TheLoopCarriesOnWhatTheRoundLeftTests(_Base):
-    """A finished round's grouping of the natures, left open, is carried on
-    by the minutely check - not left for the next round hours away."""
-
-    def _finished_round(self, until):
-        config = self.app.config
-        config.set("state_round_started_at", until, internal=True)
-        config.set("state_round_reads_until", until, internal=True)
-        config.set("state_round_done", True, internal=True)
-
-    def test_a_grouping_left_open_is_carried_on(self) -> None:
-        beat = self.app.state_heartbeat
-        beat.models = beat.experience.models = _Models({})
-        until = "2026-03-03T00:00:00+00:00"
-        self._finished_round(until)
-        beat._how_much_is_blank = lambda: 0
-        self.app.config.set("experience_patterns_round", {"until": until},
-                            internal=True)
-        # The people's round of it is done: only the grouping is left open.
-        self.app.config.set("connections_round_until", until, internal=True)
-        # (Learning by itself is on by default now: its daily look is another step.)
-        self.app.config.set("learning_auto_on", False)
-        self.assertEqual(beat._steps_left(), ["patterns"])
-        said = beat.run_if_due(trigger="timer")
-        self.assertFalse(said.get("ran"), "not a new round")
-        self.assertIn("patterns", said.get("carried_on") or [])
-
-
 class TheTextPointsAtItsReferencesTests(unittest.TestCase):
 
     def test_the_example_is_named_by_its_references_ids(self) -> None:
@@ -1977,7 +1914,6 @@ class TheTextPointsAtItsReferencesTests(unittest.TestCase):
         self.assertEqual(made["materials"], ["event_a"])
         from personalized_agent.heartbeat.experience.stages import STAGE_PROMPT
         self.assertIn("POINT AT THE REFERENCES", STAGE_PROMPT)
-
 
 
 class ANatureShowsAllItsExamplesTests(_Base):

@@ -57,10 +57,51 @@ class FingerprintTests(unittest.TestCase):
     def test_the_same_picture_and_a_changed_one(self):
         one = fingerprint(stripes(20))
         self.assertTrue(same_picture(one, fingerprint(stripes(20))))
-        self.assertTrue(same_picture(one, fingerprint(stripes(20).resize((360, 320)))), "the size alone")
         self.assertFalse(same_picture(one, fingerprint(stripes(7))))
         self.assertIsNone(fingerprint(None))
         self.assertFalse(same_picture(None, one), "no picture is never the same")
+
+    # FINE ENOUGH FOR A LINE (the user, 2026-12-02: "可以，做细"): the 64-bit hash before took a page scrolled by three
+    # lines and a new message at the bottom for the same picture.
+    WORDS = "the harbour survey moves to thursday because the tide tables are better then".split()
+
+    def page(self, top=0, rows=44, cursor=False, bubble=None, say="", clock=""):
+        from PIL import ImageDraw, ImageFont
+        font = ImageFont.load_default()
+        picture = Image.new("RGB", (1600, 1000), "white")
+        draw = ImageDraw.Draw(picture)
+        for row in range(rows):
+            n = top + row
+            line = " ".join(self.WORDS[(n * 7 + k * 3) % len(self.WORDS)] for k in range(4 + (n * 5) % 9))
+            draw.text((30, 10 + row * 22), line, fill="black", font=font)
+        if cursor:
+            draw.rectangle((300, 500, 302, 518), fill="black")
+        if bubble:
+            draw.rectangle(bubble, fill="#95ec69")
+            draw.text((bubble[0] + 10, bubble[1] + 8), "ok", fill="black", font=font)
+        if say:
+            draw.text((30, 950), say, fill="black", font=font)
+        if clock:
+            draw.text((1500, 10), clock, fill="#888888", font=font)
+        return picture
+
+    def test_a_cursor_or_a_clock_is_the_same_picture(self):
+        one = fingerprint(self.page())
+        self.assertTrue(same_picture(one, fingerprint(self.page(cursor=True))))
+        self.assertTrue(same_picture(one, fingerprint(self.page(clock="10:46"))))
+        self.assertTrue(same_picture(one, fingerprint(self.page().resize((1200, 750)))), "the size alone")
+
+    def test_a_page_scrolled_by_a_line_is_not(self):
+        one = fingerprint(self.page())
+        self.assertFalse(same_picture(one, fingerprint(self.page(top=1))))
+        self.assertFalse(same_picture(one, fingerprint(self.page(top=3))))
+
+    def test_a_new_message_at_the_bottom_is_not(self):
+        chat = fingerprint(self.page(rows=30, clock="10:45"))
+        self.assertFalse(same_picture(chat, fingerprint(self.page(rows=30, clock="10:45",
+                                                                  bubble=(1400, 900, 1470, 935)))), "a short bubble")
+        self.assertFalse(same_picture(chat, fingerprint(self.page(rows=30, clock="10:45", say="thanks, see you"))),
+                         "one plain line")
 
 
 @patch("personalized_agent.listener.providers.fast_reading._on_battery", return_value=False)
@@ -71,10 +112,12 @@ class PaceTests(unittest.TestCase):
         self.window = ("WeChat", "Test chat", 1)
 
     def test_read_when_changed_and_slower_while_unchanged(self, _battery):
-        self.assertTrue(self.pace.looked(self.window, 7, 100))
-        self.assertFalse(self.pace.looked(self.window, 7, 101))
-        self.assertFalse(self.pace.looked(self.window, 7 ^ 0b11, 102), "two bits apart is the same")
-        self.assertTrue(self.pace.looked(("WeChat", "Other chat", 1), 7 ^ 0b11, 103), "a new window")
+        still = bytes([200] * 2560)
+        blink = bytes([215, 215] + [200] * 2558)                       # two squares moved: a cursor
+        self.assertTrue(self.pace.looked(self.window, still, 100))
+        self.assertFalse(self.pace.looked(self.window, still, 101))
+        self.assertFalse(self.pace.looked(self.window, blink, 102), "a cursor's blink is the same")
+        self.assertTrue(self.pace.looked(("WeChat", "Other chat", 1), blink, 103), "a new window")
         self.assertEqual(self.pace.interval(False, 104), 3.0)
         self.assertEqual(self.pace.interval(False, 113), 3.0)
         self.assertEqual(self.pace.interval(False, 133), 5.0)
@@ -108,6 +151,33 @@ class PaceTests(unittest.TestCase):
         self.pace.looked(self.window, 7, 100)
         self.pace.forget()
         self.assertTrue(self.pace.looked(self.window, 7, 101))
+
+    def _look(self, picture, at, typing=False):
+        changed = self.pace.looked(self.window, picture, at)
+        return self.pace.read_now(changed, typing, at)
+
+    def test_a_page_scrolled_is_read_once_it_stands_still(self, _battery):
+        """The user, 2026-12-06: WeChat's Moments stuttered, read every 3-4 s while scrolled - "一起改"."""
+        pages = [bytes([one] * 2560) for one in (20, 80, 140, 200)]
+        self.assertTrue(self._look(pages[0], 97), "a window come to the front: read at once")
+        self.assertFalse(self._look(pages[1], 100), "a change: not read under the user's hand")
+        self.assertEqual(self.pace.interval(False, 100), fast_reading.SETTLE_SECONDS, "looked at again in a second")
+        self.assertFalse(self._look(pages[2], 101), "still scrolling")
+        self.assertFalse(self._look(pages[3], 102))
+        self.assertTrue(self._look(pages[3], 103), "stood still a second: read")
+        self.assertEqual(self.pace.interval(False, 103), 3.0, "nothing waits: the pace as before")
+        self.assertFalse(self._look(pages[3], 106), "read already, unchanged")
+        self.assertEqual(self.pace.held_unsettled, 3)
+
+    def test_a_window_that_never_stands_still_is_read_after_a_while(self, _battery):
+        self.assertTrue(self._look(bytes([0] * 2560), 99), "come to the front")
+        for second in range(10):
+            self.assertFalse(self._look(bytes([second * 20 + 30] * 2560), 100 + second), second)
+        self.assertTrue(self._look(bytes([250] * 2560), 110), "a video or an animation: read all the same")
+
+    def test_typing_is_read_at_once_and_a_window_with_no_picture_as_before(self, _battery):
+        self.assertTrue(self._look(bytes([20] * 2560), 100, typing=True))
+        self.assertTrue(self._look(None, 101), "no picture: no standing still seen, read as before")
 
 
 class BatteryTests(unittest.TestCase):

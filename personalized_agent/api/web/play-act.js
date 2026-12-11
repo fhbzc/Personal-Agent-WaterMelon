@@ -49,7 +49,7 @@ function playActScreen(x, y) {
 
 /* -- PORTALS -------------------------------------------------------------------------------------------------------- */
 const PLAY_PORTAL_LOOKS = { scifi: "pad", space: "pad", city: "pad", underwater: "pad", enchanted: "ring", skycity: "ring",
-                            valentine: "ring", toytown: "ring", castle: "arch", chinese: "ring", newyear: "ring", ruins: "arch", graveyard: "arch",
+                            valentine: "ring", toytown: "ring", castle: "arch", chinese: "ring", newyear: "ring", ruins: "arch", wasteland: "pad", graveyard: "arch",
                             halloween: "arch", cavern: "arch", highland: "arch", desert: "arch", forest: "fairy",
                             primeval: "fairy", meadow: "fairy", botanical: "fairy", lakeside: "fairy", autumn: "fairy" };
 const PLAY_PORTAL_FAR = 40;                    // the world this many tiles across, or a land apart: portals
@@ -309,7 +309,10 @@ function playLines() {
     const runs = one.vehicle === "metro" ? "metro" : look.runs;
     const mine = (one.stops || []).map((id) => lands.find((l) => l.region.id === id)).filter(Boolean);
     const stops = mine.map((l) => (look.runs === "water" ? playShoreNear(l.heart[0], l.heart[1], l.region)
-      : look.runs === "sky" ? playSkyNear(l.heart[0], l.heart[1], l.region, 1)
+      // AN AIRSHIP AT ITS SKY PORT (the user, 2026-11-21: "这个好像是个可以坐的地方，但是很难点到"; "还是无法坐" - a land not in
+      // the sky had its sky port built, and no stop: the airship stopped only at the sky's edge): at its sky port's door
+      // where there is one, else at the sky's edge.
+      : look.runs === "sky" ? terminal(l, "sky") || playSkyNear(l.heart[0], l.heart[1], l.region, 1)
       : terminal(l, runs) || stop(l, look.kind))).filter(Boolean);
     if (stops.length >= 2) lines.push({ kind: look.kind, look: one.vehicle, name: one.name || "", stops, loop: Boolean(one.ring) && stops.length >= 3 });
   }
@@ -383,15 +386,17 @@ function playLines() {
     // way, a tile wide or more (playStreets) - never a path of earth or sand, a boardwalk, the grass.
     const streets = onRoad ? playStreets(map) : null;
     if (onRoad) {
+      // ITS STOP'S SIGN BESIDE THE ROAD (the user, 2026-11-24: "没有在路上" - the bus beside its road): the stop on the
+      // road, where the bus halts; its sign on the nearest ground off the road (`side`), not in the bus's way.
       line.stops = line.stops.map((one) => {
         const at = streets ? playRoadNear(streets, one.x, one.y) : null;
-        return at && Object.assign({}, one, { x: at[0], y: at[1] });
+        return at && Object.assign({}, one, { x: at[0], y: at[1], side: playRoadSide(streets, at[0], at[1]) });
       }).filter(Boolean);
       if (line.stops.length < 2) { lines.splice(lines.indexOf(line), 1); continue; }
     }
     const ends = [...line.stops, ...(line.loop ? [line.stops[0]] : [])];
     const afloat = line.kind === "ferry" || line.kind === "airship";       // on the water, in the sky: its own way only
-    const at = (one) => (afloat ? [one.wx, one.wy] : [one.x, one.y]);
+    const at = (one) => (afloat && one.wx !== undefined ? [one.wx, one.wy] : [one.x, one.y]);
     const ok = line.kind === "ferry" ? (x, y) => playIsWater(x, y) : line.kind === "airship" ? (x, y) => playIsSky(x, y)
       : onRoad ? (x, y) => streets.has(`${x},${y}`)
       : line.kind === "train" && map.blocked ? (x, y) => !map.blocked.has(`${x},${y}`) : null;
@@ -407,7 +412,11 @@ function playLines() {
         route = playWaterRoute(a, b, (x, y) => playOpenWater(x, y) || (x === b[0] && y === b[1]));
         wide = Boolean(route);
       }
-      if (afloat) { if (!route) route = playWaterRoute(a, b, ok); }
+      // FROM A SKY PORT ON THE GROUND, FLOWN (no sky tiles to keep to): straight on, over all, as a plane - its way never
+      // looked for in a sky that is not there.
+      const flown = line.kind === "airship" && (ends[i - 1].wx === undefined || ends[i].wx === undefined);
+      if (flown) route = [a, b];
+      else if (afloat) { if (!route) route = playWaterRoute(a, b, ok); }
       else if (onRoad) {
         try { route = playRoadRoute(streets, a, b); } catch (_err) { route = null; }
       } else if (ok) { try { route = playRoute(map.blocked, a, b, 0, 211 + i, new Map()); } catch (_err) { route = null; } }
@@ -416,10 +425,13 @@ function playLines() {
       leg = leg || [[a[0] + 0.5, a[1] + 0.5], [b[0] + 0.5, b[1] + 0.5]];
       // A BUS ON ITS STREETS TURNS SQUARE (the user, 2026-11-20: "bus的移动路线 ... 应该是拐直角弯的（和火车的弯曲铁轨是
       // 不一样的）"): its way tile by tile along the street - no corner cut, no curve.
-      leg = onRoad ? playSquareLeg(leg) : ok ? playPulled(leg, wide ? (x, y) => playOpenWater(x, y) : ok) : leg;
+      leg = onRoad ? playSquareLeg(leg) : ok && !flown ? playPulled(leg, wide ? (x, y) => playOpenWater(x, y) : ok) : leg;
       pts.push(...(pts.length ? leg.slice(1) : leg));
     }
     if (line.none || pts.length < 2) { lines.splice(lines.indexOf(line), 1); continue; }
+    // A BUS IN THE MIDDLE OF ITS ROAD (the user, 2026-11-24: "没有在路上" - on a road two tiles wide its way ran down
+    // one tile's middle, the bus half off the road): each straight run moved to the middle of the road it is on.
+    if (onRoad) pts.splice(0, pts.length, ...playRoadCentred(pts, streets));
     // Rounded as one - where its legs meet at a stop too - and each stop then found along it, in order.
     if (ok && line.kind !== "road") pts.splice(0, pts.length, ...playRounded(pts, ok));   // a bus: square (playSquareLeg)
     let from = 0;
@@ -501,6 +513,74 @@ function playRoadNear(paths, hx, hy) {
       for (let dx = -r; dx <= r; dx += 1) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
         if (paths.has(`${x0 + dx},${y0 + dy}`)) return [x0 + dx, y0 + dy];
+      }
+    }
+  }
+  return null;
+}
+/* A BUS'S WAY DOWN THE MIDDLE OF ITS ROAD (the user, 2026-11-24: "没有在路上"): a square way (playSquareLeg) of tile
+   middles - on a road two tiles wide, down one of them - each straight run moved across to the middle of the road
+   it runs on (PLAY_ROAD_HALF tiles looked at each way; where the road goes on further both ways - a crossing, a
+   square - that tile says nothing); a corner takes its two runs' moves, a step across from lane to lane comes to
+   nothing and goes. */
+const PLAY_ROAD_HALF = 4;
+function playRoadCentred(pts, streets) {
+  if (pts.length < 2) return pts;
+  const has = (x, y) => streets.has(`${x},${y}`);
+  const segs = [];
+  for (let i = 1; i < pts.length; i += 1) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    segs.push(ax === bx && ay !== by ? { axis: "v", at: ax, a: ay, b: by } : ay === by && ax !== bx ? { axis: "h", at: ay, a: ax, b: bx } : null);
+  }
+  // The runs: straight on, one after another, on the same line - each moved as one.
+  const runOf = [], runs = [];
+  segs.forEach((seg, k) => {
+    const last = runs[runs.length - 1], prev = segs[k - 1];
+    if (seg && prev && last && seg.axis === prev.axis && seg.at === prev.at) last.segs.push(seg);
+    else runs.push({ axis: seg ? seg.axis : "", at: seg ? seg.at : 0, segs: seg ? [seg] : [], move: 0 });
+    runOf.push(runs.length - 1);
+  });
+  for (const run of runs) {
+    if (!run.axis) continue;
+    const count = new Map(), line = Math.floor(run.at);
+    for (const seg of run.segs) {
+      for (let s = Math.floor(Math.min(seg.a, seg.b)); s <= Math.floor(Math.max(seg.a, seg.b)); s += 1) {
+        const [x, y] = run.axis === "v" ? [line, s] : [s, line];
+        if (!has(x, y)) continue;
+        let lo = 0, hi = 0;
+        while (lo < PLAY_ROAD_HALF && (run.axis === "v" ? has(x - lo - 1, y) : has(x, y - lo - 1))) lo += 1;
+        while (hi < PLAY_ROAD_HALF && (run.axis === "v" ? has(x + hi + 1, y) : has(x, y + hi + 1))) hi += 1;
+        if (lo === PLAY_ROAD_HALF || hi === PLAY_ROAD_HALF) continue;   // a crossing, a square: no edge to go by
+        const move = (hi - lo) / 2;
+        count.set(move, (count.get(move) || 0) + 1);
+      }
+    }
+    let most = 0;
+    for (const [move, n] of count) if (n > most || (n === most && Math.abs(move) < Math.abs(run.move))) { most = n; run.move = move; }
+  }
+  const out = pts.map(([x, y], i) => {
+    let mx = 0, my = 0;
+    for (const k of [i - 1, i]) {                               // the run before it and the run after it
+      const run = k >= 0 && k < segs.length ? runs[runOf[k]] : null;
+      if (run && run.axis === "v") mx = run.move;
+      if (run && run.axis === "h") my = run.move;
+    }
+    return [x + mx, y + my];
+  });
+  const kept = out.filter((one, i) => i === 0 || Math.hypot(one[0] - out[i - 1][0], one[1] - out[i - 1][1]) > 1e-6);
+  // A step across at either end (from the stop's lane to the middle) left as a stub: the way begins in the middle.
+  const stub = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.75;
+  if (kept.length >= 3 && stub(kept[0], kept[1])) kept.shift();
+  if (kept.length >= 3 && stub(kept[kept.length - 1], kept[kept.length - 2])) kept.pop();
+  return kept;
+}
+/* Ground beside a road near a tile on it (within four tiles): off the road, free to stand on - or null. */
+function playRoadSide(streets, x, y) {
+  for (let r = 1; r <= 4; r += 1) {
+    for (let dy = -r; dy <= r; dy += 1) {
+      for (let dx = -r; dx <= r; dx += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r || (dx && dy && r === 1)) continue;   // beside it first, not a corner
+        if (!streets.has(`${x + dx},${y + dy}`) && playActFree(x + dx, y + dy)) return [x + dx, y + dy];
       }
     }
   }
@@ -674,6 +754,15 @@ function playTrainCars(line, d) {
   const dir = m > span ? -1 : 1, rear = m > span ? 2 * span - m : m;
   return Array.from({ length: n }, (_x, k) => ({ u: rear + k * g, dir, engine: k === 0 || k === n - 1 }));
 }
+/* WHERE A LINE'S VEHICLE IS, ITS FRONT (the user, 2026-11-21: "你现在铁轨上这个一个光点是什么情况" - a train's lamp and its
+   sound were put where a single vehicle would be, not on the train): a train's leading car as it is drawn
+   (playTrainCars), any other vehicle where it is drawn (playLineAt). [x, y, its heading]. */
+function playVehicleWhere(line, d) {
+  if (line.kind !== "train") return playLineAt(line, d);
+  const cars = playTrainCars(line, d);
+  const lead = line.loop ? cars[0] : (cars[0].dir > 0 ? cars[cars.length - 1] : cars[0]);
+  return [...playLinePoint(line, lead.u), playLineHeading(line, lead.u, lead.dir)];
+}
 function playTrainDraw(line, cars, size) {
   const { ctx } = play;
   const placed = cars.map((car) => {
@@ -738,7 +827,8 @@ function playVehicleDraw(kind, x, y, heading, size, riding, look = "") {
     const body = (PLAY_VEHICLES[look] || {}).body || "ferry";   // a ferry, a sailing boat
     draw(body, 0, -size * 0.6 + Math.sin(performance.now() / 500) * size * 0.06, body === "ship" ? size * 2 : size * 3, size * 2, left);
   }                                                          // the train: playTrainDraw, car by car on its rails
-  if (riding) playActMeOn(sx, sy - (kind === "plane" || kind === "airship" ? size * 2.6 : kind === "train" ? size * 0.3 : size * 0.9), size);
+  // On a bus, on its roof's middle (its body now on the road's middle, 2026-11-24).
+  if (riding) playActMeOn(sx, sy - (kind === "plane" || kind === "airship" ? size * 2.6 : kind === "train" ? size * 0.3 : kind === "road" ? size * 0.5 : size * 0.9), size);
 }
 /* A SUBMARINE, A HOT-AIR BALLOON, A FLYING SAUCER - drawn here (2026-11-20: under the sea, in the sky, in space). */
 function playSubmarineDraw(sx, sy, heading, size) {
@@ -787,8 +877,14 @@ function playRoadVehicleDraw(sx, sy, heading, size, body) {
   const { ctx } = play;
   const bus = body === "bus";
   const w = size * (bus ? 2.2 : 1.4), h = size * (bus ? 0.95 : 0.75);
+  // UP OR DOWN THE ROAD, LONG THAT WAY (the user, 2026-11-24: "没有在路上" - a bus on a road going up and down was
+  // drawn lying across it, over its edge onto the grass): seen from above, its length along the road.
+  if (Math.abs(Math.sin(heading)) > Math.abs(Math.cos(heading))) {
+    playRoadVehicleUpright(sx, sy, Math.sin(heading) > 0, w, Math.min(h, size * 0.85), size, bus);
+    return;
+  }
   ctx.save();
-  ctx.translate(sx, sy - size * 0.45);
+  ctx.translate(sx, sy - size * 0.08);                         // its body on the middle of the road, its wheels below
   if (Math.cos(heading) < 0) ctx.scale(-1, 1);
   ctx.fillStyle = "rgba(0, 0, 0, 0.2)";
   ctx.fillRect(-w / 2, h / 2 - size * 0.05, w, size * 0.12);
@@ -801,6 +897,32 @@ function playRoadVehicleDraw(sx, sy, heading, size, body) {
   if (!bus) { ctx.fillStyle = "#222"; ctx.fillRect(-size * 0.2, -h / 2 - size * 0.14, size * 0.4, size * 0.14); }   // its sign
   ctx.fillStyle = "#222";                                     // its wheels
   for (const at of [-w / 2 + size * 0.3, w / 2 - size * 0.3]) { ctx.beginPath(); ctx.arc(at, h / 2, size * 0.16, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+/* A bus, a taxi going up or down the road: `long` along it, `wide` across - its roof, the windscreen at its front
+   (down: towards one; up: away), the back window, its wheels at its sides. */
+function playRoadVehicleUpright(sx, sy, down, long, wide, size, bus) {
+  const { ctx } = play;
+  const m = size * 0.08, front = down ? 1 : -1;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.2)";                       // its shadow
+  ctx.fillRect(-wide / 2 + size * 0.06, -long / 2 + size * 0.1, wide, long);
+  ctx.fillStyle = "#222";                                     // its wheels, at its sides
+  for (const at of [-long / 2 + size * 0.32, long / 2 - size * 0.32]) {
+    for (const side of [-1, 1]) ctx.fillRect(side > 0 ? wide / 2 - size * 0.04 : -wide / 2 - size * 0.08, at - size * 0.15, size * 0.12, size * 0.3);
+  }
+  ctx.fillStyle = bus ? "#d9482b" : "#f2c230";
+  ctx.fillRect(-wide / 2, -long / 2, wide, long);
+  ctx.fillStyle = bus ? "#e8705a" : "#f7d867";                // its roof
+  ctx.fillRect(-wide / 2 + m, -long / 2 + size * 0.3, wide - 2 * m, long - size * 0.6);
+  ctx.fillStyle = "#cfe8f5";                                  // the windscreen, the back window
+  ctx.fillRect(-wide / 2 + m, front > 0 ? long / 2 - m - size * 0.22 : -long / 2 + m, wide - 2 * m, size * 0.22);
+  ctx.fillRect(-wide / 2 + m * 2, front > 0 ? -long / 2 + m : long / 2 - m - size * 0.12, wide - 4 * m, size * 0.12);
+  if (bus) {                                                  // the side windows along its roof's edges
+    ctx.fillStyle = "rgba(207, 232, 245, 0.85)";
+    for (const side of [-1, 1]) ctx.fillRect(side > 0 ? wide / 2 - m * 1.6 : -wide / 2 + m * 0.6, -long / 2 + size * 0.4, m, long - size * 0.8);
+  } else { ctx.fillStyle = "#222"; ctx.fillRect(-size * 0.14, -size * 0.1, size * 0.28, size * 0.2); }   // its sign
   ctx.restore();
 }
 /* A HELICOPTER - drawn here: its body, its tail, its rotor turning. */
@@ -899,7 +1021,8 @@ function playLinesDraw(size, now) {
       if (one.station || !playActInView(one.x, one.y, 4)) continue;   // a station stands there: drawn as its own piece
       const spec = PLAY_SCENERY[PLAY_LINE_LOOK[line.kind]], sheet = spec && play.sheets[spec[0]];
       if (!sheet) continue;
-      const [sx, sy] = playActScreen(one.x + 0.5, one.y + 1);
+      const [tx, ty] = one.side || [one.x, one.y];             // a bus stop's sign beside its road (playLines)
+      const [sx, sy] = playActScreen(tx + 0.5, ty + 1);
       const w = spec[3] * size, h = spec[4] * size;
       ctx.drawImage(sheet, spec[1] * 17, spec[2] * 17, spec[3] * 17 - 1, spec[4] * 17 - 1, sx - w / 2, sy - h, w, h);
     }
@@ -956,7 +1079,7 @@ function playTravelArea(area, through = null) {
   // way between the maps, out in front of its end here.
   play.area = area;
   play.map = playLay(play.world, area);
-  playChunksClear();
+  playChunksClear(false);                      // another area: none of this one's pictures shown there (2026-11-23)
   play.miniBase = null;                        // another area: its own map, drawn as it comes
   play.miniBuilding = null;
   play.coasters = null;
@@ -1052,7 +1175,7 @@ const PLAY_CATCH_WATERS = {
 const PLAY_CATCH_ODD = { sea: ["jellyfish", "seaweed", "shark", "coral"], pond: ["seaweed", "goldIngot"], falls: ["runeStone"] };
 const PLAY_CATCH_LANDS = {
   graveyard: ["graveCandle", "runeStone2"], halloween: ["jackOLantern", "pumpkin"], christmas: ["present", "present2"],
-  newyear: ["redEnvelope", "goldIngot"], chinese: ["goldIngot", "scroll"], castle: ["goldIngot", "shield"],
+  newyear: ["redEnvelope", "goldIngot"], chinese: ["goldIngot", "scroll"], castle: ["goldIngot", "shield"], wasteland: ["shield", "goldIngot"],
   toytown: ["candyCane", "teddyBear", "cupcake"], valentine: ["loveLetter", "redHeart", "lovePotion"], underwater: ["coral", "anemone"],
   scifi: ["metalBot5", "metalBot11"], space: ["metalBot17"], farmland: ["turnipRoot", "tomatoFruit"],
   botanical: ["cherries"], enchanted: ["sparkle", "wisp"], ruins: ["runeStone3", "goldIngot"], funfair: ["balloons"],
@@ -1221,10 +1344,25 @@ function playActMore() {
    its box - where Q moves, the outline goes. A thing only (not a portal, a stop or a sign); not while riding or sitting. */
 function playNearMarkDraw(size) {
   const near = play.near;
-  if (!near || near.at || near.zone === undefined || near.x === undefined || play.ride || play.sit) return;
+  if (!near || play.ride || play.sit || !play.nearMarked) return;          // only once Q chose it
+  // A SIGN TOO (the user, 2026-11-21: "现在能读到但是没有高亮"): its board outlined where it is drawn - its post's place on
+  // the screen, raised as far as it was raised over another board (play.js playSignsDraw, playSignBox).
+  if (near.at && !near.stop && !near.portal && near.name && typeof playSignBox === "function") {
+    const fontPx = Math.max(14, Math.round(play.scale * 4.2));
+    const x = Math.round(near.at[0] * size - play.camera.x), y = Math.round(near.at[1] * size - play.camera.y);
+    const box = playSignBox(near, x, y, size, fontPx);
+    const lift = (play.signLifts && play.signLifts.lifts && play.signLifts.lifts.get(near)) || 0;
+    playNearOutline(box.left, box.top - lift, box.right - box.left, box.bottom - box.top, size);
+    return;
+  }
+  if (near.at || near.zone === undefined || near.x === undefined) return;
   const [w, h] = playItemSize(near);
   const [x0, y0] = playActScreen(near.x, near.y);
-  const pad = Math.max(2, size * 0.08), r = Math.max(3, size * 0.18);
+  const pad = Math.max(2, size * 0.08);
+  playNearOutline(x0 - pad, y0 - pad, w * size + 2 * pad, h * size + 2 * pad, size);
+}
+function playNearOutline(x, y, w, h, size) {
+  const r = Math.max(3, size * 0.18);
   const { ctx } = play;
   ctx.save();
   ctx.shadowColor = "rgba(255, 214, 102, 0.9)";
@@ -1232,7 +1370,7 @@ function playNearMarkDraw(size) {
   ctx.strokeStyle = "rgba(255, 226, 128, 0.95)";
   ctx.lineWidth = Math.max(2, size * 0.09);
   ctx.beginPath();
-  ctx.roundRect(x0 - pad, y0 - pad, w * size + 2 * pad, h * size + 2 * pad, r);
+  ctx.roundRect(x - 2, y - 2, w + 4, h + 4, r);
   ctx.stroke();
   ctx.shadowBlur = 0;
   ctx.fillStyle = "rgba(255, 226, 128, 0.12)";
@@ -1285,7 +1423,7 @@ function playActCard(near) {
 const PLAY_CRITTERS = { meadow: ["rabbit", "squirrel", "chicken"], farmland: ["chicken", "cow", "sheep", "goat"],
                         forest: ["squirrel", "rabbit", "deer"], primeval: ["deer", "squirrel", "rabbit"], autumn: ["squirrel", "rabbit"],
                         city: ["cat", "dog"], toytown: ["cat", "dog", "rabbit"], castle: ["sheep", "chicken", "goat", "dog"],
-                        chinese: ["panda", "cat", "chicken", "rabbit"], zoo: ["monkey", "zebra", "giraffe"],
+                        chinese: ["panda", "cat", "chicken", "rabbit"], wasteland: ["cat", "dog", "rabbit", "owl"], zoo: ["monkey", "zebra", "giraffe"],
                         underwater: ["clownfish", "yellowTang", "blueTang", "moorishIdol"], lakeside: ["rabbit", "chicken"],
                         botanical: ["rabbit", "squirrel"], seaside: ["chicken"], valentine: ["rabbit", "cat"] };
 // FEW (the user, 2026-11-18: "小动物可以不要加这么多，减少对资源的消耗"; "你限制动物的数量就行 ... 动作还是正常速率"): two at

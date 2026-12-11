@@ -1,6 +1,7 @@
-"""Settings > Shortcuts: keys that work in every program - Delegate work,
-Ctrl+Alt+D unless the user sets others - held with the system, refused and
-said so when another program holds them."""
+"""Settings > Shortcuts: keys that work in every program - the chat bubble,
+Ctrl+Alt+C unless the user sets others - held with the system, refused and
+said so when another program holds them. NO DELEGATE WORK SHORTCUT ANY MORE (the
+user, 2026-11-23: "全部在chat里说就行", then "Remove them all")."""
 
 from __future__ import annotations
 
@@ -92,8 +93,8 @@ class HeldTests(unittest.TestCase):
     def test_held_and_a_second_holder_refused(self) -> None:
         from personalized_agent.platform_layer.hotkeys import Shortcuts, ShortcutError
         pressed = threading.Event()
-        first = Shortcuts(_Config(shortcut_delegate_work=self.COMBO),
-                          {"delegate_work": pressed.set})
+        first = Shortcuts(_Config(shortcut_open_chat=self.COMBO),
+                          {"open_chat": pressed.set})
         first.start()
         self.addCleanup(first.stop)
         said = first.describe()["shortcuts"][0]
@@ -101,28 +102,58 @@ class HeldTests(unittest.TestCase):
         self.assertEqual(said["combo"], self.COMBO)
         # Another holder of the same keys - another program, as far as the
         # system is concerned - is refused, and keeps what it had.
-        config = _Config(shortcut_delegate_work="")
-        second = Shortcuts(config, {"delegate_work": lambda: None})
+        config = _Config(shortcut_open_chat="")
+        second = Shortcuts(config, {"open_chat": lambda: None})
         second.start()
         self.addCleanup(second.stop)
         with self.assertRaises(ShortcutError) as refused:
-            second.change("delegate_work", self.COMBO)
+            second.change("open_chat", self.COMBO)
         self.assertIn("another program already uses these keys", str(refused.exception))
-        self.assertEqual(config.get("shortcut_delegate_work"), "")
+        self.assertEqual(config.get("shortcut_open_chat"), "")
         # Let go, and then they can be taken.
         first.stop()
         import time
         time.sleep(0.3)
-        second.change("delegate_work", self.COMBO)
-        self.assertEqual(config.get("shortcut_delegate_work"), self.COMBO)
+        second.change("open_chat", self.COMBO)
+        self.assertEqual(config.get("shortcut_open_chat"), self.COMBO)
         self.assertTrue(second.describe()["shortcuts"][0]["held"])
+
+    def test_keys_another_program_held_are_taken_back_when_it_lets_go(self) -> None:
+        # The user, 2026-12-02: "快捷键登记失败时写进日志，并在几分钟后自动重试，抢回来".
+        from unittest import mock
+        from personalized_agent.platform_layer import hotkeys
+        if sys.platform != "win32":
+            self.skipTest("held with the system on Windows here")
+        first = hotkeys.Shortcuts(_Config(shortcut_open_chat=self.COMBO, **self.NONE_ELSE), {"open_chat": lambda: None})
+        first.start()
+        self.addCleanup(first.stop)
+        pressed = threading.Event()
+        second = hotkeys.Shortcuts(_Config(shortcut_open_chat=self.COMBO, **self.NONE_ELSE), {"open_chat": pressed.set})
+        with mock.patch.object(hotkeys, "RETRY_SECONDS", 0.2), \
+                self.assertLogs("personalized_agent.platform_layer.hotkeys", "INFO") as said:
+            second.start()
+            self.addCleanup(second.stop)
+            self.assertFalse(second.describe()["shortcuts"][0]["held"])
+            first.stop()
+            import time
+            for _ in range(50):
+                if second.describe()["shortcuts"][0]["held"]:
+                    break
+                time.sleep(0.1)
+        self.assertTrue(second.describe()["shortcuts"][0]["held"], "taken back once let go")
+        text = "\n".join(said.output)
+        self.assertIn("could not be held", text)
+        self.assertIn("is held now", text)
+        self.assertEqual(text.count("could not be held"), 1, "said once, not at every try")
+
+    NONE_ELSE = {"shortcut_side_panel": "", "shortcut_board_snip": "", "shortcut_screenshot": ""}
 
     def test_turned_off(self) -> None:
         from personalized_agent.platform_layer.hotkeys import Shortcuts
         config = _Config()
-        shortcuts = Shortcuts(config, {"delegate_work": lambda: None})
-        shortcuts.change("delegate_work", "")
-        self.assertEqual(config["shortcut_delegate_work"], "")
+        shortcuts = Shortcuts(config, {"open_chat": lambda: None})
+        shortcuts.change("open_chat", "")
+        self.assertEqual(config["shortcut_open_chat"], "")
         said = shortcuts.describe()["shortcuts"][0]
         self.assertFalse(said["held"])
         self.assertEqual(said["combo"], "")
@@ -148,16 +179,16 @@ class RouteTests(unittest.TestCase):
                 return self.body.get(key, default)
         routes = build_routes(self.app)
         said = routes[("GET", "/api/shortcuts")](_Req({}))
-        self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+D")
-        self.assertTrue(said["selection_button"])
-        said = routes[("POST", "/api/shortcuts")](_Req({"key": "delegate_work",
+        self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+C")
+        self.assertNotIn("selection_button", said)
+        self.assertNotIn("delegate_work", [one["key"] for one in said["shortcuts"]])
+        said = routes[("POST", "/api/shortcuts")](_Req({"key": "open_chat",
                                                         "combo": "alt+ctrl+k"}))
         self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+K")
         with self.assertRaises(ApiError):
-            routes[("POST", "/api/shortcuts")](_Req({"key": "delegate_work", "combo": "K"}))
-        said = routes[("POST", "/api/shortcuts")](_Req({"selection_button": False}))
-        self.assertFalse(said["selection_button"])
-        self.assertFalse(self.app.config.get("delegate_selection_button"))
+            routes[("POST", "/api/shortcuts")](_Req({"key": "open_chat", "combo": "K"}))
+        with self.assertRaises(ApiError):
+            routes[("POST", "/api/shortcuts")](_Req({"key": "delegate_work", "combo": "alt+ctrl+d"}))
 
 
 class PageTests(unittest.TestCase):
@@ -167,12 +198,21 @@ class PageTests(unittest.TestCase):
         self.assertIn('data-settings-view="shortcuts"', html)
         self.assertIn('data-settings-pane="shortcuts"', html)
         js = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('"privacy", "shortcuts"]', js)
+        self.assertIn('"privacy", "shortcuts", "accounts", "usage"', js)
         self.assertIn('api.post("/api/shortcuts"', js)
-        # The shortcut opens the quick box, empty, to be written in.
+        # No quick Delegate work box, nor its shortcut (2026-11-23).
         desktop = (WEB.parents[1] / "ui" / "desktop.py").read_text(encoding="utf-8")
-        self.assertIn('self.queue.put(("call", self._show_quick_delegate))', desktop)
+        self.assertNotIn("quick_delegate", desktop)
+        self.assertNotIn('"delegate_work"', desktop)
         self.assertNotIn("read_now", desktop)
+        self.assertNotIn("shortcut-selection-button", js)
+
+    def test_its_old_settings_dropped_as_they_are_read(self) -> None:
+        from personalized_agent.common.config.schema import SCHEMA_BY_KEY
+        from personalized_agent.common.config.store import ConfigStore
+        for gone in ("shortcut_delegate_work", "delegate_selection_button"):
+            self.assertNotIn(gone, SCHEMA_BY_KEY)
+            self.assertIn(gone, ConfigStore.RETIRED)
 
 
 if __name__ == "__main__":

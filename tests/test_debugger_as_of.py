@@ -3,25 +3,22 @@
 from a copy made then - nothing written since, a state that ended after it,
 a case or a reason changed since - for every way of it; real work from the
 database as it is. What the user took away since stays away; the copy is
-made again when the try begins again; the local index finds no file changed
-after it."""
+made again when the try begins again. (The local index, which found no file
+changed after it, is gone - the user, 2026-11-22.)"""
 
 from __future__ import annotations
 
 import json
-import os
 import tempfile
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from support import TemporaryAgent
+import support  # noqa: F401 - the tests' environment
 
 from personalized_agent.agent.work import as_of, context_search
 from personalized_agent.agent.work.runner import Run
-from personalized_agent.agent.work.tools import WorkTools
 from personalized_agent.data_manage.storage.database import Database
 from personalized_agent.learning.store import LearningStore
 
@@ -201,42 +198,6 @@ class WhichWayIsGivenItTests(_Live):
                               unit={"debug": {"project": REF, "variant": "full"}},
                               started_at=_at(START))
         self.assertIsNone(Run._user_db(one), "a database not in a file: no copy, nothing")
-
-
-class TheIndexTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        app = self.agent.app
-        unit = {"id": "unit_as_of", "name": "A pledge form", "kind": "task"}
-        self.folder = Path(app.work.folder_of(unit))
-        runtime = app.work._runtime(unit, self.folder)
-        runtime.mkdir(self.folder)
-        self.tools = WorkTools(runtime)
-        self.old = self.folder / "old_notes.md"
-        self.new = self.folder / "new_notes.md"
-        for one in (self.old, self.new):
-            one.write_text("pear trees\n", encoding="utf-8")
-        long_ago = time.time() - 30 * 86400
-        os.utime(self.old, (long_ago, long_ago))
-
-        class _Index:
-            def search(index, query, allowed, limit=8):
-                return [{"path": str(one), "found_in": "name"}
-                        for one in (self.old, self.new) if allowed(str(one))]
-        self.tools.files_index = _Index()
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def found(self):
-        return {Path(one["path"]).name for one in
-                self.tools.search_files({"query": "pear trees"})["found"]}
-
-    def test_a_file_changed_after_the_try_began_is_not_found(self) -> None:
-        self.assertEqual(self.found(), {"old_notes.md", "new_notes.md"}, "real work: both")
-        self.tools.as_of = datetime.now(timezone.utc) - timedelta(days=1)
-        self.assertEqual(self.found(), {"old_notes.md"})
 
 
 if __name__ == "__main__":

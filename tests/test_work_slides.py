@@ -500,7 +500,7 @@ class SlidesLeftUndrawnTests(_Base):
                          {"status": "not made", "why": "the run ended before they were drawn"})
         drawn = len(models.drawn)
         again = WorkRuns(self.app.db, self.app.policy, models,
-                         self.app.state_heartbeat.experience, platform=self.app.platform)
+                         self.app.experience, platform=self.app.platform)
         # Not the final checks' test (test_final_checks), as support.py's.
         again.final_checks = False
         self.app.work = again

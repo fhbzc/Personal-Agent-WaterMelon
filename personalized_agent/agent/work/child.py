@@ -257,6 +257,10 @@ class ChildRun:
     def release(self, now: bool = False) -> None:
         self._tell("stop", now=bool(now or self.stop_now))
 
+    def tell_words(self, words: str) -> bool:
+        """What the user said of this work while it goes (WorkRuns.tell) - to the run in its process."""
+        return self._tell("tell", words=str(words or "")[:6000])
+
     def answer(self, request_id: str, allow: bool, note: str = "") -> Optional[Dict[str, Any]]:
         # The user's own words with it (2026-11-12) go to the run in its process too.
         self._tell("answer", request=request_id, allow=bool(allow), note=str(note or ""))
@@ -404,11 +408,14 @@ def child_main(argv: List[str]) -> int:
         # takes minutes - written where the agent reads it.
         work.on_progress = lambda said: _write_json(folder / STARTING, said)
         work.code_held_elsewhere = bool(spec.get("code_held"))
-        from ...common.observability.started import for_this_process
+        from ...common.observability.started import chat_process, for_this_process
         if spec.get("kind") == "draft":
             # Its process's calls all its starter's (the plan's own work): every thread of it.
-            from .delegate import started_by
-            for_this_process(started_by(app.drafts.get(str(spec.get("draft") or ""))))
+            from .delegate import started_by, from_the_chat
+            draft = app.drafts.get(str(spec.get("draft") or ""))
+            for_this_process(started_by(draft))
+            # HANDED OVER FROM THE CHAT: its context and plan foreground, every thread of it (the user, 2026-11-23).
+            chat_process(from_the_chat(draft))
             app.drafts.collect_and_plan(str(spec.get("draft") or ""))
             return 0
         unit = _unit_of(app, str(spec.get("unit") or ""))
@@ -418,6 +425,8 @@ def child_main(argv: List[str]) -> int:
             return 2
         args = dict(spec.get("args") or {})
         for_this_process(str(args.get("started_by") or ""))
+        # A run handed over from the chat: every call of its process foreground, its tools' too (the user, 2026-11-23).
+        chat_process(bool(args.get("from_chat")))
         if spec.get("kind") == "continue":
             said = work.continue_run(str(args.pop("run_id")), unit, **args)
         else:
@@ -442,7 +451,7 @@ def _unit_of(app: Any, unit_id: str) -> Optional[Dict[str, Any]]:
     way = parse_unit(unit_id)
     if way is not None:
         return DebugProjects(app.work).unit(*way)
-    return app.state_heartbeat.experience.unit(unit_id)
+    return app.experience.unit(unit_id)
 
 
 def snapshot(run: Any) -> Dict[str, Any]:
@@ -530,6 +539,12 @@ def _obey(run: Any, order: Dict[str, Any]) -> None:
                        str(order.get("note") or ""))
         elif what == "close":
             run.close_for(str(order.get("why") or ""))
+        elif what == "tell":
+            # WHAT THE USER SAID OF THIS WORK WHILE IT GOES (WorkRuns.tell, 2026-11-29): with its next tool's result.
+            tools = getattr(run, "tools", None)
+            if tools is not None and str(order.get("words") or "").strip():
+                with tools._log_lock:
+                    tools.incoming.append(str(order["words"])[:6000])
     except Exception:                          # pragma: no cover - told again
         log.warning("could not do %s", what, exc_info=True)
 

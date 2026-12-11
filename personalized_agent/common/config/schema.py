@@ -356,6 +356,12 @@ SETTINGS_SCHEMA: List[SettingField] = [
     SettingField("play_language", "Play language", "choice", "", "General",
                  "The language the Play world is shown in - its names, signs and the agent's words in it. "
                  "Empty: the display language.", choices=["", "en", "zh"], hidden=True),
+    # THE BROWSER EXTENSION'S FULL SCREEN (the user, 2026-12-01: "setting -> display 里加一个，是否使用浏览器extension全屏,
+    # 默认使用。如果不使用，则就是之前的全屏"): read by the extension's line to this computer (platform_layer/native_host.py).
+    SettingField("extension_fullscreen", "Full screen beside the side panel", "bool", True, "General",
+                 "With the side panel pinned, a video or page asking for full screen in your browser fills the "
+                 "browser window beside the panel (the browser extension), so the panel stays in sight. Off: the "
+                 "browser's own full screen, over the whole screen, as before."),
     SettingField("display_language", "Display language", "choice",
                  _default_display(), "General",
                  "The language you see: this application's screens, and "
@@ -471,11 +477,6 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "Also record the tools the assistant ran and what they returned. "
                  "Tool results carry file contents and command output, which is the "
                  "bulkiest and least conversational part of a session."),
-    SettingField("listener_assistant_max_chars", "Longest turn recorded", "int", 4000,
-                 "Listener",
-                 "How much of a single message is kept, in characters. A long turn "
-                 "is cut at this point and marked as cut, rather than dropped.",
-                 minimum=200, maximum=100000),
     SettingField("states_zone_before", "Time zone before this version",
                  "str", "", "Listener",
                  "Every state now records the time zone you were in when it "
@@ -596,22 +597,14 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "states, each true and each worded differently - this is what "
                  "notices they are one thing. With it off the states stay as they "
                  "are written and nothing ever says what they add up to."),
-    SettingField("state_projects_enabled", "Write tasks and group them into projects",
-                 "bool", True, "Heartbeat",
-                 "Each run writes the new states down as tasks - the distinct things "
-                 "you did in that stretch, how long each was worked on - and groups "
-                 "the last week's tasks into projects, the one thing several tasks "
-                 "serve. The first run reads the last week; the tasks of the scheme "
-                 "before it are kept as history. Off: the states are grouped the old "
-                 "way, into tasks directly."),
     SettingField("state_heartbeat_at_once", "Work on several at once, at most",
                  "int", 3, "Heartbeat",
                  "How many things the agent may have going at once, of every "
                  "kind together - runs of your work, projects being learned, "
-                 "task and project summaries, an issue of Newspaper. Shared out "
+                 "task and project summaries. Shared out "
                  "evenly first, one of each before a second of any; when there is "
                  "room for fewer, what you started goes first, then the grouping "
-                 "of your tasks, then Newspaper, then the learning updated by "
+                 "of your tasks, then the learning updated by "
                  "itself. The most, not the "
                  "usual: before each one starts it looks at the computer and leaves "
                  "room for you. At the computer, at most two; half the processor "
@@ -733,8 +726,9 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "description of unchanged work change every hour. Only matters "
                  "when state summaries are on.",
                  minimum=0.05, maximum=2.0),
+    # Off in v4-light (the user, 2026-11-25: no grouping, "embedding模块整个都不需要了").
     SettingField("state_embedding_enabled", "Read states by meaning",
-                 "bool", True, "Heartbeat",
+                 "bool", False, "Heartbeat",
                  "Compare states by what they mean rather than by which words "
                  "they share, using a small English model that runs on this "
                  "machine and never sends anything anywhere. One model writes "
@@ -837,66 +831,62 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  hidden=True),
     SettingField("module_connections_enabled", "Connections", "bool", True, "Modules",
                  "Contacts kept from what is on your screen.", hidden=True),
-    SettingField("module_recommend_enabled", "Newspaper", "bool", True,
-                 "Modules", "The reading log, and an issue at the times you chose - your contacts "
-                 "looked up on the web with it.", hidden=True),
     SettingField("module_experience_enabled", "Work learning", "bool", True, "Modules",
                  "Work natures grouped and learned from by themselves.", hidden=True),
-    SettingField("module_recommendation_enabled", "Recommendations", "bool", True, "Modules",
-                 "What is worth telling you, made ready ahead and told at a moment that suits.",
-                 hidden=True),
-    SettingField("module_monitor_enabled", "Monitor", "bool", True, "Modules",
-                 "The real-time signals and the Activators run on them.", hidden=True),
-    SettingField("module_heads_up_enabled", "Heads up", "bool", True, "Modules",
-                 "A word when you likely missed something (the Monitor's).", hidden=True),
+    # (THE MONITOR'S SWITCHES - its own, the older heads-up's, co-play's, the learning questions' - went with it: the
+    # user, 2026-11-23, "monitor删掉".)
     SettingField("module_play_world_enabled", "Play world", "bool", True, "Modules",
                  "The Play view's world, drawn from what you lived: caught up from what was kept, then grown once a day.", hidden=True),
-    SettingField("module_co_play_enabled", "Co-play", "bool", True, "Modules",
-                 "Company while you watch or read (the Monitor's).", hidden=True),
+    # HOW YOU ARE GROWING (agent/growth.py; the user, 2026-12-03): on by default - off, no day is evaluated.
+    SettingField("module_growth_enabled", "Growth", "bool", True, "Modules",
+                 "Once a day, the day before evaluated by the agent and your six attributes moved by it.", hidden=True),
     SettingField("module_information_queue_enabled", "When to tell you", "bool", True, "Modules",
-                 "Each thing ready to be told weighed - now, later or not at all (the Monitor's).", hidden=True),
-    SettingField("module_learning_questions_enabled", "Learning questions", "bool", True, "Modules",
-                 "A question when a lesson is truly undecided and matters (the Monitor's).", hidden=True),
+                 "Each thing ready to be told weighed - now, later or not at all (retired).", hidden=True),
+    # THE JUDGMENT SYSTEM (heartbeat/judgment/; the user, 2026-11-22): its own switch, on by default - off, no look.
+    SettingField("module_judgment_enabled", "Judgment system", "bool", True, "Modules",
+                 "A look at your screen each minute: a heads-up, a recommendation, a scam warning.", hidden=True),
+    # THE DAY'S PLAN - its code deleted (the user, 2026-11-23: "好的"): its two switches kept, hidden, read by nothing.
     SettingField("module_agenda_enabled", "The day's plan", "bool", True, "Modules",
                  "Everything on your plate sorted and planned into your day, with its reminders.",
                  hidden=True),
     SettingField("module_agenda_work_enabled", "Work the plan hands to the agent", "bool", True,
                  "Modules", "The plan's things the agent can do, started when their time comes.",
                  hidden=True),
-    SettingField("module_learning_enabled", "Learning from your answers", "bool", True,
-                 "Modules", "Lessons learned from what you do with what the agent tells you.",
+    # THE WORK SESSIONS (agent/work_stage/; the user, 2026-11-22): off, nothing is worked by itself.
+    SettingField("module_work_sessions_enabled", "Work sessions", "bool", True,
+                 "Modules", "The to-dos of your work projects that the agent can do, done in its own folder.",
                  hidden=True),
-    # THE MONITOR (heartbeat/monitor/, the user, 2026-11-03).
+    # HOW MANY WORK SESSIONS AT ONCE, BY THE COMPUTER'S ROOM (agent/work_stage/allocator.py; the user, 2026-11-23: "这个要
+    # 根据电脑资源算个百分比，而不是固定cap"): a new one begins only while the memory in use plus one session's size stays
+    # under this share of all memory, and the processors (over the last minute) are under that one. Hidden.
+    SettingField("work_sessions_memory_percent", "Work sessions: most memory in use (%)", "int", 80, "Work",
+                 "A new work session begins only while the memory in use, with one more session's, stays under this "
+                 "share of the computer's memory.", minimum=10, maximum=99, hidden=True),
+    SettingField("work_sessions_cpu_percent", "Work sessions: most processor use (%)", "int", 80, "Work",
+                 "A new work session begins only while the processors, over the last minute, are busy less than this.",
+                 minimum=10, maximum=100, hidden=True),
+    # THE SOCIETY CHECKER (society/checker.py; the user, 2026-11-22): on by default - off, nothing matched or summarised.
+    SettingField("module_society_checker_enabled", "Society checker", "bool", True, "Modules",
+                 "Each Agents Society message matched to its work project; urgent ones told at once, the rest "
+                 "summarised every 12 hours.", hidden=True),
+    # THE QUESTION AGENT (agent/question_agent/; the user, 2026-11-22): on by default - off, no note is checked.
+    SettingField("module_question_agent_enabled", "Question agent", "bool", True, "Modules",
+                 "While you are away and tokens are plentiful, one of the agent's notes checked every 30 minutes.",
+                 hidden=True),
+    SettingField("module_learning_enabled", "Learning from your answers", "bool", True,
+                 "Modules", "Your past activity - what you do with what the agent tells you.",
+                 hidden=True),
+    # THE ACTIVITY SIGNALS (heartbeat/activity/ - what was left of the Monitor, the user, 2026-11-03; the Monitor itself
+    # deleted 2026-11-23, its own settings with it). The keys keep their old names: the user's settings as they were.
     SettingField("monitor_tick_seconds", "Look at what you are doing every (s)", "int", 10,
-                 "Monitor", "How often the signals are read and the Activators run.",
+                 "Activity", "How often the activity signals are read.",
                  minimum=5, maximum=120),
-    SettingField("monitor_most_a_day", "Most breaks a day", "int", 8,
-                 "Monitor", "However many moments there are, no more breaks than this a day. "
-                 "Recommendations have no limit: whether to send one is the model's judgement.",
-                 minimum=1, maximum=50),
-    SettingField("monitor_least_gap_minutes", "Least time between two (min)", "int", 20,
-                 "Monitor", "A break is never suggested sooner than this after anything said.",
-                 minimum=1, maximum=600),
-    SettingField("monitor_recommend_asks_per_day", "Recommendation matches a day", "int", 30,
-                 "Monitor", "About how many matches a day, on the days you are at the computer, "
-                 "are looked at by the model before a recommendation is sent; the line moves "
-                 "itself, once a day, to keep to it.", minimum=1, maximum=500),
-    SettingField("monitor_recommend_direct_per_day", "Recommendations sent without the model a day",
-                 "int", 5, "Monitor", "About how many recommendations a day match so well that "
-                 "they are sent without the model looking first; that line moves itself, once a "
-                 "day, to keep to it, and stays above the other.", minimum=0, maximum=100),
-    SettingField("monitor_recommend_search", "Look recommendations up on the web", "bool", True,
-                 "Monitor", "The model may search the public web for what it recommends; only "
-                 "the words of the search are sent."),
     SettingField("monitor_place_by_words", "Tell projects apart by the words of titles",
-                 "bool", True, "Monitor",
+                 "bool", True, "Activity",
                  "When neither the windows nor the folders say which project is in front, the "
                  "words of its titles are compared with each task's, in any language."),
-    SettingField("monitor_evening_fixed_time", "Evening report: the fixed time", "string",
-                 "21:00", "Monitor", "When the evening report comes if you choose \"At the fixed "
-                 "time\" (HH:MM)."),
     SettingField("monitor_windows_keep_days", "Keep the record of your time for (days)", "int",
-                 180, "Monitor", "Each fifteen minutes of your day - what kind of work, which "
+                 180, "Activity", "Each fifteen minutes of your day - what kind of work, which "
                  "project, how long - kept for your habits; never what was on the screen.",
                  minimum=14, maximum=3650),
     SettingField("mail_app", "Your mail", "choice", "auto", "Work",
@@ -919,22 +909,19 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "Work",
                  "Each run of your work goes in a process of its own, within what the "
                  "computer has free; off, in the agent's own process.", hidden=True),
-    SettingField("recommend_times", "Newspaper, each day at", "string",
-                 "", "Heartbeat",
-                 "When a new issue of Newspaper is made: one or more "
-                 "times of day, in this computer's time zone, while its switch is on. "
-                 "Times missed while the computer was off make one issue when it is "
-                 "back. None at all: no issue by itself, only when asked for.", hidden=True),
-    SettingField("recommend_auto_on", "Make issues by themselves", "bool", False, "Heartbeat",
-                 "Newspaper makes an issue by itself at the times set - only with this on "
-                 "and at least one time set.", hidden=True),
-    # ON, EACH MORNING AT 8 (the user, 2026-11-08: "所有版本的learning default是打开并且定在上午8点").
+    # THE CONTACTS LOOKED UP ON A CLOCK OF THEIR OWN (the user, 2026-11-22: the Newspaper taken
+    # out, its contacts' part kept, at its old time - heartbeat/connections/schedule.py).
+    SettingField("connections_times", "Contacts looked up, each day at", "string",
+                 "08:00", "Heartbeat",
+                 "When your contacts and you yourself are looked up on the public web - their "
+                 "public profiles filled in, their pictures found: one or more times of day, in "
+                 "this computer's time zone, while Connections is on. None at all: only when you "
+                 "ask for it in Connections."),
+    # ON BY DEFAULT (the user, 2026-11-08: "所有版本的learning default是打开"), EVERY 12 HOURS (the user,
+    # 2026-11-22: "现在改成每12h一次" - the times of day it had, `learning_times`, are read no more).
     SettingField("learning_auto_on", "Learn by itself", "bool", True, "Work",
-                 "Work's learning updates by itself at the times set - only with this on "
-                 "and at least one time set.", hidden=True),
-    SettingField("learning_times", "Learning, each day at", "string", "08:00", "Work",
-                 "When Work's learning updates by itself: one or more times of day, in this "
-                 "computer's time zone.", hidden=True),
+                 "Work's learning updates by itself every 12 hours while this is on.",
+                 hidden=True),
     # TWO LIMITS, INPUT AND OUTPUT, as a Work run has (the user, 2026-10-28);
     # none by default. Input counts what is read from the cache and written
     # to it too.
@@ -952,13 +939,26 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
     # once. One piece: one reading call, up to reading.CHUNK_CHARS. What is left is read next time.
     # 100 (the user, 2026-11-08; measured on their week: 4-8 pieces of new matter a day, but 15-25
     # calls, each thing at work at least one): a day's new read whole, the rest for what is behind.
+    # NOTHING OF THE LEARNING TO SET (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"):
+    # this one, `learning_auto_on` and the two day's limits above are hidden and read as their defaults
+    # (learning/service.py); the keys are kept so a settings file from before still loads.
     SettingField("learning_reads_per_update", "Learning reads at most this many pieces an update",
                  "int", 100, "Work",
                  "Each piece is one reading call of up to 50,000 characters; what is left is read "
                  "by the next update. The reasons are worked out of what was read either way. "
-                 "0: no limit.", minimum=0, maximum=100_000),
+                 "0: no limit.", minimum=0, maximum=100_000, hidden=True),
+    # THE WORK'S LEARNING AS AN EXAMPLE LIBRARY (learning/examples.py, item 9; the user, 2026-11-22: examples over
+    # generalized rules): on by default - while it is, the lessons round at the end of an update is not made; and
+    # at most so many new examples an update (the cost cap: two small-model calls of 20).
+    SettingField("learning_example_library", "Keep an example library of your own work", "bool", True, "Work",
+                 "At the end of each learning update, an index of your own pieces of work - documents, the agent's "
+                 "drafts you edited or approved, what you sent - for the agent's work to follow; in place of the "
+                 "work's lessons.", hidden=True),
+    SettingField("learning_examples_per_update", "New examples an update, at most", "int", 40, "Work",
+                 "Each 20 new ones are tagged by one call of the small model; what is left is added by the next "
+                 "update. 0: none added.", minimum=0, maximum=1000, hidden=True),
     SettingField("state_heartbeat_every_hours", "How often states are grouped",
-                 "float", 12.0, "Heartbeat",
+                 "float", 4.0, "Heartbeat",
                  "How often that grouping runs - THE ONLY NUMBER FOR IT. "
                  "There was a second one, an interval in seconds, and two "
                  "numbers for one thing is a bug waiting to be written: "
@@ -1020,21 +1020,18 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
     # --- Listener privacy (section 25) ------------------------------------
     # SETTINGS > SHORTCUTS: set on a card of their own, not as rows
     # (platform_layer/hotkeys.py; app.js, renderShortcuts).
-    SettingField("shortcut_delegate_work", "Delegate work shortcut", "string", "Ctrl+Alt+D",
-                 "Shortcuts", "The keys that open an empty Delegate work box, from any "
-                 "program. Empty for none.", hidden=True),
-    SettingField("shortcut_open_chat", "Chat bubble shortcut", "string", "Ctrl+Alt+C",
-                 "Shortcuts", "The keys that open the chat bubble beside the avatar and "
-                 "minimise it again, from any program. Empty for none.", hidden=True),
+    SettingField("shortcut_open_chat", "Chat shortcut", "string", "Ctrl+Alt+C",
+                 "Shortcuts", "The keys that open the chat in the side panel and put it away "
+                 "again, from any program. Empty for none.", hidden=True),
     SettingField("shortcut_side_panel", "Side panel shortcut", "string", "Ctrl+Alt+Space",
                  "Shortcuts", "The keys that open the side panel on the right and put it away "
                  "again, from any program. Empty for none.", hidden=True),
     SettingField("shortcut_board_snip", "Cut-out shortcut", "string", "Ctrl+Alt+S",
                  "Shortcuts", "The keys that freeze the screen to cut a part of it into the side panel's "
                  "small screen. Empty for none.", hidden=True),
-    SettingField("delegate_selection_button", "Button beside selected text", "bool", True,
-                 "Shortcuts", "A small Delegate work button beside text you select, for a "
-                 "few seconds (Windows).", hidden=True),
+    SettingField("shortcut_screenshot", "Screenshot shortcut", "string", "Ctrl+Alt+A",
+                 "Shortcuts", "The keys that freeze every screen to take a part of them onto the clipboard. "
+                 "Empty for none.", hidden=True),
     SettingField("listener_enabled", "Enable activity monitoring", "bool", True, "Listener",
                  "The master switch for everything the agent observes. Always on - "
                  "not offered in Settings: what is listened to is chosen one source "
@@ -1121,9 +1118,11 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "one is open - as for a page whose own site asks agents not to watch it.",
                  chooser="place"),
     SettingField("listener_private_mode", "Private mode", "bool", False, "Listener",
-                 "On: nothing of your activity is recorded - no screen read or pictured, no "
-                 "file recorded - until it is turned off. Turned on and off from the "
-                 "avatar's right-click menu; the watermelon is red meanwhile.", hidden=True),
+                 # As the code does it (the user, 2026-12-03: "说明你设置里的提示有问题").
+                 "On: no screen read or pictured and no file recorded; of the web pages you "
+                 "open only their title and address are kept, nothing of what is on them - "
+                 "until it is turned off. Turned on and off with the P on the side panel's edge.",
+                 hidden=True),
     SettingField("listener_only_while_present", "Only while you are here", "bool",
                  True, "Listener",
                  "Record file activity only when the keyboard or mouse has been "
@@ -1152,22 +1151,13 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "while you are at the keyboard, never a password field, "
                  "never a window on the list below, and only what changed "
                  "since the last look.", restart_required=True),
-    SettingField("listener_screen_interval_seconds", "How often to look",
-                 "float", 15.0, "Listener",
-                 "Seconds between readings. Reading a busy web page costs "
-                 "about a third of a second, and what is read has to be "
-                 "understood by a model afterwards - so looking often is "
-                 "expensive twice over, and nothing downstream reads any of "
-                 "it in real time. What is read between looks is gathered "
-                 "into one record per stretch of reading, so a longer gap "
-                 "costs detail rather than whole pages.",
-                 minimum=2.0, maximum=120.0),
+    # A SAFETY BOUND ONLY (the user, 2026-12-02: no regular cut): what is in view and new is kept whole.
     SettingField("listener_screen_max_chars", "Most to keep from one look",
-                 "int", 4000, "Listener",
-                 "A long page holds more text than is worth storing every "
-                 "few seconds. Past this the end is kept rather than the "
-                 "beginning, because what a window shows last is what you "
-                 "have just got to.", minimum=200, maximum=40000),
+                 "int", 40000, "Listener",
+                 "What is on the screen and new is kept whole. This is only a "
+                 "bound against a runaway window: past it the end is kept, "
+                 "because what a window shows last is what you have just got "
+                 "to.", minimum=200, maximum=200000),
     SettingField("listener_fast_enabled", "Read chats, mail and social media often",
                  "bool", True, "Listener",
                  "While a chat, a mailbox or a social site is in front, look at its "
@@ -1175,8 +1165,8 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "changed - and read it only when it did, so a message arriving or a "
                  "thread scrolled through is not missed. Slower while nothing "
                  "changes; within the reading budget below; never more often than "
-                 "every few seconds on battery. Every other window is read at "
-                 "\"How often to look\"."),
+                 "every few seconds on battery. Every other window is read every "
+                 "5 seconds."),
     SettingField("listener_fast_applications", "Applications read often", "multiline",
                  "\n".join(_FAST_APPLICATIONS), "Listener",
                  "One a line, by name - Weixin.exe and WeChat alike."),
@@ -1259,6 +1249,10 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "The master switch for the agent telling you something unprompted. "
                  "With this off the agent still does its work, but you will only see "
                  "the result when you open a conversation yourself."),
+    SettingField("task_sounds", "Sound when a task needs you or is done", "bool", True, "Notifications",
+                 "A sound when a task you asked in the chat waits for you - an approval, an answer - and another when "
+                 "it says it is done, from your computer's own sounds. Off: the button under the side panel's "
+                 "collapse tab still changes colour, without a sound."),
     SettingField("proactive_conversation_enabled", "Allow proactive messages", "bool", True,
                  "Notifications",
                  "Let the agent raise something on its own when it has something worth "
@@ -1275,16 +1269,26 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "window.",
                  minimum=60, maximum=604800),
     # FOR YOUR APPROVAL, TOGETHER (the user, 2026-11-12: "default现在是早中晚3次"; agent/approvals.py).
+    # HIDDEN, KEPT (the user, 2026-11-23: "每日汇报和summary用同一个时间，改成每天2次"): the daily report comes right after the
+    # morning and evening summaries, timed from the user's routine (agent/notify_model/summaries.py) - these times
+    # no longer drive it; the key stays so a settings file from before still loads.
     SettingField("approval_summary_times", "Summaries of what waits for your approval, at",
                  "string", "08:00, 12:00, 18:00", "Notifications",
                  "When the agent shows you, in one summary, everything waiting for your approval - "
                  "one or more times of day, in this computer's time zone. Between them nothing "
                  "asks you one by one, except what is due before the next time. You can also tell "
-                 "the agent in the chat."),
+                 "the agent in the chat.", hidden=True),
     SettingField("quiet_hours", "Quiet hours", "string", "", "Notifications",
                  "A daily period during which nothing is delivered; anything raised "
                  "then waits until the period ends. Example: 22:00-08:00. Empty "
                  "disables quiet hours."),
+    # NO NOTIFICATIONS (the user, 2026-11-13: "点击之后所有notification都不会弹，但是其它功能正常"): the button was the
+    # Monitor tab's, hidden now (the user, 2026-11-22) - here instead; read by the one delivery outlet
+    # (personalized_agent/delivery/quiet.py), the same setting as before.
+    SettingField("monitor_no_notifications", "No notifications", "bool", False, "Notifications",
+                 "While this is on nothing pops up - not even a scam warning: everything is kept in the list beside "
+                 "the avatar and in the side panel, and the rest of the agent works on. Meetings and presentations "
+                 "are kept quiet by themselves: what comes then waits and is shown when they are over."),
 
     # --- Scheduler ---------------------------------------------------------
     SettingField("scheduler_enabled", "Enable scheduler", "bool", True, "Scheduler",
@@ -1325,6 +1329,15 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "Turning it back on starts collection again; it cannot recover what "
                  "was not gathered while it was off."),
 ]
+
+#: CHOSEN BY THE CODE, NEVER BY THE USER (the user, 2026-11-23: "你设置，这个不作为user setting, 你自己设置（包括hearbeat也
+#: 不能用user setting, 都是模型自己选好的)"): every heartbeat setting - not shown in Settings, and what a settings file holds
+#: of it is not read (common/config/store.py): its default is the value. The state heartbeat every 4 hours, as decided
+#: 2026-11-22 ("改成4小时更新一次"). The code may still set one for itself (internal; tests).
+CHOSEN_BY_CODE = frozenset(f.key for f in SETTINGS_SCHEMA if f.section == "Heartbeat")
+for _chosen in SETTINGS_SCHEMA:
+    if _chosen.key in CHOSEN_BY_CODE:
+        _chosen.hidden = True
 
 SCHEMA_BY_KEY: Dict[str, SettingField] = {f.key: f for f in SETTINGS_SCHEMA}
 

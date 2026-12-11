@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Project - Personal Agent WaterMelon</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+  /* A CARD'S PROJECT IN A WINDOW OF ITS OWN (project_pop.js; the user, 2026-11-26: "那个panel允许拖到左边屏幕上"). */
+  html, body { margin: 0; height: 100%; background: var(--panel); color: var(--ink); overflow: hidden; }
+  body { display: flex; flex-direction: column; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    border: 1px solid var(--line); box-sizing: border-box; position: relative; }
+  /* A slim head (the user, 2026-11-26: "project details占的空间太多了，这行没这么高"). */
+  .side-project-pop-head { cursor: pointer; user-select: none; touch-action: none; padding: 4px 6px 4px 10px;
+    font-size: 12.5px; line-height: 1.3; }
+  /* A hand on its head, the cross only while it is moved (the user, 2026-12-09: "header只有在拖动的时候才会是十字，不然是手形"). */
+  body.pop-moving, body.pop-moving * { cursor: move !important; }
+  #pop-close { font-size: 13px; line-height: 1; padding: 3px 6px; }
+  /* Its fields, each a row: the field picked out in the accent, its words beside it (the user, 2026-11-26). */
+  .pop-row { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 4px 10px;
+    align-items: baseline; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+  .pop-row:first-of-type { border-top: 0; }
+  .pop-key { color: var(--accent); font-weight: 600; font-size: 12.5px; overflow-wrap: anywhere; }
+  .pop-value { min-width: 0; overflow-wrap: anywhere; }
+  .side-project-pop-body h4 { margin: 0 0 6px; font-size: 15px; }
+  .side-project-pop-body.side-context-picture { margin: 0; max-height: none; overflow: auto; flex: 1; border: 0;
+    border-radius: 0; padding: 10px 12px; }
+  /* Its edges and corners, each a thin strip that sizes the window (the user, 2026-11-26: "鼠标拖动改变size之类的"). */
+  .pop-edge { position: absolute; z-index: 5; touch-action: none; }
+  .pop-edge[data-pop-edge="n"], .pop-edge[data-pop-edge="s"] { left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+  .pop-edge[data-pop-edge="e"], .pop-edge[data-pop-edge="w"] { top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
+  .pop-edge[data-pop-edge="n"] { top: 0; } .pop-edge[data-pop-edge="s"] { bottom: 0; }
+  .pop-edge[data-pop-edge="e"] { right: 0; } .pop-edge[data-pop-edge="w"] { left: 0; }
+  .pop-edge[data-pop-edge$="e"][data-pop-edge^="n"], .pop-edge[data-pop-edge$="e"][data-pop-edge^="s"],
+  .pop-edge[data-pop-edge$="w"][data-pop-edge^="n"], .pop-edge[data-pop-edge$="w"][data-pop-edge^="s"] { width: 10px; height: 10px; }
+  .pop-edge[data-pop-edge="ne"] { top: 0; right: 0; cursor: nesw-resize; }
+  .pop-edge[data-pop-edge="sw"] { bottom: 0; left: 0; cursor: nesw-resize; }
+  .pop-edge[data-pop-edge="nw"] { top: 0; left: 0; cursor: nwse-resize; }
+  .pop-edge[data-pop-edge="se"] { bottom: 0; right: 0; cursor: nwse-resize; }
+</style>
+</head>
+<body>
+<div class="side-project-pop-head" id="pop-head"><span class="chat-message" id="pop-title"></span>
+  <button type="button" class="side-project-pop-close" id="pop-close">✕</button></div>
+<div class="side-project-pop-body side-context-picture" id="pop-body"></div>
+<div class="pop-edge" data-pop-edge="n"></div><div class="pop-edge" data-pop-edge="s"></div>
+<div class="pop-edge" data-pop-edge="e"></div><div class="pop-edge" data-pop-edge="w"></div>
+<div class="pop-edge" data-pop-edge="ne"></div><div class="pop-edge" data-pop-edge="nw"></div>
+<div class="pop-edge" data-pop-edge="se"></div><div class="pop-edge" data-pop-edge="sw"></div>
+<script src="/i18n.js"></script>
+<script src="/project_pop.js"></script>
+</body>
+</html>

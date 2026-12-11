@@ -328,6 +328,30 @@ ADDED_COLUMNS = (
     # What a model call read from the prompt cache and wrote to it.
     ("model_calls", "cached_input_tokens", "INTEGER DEFAULT 0"),
     ("model_calls", "cache_written_tokens", "INTEGER DEFAULT 0"),
+    # THE CACHE CHECK of each call, in the Debugger's mode (models/call_cache.py; the user, 2026-11-25: "所有有model
+    # call的地方都检查"): what it sent by its prefix's fingerprints, what an earlier call shared of it, the verdict, the
+    # money saved and missed, each turn's cache, how often a later call read what it wrote.
+    ("model_call_cache", "prefix_chunks", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "prefix_blocks", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "stream_chars", "INTEGER NOT NULL DEFAULT 0"),
+    ("model_call_cache", "stream_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("model_call_cache", "thread", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "shared_with", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "shared_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("model_call_cache", "shared_gap_seconds", "REAL"),
+    ("model_call_cache", "broke_at", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "verdict", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "ttl_seconds", "INTEGER NOT NULL DEFAULT 0"),
+    ("model_call_cache", "saved_cost", "REAL"),
+    ("model_call_cache", "write_extra_cost", "REAL"),
+    ("model_call_cache", "missed_saving", "REAL"),
+    ("model_call_cache", "read_after", "INTEGER NOT NULL DEFAULT 0"),
+    ("model_call_cache", "per_turn", "TEXT NOT NULL DEFAULT ''"),
+    # Whose tools the model used in the call: the client's own (Claude Code's Read, Glob, Grep ...) by name, and how
+    # many of the agent's - whether a kind could go without the client's own words and tools (lean).
+    ("model_call_cache", "client_tools", "TEXT NOT NULL DEFAULT ''"),
+    ("model_call_cache", "agent_tools", "INTEGER"),
+    ("model_call_cache", "lean", "INTEGER"),
     # Which language the call was told to write in (common/languages.py),
     # as JSON rows - "" when it was not told.
     ("model_calls", "language", "TEXT DEFAULT ''"),
@@ -335,6 +359,9 @@ ADDED_COLUMNS = (
     ("model_calls", "by_user", "INTEGER DEFAULT 0"),
     # The module it was made for, where its run said so: the day's plan's own work.
     ("model_calls", "module", "TEXT DEFAULT ''"),
+    # The run and the project it was made in, where it said (the usage panel's Work sessions per project, 2026-11-22).
+    ("model_calls", "run", "TEXT DEFAULT ''"),
+    ("model_calls", "project", "TEXT DEFAULT ''"),
     # A project the user made of several folders.
     ("experience_workspaces", "paths", "TEXT DEFAULT '[]'"),
     # The cutoff of a run of a project the user made that has not finished -
@@ -400,6 +427,20 @@ ADDED_COLUMNS = (
     # answer was built from - two readers of the same rows, each keeping its
     # own place.
     ("context_uses", "linked", "INTEGER NOT NULL DEFAULT 0"),
+    # THE THING AN ITEM IS PART OF (v4-light, the user, 2026-11-25: no grouping - screen -> work): set by the work
+    # step; and how often an item was given to it without being accounted for.
+    ("state_items", "thing_id", "TEXT NOT NULL DEFAULT ''"),
+    ("state_items", "offered", "INTEGER NOT NULL DEFAULT 0"),
+    # WHERE AN ITEM'S WORDS WERE READ (the user, 2026-12-01: "item 不知道自己的出处 ... 可以"): the event ids step_state
+    # gave - the steps after open the original by them.
+    ("state_items", "evidence", "TEXT NOT NULL DEFAULT '[]'"),
+    # AND WHAT ACTING ON IT TAKES, AS SHOWN (a number, an address, a time and place - the same day).
+    ("state_items", "details", "TEXT NOT NULL DEFAULT ''"),
+    # THE ITEM IN THE APPROVALS QUEUE A THING'S QUESTION IS ABOUT (the user, 2026-11-27: their answer settles it).
+    ("things", "approval", "TEXT NOT NULL DEFAULT ''"),
+    # A THING'S TIME, AS INFORMATION ON IT (the user, 2026-12-03: "时间这种东西，能不能把info留着"): an event's start and
+    # end, place, link, repeat - its notifications the work step's (agent/things/notices.py).
+    ("things", "timing", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 
@@ -1148,6 +1189,105 @@ CREATE TABLE IF NOT EXISTS state_run_tasks (
 CREATE INDEX IF NOT EXISTS idx_state_run_tasks_when ON state_run_tasks(scope, ends_at);
 CREATE INDEX IF NOT EXISTS idx_state_run_tasks_project ON state_run_tasks(scope, project_id);
 
+-- WHAT MATTERS FOR ARRANGING WORK, KEPT APART FROM THE STATES' WORDS (the user,
+-- 2026-11-25: three recommendation letters never drafted - the user's "I'll draft it"
+-- lost in a summary, and in a detail cut at 1000 characters). Each row one item a
+-- state named: a promise the user made, a request to them, a wait on someone, a
+-- deadline, a decision - in English, with the words it rests on as they were.
+-- agent/states/items.py. Carried by code to the state's project, given whole to the
+-- project's record, which says what it became.
+CREATE TABLE IF NOT EXISTS state_items (
+    id          TEXT PRIMARY KEY,
+    state_id    TEXT NOT NULL,
+    scope       TEXT NOT NULL DEFAULT 'live',
+    kind        TEXT NOT NULL,               -- user_promised, asked_of_user, waiting_on, deadline, decision
+    type        TEXT NOT NULL DEFAULT '',    -- a label of item_types
+    text        TEXT NOT NULL DEFAULT '',    -- English, one line
+    quote       TEXT NOT NULL DEFAULT '',    -- the words as they were
+    who         TEXT NOT NULL DEFAULT '[]',  -- JSON: [{"id": contact id or "", "name": ...}]
+    due         TEXT NOT NULL DEFAULT '',
+    condition   TEXT NOT NULL DEFAULT '',
+    details     TEXT NOT NULL DEFAULT '',    -- what acting on it takes, as shown (a number, an address)
+    evidence    TEXT NOT NULL DEFAULT '[]',  -- JSON: the event ids its words were read from
+    seen_at     TEXT NOT NULL,               -- when the state it came from began
+    seen        TEXT NOT NULL DEFAULT '[]',  -- JSON: every [state id, when] it was seen in
+    project_id  TEXT NOT NULL DEFAULT '',    -- filled in once the state's task has one
+    thing_id    TEXT NOT NULL DEFAULT '',    -- v4-light: the thing it is part of (agent/things/)
+    offered     INTEGER NOT NULL DEFAULT 0,  -- given to the work step and not accounted for, so often
+    status      TEXT NOT NULL DEFAULT 'open', -- open or handled
+    became      TEXT NOT NULL DEFAULT '',    -- todo:<id>, wait:<id>, same:<item>, none:<why>
+    handled_at  TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_state_items_state ON state_items(state_id);
+CREATE INDEX IF NOT EXISTS idx_state_items_project ON state_items(scope, project_id, status);
+CREATE INDEX IF NOT EXISTS idx_state_items_type ON state_items(scope, kind, type);
+
+-- THE KINDS OF THING AN ITEM IS (the user, 2026-11-25: "type list, exact match"): fixed
+-- English labels with no names in them, reused by step_state from this list, added to
+-- only when none fits - so earlier requests of the same kind are found by an exact
+-- match. A label merged into another points to it.
+CREATE TABLE IF NOT EXISTS item_types (
+    label        TEXT PRIMARY KEY,
+    count        INTEGER NOT NULL DEFAULT 0,
+    last_used    TEXT NOT NULL DEFAULT '',
+    added_at     TEXT NOT NULL DEFAULT '',
+    added_why    TEXT NOT NULL DEFAULT '',
+    merged_into  TEXT NOT NULL DEFAULT '',
+    to_tidy      TEXT NOT NULL DEFAULT ''     -- '' not looked at yet; then JSON: the labels it was close to
+);
+
+-- THE THINGS (v4-light, the user, 2026-11-25: no grouping - "screen -> work / notification / people"): each
+-- one matter to be done, decided or waited on - "Lin Yue's recommendation letter" - with its kind (a label of
+-- item_types), its state, who is in it and what it waits for; the items of the states are its news. Written by the
+-- work step (agent/things/work_step.py), woken by code when what it waits for comes, closed by the user from the
+-- chat. Its history is its own log (agent/things/board.py), as a project's was.
+CREATE TABLE IF NOT EXISTS things (
+    id            TEXT PRIMARY KEY,
+    type          TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'open',   -- open, waiting, working, done, closed
+    class         TEXT NOT NULL DEFAULT '',       -- mine, small, session, skip, unsure
+    urgent        INTEGER NOT NULL DEFAULT 0,
+    why           TEXT NOT NULL DEFAULT '',
+    instruction   TEXT NOT NULL DEFAULT '',
+    question      TEXT NOT NULL DEFAULT '',
+    ask           TEXT NOT NULL DEFAULT '',
+    choices       TEXT NOT NULL DEFAULT '[]',
+    together_with TEXT NOT NULL DEFAULT '[]',
+    who           TEXT NOT NULL DEFAULT '[]',     -- JSON: [{"id", "name"}]
+    due           TEXT NOT NULL DEFAULT '',
+    waiting       TEXT NOT NULL DEFAULT '{}',     -- JSON: {"for", "from", "seen_by", "until"}
+    prepare       INTEGER NOT NULL DEFAULT 0,
+    word_at       TEXT NOT NULL DEFAULT '',       -- when it last had news: worked again after it
+    woken_at      TEXT NOT NULL DEFAULT '',
+    woken_why     TEXT NOT NULL DEFAULT '',
+    source        TEXT NOT NULL DEFAULT '',       -- where it came from: the screen, the Society, imported
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    closed_at     TEXT NOT NULL DEFAULT '',
+    closed_why    TEXT NOT NULL DEFAULT '',
+    approval      TEXT NOT NULL DEFAULT '',       -- the approvals queue's item its question is about (ap_...)
+    timing        TEXT NOT NULL DEFAULT '{}'      -- JSON: {"starts", "ends", "place", "link", "repeat", "as_written"}
+);
+CREATE INDEX IF NOT EXISTS idx_things_status ON things(status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_things_type ON things(type, status);
+
+-- WHICH PEOPLE ARE IN WHICH PROJECT (the user, 2026-11-25): a row for each person a
+-- state named, once the state's task is in a project - written by code, read when a
+-- person's card is made ("the projects they are in").
+CREATE TABLE IF NOT EXISTS person_matters (
+    person_id   TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
+    scope       TEXT NOT NULL DEFAULT 'live',
+    task_id     TEXT NOT NULL DEFAULT '',
+    state_id    TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (person_id, project_id, state_id)
+);
+CREATE INDEX IF NOT EXISTS idx_person_matters_person ON person_matters(scope, person_id, at);
+CREATE INDEX IF NOT EXISTS idx_person_matters_project ON person_matters(scope, project_id);
+
 -- Section 52.9: what each run of the state heartbeat did, so that the
 -- panel can say why the grouping did or did not change. One row a run.
 CREATE TABLE IF NOT EXISTS state_task_runs (
@@ -1285,10 +1425,58 @@ CREATE TABLE IF NOT EXISTS model_calls (
     -- 1 when the user started the run it was made in, with a button.
     by_user        INTEGER DEFAULT 0,
     -- The module it was made for, where its run said so (the day's plan's own work).
-    module         TEXT DEFAULT ''
+    module         TEXT DEFAULT '',
+    -- The run and the project it was made in, where it said (a work session's: the usage panel per project).
+    run            TEXT DEFAULT '',
+    project        TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_model_calls_when ON model_calls(created_at);
 CREATE INDEX IF NOT EXISTS idx_model_calls_task ON model_calls(task, created_at);
+
+-- EACH CALL'S CACHE, IN THE DEBUGGER'S MODE ONLY (models/call_cache.py; the user, 2026-11-24: "为了之后做debugger方便，
+-- 所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay, 可以直接看到
+-- cost"): one row a call, keyed to its model_calls row - the lifetime asked, what was sent by hash and size (never its
+-- words), what the provider read from its cache and wrote to it (by lifetime where it said), its own cost beside the
+-- app's estimate, whether the system prompt and the message were read back, and how long since the same system
+-- prompt was last sent. Kept 30 days.
+CREATE TABLE IF NOT EXISTS model_call_cache (
+    call_id          TEXT PRIMARY KEY,
+    created_at       TEXT NOT NULL,
+    provider         TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    task             TEXT NOT NULL DEFAULT 'general',
+    -- "5m", "1h", "off", or "default" (the provider's own lifetime)
+    cache_setting    TEXT NOT NULL DEFAULT '',
+    system_sha       TEXT NOT NULL DEFAULT '',
+    system_chars     INTEGER NOT NULL DEFAULT 0,
+    system_tokens    INTEGER NOT NULL DEFAULT 0,
+    user_sha         TEXT NOT NULL DEFAULT '',
+    user_chars       INTEGER NOT NULL DEFAULT 0,
+    user_tokens      INTEGER NOT NULL DEFAULT 0,
+    tools_sha        TEXT NOT NULL DEFAULT '',
+    tools_count      INTEGER NOT NULL DEFAULT 0,
+    uncached_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
+    cache_written_tokens INTEGER NOT NULL DEFAULT 0,
+    -- The write by its lifetime, NULL where the provider did not say.
+    cache_5m_tokens  INTEGER,
+    cache_1h_tokens  INTEGER,
+    output_tokens    INTEGER NOT NULL DEFAULT 0,
+    thinking_tokens  INTEGER,
+    turns            INTEGER,
+    -- The provider's own (Claude Code's total_cost_usd), NULL where it said none; the app's, at list price.
+    real_cost        REAL,
+    estimated_cost   REAL,
+    system_read      INTEGER NOT NULL DEFAULT 0,
+    user_read        INTEGER NOT NULL DEFAULT 0,
+    same_system_seen_seconds_ago REAL,
+    latency_ms       REAL NOT NULL DEFAULT 0,
+    api_ms           INTEGER,
+    live             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_model_call_cache_when ON model_call_cache(created_at);
+CREATE INDEX IF NOT EXISTS idx_model_call_cache_system ON model_call_cache(system_sha, created_at);
+CREATE INDEX IF NOT EXISTS idx_model_call_cache_task ON model_call_cache(task, created_at);
 
 -- The calendar nature (heartbeat/core/calendar_nature.py): each add,
 -- disable or delete the user makes on the calendar, and the running text of
@@ -1483,89 +1671,9 @@ CREATE TABLE IF NOT EXISTS todo_items (
     -- Its words as first written, when it was renamed to name who it is about.
     renamed_from    TEXT NOT NULL DEFAULT ''
 );
--- THE DAY'S AGENDA (the user, 2026-11-09: "对所有我的activity, agent要进行安排 ... 给我安排线性的日程"):
--- every thing on the user's plate, gathered from where it is kept (heartbeat/agenda/items.py) -
--- one row for each, by where it came from and its id there; what the model said of it (`triage`)
--- kept with the words it said it of, said again only when they change.
-CREATE TABLE IF NOT EXISTS agenda_items (
-    id           TEXT PRIMARY KEY,
-    source       TEXT NOT NULL,
-    ref_id       TEXT NOT NULL,
-    title        TEXT NOT NULL DEFAULT '',
-    detail       TEXT NOT NULL DEFAULT '',
-    fixed_at     TEXT NOT NULL DEFAULT '',
-    place        TEXT NOT NULL DEFAULT '',
-    project      TEXT NOT NULL DEFAULT '',
-    status       TEXT NOT NULL DEFAULT 'open',
-    fingerprint  TEXT NOT NULL DEFAULT '',
-    triage       TEXT NOT NULL DEFAULT '{}',
-    triaged_for  TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,
-    closed_at    TEXT NOT NULL DEFAULT '',
-    UNIQUE (source, ref_id)
-);
--- Each agenda made: the plan, what the code's check found, what the reviewer said, round by round.
-CREATE TABLE IF NOT EXISTS agenda_plans (
-    id           TEXT PRIMARY KEY,
-    day          TEXT NOT NULL,
-    made_at      TEXT NOT NULL,
-    why          TEXT NOT NULL DEFAULT '',
-    plan         TEXT NOT NULL DEFAULT '{}',
-    checked      TEXT NOT NULL DEFAULT '{}',
-    review       TEXT NOT NULL DEFAULT '{}',
-    rounds       TEXT NOT NULL DEFAULT '[]'
-);
-CREATE INDEX IF NOT EXISTS idx_agenda_plans_day ON agenda_plans(day, made_at);
--- THE USER'S WORD ON THE PLAN (phase 2, heartbeat/agenda/act.py): each thing they marked done, put
--- off, handed to the agent or took back, let go, gave more time - with the plan it was said of: the
--- reviewer's cases of how they change a plan.
--- WHAT THE AGENT CLEARED AWAY (phase 3, heartbeat/agenda/execute.py; the user, 2026-11-09: "agent现在允许
--- 直接删除to do, 清理work assigned之类"): each with why, undone within a week.
-CREATE TABLE IF NOT EXISTS agenda_cleared (
-    id         TEXT PRIMARY KEY,
-    at         TEXT NOT NULL,
-    item_id    TEXT NOT NULL,
-    source     TEXT NOT NULL,
-    ref_id     TEXT NOT NULL,
-    title      TEXT NOT NULL DEFAULT '',
-    why        TEXT NOT NULL DEFAULT '',
-    undone_at  TEXT NOT NULL DEFAULT ''
-);
--- HOW LONG A THING REALLY TOOK (phase 4, heartbeat/agenda/plan.py, learn_times): the minutes it was
--- given and the minutes from its block's start to its being done - by kind of work, for the next
--- sorting's "minutes".
-CREATE TABLE IF NOT EXISTS agenda_estimates (
-    item_id   TEXT PRIMARY KEY,
-    at        TEXT NOT NULL,
-    kind      TEXT NOT NULL DEFAULT '',
-    planned   INTEGER NOT NULL DEFAULT 0,
-    actual    INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS agenda_feedback (
-    id        TEXT PRIMARY KEY,
-    at        TEXT NOT NULL,
-    item_id   TEXT NOT NULL,
-    title     TEXT NOT NULL DEFAULT '',
-    action    TEXT NOT NULL,
-    detail    TEXT NOT NULL DEFAULT '',
-    plan_id   TEXT NOT NULL DEFAULT '',
-    by        TEXT NOT NULL DEFAULT 'page'
-);
--- THE THREE KINDS, BY KIND OF WORK (the user, 2026-11-09: "agent做一些，人类现在审批，之后可以完全delegate
--- agent的 ... 人类现在和之后都要审批的 ... 人的deep work, agent作为辅助的 ... 可以interative 调整"): what
--- each kind of work is - delegable, approve, human - and who said so; for a delegable kind, how
--- often the user approved the agent's work as it was and how often they changed it, and when they
--- handed it over for good (never by the agent alone).
-CREATE TABLE IF NOT EXISTS agenda_modes (
-    kind          TEXT PRIMARY KEY,
-    mode          TEXT NOT NULL,
-    set_by        TEXT NOT NULL DEFAULT 'agent',
-    approved      INTEGER NOT NULL DEFAULT 0,
-    changed       INTEGER NOT NULL DEFAULT 0,
-    handed_over_at TEXT NOT NULL DEFAULT '',
-    updated_at    TEXT NOT NULL
-);
+-- THE DAY'S AGENDA's TABLES (agenda_items, agenda_plans, agenda_cleared, agenda_estimates, agenda_feedback,
+-- agenda_modes) ARE NO LONGER MADE: its code was deleted (the user, 2026-11-23: "好的"). In a database that has them
+-- they stay as they are - old data, read by nothing, never dropped.
 CREATE TABLE IF NOT EXISTS rec_feedback (
     id          TEXT PRIMARY KEY,
     at          TEXT NOT NULL,

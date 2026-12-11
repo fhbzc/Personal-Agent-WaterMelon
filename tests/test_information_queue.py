@@ -78,6 +78,15 @@ class HeldAsItIsMadeTests(_Base):
         self.assertEqual(self.created, [made.id])
 
 
+class NoLessonsTests(unittest.TestCase):
+    def test_the_judge_is_given_no_learned_rules(self) -> None:
+        """2026-12-08: "lessons应该是被完全弃用了"."""
+        self.assertNotIn("learned_rules", iq.JUDGE_SYSTEM)
+        self.assertNotIn("rules_used", iq.JUDGE_SYSTEM)
+        import inspect
+        self.assertNotIn("lessons", inspect.signature(iq.InformationQueue.__init__).parameters)
+
+
 class JudgedTests(_Base):
     def judged(self, said, row=None):
         made = self.notify(reason="the club meets today")
@@ -86,13 +95,11 @@ class JudgedTests(_Base):
 
     def test_now_it_is_told_in_the_agents_own_words(self) -> None:
         made, decision = self.judged(("now", None, "the club is soon", "The seed club's at 3:30 - bring the beans!",
-                                             ["Tell garden things in the afternoon"]))
+                                             []))
         self.assertEqual(decision, "now")
         self.assertEqual(self.created, [made.id])
         meta = self.meta(made.id)
         self.assertEqual(meta["said"], "The seed club's at 3:30 - bring the beans!")
-        # 2026-11-16: "列出某个decision用到了哪些规则（选最重要的，不超过3条）".
-        self.assertEqual(meta["rules_used"], ["Tell garden things in the afternoon"])
         self.assertNotIn("held", meta)
         self.assertEqual([one["id"] for one in self.app.notifications.for_the_side()], [made.id])
 
@@ -137,11 +144,12 @@ class JudgedTests(_Base):
         self.assertEqual(sorted(spec.name for spec in asked[0].tools), ["screen_picture_now", "screen_text_now"])
         self.assertIn("related_to", iq.JUDGE_SYSTEM)
         from personalized_agent.common.modules import TASK_MODULE
-        self.assertEqual(TASK_MODULE.get(iq.TASK), "information_queue", "its tokens apart, under the Monitor")
-        # The Monitor off, the queue off too: told as it comes, no model asked (2026-11-17).
-        self.app.config.set("module_monitor_enabled", False, internal=True)
+        self.assertEqual(TASK_MODULE.get(iq.TASK), "information_queue",
+                         "its tokens a retired class of its own, the Monitor it was under deleted (2026-11-23)")
+        # Its own switch off: told as it comes, no model asked (2026-11-17).
+        self.app.config.set("module_information_queue_enabled", False, internal=True)
         self.assertFalse(self.queue.on)
-        self.app.config.set("module_monitor_enabled", True, internal=True)
+        self.app.config.set("module_information_queue_enabled", True, internal=True)
 
     def test_drop_is_read_and_logged_only(self) -> None:
         with self.assertLogs("personalized_agent.agent.information_queue", "INFO") as said:

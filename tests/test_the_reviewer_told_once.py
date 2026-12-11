@@ -39,16 +39,19 @@ class AContextHoldsWhatItWasToldTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.agent.cleanup()
 
-    def test_once_forget_and_what_a_kept_package_brings(self) -> None:
+    def test_once_forget_and_a_kept_package_given_no_more(self) -> None:
         run = _Run(self.app)
         run.keep_experience_given("contract", {
             "text": "YOUR QUESTIONS: ...\n\nTHE PACKAGE\n\n" + ANSWER_RULES,
             "found": {"reasons": ["R-1"], "cases": ["C-1"], "index": ["C-2"]}})
         review = Review(run, {"text": "a card"}, "the work", same_as="criteria:card_1")
-        # The contract's package came with it: its reasons, cases and rules.
-        self.assertTrue(review.attached)
-        self.assertEqual(review.given, {"reasons": {"R-1"}, "cases": {"C-1"}, "index": {"C-2"}})
-        self.assertTrue(review.rules_given)
+        # A package kept by a run begun before: given no more (the user, 2026-11-24: "reviewer和builder都不需要其它
+        # learning的lesson") - none of its reasons, cases or rules.
+        self.assertFalse(review.attached)
+        self.assertEqual(review.given, {"reasons": set(), "cases": set(), "index": set()})
+        self.assertFalse(review.rules_given)
+        self.assertEqual(review.messages[0]["content"], "the work")
+        self.assertTrue(review.unlearned, "told nothing of reasons and cases")
         self.assertEqual(review.once("THE DRAFT", "(above)"), "THE DRAFT")
         self.assertEqual(review.once("THE DRAFT", "(above)"), "(above)")
         self.assertEqual(review.once("A NEW DRAFT", "(above)"), "A NEW DRAFT")

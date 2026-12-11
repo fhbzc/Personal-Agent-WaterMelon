@@ -47,6 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...common.languages import in_display
 from .picked import told as picked_told
+from ...common.times import shown as time_shown
 
 log = logging.getLogger(__name__)
 
@@ -100,12 +101,6 @@ drafts project projects platform paper papers site page pages tool tools list pl
 team note notes update updates thing things time today week month year next last first send sent
 reply write written check done make made user users agent agents report reports doc docs
 document documents""".split())
-#: THE USER'S LESSONS FOR A PIECE OF WORK (the user, 2026-11-08): of how they work, and general;
-#: so many rules and examples at most, found by what it is and by so many of its steps.
-LESSON_KINDS = ("work", "general")
-LESSON_RULES, LESSON_EXAMPLES, LESSON_STEPS, LESSON_CHARS = 10, 3, 6, 6000
-#: Rules that name the work's subject itself, given first, at most so many.
-LESSON_NAMED = 8
 #: THE OTHER SOURCES (the user, 2026-11-08: "收集时加上这几个来源"): at most so many of each.
 MOST_SAID, MOST_LEARNED, MOST_OTHER_WORKS, MOST_MAIL, MOST_CALENDAR, MOST_REMINDERS = 10, 10, 6, 5, 8, 6
 
@@ -176,17 +171,8 @@ def local_path(url: str) -> Optional[Path]:
     """The file on this computer a file:// address names (as the browser
     shows a PDF opened from the disk) - None for any other address, and for
     one on another computer's share."""
-    if not str(url or "").lower().startswith("file:"):
-        return None
-    from urllib.parse import urlparse
-    from urllib.request import url2pathname
-    parsed = urlparse(url)
-    if parsed.netloc not in ("", "localhost"):
-        return None
-    try:
-        return Path(url2pathname(parsed.path))
-    except (OSError, ValueError):
-        return None
+    from ...common.local_files import path_of_file_url
+    return path_of_file_url(url)
 
 
 def read_document(path: Path, most: int) -> Dict[str, Any]:
@@ -235,8 +221,9 @@ FRONT_NOTE = ("What was on the user's screen when they delegated this, read by t
               "their words point to it. Its \"picture\" is a screenshot, which read_file shows.")
 
 
-#: WORK THE AGENT STARTS BY ITSELF (the day's plan, heartbeat/agenda/execute.py): it writes only in
-#: its own work folder - no folder granted, none read but to read, never outside the sandbox.
+#: WORK THE AGENT STARTS BY ITSELF (once the day's plan's, deleted 2026-11-23; now a work carried on apart,
+#: app.py `_work_apart`): it writes only in its own work folder - no folder granted, none read but to read,
+#: never outside the sandbox.
 OWN_FOLDER_ONLY = ("agenda",)
 
 
@@ -245,6 +232,17 @@ def started_by(draft: Optional[Dict[str, Any]]) -> str:
     STARTED_BY_SOURCE): its calls are that module's."""
     from ...common.modules import STARTED_BY_SOURCE
     return STARTED_BY_SOURCE.get(str((draft or {}).get("source") or ""), "")
+
+
+#: The source of a piece of work handed over from the chat (app.py assign_work).
+CHAT_SOURCE = "chat"
+
+
+def from_the_chat(draft: Optional[Dict[str, Any]]) -> bool:
+    """Whether a piece of work was handed over from the chat: its every call - its context, its plan, its run, the
+    run's checks and reviewer - foreground, never held for the subscription's room (models/usage_budget.py; the user,
+    2026-11-23: "通过chat启动的事情，都算前台")."""
+    return str((draft or {}).get("source") or "") == CHAT_SOURCE
 
 class Drafts:
     """The `work_drafts` rows: each piece of work handed over, from its
@@ -468,7 +466,7 @@ class Drafts:
         said = _who(person)
         try:
             # HOW THE USER WRITES TO THEM: their own words kept, the latest last.
-            said["how_written"] = [{"at": str(one.get("at") or "")[:16],
+            said["how_written"] = [{"at": time_shown(one.get("at")),
                                     "channel": str(one.get("channel") or ""),
                                     "text": str(one.get("text") or "")}
                                    for one in store.writing(person["id"])]
@@ -559,7 +557,7 @@ class Drafts:
             out.append({
                 "version": int((draft.get("options") or {}).get("version") or len(out) + 1),
                 "asked": asked_of(draft), "state": str(came.get("state") or ""),
-                "ended": str(came.get("ended") or run.get("ended_at") or "")[:16],
+                "ended": time_shown(came.get("ended") or run.get("ended_at")),
                 "report": str(final.get("answer") or plan.get("last_report") or "")[:TRY_REPORT],
                 "folder": str(run.get("folder") or ""),
                 "handed": [f"{one.get('kind')}: {one.get('title')}"
@@ -583,7 +581,7 @@ class Drafts:
         next one opens with): removed is not listed, not unsaid. `for_work`:
         the latest whose project is still there and shown - the one a new try
         is started in."""
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         hidden = experience.removed() if for_work and hasattr(experience, "removed") else {}
         for draft in reversed(self._tries(todo, removed_too=True)):
             unit = str(draft.get("unit_id") or "")
@@ -977,7 +975,7 @@ class Drafts:
         made = [str(one.get("location") or "") for one in
                 ((run.get("plan") or {}).get("deck") or {}).get("deliverables") or []
                 if isinstance(one, dict)]
-        output = ((self.app.state_heartbeat.experience.store.workspace(unit_id) or {})
+        output = ((self.app.experience.store.workspace(unit_id) or {})
                   .get("summary") or {}).get("output_folder") or ""
         if int((run.get("plan") or {}).get("attempt") or 0) > 1:
             output = ""          # a later try's result is in its own folder
@@ -998,8 +996,12 @@ class Drafts:
     # -- collecting and drafting (in the draft's own process) -----------------------------------
     def collect_and_plan(self, draft_id: str) -> Optional[Dict[str, Any]]:
         """Collected and planned - its calls counted for whoever started it (`started_by`)."""
-        from ...common.observability.started import on_behalf
-        with on_behalf(started_by(self.get(draft_id))):
+        from contextlib import nullcontext
+
+        from ...common.observability.started import from_chat, on_behalf
+        draft = self.get(draft_id)
+        # Handed over from the chat: foreground (`from_the_chat`), on this thread too.
+        with on_behalf(started_by(draft)), (from_chat() if from_the_chat(draft) else nullcontext()):
             return self._collect_and_plan(draft_id)
 
     def _collect_and_plan(self, draft_id: str) -> Optional[Dict[str, Any]]:
@@ -1082,7 +1084,7 @@ class Drafts:
         each try of the same work again (the user, 2026-10-31: so it sees
         what happened since), by its own instruction."""
         window = draft.get("window") or {}
-        from .context_search import Index, english_words, records
+        from .context_search import english_words
         handed = {"text": "\n".join(one for one in (asked_of(draft), draft.get("text") or "")
                                     if one),
                   "unit": (context.get("work") or {}).get("name"),
@@ -1090,57 +1092,26 @@ class Drafts:
                   "files": [Path(one).name for one in draft.get("files") or []],
                   "page": (context.get("page") or {}).get("title") or window.get("title") or ""}
         query = english_words(self.app.models, handed)
-        self._index = Index(records(self.db))
         context["query"] = query
-        context["found"] = [{k: one.get(k) for k in ("kind", "id", "title", "detail", "at",
-                                                      "relevance", "recency")}
-                            for one in self._index.search(query["keywords"])]
+        # FOUND BY THE ONE SEARCH OF THE USER'S RECORD (agent/search/; the user, 2026-11-28: "我觉得应该收拢search") -
+        # by the match alone, in any language - in place of the English-only index of states, tasks and stages.
+        searcher = getattr(self.app, "searcher", None)
+        found: List[Dict[str, Any]] = []
+        if searcher is not None and query.get("keywords"):
+            try:
+                for one in searcher.search(" ".join(str(word) for word in query["keywords"]), most=20):
+                    found.append({"kind": one["kind"], "id": one["id"], "at": one.get("at"),
+                                  "title": str(one.get("snippet") or "")[:160], "detail": one.get("snippet"),
+                                  "relevance": one.get("score")})
+            except Exception:                    # the work goes on with what else was found
+                log.warning("the record could not be searched for %s", draft.get("id"), exc_info=True)
+        context["found"] = found
         try:
             context.update(self._more_found(list(query.get("keywords") or []), draft))
         except Exception:                        # the work goes on with what was found
             log.warning("the other sources could not be read for %s", draft.get("id"), exc_info=True)
-        try:
-            lessons = self._lessons_for(draft, query)
-            if lessons:
-                context["lessons"] = lessons
-        except Exception:                        # the work goes on without them
-            log.warning("the lessons could not be read for %s", draft.get("id"), exc_info=True)
+        # (NO LESSONS - the user, 2026-12-08: "lessons应该是被完全弃用了".)
         return context
-
-    def _lessons_for(self, draft: Dict[str, Any], query: Dict[str, Any]) -> str:
-        """THE USER'S OWN RULES THAT BEAR ON IT (the user, 2026-11-08: "分派工作时，也把这类 lesson 里和
-        工作相关的规则 ... 给它"): the lessons kept from what they did and said - of how they work,
-        and general - found by what the work is and by each of its steps, every way of working
-        given them (quick too)."""
-        retriever = getattr(self.app, "lesson_retriever", None)
-        if retriever is None:
-            return ""
-        lines = [line.strip() for line in str(draft.get("text") or "").splitlines()]
-        steps = [re.sub(r"^\s*(?:\d+[.)]|[-*•])\s*", "", line) for line in lines
-                 if re.match(r"^\s*(?:\d+[.)]|[-*•])\s+\S", line)][:LESSON_STEPS]
-        parts = [str(query.get("sentence") or "") or asked_of(draft) or str(draft.get("text") or "")[:600],
-                 *steps]
-        said = retriever.in_parts(LESSON_KINDS, parts, rules=LESSON_RULES, examples=LESSON_EXAMPLES,
-                                  rewrite_task="lessons", site="work draft")
-        said = str(said or "").strip()
-        if said.lower().startswith("none"):
-            said = ""
-        # ITS SUBJECT BY NAME, ALWAYS (measured 2026-11-08 on the user's own: by meaning alone, two of
-        # four rules naming one project were left out for rules about another project's releases):
-        # every rule kept that names what the work is about, first.
-        strong, _rest = topic_words(list(query.get("keywords") or []))
-        named = [row for row in self._rows("SELECT id, statement, state, confidence FROM lesson_rules "
-                                           "WHERE state != 'retired' AND kind IN ('work', 'general') "
-                                           "ORDER BY confidence DESC")
-                 if strong and on_topic(str(row["statement"] or ""), strong, set())
-                 and str(row["id"]) not in said][:LESSON_NAMED]
-        if named:
-            said = "\n".join(
-                ["Rules about this very subject, by name:"]
-                + [f"- [{row['id']}] {row['statement']} ({'a candidate' if row['state'] == 'candidate' else 'in force'}; "
-                   f"{round(float(row['confidence'] or 0) * 100)}% sure)" for row in named]
-                + ([""] + ["Rules like it:", said] if said else []))
-        return said[:LESSON_CHARS]
 
     def _more_found(self, keywords: List[str], draft: Dict[str, Any]) -> Dict[str, Any]:
         """BY THE SAME WORDS, WHAT ELSE BEARS ON IT (the user, 2026-11-08: "收集时加上这几个来源"):
@@ -1154,7 +1125,7 @@ class Drafts:
         def about(*texts: Any) -> bool:
             return on_topic(" ".join(str(one or "") for one in texts), strong, rest)
         out: Dict[str, Any] = {}
-        said = [{"at": str(row["created_at"] or "")[:16], "who": "user" if row["role"] == "user"
+        said = [{"at": time_shown(row["created_at"]), "who": "user" if row["role"] == "user"
                  else "agent", "said": str(row["content"] or "")[:600]}
                 for row in self.db.query("SELECT created_at, role, content FROM messages WHERE "
                                          "role IN ('user', 'assistant') ORDER BY created_at DESC "
@@ -1164,19 +1135,8 @@ class Drafts:
             # THEIR OWN WORDS FIRST: what the user said, then the agent's answers.
             said.sort(key=lambda one: (one["who"] != "user", one["at"]))
             out["said_in_chat"] = sorted(said[:MOST_SAID], key=lambda one: one["at"])
-        learned: List[Dict[str, Any]] = []
-        for row in self._rows("SELECT title, looks_like, how_made, updated_at FROM learn_cases "
-                              "WHERE alias_of IS NULL OR alias_of = '' ORDER BY updated_at DESC"):
-            if about(row["title"], row["looks_like"]):
-                learned.append({"what": "a piece of their work", "title": str(row["title"] or ""),
-                                "about": str(row["looks_like"] or row["how_made"] or "")[:400]})
-        for row in self._rows("SELECT title, summary, updated_at FROM learn_units "
-                              "ORDER BY updated_at DESC"):
-            if about(row["title"], row["summary"]):
-                learned.append({"what": "what they worked on", "title": str(row["title"] or ""),
-                                "about": str(row["summary"] or "")[:400]})
-        if learned:
-            out["learned"] = learned[:MOST_LEARNED]
+        # (What the work's reading learned - its cases and units - is no longer gathered: the user, 2026-11-24: "只需要留着
+        # example library和learning from my feedback就行了" - that reading is off, learning/service.py READING_ON.)
         tried = {str(one.get("folder") or "") for one in self._tries_for(draft, besides=draft.get("id")
                                                                           or "")}
         works = []
@@ -1191,25 +1151,25 @@ class Drafts:
             if any(one["folder"] == str(row["folder"]) for one in works):
                 continue
             works.append({"work": str(row["unit_name"] or ""), "folder": str(row["folder"]),
-                          "ended": str(row["ended_at"] or "")[:16], "state": str(row["status"] or ""),
+                          "ended": time_shown(row["ended_at"]), "state": str(row["status"] or ""),
                           "report": str((final or {}).get("answer") or "")[:500]})
         if works:
             out["other_works"] = works[:MOST_OTHER_WORKS]
         mail = [{"title": str(row["title"] or ""), "url": str(row["url"] or ""),
-                 "seen": str(row["last_seen"] or "")[:16]}
+                 "seen": time_shown(row["last_seen"])}
                 for row in self._rows("SELECT url, title, people, last_seen FROM work_mail_pages "
                                       "ORDER BY last_seen DESC LIMIT 400")
                 if about(row["title"], row["people"])]
         if mail:
             out["mail"] = mail[:MOST_MAIL]
-        calendar = [{"title": str(row["title"] or ""), "when": str(row["scheduled_at"] or "")[:16],
+        calendar = [{"title": str(row["title"] or ""), "when": time_shown(row["scheduled_at"]),
                      "state": str(row["status"] or ""), "about": str(row["description"] or "")[:300]}
                     for row in self._rows("SELECT title, description, scheduled_at, status FROM "
                                           "scheduled_tasks ORDER BY scheduled_at DESC LIMIT 600")
                     if about(row["title"], row["description"])]
         if calendar:
             out["calendar"] = calendar[:MOST_CALENDAR]
-        reminders = [{"title": str(row["title"] or ""), "when": str(row["created_at"] or "")[:16],
+        reminders = [{"title": str(row["title"] or ""), "when": time_shown(row["created_at"]),
                       "about": str(row["message"] or "")[:300]}
                      for row in self._rows("SELECT title, message, created_at FROM notifications "
                                            "ORDER BY created_at DESC LIMIT 600")
@@ -1286,7 +1246,7 @@ class Drafts:
         if not draft.get("unit_id"):
             return None
         try:
-            return self.app.state_heartbeat.experience.unit(draft["unit_id"])
+            return self.app.experience.unit(draft["unit_id"])
         except Exception:
             return None
 
@@ -1333,7 +1293,7 @@ class Drafts:
             language=in_display("every field of the plan and the context summary - names of "
                                 "files, people, products and code keep their own wording")),
             role="primary")
-        from ...heartbeat.states.heartbeat import _as_json
+        from ...heartbeat.states.answers import _as_json
         from ...models import answers
         read = answers.read(response, parse=_as_json)
         said = read.data if read.ok else {}
@@ -1599,7 +1559,7 @@ class Drafts:
                 [*folders, *[str(one) for one in (draft.get("options") or {}).get("read_from")
                              or []]]))[:8]
             folders = []
-        experience = self.app.state_heartbeat.experience
+        experience = self.app.experience
         work = self.app.work
         held = work.folder_in_use(folders) if hasattr(work, "folder_in_use") else None
         if held:
@@ -1693,6 +1653,8 @@ class Drafts:
                           **({"unconfined": True} if options.get("unconfined") else {}),
                           # Started by the agent itself: its calls counted under that module.
                           **({"started_by": started_by(draft)} if started_by(draft) else {}),
+                          # Handed over from the chat: its every call foreground (the user, 2026-11-23).
+                          **({"from_chat": True} if from_the_chat(draft) else {}),
                           **tried)
         if said.get("error"):
             if made is not None:
@@ -1750,7 +1712,7 @@ class Drafts:
             if draft.get("run_id"):
                 self.app.work.hide_run(str(draft["run_id"]))
         elif draft["status"] == STARTED and draft.get("unit_id"):
-            said = self.app.state_heartbeat.experience.remove_unit(draft["unit_id"])
+            said = self.app.experience.remove_unit(draft["unit_id"])
             if said.get("error") and said["error"] != "no such project":
                 return said
         options = {k: v for k, v in (draft.get("options") or {}).items()
@@ -1984,13 +1946,6 @@ def on_topic(text: str, strong: set, rest: set) -> bool:
 def more_found_lines(context: Dict[str, Any]) -> List[str]:
     """The other sources, said to the work (the user, 2026-11-08)."""
     lines: List[str] = []
-    lessons = str(context.get("lessons") or "").strip()
-    if lessons:
-        lines.append("THE USER'S OWN RULES AND WAYS THAT BEAR ON IT - lessons kept from what they "
-                     "did and said: follow each where it applies to this work; where one does "
-                     "not, leave it:")
-        lines += [f"  {line}" for line in lessons.splitlines()]
-        lines.append("")
     said = context.get("said_in_chat") or []
     if said:
         lines.append("WHAT WAS SAID OF IT IN THE CHAT - the user's own words are what they want; "
@@ -2131,14 +2086,14 @@ def instruction_of(draft: Dict[str, Any], plan: Dict[str, Any],
                          "user's own words, where quoted, are how they write to them:")
             lines.append("  (each found by the name or address in brackets - one found by a "
                          "family name alone may be someone else of that name)")
-            lines += [f"  - ({str(one.get('at') or '')[:16]}) [{one.get('matched') or 'name'}] "
+            lines += [f"  - ({time_shown(one.get('at'))}) [{one.get('matched') or 'name'}] "
                       f"{one.get('title')}: {one.get('detail')}" for one in person["exchanges"]]
         lines.append("")
     found = (draft.get("context") or {}).get("found") or []
     if found:
         lines.append("REFERENCES FROM THE USER'S OWN RECORDS - found by the work's words, "
                      "the most relevant and recent first; search further with "
-                     "search_records, and read files and the web, as the detail needs. "
+                     "search_context, and read files and the web, as the detail needs. "
                      "What the user wrote to OTHER people among them shows how they "
                      "write - not what to say to this one:")
         lines += [f"  - [{one.get('kind')}] {one.get('title')} ({str(one.get('at') or '')[:10]})"

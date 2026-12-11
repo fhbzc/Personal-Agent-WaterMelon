@@ -31,6 +31,8 @@ window.createChatNavigation = function ({ api, onOpen }) {
       <button type="button" class="chat-new" data-new><span aria-hidden="true">＋</span> New chat</button>
       <button type="button" class="chat-new" data-new-topic><span aria-hidden="true">＋</span> New topic</button>
     </div>
+    <div class="chat-search-row"><input type="search" class="chat-search" data-chat-search autocomplete="off"
+      placeholder="Search chats" aria-label="Search chats"></div>
     <div class="chat-sidebar-scroll">
       <button type="button" class="chat-section-label chat-topics-label" data-fold="topics"
               aria-expanded="true"><span class="chat-fold-mark" aria-hidden="true">▾</span>
@@ -111,6 +113,74 @@ window.createChatNavigation = function ({ api, onOpen }) {
   });
 
   const $s = (selector) => sidebar.querySelector(selector);
+  // ONLY THE CHATS (chat_pop.html's body data-chat-list="flat"; the user, 2026-12-06: "不要topics 和chat, 就只有chat"):
+  // every conversation in one list, those under a topic too - no Topics, no labels, no New topic.
+  const flat = document.body?.dataset.chatList === "flat";
+  if (flat) {
+    sidebar.classList.add("chat-list-flat");
+    sidebar.querySelectorAll("[data-fold], .chat-topics, [data-new-topic]").forEach((one) => { one.hidden = true; });
+  }
+  /* THE CHATS SEARCHED (the user, 2026-12-06: "chat要有search的功能"): words typed in the box keep the conversations
+     whose title or whose messages have them, exactly (any case) - each with the newest message they are in, a press on
+     it opening the conversation there; Escape or an empty box shows them all again. */
+  const chatSearch = $s("[data-chat-search]");
+  const searched = { words: "", hits: new Map(), asked: 0 };
+  let searchSoon = 0;
+  function chatSearched(conversations) {
+    const words = searched.words.toLowerCase();
+    if (!words) return conversations;
+    return conversations.filter((one) => searched.hits.has(one.id)
+      || String(one.title || "").toLowerCase().includes(words));
+  }
+  async function chatSearchRun() {
+    const words = chatSearch.value.trim();
+    const asked = ++searched.asked;
+    if (!words) {
+      searched.words = "";
+      searched.hits = new Map();
+      render();
+      return;
+    }
+    let hits = [];
+    try {
+      hits = (await api.get(`/api/conversations/search?q=${encodeURIComponent(words)}`)).hits || [];
+    } catch (error) {
+      status(`Could not search: ${error.message}`);
+    }
+    if (asked !== searched.asked) return;             // more typed meanwhile: that search wins
+    searched.words = words;
+    searched.hits = new Map(hits.map((one) => [one.conversation_id, one]));
+    render();
+  }
+  chatSearch.addEventListener("input", () => {
+    clearTimeout(searchSoon);
+    searchSoon = setTimeout(chatSearchRun, 220);
+  });
+  chatSearch.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && chatSearch.value) {
+      chatSearch.value = "";
+      chatSearchRun();
+      event.stopPropagation();
+    }
+  });
+  // The message a search found, shown in its conversation once that is drawn.
+  function showFound(messageId) {
+    let tries = 0;
+    const look = () => {
+      const box = [...document.querySelectorAll("#chat-log [data-said], #chat-log [data-message]")]
+        .find((one) => (one.dataset.said || one.dataset.message) === messageId);
+      if (!box) {
+        if (++tries < 20) setTimeout(look, 100);
+        return;
+      }
+      box.scrollIntoView({ block: "center" });
+      box.classList.remove("chat-found");
+      void box.offsetWidth;
+      box.classList.add("chat-found");
+      setTimeout(() => box.classList.remove("chat-found"), 2600);
+    };
+    look();
+  }
   const mobile = window.matchMedia("(max-width: 700px)");
   const route = () => new URLSearchParams(location.search);
   const state = { conversations: [], conversation: null, topics: [], editing: "",
@@ -220,7 +290,30 @@ window.createChatNavigation = function ({ api, onOpen }) {
         event.stopPropagation();
         openMenu(line, conversation, more);
       });
+      const hit = searched.words ? searched.hits.get(conversation.id) : null;
       line.append(button, more);
+      if (hit) {
+        const found = document.createElement("button");
+        found.type = "button";
+        found.className = "chat-search-hit";
+        const mark = document.createElement("mark");
+        mark.textContent = hit.found;
+        found.append(document.createTextNode(hit.before), mark, document.createTextNode(hit.after));
+        if (hit.count > 1) {
+          const count = document.createElement("span");
+          count.className = "chat-search-count";
+          count.classList.add("muted");
+          count.textContent = ` +${hit.count - 1}`;
+          found.append(count);
+        }
+        found.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          if (state.conversation !== conversation.id) await openConversation(conversation.id);
+          showFound(hit.id);
+        });
+        line.classList.add("has-hit");
+        line.append(found);
+      }
       host.appendChild(line);
     }
   }
@@ -256,14 +349,17 @@ window.createChatNavigation = function ({ api, onOpen }) {
     const first = item(conversation.pinned_at ? "Unpin" : "Pin",
       () => pinConversation(conversation, !conversation.pinned_at));
     item("Rename", () => startRename(line, conversation));
-    // UNDER A TOPIC, or under none, or a new one (the user, 2026-11-03).
-    for (const topic of state.topics) {
-      if (topic.id !== conversation.project_id) {
-        item(`Move to “${topic.name}”`, () => moveToTopic(conversation.id, topic.id));
+    // UNDER A TOPIC, or under none, or a new one (the user, 2026-11-03) - never in the one list with no topics shown
+    // (the chat's window; the user, 2026-12-06: "move to a new topic删掉").
+    if (!flat) {
+      for (const topic of state.topics) {
+        if (topic.id !== conversation.project_id) {
+          item(`Move to “${topic.name}”`, () => moveToTopic(conversation.id, topic.id));
+        }
       }
+      if (conversation.project_id) item("Take out of its topic", () => moveToTopic(conversation.id, ""));
+      item("Move to a new topic…", () => startTopic(conversation.id));
     }
-    if (conversation.project_id) item("Take out of its topic", () => moveToTopic(conversation.id, ""));
-    item("Move to a new topic…", () => startTopic(conversation.id));
     item("Delete", () => askToDelete(line, conversation), true);
     // ABOVE THE PAGE, not inside the list: the list scrolls, and a menu
     // inside it was cut off at its edge - Delete was below the fold. Placed
@@ -513,6 +609,17 @@ window.createChatNavigation = function ({ api, onOpen }) {
     // PINNED, ON TOP OF ITS OWN PART (the user, 2026-11-06): a chat's among the chats, one under
     // a topic under that topic. Every other conversation, those once filed under a project too,
     // is a chat.
+    if (flat) {
+      historyRows(list, pinnedFirst(chatSearched(state.conversations)), chatSearch.value.trim()
+        ? "Nothing found" : "No conversations yet");
+      return;
+    }
+    if (chatSearch.value.trim()) {
+      // searching: every conversation found in one list, topics or none
+      $s(".chat-topics").replaceChildren();
+      historyRows(list, pinnedFirst(chatSearched(state.conversations)), "Nothing found");
+      return;
+    }
     renderTopics($s(".chat-topics"));
     const known = new Set(state.topics.map((one) => one.id));
     historyRows(list, pinnedFirst(state.conversations.filter(

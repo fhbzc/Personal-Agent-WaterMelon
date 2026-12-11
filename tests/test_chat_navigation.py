@@ -115,7 +115,9 @@ class ChatProjectTests(unittest.TestCase):
         first = self.app.agent.handle_message("Plan the experiment")
         # Reopened later from the sidebar: the same id is sent with the message.
         self.app.agent.handle_message("And the budget?", first["conversation_id"])
-        self.assertEqual([m["content"] for m in sent[-1].messages],
+        # As said: the clock at the end of the newest message taken off (agent_core, 2026-11-22).
+        from personalized_agent.agent.core.agent_core import without_clock
+        self.assertEqual([m["content"] for m in without_clock(sent[-1].messages)],
                          ["Plan the experiment", "reply 1", "And the budget?"])
 
 

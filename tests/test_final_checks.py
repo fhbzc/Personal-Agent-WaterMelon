@@ -45,7 +45,7 @@ class _Checked:
     """Any models of the tests' own, with the two checks answered as each
     test says: a list of answers per check, the last one kept."""
 
-    MARKS = {"quality": "You CHECK THE QUALITY", "privacy": "FOR PRIVACY, independently"}
+    MARKS = {"quality": "You CHECK whether a finished piece of work is CORRECT", "privacy": "FOR PRIVACY, independently"}
 
     def __init__(self, inner, **said):
         self.inner = inner

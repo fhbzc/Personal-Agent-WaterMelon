@@ -44,9 +44,11 @@ CALM_CPU = 60.0
 #: other, resumed.
 SHORT_MEMORY = 0.08
 ENOUGH_MEMORY = 0.20
-#: A run's share: this much free memory for each run going.
-GB_PER_RUN = 1.5
-MOST_RUNS = 4
+#: A run's share: this much free memory for each run going - and a processor core for every TWO (the user,
+#: 2026-11-25: "稍微aggresive一点，是cpu /2, 或者mem / 1GB的最小值（也不要4个的上限）"; 1.5 GB, a quarter of the cores
+#: and at most 4 before).
+GB_PER_RUN = 1.0
+CORES_PER_RUN = 2
 
 
 def _psutil() -> Any:
@@ -112,7 +114,7 @@ class Governor:
         """How many runs may go at once, now."""
         cores = os.cpu_count() or 2
         by_memory = int(self.free_gb // GB_PER_RUN)
-        return max(0, min(MOST_RUNS, max(1, cores // 4), by_memory))
+        return max(0, min(max(1, cores // CORES_PER_RUN), by_memory))
 
     def room(self, going: int) -> Tuple[bool, str]:
         """Whether one more run may start now - and, when not, why."""

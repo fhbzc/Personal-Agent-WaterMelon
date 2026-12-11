@@ -92,14 +92,11 @@ class TwoSpeedsSayItTests(unittest.TestCase):
         kept = self.app.conversations.messages(said["conversation_id"], limit=None)[-1]
         self.assertEqual(kept["metadata"]["actions"], state["actions"])
 
-    def test_the_page_and_the_bubble_show_them_unfolded(self) -> None:
+    def test_the_page_shows_them_unfolded(self) -> None:
         page = (ROOT / "personalized_agent" / "api" / "web" / "chat.js").read_text("utf-8")
         self.assertIn("Questions to answer", page)
         self.assertIn("chatSaid(fold, fold, actions, did)", page, "after the fold, not inside it")
         self.assertNotIn("chatDecision", page, "no buttons to answer with")
-        bubble = (ROOT / "personalized_agent" / "ui" / "chat_bubble.py").read_text("utf-8")
-        self.assertIn('self.words("Questions to answer")', bubble)
-        self.assertIn('self._write_said("fold_said", actions)', bubble)
 
 
 class WhoAnswersTests(unittest.TestCase):
@@ -184,39 +181,6 @@ class TheCalendarTests(unittest.TestCase):
         prompt = __import__("personalized_agent.heartbeat.core.heartbeat",
                             fromlist=["STEP_PROMPTS"]).STEP_PROMPTS["step_notify"]["instruction"]
         self.assertIn('"type": "explore"', prompt)
-
-
-class TheDayAheadTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-
-    def test_two_kinds_of_event_apart_and_what_looks_done_apart(self) -> None:
-        from personalized_agent.common.events.models import ScheduledTask
-        later = utcnow() + timedelta(hours=2)
-        for title, kind in (("Orchard meeting with Wren Halloway", ""),
-                            ("A talk on pear grafting", "explore")):
-            self.app.scheduler.create_task(ScheduledTask(
-                title=title, description="", scheduled_at=later, execution_type="notification",
-                task_payload={"notify_user": not kind}, metadata={"event": kind} if kind else {}))
-        done = self.app.todos.add("Send Wren Halloway the yields")
-        self.app.todos.suggest(done["id"], "Sent this morning.")
-        self.app.todos.add("Prune the pears")
-        self.app.todo_check = None                   # no model here
-        held = self.app._monitor_today(utcnow() + timedelta(hours=6))
-        self.assertEqual([line.split(": ")[0][8:] for line in held["scheduled"]],
-                         ["Orchard meeting with Wren Halloway"])
-        self.assertEqual(len(held["explore"]), 1)
-        self.assertEqual(len(held["looks_done"]), 1)
-        self.assertEqual(held["todos"], ["- Prune the pears"])
-
-    def test_never_cut_and_told_how(self) -> None:
-        source = (ROOT / "personalized_agent" / "heartbeat" / "monitor" / "decide.py").read_text("utf-8")
-        self.assertNotIn("text[:1400]", source)
-        for said in ("MAY INTEREST THEM", "PEOPLE WHO MAY BE MEANT", "five at most"):
-            self.assertIn(said, source)
 
 
 if __name__ == "__main__":

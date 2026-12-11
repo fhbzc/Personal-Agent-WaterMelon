@@ -395,6 +395,12 @@ const PLAY_BIOMES = {
   chinese: { square: "flagstone", ground: ["grass2", "grass", "flagstone2", "grass2"], path: ["flagstone"], street: "flagstone",
              grows: ["bamboo", "bamboo", "bambooGrove", "willow", "plumTree", "stoneLantern", "scholarRock", "bonsai",
                      "blossom", "pine", "panda", "lantern"], thick: 0.14, water: 0.06, tune: "garden", ambience: "birds" },
+  // THE ABANDONED CITY (the user, 2026-11-21: "废弃都市主题"): cracked paving and old asphalt, dead weeds through it, rusted
+  // fences, crates, a car left where it stopped, dead trees, broken columns; a dusty wash.
+  wasteland: { square: "cracked2", ground: ["cracked", "pavement2", "cracked2", "dirt2"], path: ["asphalt"], street: "asphalt",
+               grows: ["deadWeed", "deadWeed2", "deadTree", "brokenPillar", "greyRock", "brownRock", "crate", "uTrash",
+                       "ironFence", "hauntedVine", "toyCar", "bush"], thick: 0.1, water: 0.02, wash: [110, 95, 70, 0.12],
+               tune: "cavern", ambience: "wind" },
   underwater: { ground: ["sand", "sand2", "sand2", "seaRockGround"], path: ["paving"], street: "paving",
                 grows: ["clownfish", "butterflyfish2", "yellowTang", "blueTang", "moorishIdol", "angelfish", "parrotfish",
                         "wrasse", "koi", "shark", "dolphin", "turtle", "coral", "anemone", "seaweed", "jellyfish", "bubbles",
@@ -460,6 +466,81 @@ const PLAY_PALETTES = {
   pastel: [[255, 255, 255], [255, 240, 250, 0.28]], sepia: [[240, 214, 170], [110, 80, 40, 0.12]],
   misty: [[225, 230, 235], [230, 235, 240, 0.3]],
 };
+/* A LAND THAT STAYS, LOOKING AS ITS LAST STRETCH FELT (the user, 2026-12-02: "地形不换，但这块地的天气、季节、光线随每段时间
+   的心情变化"; agent/playmuse.py read_sky - region.mood_look): the stretch's light in place of the land's own, and its
+   season's tint half over it - the land, its places and its things as they are. */
+function playPaletteOf(region, given) {
+  const look = given || (region && (region.latest_look || region.mood_look)) || {};
+  const base = PLAY_PALETTES[look.light] || PLAY_PALETTES[region && region.palette] || PLAY_PALETTES.day;
+  const season = PLAY_PALETTES[look.season];
+  if (!season || look.season === (region && region.palette)) return base;
+  const tint = base[0].map((v, k) => v * (255 + season[0][k]) / 510);
+  const wash = base[1][3] >= season[1][3] * 0.5 ? base[1] : [...season[1].slice(0, 3), season[1][3] * 0.5];
+  return [tint, wash];
+}
+/* EACH PLACE IN THE LOOK OF ITS OWN DAYS (the user, 2026-12-03: "心情是不同地的景色不同" - "可以"): a land's stretches
+   (region.mood_looks, agent/playworld.py _mood_looks), each place lit by the stretch its days fall in - the nearest
+   stretch when they fall in none - kept as the land's spots; the land's last stretch kept apart (latest_look). */
+function playStretchLookOf(looks, lived) {
+  const day = (text) => Date.parse(`${String(text || "").slice(0, 10)}T00:00:00Z`);
+  const mid = (day(lived[0]) + day(lived[1] || lived[0])) / 2;
+  if (!Number.isFinite(mid)) return null;
+  let best = null, bestD = Infinity;
+  for (const one of looks) {
+    const a = day(one.since), b = day(one.until);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !one.sky) continue;
+    const d = mid < a ? a - mid : mid >= b ? mid - b + 1 : 0;
+    if (d < bestD) { best = one.sky; bestD = d; }
+  }
+  return best;
+}
+function playStretchSpotsLay(world, zones) {
+  for (const z of zones) {
+    const region = z.region;
+    if (!region.latest_look && region.mood_look) region.latest_look = region.mood_look;
+    const looks = region.mood_looks;
+    if (!looks || !looks.length) continue;
+    const lived = playLivedOf(world, z.zone);
+    const look = lived && playStretchLookOf(looks, lived);
+    if (!look) continue;
+    (region.spots = region.spots || []).push({ x: (z.rect[0] + z.rect[2]) / 2, y: (z.rect[1] + z.rect[3]) / 2, look });
+  }
+}
+/* THE NEAREST THREE PLACES' LIGHT, BLENDED BY HOW NEAR (a stretch's look runs into the next across the ground between
+   them); a land with no place of known days - its last stretch's, as before. */
+function playPaletteAt(region, x, y) {
+  const spots = region && region.spots;
+  if (!spots || !spots.length) return playPaletteOf(region);
+  const near = [];
+  for (const spot of spots) {
+    const d = Math.hypot(spot.x - x, spot.y - y);
+    if (near.length < 3) { near.push([d, spot]); near.sort((p, q) => p[0] - q[0]); } else if (d < near[2][0]) {
+      near[2] = [d, spot]; near.sort((p, q) => p[0] - q[0]);
+    }
+  }
+  const tint = [0, 0, 0], wash = [0, 0, 0, 0];
+  let whole = 0;
+  for (const [d, spot] of near) {
+    const w = 1 / ((d + 6) * (d + 6));
+    const p = spot.palette || (spot.palette = playPaletteOf(region, spot.look));
+    for (let k = 0; k < 3; k += 1) tint[k] += p[0][k] * w;
+    for (let k = 0; k < 4; k += 1) wash[k] += p[1][k] * w;
+    whole += w;
+  }
+  return [tint.map((v) => v / whole), wash.map((v) => v / whole)];
+}
+/* THE LOOK WHERE THE WALKER IS - its sky's leaning, what drifts, its lamps, its music: the nearest place's stretch,
+   else the land's last. */
+function playLookAt(region, x, y) {
+  const spots = region && region.spots;
+  if (!spots || !spots.length) return region ? (region.latest_look || region.mood_look) : null;
+  let best = spots[0], bestD = Infinity;
+  for (const spot of spots) {
+    const d = Math.hypot(spot.x - x, spot.y - y);
+    if (d < bestD) { best = spot; bestD = d; }
+  }
+  return best.look;
+}
 /* What the walls are made of: the tile set's columns moved over to the next material. */
 const PLAY_ARCH_SHIFT = { sandstone: 0, stone: 7, marble: 14, timber: 21 };
 const PLAY_WALL_PIECES = new Set(["wallTL", "wallT", "wallTR", "wallSide", "faceHi", "faceLo", "wallBL", "wallBR",
@@ -514,8 +595,14 @@ const PLAY_LANDMARKS = {
                  ["teddyBear", -2, 0], ["toyBlocks", 0, 0], ["cupcake", 2, 0], ["whiteFence", -4, 1], ["whiteFence", 4, 1]],
   chinese_garden: [["pagoda", -7, -5], ["moonGate", -3, -3], ["pavilion", 2, -3], ["willow", 6, -4], ["scholarRock", -4, 0],
                    ["stoneLantern", 1, 0], ["bambooGrove", 5, 0], ["bonsai", -1, 1]],
+  // The abandoned city's: its towers left standing among broken columns, a dead tree, a car where it stopped.
+  broken_skyline: [["towerTall", -7, -6], ["towerBrick", -3, -5], ["towerGlass", 2, -6], ["brokenPillar", -5, 0],
+                   ["deadTree", 5, -2], ["toyCar", -1, 1], ["ironFence", 3, 1], ["hauntedVine", -2, -1]],
 };
-const PLAY_SPAN = 5, PLAY_BAND = 14, PLAY_BLEND = 20;
+/* HOW FAR TWO LANDS' LIGHT MIXES EACH SIDE OF THEIR BORDER (the user, 2026-11-24: "这个地块交界处的混乱要改掉"): their
+   light only, a tile or two either side - the ground itself is one land's or the other's (playLaySteps). It was 20: a
+   wash of one land laid half way over the other's ground ten tiles deep, the tiles there looking half seen through. */
+const PLAY_SPAN = 5, PLAY_BAND = 14, PLAY_BLEND = 4;
 /* A DOOR TWO TILES WIDE (the user, 2026-11-17: "你现在房间的门都太小了，弄大点") - agent/playworld.py DOOR_W the same. */
 const PLAY_DOOR_W = 2;
 /* WHAT MAKES A SOUND of what stands about (play.js playHeard): a fire, water, a crowd; a tree, one in a few, a bird. */
@@ -526,10 +613,22 @@ const PLAY_BIRD_TREES = new Set(["roundTree", "smallTree", "autumnTree", "autumn
 /* BUSHES, WALKED THROUGH (the user, 2026-11-17: "那些灌木丛，能不能变成我走过会有触碰的感觉（并且有音效）"): not in the
    way - each rustles as it is touched (play.js), drawn apart from its block so it can sway. */
 const PLAY_RUSTLE = new Set(["bush", "greenBush", "orangeBush", "berryBush", "flowerBush", "orangeFruit"]);
+/* How many of the things that would stand in the way by the roads and over the lived land are left out (play-regions.js
+   claim; the user, 2026-11-23: "要少点block move的东西"). */
+const PLAY_FEWER_IN_WAY = 0.5;
 const PLAY_UNDERFOOT = new Set([...PLAY_RUSTLE, "fern", "tallFern", "goldBush", "paleBush", "seaweed", "townMushrooms", "townSprout", "fish1", "fish2", "fish3", "fish4", "smallFish",
                                 "sparkle", "wisp", "blueFlower", "redFlower", "purpleFlower", "whiteFlower", "mushroom", "mushroom2",
                                 "caveShroom", "ore", "ore2", "ore3", "crystal", "gold", "scroll", "rail", "campfire", "parasol",
                                 "parasol2"]);
+/* WALKED THROUGH, THOUGH THEY STAND UP (the user, 2026-11-24: "你现在挡路体积的东西太多了，你的灯什么可以变成不挡路"): every
+   light (lamps, gas lamps, torches, braziers, stone lanterns, candles, lanterns, strings of lanterns - a room's lamp
+   too) and the small things by a road (benches, bins, hydrants, planters, signs, pennants, banner poles) - drawn as
+   before, never in the way. They are
+   not stepped over (PLAY_UNDERFOOT): they grow as often and as far apart as before. Trees, rocks, barrels, crates,
+   fences, statues, buildings and the rooms' furniture still stand in the way. */
+const PLAY_WALK_THROUGH = new Set(["lamp", "streetLamp", "gasLamp", "torch", "torchPost", "brazier", "stoneLantern", "candle", "lantern",
+                                   "lanternString", "bench", "parkBench", "bin", "hydrant", "planter", "planter2", "signpost",
+                                   "signpost2", "sign", "pennant", "bannerPole"]);
 
 /* A number in [0, 1) from a place - the same each time. */
 function playHash(x, y, salt = 0) {
@@ -684,7 +783,8 @@ function playRouteFind(blocked, from, to, wobble, salt, paths) {
 const PLAY_LANDMARK_LANDS = { skyline: ["city", "scifi", "space", "skycity"], rocket: ["space", "scifi", "city"],
                               mausoleum: ["graveyard", "halloween", "ruins"], christmas_tree: ["christmas", "snow"],
                               lantern_gate: ["newyear"], giant_heart: ["valentine"], fair: ["funfair", "toytown", "city"],
-                              castle_keep: ["castle"], candy_garden: ["toytown"], chinese_garden: ["chinese", "newyear"] };
+                              castle_keep: ["castle"], candy_garden: ["toytown"], chinese_garden: ["chinese", "newyear"],
+                              broken_skyline: ["wasteland"] };
 function playLandmarkOf(region) {
   const lands = PLAY_LANDMARK_LANDS[region.landmark];
   return !lands || lands.includes(region.biome) ? region.landmark : "fountain";
@@ -703,6 +803,29 @@ function playAreaWorld(world, area) {
   return { ...world, regions, zones, items: world.items.filter((one) => zoneIds.has(one.zone)) };
 }
 
+/* ONE ROAD, ONE STUFF FROM END TO END (the user, 2026-11-24: "你这个道路design, 为什么会出现本来黄的，突然黑的这种不协调的道路
+   设计" - a straight road two tiles wide went paving, asphalt, paving, asphalt in blocks of a few tiles): a road laid
+   without a material of its own (the way between two lands, the road of their life) was painted tile by tile in the
+   path of whichever land the ground under it was - and where two lands meet their border winds (playWhoseWinding), so
+   the road crossing it flipped from one land's path to the other's and back. What it is made of is decided once, for
+   the whole road: its own material if it was made of one, else the way of its own land (the land it was laid for -
+   the new land a way between two leads to, the place's a road of their life leads to): a street in a grid, a boardwalk
+   round islands, else the land's path (its few pieces, dirt and dirt2, by chance, as before). */
+function playRoadPieces(region, material) {
+  if (material) return [material];
+  const layout = (region && region.layout) || "village", land = (region && region.land) || {};
+  if (layout === "grid" && land.street) return [land.street];
+  if (layout === "islands") return ["bridge"];
+  return Array.isArray(land.path) && land.path.length ? land.path.slice() : ["dirt"];
+}
+/* WHERE TWO ROADS SHARE A TILE (a crossing, a join, a stretch run together): the wider road's - it goes on whole over
+   the narrower, which meets it and ends there; of two as wide, the one laid there first. Never the two by turns. */
+function playRoadTileTake(paths, key, road) {
+  const had = paths.get(key);
+  if (!had) { paths.set(key, road); return true; }
+  if ((road.w || 1) > (had.w || 1)) paths.set(key, road);
+  return false;
+}
 function playLay(world, area) {
   world = playAreaWorld(world, area || (typeof play !== "undefined" && play.area) || "a1");
   const regions = playRegions(world);
@@ -726,11 +849,30 @@ function playLay(world, area) {
     if (!zone.plot) for (let y = rect[1]; y < rect[3]; y += 1) for (let x = rect[0]; x < rect[2]; x += 1) blocked.add(`${x},${y}`);
     return { zone, region, garden: Boolean(PLAY_OUTDOOR[zone.kind]), door: playDoor(zone)[0], rect, out };
   });
+  playStretchSpotsLay(world, zones);               // each place in the look of its own days
+  // NO ROAD THROUGH WHAT STANDS IN THE WAY (the user, 2026-11-26: "道路上是不存在挡路的东西的（不能block movement)"): the
+  // things standing on a plot's open ground - the roads run across it - are gone round, as a building is.
+  const plots = new Set(world.zones.filter((zone) => zone.plot).map((zone) => zone.id));
+  for (const item of world.items || []) {
+    if (!plots.has(item.zone) || playRoadPassesOver(item)) continue;
+    const [iw, ih] = item.kind === "piece" ? [item.w || 1, item.h || 1] : playItemSize(item);
+    for (let dy = 0; dy < ih; dy += 1) for (let dx = 0; dx < iw; dx += 1) blocked.add(`${item.x + dx},${item.y + dy}`);
+  }
   const landmarks = regions.filter((region) => !region.starter && PLAY_LANDMARKS[region.landmark]).map((region) => {
     const cx = region.ox + Math.floor(PLAY_CELL[0] / 2) - 1, cy = region.oy + Math.floor(PLAY_CELL[1] / 2) - 1;
     return { region, cx, cy, landmark: playLandmarkOf(region), square: [cx - 6, cy - 4, cx + 7, region.oy + PLAY_CELL[1] - 1],
              paving: region.land.square || (region.land.street === "asphalt" ? "pavement" : "paving") };
   });
+  // And a landmark's scenery that stands in the way (step 6): gone round too.
+  for (const mark of landmarks) {
+    for (const [name, dx, dy] of PLAY_LANDMARKS[mark.landmark] || []) {
+      const spec = PLAY_SCENERY[name];
+      if (!spec || PLAY_UNDERFOOT.has(name) || PLAY_WALK_THROUGH.has(name)) continue;
+      for (let ty = 0; ty < spec[4]; ty += 1) for (let tx = 0; tx < spec[3]; tx += 1) {
+        if (playTileDrawn(spec, tx, ty)) blocked.add(`${mark.cx + dx + tx},${mark.cy + dy + ty}`);
+      }
+    }
+  }
   // Each region's heart: its landmark's square (just below it), or its first place's door.
   const hearts = regions.map((region) => {
     const mark = landmarks.find((one) => one.region === region);
@@ -738,7 +880,7 @@ function playLay(world, area) {
     const first = zones.find((one) => one.region === region);
     return first ? first.out : [region.ox + Math.floor(PLAY_CELL[0] / 2), region.oy + PLAY_CELL[1] - 1];
   });
-  const paths = new Map();             // "x,y" -> { region: n, wide: bool }
+  const paths = new Map();             // "x,y" -> its road: { region: n, wide, w, material, pieces }
   const planRoads = ((world.transport || {}).roads || []).filter((one) => one && one.from && one.to);
   const planned = new Set(planRoads.flatMap((one) => [byId[one.from], byId[one.to]]).filter((n) => typeof n === "number"));
   const doorways = new Set();
@@ -746,16 +888,19 @@ function playLay(world, area) {
   // as wide as it was made (one to three tiles), of what it was made of.
   const lay = (route, n, wide, material) => {
     const w = wide === true ? 2 : Math.max(1, Math.min(3, Number(wide) || 1));
+    // What it is made of, once for the whole road (playRoadPieces) - one record for every tile of it.
+    const road = { region: n, wide: w > 1, w, material: material || "",
+                   pieces: playRoadPieces(regions[n], material) };
     for (const [x, y] of route) {
       // ON A ROAD ALREADY, NOT WIDENED (the user, 2026-11-20, a jagged strip of earth beside an asphalt road: "这样是怎么
-      // 回事"): a way running along a road takes it as it is - its own width laid beside it was that strip.
-      if (paths.has(`${x},${y}`)) continue;
+      // 回事"): a way running along a road takes it as it is - its own width laid beside it was that strip; a wider way
+      // its stuff over it (playRoadTileTake).
+      if (paths.has(`${x},${y}`)) { playRoadTileTake(paths, `${x},${y}`, road); continue; }
       for (let dy = 0; dy < w; dy += 1) {
         for (let dx = 0; dx < w; dx += 1) {
           const key = `${x + dx},${y + dy}`;
           if ((dx || dy) && blocked.has(key)) continue;
-          if (!paths.has(key)) {
-            paths.set(key, { region: n, wide: w > 1, material: material || "" });
+          if (playRoadTileTake(paths, key, road)) {
             const bx = x + dx, by = y + dy;                    // its sides, for the next way to keep off (playRoute)
             paths.beside = paths.beside || new Set();
             for (const side of [`${bx + 1},${by}`, `${bx - 1},${by}`, `${bx},${by + 1}`, `${bx},${by - 1}`]) paths.beside.add(side);
@@ -863,7 +1008,8 @@ function playLifeOf(world, zones) {
   const mains = [];
   for (const one of zones) {
     const zone = one.zone, days = playLivedOf(world, zone);
-    if (!days || zone.grounds_of || zone.between || PLAY_LIFE_NATURAL.has(zone.kind)) continue;
+    // (a room's annex, beside it, is no step of its own: the road of their life as it was - 2026-11-22)
+    if (!days || zone.grounds_of || zone.between || zone.annex_of || PLAY_LIFE_NATURAL.has(zone.kind)) continue;
     const a = day(days[0]), b = day(days[1]);
     if (Number.isFinite(a) && Number.isFinite(b)) mains.push([a, b, zone.id, one]);
   }
@@ -955,6 +1101,15 @@ function playWhoseWinding(index, x, y) {
   const wy = (playNoise(x, y, 82, 14) - 0.5) * 2 * PLAY_BORDER_WANDER + (playNoise(x, y, 84, 5) - 0.5) * 3;
   return playWhose(index, x + wx, y + wy);
 }
+/* THE SEAM WHERE TWO LANDS MEET (the user, 2026-11-24: "这个地块交界处的混乱要改掉"): where their grounds differ - grass
+   against a sky's cloud, sand against a forest's floor - a line of stones a tile wide along the border, laid on the
+   later land's side (playLaySteps 1b): a kerb, deliberate, opaque, walked over. Two lands of one ground (grass and
+   grass): none, the border only where their light and what grows change. */
+const PLAY_LAND_SEAM = ["cobble", "cobble2"];
+function playLandSeam(p, q) {
+  const kind = (region) => String(((region && region.land && region.land.ground) || [""])[0]).replace(/\d+$/, "");
+  return Boolean(p && q && p !== q && kind(p) !== kind(q));
+}
 function playWhose(index, x, y) {
   const regions = index.regions;
   let a = 0, da = Infinity, b = -1, db = Infinity;
@@ -973,14 +1128,130 @@ function playWhose(index, x, y) {
    a bridge; two that are, one shore. Far out on a cape, away from every place, the land grows wild: a forest close, or,
    in the hills and the snow, a mountain's rock. */
 const PLAY_COAST_NEAR = 3, PLAY_COAST_FAR = 24;    // how far the land reaches past what is there: least, at a cape most
-const PLAY_SEA_MOST = 18;                           // the sea round the land; past it, the dark
+const PLAY_SEA_MOST = 18;                           // the water between two lands, among islands; past it, the dark
 const PLAY_SHALLOW = 3;                             // the sea's light water near the shore; deeper past it
+const PLAY_EDGE_SHUT = 2;                           // a dry land's edge: grown shut this many tiles before the dark
+/* NOT SO MUCH ROUND A LAND BEFORE THE DARK (the user, 2026-11-24: "你现在这个地块是不是阴影区域太大了" - at night a small lit
+   land, then a great dim band round it, then the dark): past its coast a land's sea and its own edge went on
+   PLAY_SEA_MOST (18) tiles, and a land of the sky's (or the sea floor's, or space's) open void on with no end at all -
+   as far as the map was drawn, a great square of it, dim under the night. On its open side now PLAY_OPEN_MOST tiles of
+   it - the sea's shallows and deep, the edge's walked ground and its thicket, the sky's near clouds - then the dark.
+   Among a land of islands the water between them still PLAY_SEA_MOST; a strait between two lands lies within the open
+   band (playLaySteps), measured as before - never grown shut, never the dark. */
+const PLAY_OPEN_MOST = 10;
+function playOutMost(region, strait) {
+  return strait || ((region && region.layout) || "") === "islands" ? PLAY_SEA_MOST : PLAY_OPEN_MOST;
+}
 const PLAY_WILD_FROM = 6;                           // this far from every place, the land is wild
 const PLAY_WILD = {
   highland: { ground: ["rock", "rock2"], grows: ["greyRock", "greyRock2", "mossRock", "darkPine", "smallPine"], thick: 0.32 },
   snow: { ground: ["snow", "snow2"], grows: ["darkPine", "pine", "smallPine", "greyRock"], thick: 0.3 },
   desert: { ground: ["sand", "sand2"], grows: ["cactus", "cactusSmall", "brownRock", "brownRock2"], thick: 0.12 },
 };
+/* A BUILT LAND'S WILD (the user, 2026-12-02: "可以的"): far from every place a few things of its own, never denser - its
+   own ground and edge as they were (PLAY_WILD is a natural land's: its ground, its edge, denser the further). */
+const PLAY_BUILT_WILD = {
+  scifi: { grows: ["greyRock", "greyRock2", "wisp", "sparkle", "uTreeSmall"], thick: 0.03 },
+  city: { grows: ["cityTree", "cityTree2", "uTreeSmall", "uTree", "greyRock"], thick: 0.03 },
+  space: { grows: ["greyRock", "greyRock2", "crystal", "sparkle"], thick: 0.04 },
+  funfair: { grows: ["redFlower", "flowerBush", "balloons"], thick: 0.03 },
+  toytown: { grows: ["lollipop", "whiteFlower", "balloons"], thick: 0.03 },
+  newyear: { grows: ["blossom", "peach", "redFlower"], thick: 0.03 },
+  valentine: { grows: ["rose", "redFlower", "whiteFlower", "townTree"], thick: 0.03 },
+  skycity: { grows: ["whiteFlower", "sparkle", "statue"], thick: 0.03 },
+};
+/* A street's things (the user, 2026-12-02): stood only beside a road - a festival's lanterns too. */
+const PLAY_STREET_THINGS = new Set(["hydrant", "uHydrant", "bin", "uTrash", "mailbox", "uMailbox", "planter", "bench",
+                                    "queueRail", "streetLamp", "lantern"]);
+/* EACH LAND ITS OWN WAY OF GROWING (the user, 2026-12-02: "每个不同的地形有不同的风格，有的是野外变密的，有的是随机出现的，
+   有的是有特殊规则的"). A natural land (a forest, a mountain, snow, a desert...) as it was - thicker the further from every
+   place (PLAY_WILD, else its own); a built one sparse alike everywhere (PLAY_BUILT_WILD); these in their own patterns:
+   "patches" - the land in cells of `cell` tiles, `share` of them holding one patch each, round and ragged, of one group:
+     `kinds` at `fill`; `rows` - every other row (a field, a bed); `grid` - every other tile of every other row (graves);
+     `ring` - a fence or a colonnade round its edge, an opening on one side, `ringFill` of it standing; `middle` - one
+     thing at its heart;
+   "between" - what grows between the patches, `thick` - `denser` the further from every place (a wood round it). */
+const PLAY_LAND_STYLE = {
+  // fields in rows, a log, a hive, a sign between
+  farmland: { patches: { cell: 8, share: 0.55, groups: [{ kinds: ["berryBush"], fill: 0.7, rows: true },
+    { kinds: ["orangeFruit"], fill: 0.7, rows: true }, { kinds: ["flowerBush"], fill: 0.6, rows: true },
+    { kinds: ["townSprout"], fill: 0.8, rows: true }] },
+    between: { grows: ["log", "beehive", "sign", "pot", "fence", "fence2"], thick: 0.015 } },
+  // beds of one plant each, round flower beds, a tree or a watering can between
+  botanical: { patches: { cell: 7, share: 0.5, groups: [{ kinds: ["sunflower"], fill: 0.75, rows: true },
+    { kinds: ["cabbage"], fill: 0.75, rows: true }, { kinds: ["tomato"], fill: 0.75, rows: true },
+    { kinds: ["corn"], fill: 0.75, rows: true }, { kinds: ["carrot", "turnip"], fill: 0.75, rows: true },
+    { kinds: ["redFlower", "whiteFlower", "blueFlower", "flowerBush"], fill: 0.55 }] },
+    between: { grows: ["roundTree", "fruitTree", "pot", "wateringCan"], thick: 0.02 } },
+  // plots of graves in rows and columns, groves of dead trees, a candle or a wreath between
+  graveyard: { patches: { cell: 9, share: 0.5, groups: [
+    { kinds: ["graveBlock", "graveBlock2", "graveBlock3", "graveBlock4", "graveSquare", "graveSquare2", "graveTall", "runeStone"],
+      fill: 0.8, grid: true },
+    { kinds: ["graveBlock", "graveBlock2", "graveTall", "hauntedCross", "greyStone3"], fill: 0.75, grid: true },
+    { kinds: ["hauntedTree", "hauntedTree2", "gloomTree5", "gloomTree7"], fill: 0.35 }] },
+    between: { grows: ["mossRock2", "graveCandle", "redCandle", "wreath", "wreath2", "hauntedCross"], thick: 0.02 } },
+  // enclosures: a few of one animal each, a fence round, its gate on one side
+  zoo: { patches: { cell: 10, share: 0.45, groups: ["lion", "tiger", "elephant", "giraffe", "zebra", "bear", "polarBear",
+    "gorilla", "monkey", "rhino", "hippo", "camel", "croc", "turtle"].map((one) => ({ kinds: [one], fill: 0.06,
+      ring: ["fence", "fence2"], ringFill: 1 })) },
+    between: { grows: ["townTree", "bush", "owl"], thick: 0.03 } },
+  // what is left of buildings: a broken colonnade round, a fallen piece within, rock and dead trees about - thicker far
+  ruins: { patches: { cell: 9, share: 0.35, groups: [
+    { kinds: ["brokenPillar", "greyRock"], fill: 0.04, ring: ["pillar", "brokenPillar", "greyPillar"], ringFill: 0.55 },
+    { kinds: ["brokenPillar", "greyRock"], fill: 0.05, ring: ["pillar", "brokenPillar", "greyPillar"], ringFill: 0.45, middle: "statue" }] },
+    between: { grows: ["greyRock", "mossRock", "brownRock", "deadTree", "cactusSmall"], thick: 0.02, denser: true } },
+  // a training yard, a stable, a well with a statue - a wood round it all, thicker far
+  castle: { patches: { cell: 10, share: 0.3, groups: [{ kinds: ["trainingDummy", "weaponRack"], fill: 0.3 },
+    { kinds: ["haystack", "horse"], fill: 0.3 }, { kinds: ["bannerPole", "knightStatue"], fill: 0.06, middle: "stoneWell" }] },
+    between: { grows: ["darkPine", "townTree", "bush", "greyRock", "log"], thick: 0.03, denser: true } },
+  // bamboo groves, blossom orchards, a scholar's rock and a bonsai - lanterns by the roads
+  chinese: { patches: { cell: 8, share: 0.4, groups: [{ kinds: ["bamboo"], fill: 0.55 }, { kinds: ["blossom"], fill: 0.35 },
+    { kinds: ["scholarRock", "bonsai", "stoneLantern"], fill: 0.12 }] },
+    between: { grows: ["pine", "blossom", "panda"], thick: 0.02 } },
+  // a snowy wood, thicker far; here and there a tree with presents round it, reindeer
+  christmas: { patches: { cell: 9, share: 0.2, groups: [{ kinds: ["present", "present2", "present3", "present4"], fill: 0.15,
+    middle: "xmasTree" }, { kinds: ["reindeer"], fill: 0.08, middle: "campfire" }] },
+    between: { grows: ["xmasTree", "xmasTree2", "pine", "darkPine", "townPine"], thick: 0.04, denser: true } },
+  // a haunted wood, thicker far; pumpkin patches in rows, a few graves with candles
+  halloween: { patches: { cell: 8, share: 0.35, groups: [{ kinds: ["pumpkin", "pumpkin2", "jackOLantern"], fill: 0.55, rows: true },
+    { kinds: ["graveTall", "graveCandle", "redCandle"], fill: 0.2, grid: true }] },
+    between: { grows: ["hauntedTree", "gloomTree6", "deadTree", "townAutumnTree"], thick: 0.035, denser: true } },
+  // scrub everywhere alike, never thicker; heaps of junk here and there
+  wasteland: { patches: { cell: 10, share: 0.25, groups: [{ kinds: ["crate", "toyCar", "brokenPillar", "greyRock"], fill: 0.5 }] },
+    between: { grows: ["deadWeed", "deadWeed2", "deadTree", "greyRock", "brownRock", "bush"], thick: 0.06 } },
+};
+/* What grows at x, y on a land of its own way (PLAY_LAND_STYLE): "" for nothing. `far`: how far from every place. */
+function playStyledThing(style, x, y, far) {
+  const p = style.patches;
+  if (p) {
+    const cx = Math.floor(x / p.cell), cy = Math.floor(y / p.cell);
+    if (playHash(cx, cy, 131) < p.share) {
+      const g = p.groups[Math.floor(playHash(cx, cy, 137) * p.groups.length) % p.groups.length];
+      const mx = (cx + 0.3 + playHash(cx, cy, 139) * 0.4) * p.cell, my = (cy + 0.3 + playHash(cx, cy, 149) * 0.4) * p.cell;
+      const r = p.cell * (0.3 + playHash(cx, cy, 151) * 0.12);
+      const dx = x + 0.5 - mx, dy = (y + 0.5 - my) * 1.15, d = Math.hypot(dx, dy);
+      const edge = g.ring ? r : r * (0.85 + 0.3 * playHash(x, y, 157));      // a fence round it even; else ragged
+      if (d <= edge) {
+        if (g.middle && x === Math.floor(mx) && y === Math.floor(my)) return g.middle;
+        if (g.ring && d > r - 1) {                                            // its edge: the fence, an opening on one side
+          const gate = playHash(cx, cy, 173) * 2 * Math.PI;
+          const off = Math.abs(((Math.atan2(dy, dx) - gate + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+          if (off < 0.45 || playHash(x, y, 179) >= (g.ringFill || 1)) return "";
+          return g.ring[Math.floor(playHash(x, y, 181) * g.ring.length) % g.ring.length];
+        }
+        const row = (((y - cy * p.cell) % 2) + 2) % 2, col = (((x - cx * p.cell) % 2) + 2) % 2;
+        if ((g.rows || g.grid) && row) return "";
+        if (g.grid && col) return "";
+        if (playHash(x, y, 163) < g.fill) return g.kinds[Math.floor(playHash(x, y, 167) * g.kinds.length) % g.kinds.length];
+        return "";
+      }
+    }
+  }
+  const b = style.between;
+  if (!b) return "";
+  const thick = b.denser && far >= PLAY_WILD_FROM ? b.thick * Math.min(4, 1 + (far - PLAY_WILD_FROM + 1) * 0.6) : b.thick;
+  return playHash(x, y, 19) < thick ? b.grows[Math.floor(playHash(x, y, 23) * b.grows.length) % b.grows.length] : "";
+}
 const PLAY_SHORE = { snow: "snow", city: "paving", desert: "sand2" };
 /* EACH LAND ITS OWN EDGE (the user, 2026-11-19: "每个场景应该都有自己的外围地形"; agent/playmuse.py SCENE_LIFE): what a
    land runs out in, chosen by the agent of its scene's own - its ground, what grows thick on it; not to be walked. */
@@ -1103,13 +1374,26 @@ function playShapedRoom(zone, door) {
   return { inside, rim, floor, box: [left, top, w, h] };
 }
 /* WHETHER A TILE IS IN A SHAPE (agent/playgreat.py shape_has - the same sums, so the page lays what was designed):
-   `box` its left, top, width, height. */
+   `box` its left, top, width, height. A great ground grown where it stands (2026-12-02): its outline reckoned over its
+   own "box" as it was laid - past it only an open-ended one (PLAY_OPEN_ENDED) goes on - and each lobe it grew by
+   ("added", [left, top, width, height]) a blob of its own box. */
+const PLAY_OPEN_ENDED = ["rect", "band", "parallelogram"];   // agent/playgreat.py OPEN_ENDED
 function playShapeHas(shape, box, x, y) {
-  const [left, top, w, h] = box;
+  let [left, top, w, h] = box;
   if (!(x >= left && x < left + w && y >= top && y < top + h)) return false;
   const kind = String((shape && shape.kind) || "rect");
-  if (kind === "rect" || w < 3 || h < 3) return true;
   const seed = (Number((shape && shape.seed) || 0)) % 6.283;
+  const added = (shape && shape.added) || [];
+  for (let i = 0; i < added.length; i += 1) {
+    const a = added[i];
+    if (x >= a[0] && x < a[0] + a[2] && y >= a[1] && y < a[1] + a[3] && (a[2] < 3 || a[3] < 3
+      || playBlobHas((x + 0.5 - a[0]) / a[2] * 2 - 1, (y + 0.5 - a[1]) / a[3] * 2 - 1, (seed + 1.7 * (i + 1)) % 6.283))) return true;
+  }
+  if (shape && shape.box) {
+    [left, top, w, h] = shape.box;
+    if (!(x >= left && x < left + w && y >= top && y < top + h) && !PLAY_OPEN_ENDED.includes(kind)) return false;
+  }
+  if (kind === "rect" || w < 3 || h < 3) return true;
   const u = (x + 0.5 - left) / w * 2 - 1, v = (y + 0.5 - top) / h * 2 - 1, d = u * u + v * v;
   const polygon = playShapeHasPoly(kind, u, v);
   if (polygon !== null) return polygon;                     // a star, a triangle, a heart... (PLAY_SHAPE_POLYS)
@@ -1123,23 +1407,35 @@ function playShapeHas(shape, box, x, y) {
     const su = [1, -1, -1, 1][corner], sv = [-1, -1, 1, 1][corner];
     return !(u * su > 0.15 && v * sv > 0.15);
   }
-  if (kind === "blob") {
-    const angle = Math.atan2(v, u);
-    const reach = 0.88 + 0.08 * Math.sin(3 * angle + seed) + 0.06 * Math.sin(5 * angle + 2 * seed) + 0.04 * Math.sin(7 * angle + 3 * seed);
-    return Math.sqrt(d) <= reach;
-  }
+  if (kind === "blob") return playBlobHas(u, v, seed);
   return true;
+}
+/* A free, natural outline (agent/playgreat.py _blob_has - the same sums): u, v from -1 to 1 across its box. */
+function playBlobHas(u, v, seed) {
+  const angle = Math.atan2(v, u);
+  const reach = 0.88 + 0.08 * Math.sin(3 * angle + seed) + 0.06 * Math.sin(5 * angle + 2 * seed) + 0.04 * Math.sin(7 * angle + 3 * seed);
+  return Math.sqrt(u * u + v * v) <= reach;
 }
 /* What stands in the way here, of the land's own (its edge kind's): a tree, a rock, a cactus - one a tile wide, not one
    stepped over. "" when the land has none. */
+/* ONLY WHAT TRULY STANDS IN THE WAY (the user, 2026-11-24: "你的play怎么会有红灯笼这么密做装饰的情况"): never a light, a
+   sign or a bench (PLAY_WALK_THROUGH - walked through, so a wall of them is only a crowd of decorations) - a tree, a rock,
+   a fence. An edge kind with none of its own (lanterns, a cloud bank) takes its land's wild, else its land's own. */
 function playStandingOf(region, x, y) {
   const edge = playEdgeOf(region, x, y);
-  const standing = (edge.grows || []).filter((one) => !PLAY_UNDERFOOT.has(one) && PLAY_SCENERY[one]
-    && PLAY_SCENERY[one][3] === 1 && PLAY_SCENERY[one][4] <= 2);
+  const barrier = (list) => (list || []).filter((one) => !PLAY_UNDERFOOT.has(one) && !PLAY_WALK_THROUGH.has(one)
+    && PLAY_SCENERY[one] && PLAY_SCENERY[one][3] === 1 && PLAY_SCENERY[one][4] <= 2);
+  let standing = barrier(edge.grows);
+  if (!standing.length) standing = barrier((PLAY_WILD[region.biome] || {}).grows);
+  if (!standing.length) standing = barrier((region.land || {}).grows);
   return standing.length ? standing[Math.floor(playHash(x, y, 23) * standing.length) % standing.length] : "";
 }
 /* A land's edge here: one of the kinds chosen for it, by where it is - else its own wild, else its own ground. */
+// A LAND IN THE SKY WHITE TO ITS EDGE (the user, 2026-11-21: "天空之城的地要不不要有黑的吧，都改成白色边缘（比如白色雕塑扶手之
+// 类）"): its edge land cloud-white whatever was chosen - white flowers, a statue, a pennant - never grey rock.
+const PLAY_SKY_EDGE = { ground: ["cloud", "cloud2"], grows: ["whiteFlower", "sparkle", "statue", "pennant"], thick: 0.15 };
 function playEdgeOf(region, x, y) {
+  if (region.land && region.land.void === "voidSky") return PLAY_SKY_EDGE;
   const kinds = (region.edges || []).filter((one) => PLAY_EDGES[one]);
   if (kinds.length) return PLAY_EDGES[kinds[Math.floor(playNoise(x, y, 77, 9) * kinds.length) % kinds.length]];
   const wild = PLAY_WILD[region.biome];
@@ -1375,7 +1671,7 @@ function playNatural(zone) {
 /* A REGION'S STREET LIGHTS (the user, 2026-11-17: "路灯除了灯之外还有火把什么可以选"): the agent's choice for the region
    (agent/playregions.py LIGHTS), else its land's. */
 const PLAY_LIGHT_SPRITES = { lamp: "streetLamp", gaslamp: "gasLamp", torch: "torchPost", brazier: "brazier", stone: "stoneLantern" };
-const PLAY_LAND_LIGHTS = { castle: "brazier", chinese: "stone", primeval: "torch", graveyard: "torch", christmas: "gaslamp", newyear: "lamp", halloween: "torch",
+const PLAY_LAND_LIGHTS = { castle: "brazier", chinese: "stone", wasteland: "brazier", primeval: "torch", graveyard: "torch", christmas: "gaslamp", newyear: "lamp", halloween: "torch",
                            valentine: "gaslamp", funfair: "lamp", botanical: "gaslamp", underwater: "torch", skycity: "lamp", space: "lamp", scifi: "lamp", zoo: "gaslamp",
                            ruins: "brazier", toytown: "gaslamp", city: "lamp", meadow: "gaslamp", farmland: "gaslamp", lakeside: "gaslamp", autumn: "torch",
                            forest: "torch", enchanted: "torch", desert: "torch", seaside: "torch", cavern: "torch",
@@ -1386,8 +1682,22 @@ function playLightOf(region) {
 
 const intersects = (r, x0, y0, x1, y1) => r[0] < x1 && r[2] > x0 && r[1] < y1 && r[3] > y0;
 
-/* One block laid: the block's tiles and a margin round them. */
+/* One block laid: the block's tiles and a margin round them - laid whole, at once (playLaySteps run to its end). */
 function playLayBlock(index, cx, cy) {
+  const steps = playLaySteps(index, cx, cy);
+  for (;;) { const step = steps.next(); if (step.done) return step.value; }
+}
+/* A BLOCK LAID A FEW ROWS AT A TIME (the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的"): laying a block is
+   ~100-200 ms of the page's thread - while walking, one laid in a frame held that frame that long, the walk jerking on
+   each. Its steps (a row of its tiles, a stage) stop where they are (`yield`), so a block is laid over many frames, a
+   few milliseconds in each (playBlockSlice; play.js playPrepWork); what needs it at once lays it whole (playLayBlock). */
+/* WHAT A ROAD MAY PASS OVER (playLay; the user, 2026-11-26): what stops no step anyway - as the item loop of
+   playLaySteps says it: what hangs, lies flat or is walked through. */
+function playRoadPassesOver(item) {
+  if (PLAY_WALL_KINDS.has(item.kind) || PLAY_UNDER_KINDS.has(item.kind) || item.on || item.hang) return true;
+  return PLAY_WALK_THROUGH.has(item.kind) && !item.picture_url && !item.picture && !item.pixels;
+}
+function* playLaySteps(index, cx, cy) {
   const M = PLAY_LAY_MARGIN, W = PLAY_CHUNK + 2 * M;
   const x0 = cx * PLAY_CHUNK - M, y0 = cy * PLAY_CHUNK - M, x1 = x0 + W, y1 = y0 + W, count = W * W;
   const regions = index.regions;
@@ -1397,14 +1707,19 @@ function playLayBlock(index, cx, cy) {
   const far = new Uint8Array(count), sea = new Uint8Array(count), shore = new Uint8Array(count);   // from every place; the sea; its shore
   const rim = new Uint8Array(count);           // a dry land's own edge (playEdgeOf)
   const seen = new Uint8Array(count);          // something drawn there that shows it stands in the way (playSolidSeen)
+  const plain = new Uint8Array(count);         // a land's own ground, as laid in step 1 (its seam with the next, playLandSeam)
   const at = (x, y) => (x >= x0 && x < x1 && y >= y0 && y < y1 ? (y - y0) * W + (x - x0) : -1);
   // 1. Whose ground, its patches, its light; beyond the edge, nothing.
   const reach = playReach(index, x0, y0, W);
+  yield;
   for (let y = y0; y < y1; y += 1) {
     for (let x = x0; x < x1; x += 1) {
       const { a, b, toB, gap } = playWhoseWinding(index, x, y);
       const i = at(x, y);
-      const mine = playHash(x, y, 7) < toB ? b : a;
+      // ONE LAND A TILE, ALONG ONE WINDING LINE (the user, 2026-11-24: "这个地块交界处的混乱要改掉" - single tiles of the
+      // other land's ground, its plants and lamps, scattered ten tiles deep each side): the land nearest the point the
+      // border's noise moved it to (playWhoseWinding) - never a chance drawn tile by tile.
+      const mine = a;
       owner[i] = mine;
       nearest[i] = a;
       const land = regions[mine].land;
@@ -1413,8 +1728,9 @@ function playLayBlock(index, cx, cy) {
       const shade = playNoise(x, y, 1, 6);
       const pick = shade < 0.55 ? 0 : Math.min(land.ground.length - 1, 1 + Math.floor((shade - 0.55) / 0.45 * (land.ground.length - 1)));
       ground[i] = under[i] = land.ground[pick];
-      const pa = PLAY_PALETTES[regions[a].palette] || PLAY_PALETTES.day;
-      const pb = b < 0 ? pa : PLAY_PALETTES[regions[b].palette] || PLAY_PALETTES.day;
+      plain[i] = 1;                                // its own ground (unless what follows makes it else)
+      const pa = playPaletteAt(regions[a], x, y);
+      const pb = b < 0 ? pa : playPaletteAt(regions[b], x, y);
       const wa = regions[a].land.wash || [0, 0, 0, 0], wb = b < 0 ? wa : regions[b].land.wash || [0, 0, 0, 0];
       const mix = (p, q) => p + (q - p) * toB;
       for (let k = 0; k < 3; k += 1) light[i * 7 + k] = mix(pa[0][k], pb[0][k]);
@@ -1437,8 +1753,9 @@ function playLayBlock(index, cx, cy) {
       const straitHalf = 1.5 + 5.5 * playNoise(x, y, 51, 7);
       // ONLY BETWEEN THE LANDS (the user, 2026-11-19: "小地图上白框显示这里是黑的" - a strait was laid all along the line
       // between two lands, out past them both to no end: a dry land's edge woods there, far off the map): past the
-      // lands' reach and their sea, the dark as anywhere.
-      const strait = d - landReach <= PLAY_SEA_MOST && gap / 2 < straitHalf
+      // lands' reach and their sea, the dark as anywhere - as far out as their open side's band (PLAY_OPEN_MOST), no
+      // spur of it on past both (2026-11-24).
+      const strait = d - landReach <= PLAY_OPEN_MOST && gap / 2 < straitHalf
         && !index.joined.has(`${Math.min(a, b)},${Math.max(a, b)}`);
       far[i] = Math.min(255, d);
       // WHAT LIES BETWEEN, AS THE AGENT SAID (meet): the void, a bank of cloud, a cliff, a wall, glass - else water.
@@ -1454,8 +1771,9 @@ function playLayBlock(index, cx, cy) {
         rim[i] = 1;
       } else if (d > landReach || strait) {
         const out = strait ? Math.max(1, Math.min(d - landReach, PLAY_SEA_MOST), straitHalf - gap / 2) : d - landReach;
-        if (regions[a].land.void || out > PLAY_SEA_MOST) {
-          none[i] = 1; ground[i] = under[i] = regions[a].land.void || "none"; solid[i] = 1;
+        const most = playOutMost(regions[a], strait);           // its sea, its edge or its sky this far; then the dark
+        if (out > most || regions[a].land.void) {
+          none[i] = 1; ground[i] = under[i] = (out <= most && regions[a].land.void) || "none"; solid[i] = 1;
         } else if (!playWetLand(regions[a])) {
           // ITS OWN EDGE, NOT THE SEA (the user, 2026-11-19: "我看你现在出来是海岛，好像之前都是海岛"): a land the feeling
           // made dry - a forest, a snowfield, a desert, a city - runs out in its own wild, not to be walked, then the dark.
@@ -1465,7 +1783,10 @@ function playLayBlock(index, cx, cy) {
           const patch = playNoise(x, y, 33, 6);
           ground[i] = under[i] = edge.ground[patch < 0.6 ? 0 : Math.min(edge.ground.length - 1,
             1 + Math.floor((patch - 0.6) / 0.4 * (edge.ground.length - 1)))];
-          rim[i] = 1;                               // grown thick (claim) - what grows there stands in the way
+          // GROWN SHUT ONLY IN A THIN BAND BY THE DARK (the user, 2026-11-24: "不是所有边缘都要用很密的东西拦住的"): the last
+          // PLAY_EDGE_SHUT tiles before the dark are grown thick (claim) - what grows there stands in the way; the edge's
+          // land nearer in is walked, its own ground, now and then something growing on it, as any land.
+          if (out > most - PLAY_EDGE_SHUT) rim[i] = 1;
         } else {
           const deep = out > PLAY_SHALLOW;
           ground[i] = under[i] = deep ? (playHash(x, y, 5) < 0.5 ? "seaDeep" : "seaDeep2") : (playHash(x, y, 5) < 0.5 ? "water" : "water2");
@@ -1477,6 +1798,22 @@ function playLayBlock(index, cx, cy) {
       } else if (d >= PLAY_WILD_FROM && PLAY_WILD[regions[mine].biome]) {
         const wild = PLAY_WILD[regions[mine].biome];
         ground[i] = under[i] = wild.ground[Math.floor(playHash(x, y, 31) * wild.ground.length)];
+      }
+      if (none[i] || solid[i] || sea[i] || shore[i] || rim[i] || !land.ground.includes(ground[i])) plain[i] = 0;
+    }
+    yield;                                       // a row at a time (playLaySteps)
+  }
+  // 1b. WHERE TWO LANDS' GROUNDS MEET, A SEAM (playLandSeam): one tile wide, on one side only - laid, not mixed.
+  for (let y = y0 + 1; y < y1 - 1; y += 1) {
+    for (let x = x0 + 1; x < x1 - 1; x += 1) {
+      const i = at(x, y);
+      if (!plain[i]) continue;
+      for (const j of [i - 1, i + 1, i - W, i + W]) {
+        if (owner[j] < owner[i] && plain[j] && playLandSeam(regions[owner[i]], regions[owner[j]])) {
+          ground[i] = under[i] = PLAY_LAND_SEAM[Math.min(PLAY_LAND_SEAM.length - 1, Math.floor(playNoise(x, y, 13, 8) * PLAY_LAND_SEAM.length))];
+          plain[i] = 0;
+          break;
+        }
       }
     }
   }
@@ -1500,6 +1837,7 @@ function playLayBlock(index, cx, cy) {
       const i = at(x, y), land = regions[owner[i]].land;
       if (!none[i] && !solid[i] && land.water && playNoise(x, y, 11) < land.water * 0.9) put(x, y, playHash(x, y, 5) < 0.5 ? "waterFresh" : "waterFresh2", true);
     }
+    if ((y - y0) % 8 === 7) yield;
   }
   // The rooms' footprints first known (the islands' water stays off them).
   // A project's plot first: its places are laid over it.
@@ -1533,12 +1871,15 @@ function playLayBlock(index, cx, cy) {
       for (const [x, y, one] of index.pathBlocks.get(`${bx},${by}`) || []) {
         const i = at(x, y);
         if (i < 0) continue;
-        const region = regions[one.region], layout = region.layout || "village";
-        road(x, y, one.material || (layout === "grid" ? region.land.street : layout === "islands" ? "bridge" : null));
+        // Its road's own pieces (playRoadPieces), never the land's under this tile - and of its few (dirt, dirt2) one
+        // in patches along it, not one tile and the next (2026-11-24: "这个地块交界处的混乱要改掉").
+        const pieces = one.pieces || playRoadPieces(regions[one.region], one.material);
+        road(x, y, pieces[Math.min(pieces.length - 1, Math.floor(playNoise(x, y, 3, 8) * pieces.length))]);
         if (index.doorways.has(`${x},${y}`)) doorway[i] = 1;
       }
     }
   }
+  yield;
   // 5. The rooms: walls in the region's material, floors, doors - and the way from each door down to its road.
   for (const one of rooms) {
     const zone = one.zone;
@@ -1674,6 +2015,7 @@ function playLayBlock(index, cx, cy) {
       const across = insideWalls.has(`${wx - 1},${wy}`) || insideWalls.has(`${wx + 1},${wy}`);
       if (i >= 0) { ground[i] = (across ? "wallT" : "wallSide") + arch; solid[i] = 1; inside[i] = 1; }
     }
+    yield;                                       // a room at a time
   }
   // ROOMS OF ONE BUILDING (agent/playworld.py _join_halls; the user, 2026-11-19: "真正连通，允许有的连通有的不，像一个个
   // 房间"): a door through the wall two halls share, two tall, in the floor of the room it opens from.
@@ -1691,6 +2033,7 @@ function playLayBlock(index, cx, cy) {
   // The things in the rooms stand in the way (the user: "agent家居什么没有碰撞阻拦") - all but what hangs or lies flat.
   for (const item of index.items) {
     if (PLAY_WALL_KINDS.has(item.kind) || PLAY_UNDER_KINDS.has(item.kind) || item.on || item.hang) continue;
+    if (PLAY_WALK_THROUGH.has(item.kind) && !item.picture_url && !item.picture && !item.pixels) continue;   // a room's lamp too
     if (item.kind === "piece") {
       // A GREAT PIECE stands in the way on its ground - but for its way in, two tiles at the middle of its foot.
       // its way in where its picture put it (agent/playpieces.py read_svg "entrance") - and ONLY there (the user,
@@ -1718,12 +2061,13 @@ function playLayBlock(index, cx, cy) {
       }
     }
   }
+  yield;
   // 6. The landmarks, on their paved squares.
   const deco = [];
   const place = (name, x, y, region) => {
     const spec = PLAY_SCENERY[name];
     if (!spec) return;
-    const underfoot = PLAY_UNDERFOOT.has(name);
+    const underfoot = PLAY_UNDERFOOT.has(name) || PLAY_WALK_THROUGH.has(name);
     for (let dy = 0; dy < spec[4]; dy += 1) {
       for (let dx = 0; dx < spec[3]; dx += 1) {
         const i = at(x + dx, y + dy);
@@ -1747,7 +2091,8 @@ function playLayBlock(index, cx, cy) {
   //     nothing stands between them - its edge (stones, a hedge, flowers, posts), now and then a thing (a bench, a bin,
   //     a lamp, a planter, a hydrant, a sign), and the land's street lights as far apart as its night says.
   const looks = (play.world && play.world.road_looks) || {};
-  const EDGE_SPRITES = { stones: ["greyRock2", 0.28], hedge: ["bush", 0.55], flowers: ["redFlower", 0.4], posts: ["", 0.12] };
+  // A hedge stands in the way: grown along a road less closely (the user, 2026-11-23: "要少点block move的东西").
+  const EDGE_SPRITES = { stones: ["greyRock2", 0.2], hedge: ["bush", 0.3], flowers: ["redFlower", 0.4], posts: ["", 0.12] };
   const THING_SPRITES = { bench: "bench", bin: "bin", planter: "planter", hydrant: "hydrant", signpost: "signpost" };
   for (let y = y0; y < y1; y += 1) {
     for (let x = x0; x < x1; x += 1) {
@@ -1759,20 +2104,24 @@ function playLayBlock(index, cx, cy) {
       for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
         const sx = x + dx, sy = y + dy, j = at(sx, sy);
         if (j < 0 || index.paths.has(`${sx},${sy}`) || kept[j] || solid[j] || none[j] || doorway[j] || sea[j]) continue;
-        const every = Math.max(3, (look && look.every) || 99), lampsEvery = Math.max(4, night.lamps_every || 0);
-        if (night.lamps_every && (sx * 7 + sy * 13) % lampsEvery === 0) { place(playLightOf(region), sx, sy, region); break; }
+        // ITS OWN LAND'S (2026-11-24, "这个地块交界处的混乱要改掉"): a lamp, a bench beside a road crossing into the next
+        // land is that land's, where it stands - not the road's first land's carried over the border.
+        const here = regions[owner[j]] || region, hereNight = here.night || {};
+        const every = Math.max(3, (look && look.every) || 99), lampsEvery = Math.max(4, hereNight.lamps_every || 0);
+        if (hereNight.lamps_every && (sx * 7 + sy * 13) % lampsEvery === 0) { place(playLightOf(here), sx, sy, here); break; }
         if (look && look.things && look.things.length && (sx * 5 + sy * 11) % every === 0 && playHash(sx, sy, 91) < 0.7) {
           const thing = look.things[Math.floor(playHash(sx, sy, 92) * look.things.length)];
-          place(thing === "lamp" ? playLightOf(region) : THING_SPRITES[thing], sx, sy, region);
+          place(thing === "lamp" ? playLightOf(here) : THING_SPRITES[thing], sx, sy, here);
           break;
         }
         const edge = look && EDGE_SPRITES[look.edge];
         if (edge && playHash(sx, sy, 93) < edge[1] * (road.wide ? 1.3 : 1)) {
-          place(edge[0] || playLightOf(region), sx, sy, region);
+          place(edge[0] || playLightOf(here), sx, sy, here);
           break;
         }
       }
     }
+    if ((y - y0) % 8 === 7) yield;
   }
   // 7. WHAT GROWS, decided tile by tile from where it is: a tile may hold something if it is free and a step from every
   //    room, door's way and solid thing; by a road, the theme's, else the land's; a solid one only where no neighbour
@@ -1796,7 +2145,11 @@ function playLayBlock(index, cx, cy) {
       let name = yard[Math.floor(playHash(x, y, 97) * yard.length)];
       if (name === "streetLamp") name = playLightOf(region);
       const spec = PLAY_SCENERY[name];
-      if (spec && spec[3] === 1 && spec[4] <= 2) return { name, region, strength: playHash(x, y, 61), underfoot: PLAY_UNDERFOOT.has(name) };
+      if (spec && spec[3] === 1 && spec[4] <= 2) {
+        // A yard's thing in the way, half as often (PLAY_FEWER_IN_WAY).
+        if (!PLAY_UNDERFOOT.has(name) && playHash(x, y, 71) < PLAY_FEWER_IN_WAY) return null;
+        return { name, region, strength: playHash(x, y, 61), underfoot: PLAY_UNDERFOOT.has(name) };
+      }
     }
     const byRoad = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => { const j = at(x + dx, y + dy); return j >= 0 && kept[j] === 2; });
     let name = "";
@@ -1807,17 +2160,27 @@ function playLayBlock(index, cx, cy) {
       else if (playHash(x, y, 13) < 0.09) name = props[Math.floor(playHash(x, y, 17) * props.length)];
     } else if (shore[i]) {
       if (playHash(x, y, 19) < 0.03) name = "seaRock";                    // a rock now and then on the shore
+    } else if (PLAY_LAND_STYLE[region.biome]) {
+      name = playStyledThing(PLAY_LAND_STYLE[region.biome], x, y, far[i]);   // its own way (fields, graves, enclosures...)
     } else if (far[i] >= PLAY_WILD_FROM) {
       // THE WILD, far from every place: a mountain's rock and pines, or a forest close - the further, the closer.
-      const wild = PLAY_WILD[region.biome];
+      // A BUILT LAND'S WILD SPARSE (the user, 2026-12-02: "可以的" - a launch site's open pavement grew denser with
+      // hydrants, bins and robots the further from every place): its own few things, as thin far as near.
+      const wild = PLAY_WILD[region.biome] || PLAY_BUILT_WILD[region.biome];
       const grows = wild ? wild.grows : region.land.grows, thick = wild ? wild.thick : region.land.thick * 1.5 * Math.min(4, 1 + (far[i] - PLAY_WILD_FROM + 1) * 0.6);
       if (playHash(x, y, 19) < thick) name = grows[Math.floor(playHash(x, y, 23) * grows.length)];
     } else if (playHash(x, y, 19) < region.land.thick * 1.5) {
       name = region.land.grows[Math.floor(playHash(x, y, 23) * region.land.grows.length)];
     }
+    // A STREET'S THINGS BY A ROAD ONLY (the user, 2026-12-02: "可以的"): a hydrant, a bin, a planter never out on open ground.
+    if (!byRoad && PLAY_STREET_THINGS.has(name)) name = "";
     if (name === "streetLamp") name = playLightOf(region);
     const spec = name && PLAY_SCENERY[name];
     if (!spec || spec[3] !== 1 || spec[4] > 2) return null;
+    // FEWER THINGS IN THE WAY WHERE ONE WALKS (the user, 2026-11-23: "要少点block move的东西" - asked, the things that block
+    // walking): by the roads and over the lived land, a thing that stands in the way grows half as often; what is
+    // stepped over (flowers, ferns, mushrooms) as before; the wild far from every place stays as close as it was.
+    if (!PLAY_UNDERFOOT.has(name) && far[i] < PLAY_WILD_FROM && playHash(x, y, 71) < PLAY_FEWER_IN_WAY) return null;
     return { name, region, strength: playHash(x, y, 61), underfoot: PLAY_UNDERFOOT.has(name) };
   };
   const animals = [];
@@ -1846,6 +2209,7 @@ function playLayBlock(index, cx, cy) {
       deco.push({ spec: PLAY_SCENERY[mine.name], x, y, region: mine.region, name: mine.name, tall: PLAY_SCENERY[mine.name][4] > 1,
                   sound: PLAY_SCENERY_SOUND[mine.name] || (PLAY_BIRD_TREES.has(mine.name) && playHash(x, y, 29) < 0.3 ? "birds" : "") });
     }
+    if ((y - y0) % 2 === 1) yield;
   }
   // NO WALL UNSEEN (the user, 2026-11-19: "这里好像有个隐形的墙，走不过去"): the edge's own ground is walked like any; only
   // what grows on it stands in the way (above), and the dark past it.
@@ -1862,13 +2226,16 @@ function playLayBlock(index, cx, cy) {
     animals.length = 0;
   }
   for (const one of deco) {                 // what grows stands in the way too, unless stepped over
-    if (PLAY_UNDERFOOT.has(one.name)) continue;
+    if (PLAY_UNDERFOOT.has(one.name) || PLAY_WALK_THROUGH.has(one.name)) continue;
     const i = at(one.x, one.y);
     if (i >= 0) { solid[i] = 1; seen[i] = 1; }
   }
   // NO WALL UNSEEN, EVER (the user, 2026-11-19: "这里好像有个隐形的墙，走不过去"; "你要防止未来出现这个情况呀"): a tile
   // stands in the way only where it shows it - a thing or a plant drawn on it, or ground that is a wall, water, lava or
   // the dark. Whatever else made it solid, it is walked.
+  // A ROAD IS ALWAYS WALKED (the user, 2026-11-26: "你设计的时候用代码保证，道路上是不存在挡路的东西的"): whatever was
+  // laid on a road tile before (a thing on a plot, a landmark's scenery), it stops no step - and nothing is planted there.
+  for (let i = 0; i < count; i += 1) if (kept[i] === 2) solid[i] = 0;
   // WHERE IT IS MEANT TO BLOCK, SOMETHING THAT BLOCKS (the user, 2026-11-19: "你设计该挡路的地方，你就种上挡路的东西"):
   // planted there, of its scene's own; only where nothing can stand is it opened.
   for (let i = 0; i < count; i += 1) {
@@ -1880,6 +2247,29 @@ function playLayBlock(index, cx, cy) {
       seen[i] = 1;
     } else solid[i] = 0;
   }
+  // A BALUSTRADE IS NOT WALKED ON (the user, 2026-11-24: "我说的是这个围栏应该是不能踩上去的"): where a land's edge is drawn
+  // as a balustrade (play.js playRimsOf / PLAY_RIM_LOOKS - the same stretch picked the same way, so what stops a step is
+  // where it is drawn), its tile on the land's last row stands in the way - drawn, so never an unseen wall.
+  if (typeof playRimsOf === "function") {
+    for (let i = 0; i < count; i += 1) {
+      if (none[i] || solid[i] || kept[i] === 2) continue;           // never on a road (2026-11-26)
+      const bx = i % W, by = Math.floor(i / W);
+      let edge = false;
+      for (let dy = -1; dy <= 1 && !edge; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const j = at(x0 + bx + dx, y0 + by + dy);
+          if ((dx || dy) && j >= 0 && none[j]) { edge = true; break; }
+        }
+      }
+      if (!edge) continue;
+      const region = regions[owner[i]] || regions[0];
+      const ways = playRimsOf(region);
+      const wx = x0 + bx, wy = y0 + by;
+      const way = ways[Math.min(ways.length - 1, Math.floor(playNoise(wx, wy, 77, PLAY_RIM_STRETCH) * ways.length))];
+      if (way === "balustrade") { solid[i] = 1; seen[i] = 1; }
+    }
+  }
+  yield;
   // 8. The land fades into the dark near the edge: the nearer, the darker.
   for (let y = y0 + 3; y < y1 - 3; y += 1) {
     for (let x = x0 + 3; x < x1 - 3; x += 1) {
@@ -1890,10 +2280,17 @@ function playLayBlock(index, cx, cy) {
         for (let dx = -3; dx <= 3; dx += 1) { const j = at(x + dx, y + dy); if (none[j]) dist = Math.min(dist, Math.max(Math.abs(dx), Math.abs(dy))); }
       }
       if (dist < 4) {
-        const k = i * 7, fade = [0.55, 0.38, 0.2][dist - 1] || 0;
-        if (fade > light[k + 6]) { light[k + 3] = 27; light[k + 4] = 29; light[k + 5] = 34; light[k + 6] = fade; }
+        // A LAND IN THE SKY WHITENS TOWARD ITS EDGE, NOT DARKENS (the user, 2026-11-21: "我说的边缘格子是这个黑色的边这里，变成白
+        // 的"): past it is the sky, not the dark - lit as by the clouds round it.
+        const sky = regions[owner[i]] && regions[owner[i]].land && regions[owner[i]].land.void === "voidSky";
+        const k = i * 7, fade = (sky ? [0.5, 0.32, 0.16] : [0.55, 0.38, 0.2])[dist - 1] || 0;
+        if (fade > light[k + 6]) {
+          if (sky) { light[k + 3] = 250; light[k + 4] = 252; light[k + 5] = 255; } else { light[k + 3] = 27; light[k + 4] = 29; light[k + 5] = 34; }
+          light[k + 6] = fade;
+        }
       }
     }
+    if ((y - y0) % 4 === 3) yield;
   }
   deco.sort((p, q) => p.y - q.y);
   // Each bush by where it stands, for a step to find it.
@@ -1906,15 +2303,43 @@ function playLayBlock(index, cx, cy) {
   return { x0, y0, W, cx, cy, ground, under, solid, none, owner, nearest, light, inside, deco, bushes, animals: own };
 }
 
-/* A block, laid when first wanted; the longest unwanted let go of. */
+/* A block, laid when first wanted; the longest unwanted let go of. One half laid (playBlockSlice) is laid on to its
+   end, not begun again. */
 function playBlock(index, cx, cy) {
   const key = `${cx},${cy}`;
   let block = index.laid.get(key);
   if (block) { index.laid.delete(key); index.laid.set(key, block); return block; }
-  block = playLayBlock(index, cx, cy);
+  const begun = index.laying && index.laying.get(key);
+  if (begun) {
+    index.laying.delete(key);
+    for (;;) { const step = begun.next(); if (step.done) { block = step.value; break; } }
+  } else block = playLayBlock(index, cx, cy);
+  playBlockKeep(index, key, block);
+  return block;
+}
+function playBlockKeep(index, key, block) {
   index.laid.set(key, block);
   if (index.laid.size > PLAY_LAID_MOST) index.laid.delete(index.laid.keys().next().value);
-  return block;
+}
+/* A block laid on a little (the user, 2026-11-24: "走路会一卡一卡的"): its steps (playLaySteps) taken until `enough()`
+   says the time is up - the block once laid, else null (laid on the next time it is asked). At most
+   PLAY_LAYING_MOST half laid at once, the oldest begun let go of. */
+const PLAY_LAYING_MOST = 6;
+function playBlockSlice(index, cx, cy, enough) {
+  const key = `${cx},${cy}`;
+  if (index.laid.has(key)) return index.laid.get(key);
+  if (!index.laying) index.laying = new Map();
+  let steps = index.laying.get(key);
+  if (!steps) {
+    steps = playLaySteps(index, cx, cy);
+    index.laying.set(key, steps);
+    if (index.laying.size > PLAY_LAYING_MOST) index.laying.delete(index.laying.keys().next().value);
+  }
+  for (;;) {
+    const step = steps.next();
+    if (step.done) { index.laying.delete(key); playBlockKeep(index, key, step.value); return step.value; }
+    if (enough()) return null;
+  }
 }
 
 /* A tile, wherever it is: its block (laid if need be) and its place in it. */

@@ -45,12 +45,16 @@ class ChatPutsItOnTheCalendarTests(unittest.TestCase):
         self.assertEqual(tasks[0].scheduled_at.isoformat(), "2030-10-10T17:00:00+00:00")
         self.assertEqual(tasks[0].execution_type, "notification", "it only notifies")
         self.assertEqual(result["classification"], "delayed")
-        # The clock and the zone, on each of the two calls of this turn.
-        systems = [call.args[0].system for call in invoke.call_args_list]
-        self.assertEqual(len(systems), 2)
-        for system in systems:
-            self.assertIn("on the user's clock", system)
-            self.assertIn("What this application has", system)
+        # The clock and the zone, on each of the two calls of this turn - at the end of the newest message, not
+        # in the system text (2026-11-22: a line that changes every minute there kept the prompt cache from working).
+        requests = [call.args[0] for call in invoke.call_args_list]
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            self.assertNotIn("on the user's clock", request.system)
+            self.assertIn("What this application has", request.system)
+            newest = next(one for one in request.messages if one["role"] == "user")
+            self.assertIn("on the user's clock", str(newest["content"]))
+            self.assertTrue(str(newest["content"]).startswith("Add a meeting on October 11"))
 
     def test_an_answer_with_no_call_puts_nothing_on(self) -> None:
         with mock.patch.object(self.app.models, "invoke",

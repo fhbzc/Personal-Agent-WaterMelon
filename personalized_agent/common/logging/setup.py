@@ -78,6 +78,41 @@ class RedactionFilter(logging.Filter):
         return True
 
 
+#: The words a call held by the subscription's room is refused with (models/usage_budget.py UsageBudget.check).
+HELD_WORDS = "held to keep the subscription's room"
+#: The same place's held call said at most this often.
+HELD_SAID_EVERY = 600.0
+
+
+class HeldQuietly(logging.Filter):
+    """A CALL HELD ON PURPOSE IS NOT A FAILURE (the user, 2026-11-22: an ERROR and its whole traceback for a background
+    call the subscription's room held): one line, at INFO, no traceback - and from one place at most every ten minutes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._said: dict = {}
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info and len(record.exc_info) > 1 else None
+        if exc is None or HELD_WORDS not in str(exc):
+            return True
+        import time
+        now = time.time()
+        place = f"{record.name}:{record.lineno}"
+        if now - self._said.get(place, 0.0) < HELD_SAID_EVERY:
+            return False
+        self._said[place] = now
+        try:
+            said = record.getMessage()
+        except Exception:
+            said = str(record.msg)
+        reason = str(exc).split(": ", 1)[-1]
+        record.msg, record.args = f"{said} - {reason}", ()
+        record.exc_info, record.exc_text, record.stack_info = None, None, None
+        record.levelno, record.levelname = logging.INFO, "INFO"
+        return True
+
+
 def configure_logging(log_dir: Path, level: str = "INFO") -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
@@ -92,9 +127,11 @@ def configure_logging(log_dir: Path, level: str = "INFO") -> None:
 
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     redaction = RedactionFilter()
+    held = HeldQuietly()
 
     stream = logging.StreamHandler()
     stream.setFormatter(fmt)
+    stream.addFilter(held)
     stream.addFilter(redaction)
     root.addHandler(stream)
 
@@ -102,6 +139,7 @@ def configure_logging(log_dir: Path, level: str = "INFO") -> None:
         log_dir / "agent.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
     )
     file_handler.setFormatter(fmt)
+    file_handler.addFilter(held)
     file_handler.addFilter(redaction)
     root.addHandler(file_handler)
 

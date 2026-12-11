@@ -240,19 +240,20 @@ class TheAppLearnsFromEveryKindTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.agent.cleanup()
 
-    def test_actions_become_evidence_and_the_agent_gets_only_lessons(self) -> None:
+    def test_actions_become_evidence_and_only_the_work_is_learned(self) -> None:
         from personalized_agent.common.events.models import ScheduledTask, utcnow
         task = ScheduledTask(title="Talk with Dai", description="maybe Thursday",
                              scheduled_at=utcnow())
         for _ in range(3):
             self.app.calendar_nature.record("delete", task, said="time not set yet")
-        # Not learned on the click: with the state heartbeat's round.
-        self.assertEqual(self.app.calendar_nature.text(), "")
-        self.assertEqual(self.app.lessons.due(), ["notifications"])
+        self.assertEqual(len(self.app.db.query(
+            "SELECT id FROM lesson_evidence WHERE kind = 'notifications'")), 3, "kept as evidence")
+        # ONLY THE WORK IS LEARNED (the user, 2026-11-22): the notifications' evidence waits for
+        # nothing - no round learns it.
+        self.assertEqual(self.app.lessons.due(), [])
         self.app.lessons.learn_due()
-        text = self.app.calendar_nature.text()
-        self.assertIn("[les_", text)
-        self.assertNotIn("maybe Thursday", text)
+        self.assertEqual(self.app.calendar_nature.text(), "")
+        self.assertEqual(self.app.lessons.rules("notifications"), [])
         ada = self.app.connections.add("Ada", by="user", reason="my advisor")
         me = self.app.connections.me()
         self.app.connections.edit(me["id"], by="society", role="student")
@@ -260,11 +261,8 @@ class TheAppLearnsFromEveryKindTests(unittest.TestCase):
         sources = {row["source_id"] for row in self.app.db.query(
             "SELECT source_id FROM lesson_evidence WHERE kind = 'connections'")}
         self.assertEqual(len(sources), 1, "the change to Ada, not to the user's profile")
-        # No rule yet: what the user did is given, as an example (2026-11-04) - to a moment like
-        # it; to no moment, nothing (the user, 2026-11-07: by what it is about, no quota).
-        self.assertIn("WHAT THE USER ACTUALLY DID", self.app.connections.lessons_text(
-            "Ada, my advisor, added to my people"))
-        self.assertNotIn("WHAT THE USER ACTUALLY DID", self.app.connections.lessons_text())
+        # Nothing of the connection lessons is given back (the user, 2026-11-22).
+        self.assertFalse(hasattr(self.app.connections, "lessons_text"))
         del ada
 
     def test_the_old_lessons_go_and_the_actions_are_learned_from_again(self) -> None:
@@ -288,9 +286,9 @@ class TheAppLearnsFromEveryKindTests(unittest.TestCase):
 class OneAlgorithmForEveryKindTests(unittest.TestCase):
     """The natures of the work are kept as the lessons are: their stages the
     evidence; a new stage supports or contradicts them; how sure, in force
-    or forming, written back onto them; retired ones left out. Every kind is
-    learned with the state heartbeat's round when something is new, and
-    each kind of lesson grouped again when its lessons changed."""
+    or forming, written back onto them; retired ones left out. The work's
+    alone is learned - at the end of each learning update, when something is
+    new (the user, 2026-11-22)."""
 
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
@@ -364,49 +362,54 @@ class OneAlgorithmForEveryKindTests(unittest.TestCase):
         # the work runs are given no engine to tell.
         self.assertIsNone(getattr(self.app.work, "lessons", None))
 
-    def test_each_kind_of_lesson_is_grouped_again_only_when_it_changed(self) -> None:
-        grouped = []
-        self.app.lessons.grouper = lambda kind: grouped.append(kind) or {"patterns": 0}
+    def test_the_other_kinds_are_neither_learned_nor_grouped_by_the_round(self) -> None:
+        """The user, 2026-11-22: the only learning kept is the work's - the notification and
+        connection lessons are not learned, nor their patterns grouped again."""
+        from personalized_agent.heartbeat.lessons import engine
+        self.assertEqual(engine.LEARNED_KINDS, ("work",))
+        self.assertFalse(hasattr(self.app.lessons, "grouper"))
         for n in range(3):
             self.app.lessons.record("notifications", f"calact_{n}",
                                     f"The user deleted this event.\nTitle: talk {n}",
-                                    action="delete")
-        self.app.lessons.learn_due()
-        self.assertIn("notifications", grouped)
-        grouped.clear()
-        self.app.lessons.learn_due()
-        self.assertNotIn("notifications", grouped, "nothing changed")
+                                    action="delete", learn=True)
+        self.app.lessons.wait()
+        self.assertEqual(self.app.lessons.learn_due(), {})
+        self.assertEqual(self.model.asked, [], "nothing asked of the model")
+        self.assertEqual(self.app.db.query_one(
+            "SELECT COUNT(*) AS n FROM lesson_evidence WHERE kind = 'notifications' "
+            "AND processed_at IS NULL")["n"], 3, "kept, as evidence")
+        # The Lessons panel says nothing waits to be learned: it does not.
+        described = self.app.lessons.describe("notifications")
+        self.assertEqual((described["waiting"], described["learned"]), (0, False))
+        self.assertTrue(self.app.lessons.describe("work")["learned"])
 
-    def test_each_kind_says_where_it_stands_for_its_bar(self) -> None:
+    def test_the_kind_still_learned_says_where_it_stands_for_its_bar(self) -> None:
         self.app.lessons.record("notifications", "calact_y", "The user deleted this event.",
                                 action="delete")
+        self._nature("Confirms the meeting time in chat", ["stage one", "stage two"])
         said = self.app.lessons.standing()
-        self.assertEqual(set(said), {"notifications", "recommendations", "connections", "work",
-                                     "general"})
-        self.assertTrue(said["notifications"]["due"])
-        self.assertEqual((said["notifications"]["waiting"], said["notifications"]["share"]),
-                         (1, 0))
-        self.assertEqual(said["connections"]["share"], 100, "nothing new: up to date")
-        self.app.lessons.learn("notifications")
-        said = self.app.lessons.standing()["notifications"]
+        # Only what still learns has a bar (the user, 2026-11-22).
+        self.assertEqual(set(said), {"work"})
+        self.assertTrue(said["work"]["due"])
+        self.assertEqual(said["work"]["share"], 0)
+        self.app.lessons.learn("work")
+        said = self.app.lessons.standing()["work"]
         self.assertFalse(said["running"])
         self.assertTrue(said["finished_at"])
         self.assertEqual(said["share"], 100)
-        # And the round's picture carries them, beside what the user needs to know.
-        work = self.app.state_heartbeat.the_picture().get("work") or {}
-        self.assertIn("lessons", work)
+        self.assertEqual(said["active"], 1)
 
-    def test_the_state_heartbeat_learns_them_when_due(self) -> None:
-        self.assertIs(self.app.state_heartbeat.lessons, self.app.lessons)
-        self.app.lessons.record("notifications", "calact_x", "The user deleted this event.",
-                                action="delete")
-        self.assertTrue(self.app.state_heartbeat._learn_lessons())
-        import time
-        for _ in range(100):
-            if not getattr(self.app.state_heartbeat, "_lessons_running", False):
-                break
-            time.sleep(0.05)
-        self.assertNotIn("notifications", self.app.lessons.due())
+    def test_learned_at_the_end_of_each_learning_update_not_by_the_state_heartbeat(self) -> None:
+        """One loop, every 12 hours (the user, 2026-11-22): the learning update's last step is the
+        lessons engine's round; the state heartbeat learns nothing."""
+        self.assertEqual(self.app.learning.after_update, self.app.lessons.learn_due)
+        self.assertFalse(hasattr(self.app, "state_heartbeat"), "it went (the user, 2026-11-28)")
+        self._nature("Confirms the meeting time in chat", ["stage one", "stage two"])
+        self.assertIn("work", self.app.lessons.due())
+        # The learning update's last step learns them.
+        said = self.app.learning.after_update()
+        self.assertIn("work", said)
+        self.assertNotIn("work", self.app.lessons.due())
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ cost at list price: the subscription is what is paid, not this.
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 #: USD per million tokens: (input, output, read from the cache). Written to
 #: the cache: the input price times `write_times` (a quarter more for five
@@ -72,8 +72,19 @@ def estimate(model: str, input_tokens: int, output_tokens: int,
                   + int(output_tokens or 0) * price_out) / 1e6, 9)
 
 
-def cache_write_times(provider: str) -> float:
-    """How much more than input a token written to the cache costs: Claude
-    Code keeps its cache for an hour (twice the input price), Anthropic's
-    API here for five minutes (a quarter more)."""
+def cache_write_times(provider: str, details: Any = None) -> float:
+    """How much more than input a token written to the cache costs: five
+    minutes a quarter more, an hour twice. BY WHAT THE CALL WROTE, where it
+    says (`details` - ModelUsage.details "cache_5m" / "cache_1h", the
+    envelope's split; the user, 2026-12-02: "算时按这次实际的 5 分钟/1 小时比例
+    取倍数" - a live session's turn, priced here, was put at an hour's after
+    its cache was set to five minutes); else Claude Code's own hour, and
+    Anthropic's API here five minutes."""
+    split = details if isinstance(details, dict) else {}
+    try:
+        five, hour = int(split.get("cache_5m") or 0), int(split.get("cache_1h") or 0)
+    except (TypeError, ValueError):
+        five = hour = 0
+    if five + hour > 0:
+        return (five * 1.25 + hour * 2.0) / (five + hour)
     return 2.0 if provider in ("claude_code", "claude_desktop") else 1.25

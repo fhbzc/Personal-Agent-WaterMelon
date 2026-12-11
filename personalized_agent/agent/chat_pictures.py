@@ -163,8 +163,11 @@ class ChatPictures:
                 continue
             cid = str(one.get("conversation_id") or "")
             if cid not in summarised:
+                # A SUMMARY POINT ALONE (agent/chat_digest.py `_point`, 2026-11-24) is not one: what it covers is still
+                # given to the model word for word.
                 marks = [mark for mark in self.conversations.stretch(cid)
-                         if mark.get("role") == "system" and (mark.get("metadata") or {}).get("origin") == "compacted"]
+                         if mark.get("role") == "system" and (mark.get("metadata") or {}).get("origin") == "compacted"
+                         and not (mark.get("metadata") or {}).get("point")]
                 summarised[cid] = [(str(mark["metadata"].get("at") or ""), str(mark.get("created_at") or ""))
                                    for mark in marks]
             when = [made for at, made in summarised[cid] if at and at >= str(one.get("created_at") or "")]
@@ -200,6 +203,39 @@ class ChatPictures:
                 f"\"{str(one.get('content') or '')[:300]}\"\nWhat is in it: {picture.get('summary') or '(not described)'}")
         return {"kept": message_id, "memory": memory.write(name or f"picture {message_id}", description, "reference",
                                                            said)}
+
+    def forget(self, message_id: str) -> bool:
+        """A PICTURE SENT WITH A MESSAGE AND NEVER LOOKED AT, OUT OF THE HISTORY (the user, 2026-11-23: "如果agent没用就在历史
+        记录里删掉这个图片"): the message no longer names it, and its file let go - as a picture no message names is.
+        Whether there was one. A picture kept for good is never let go of here."""
+        one = self._message(message_id)
+        if one is None:
+            return False
+        meta = dict(one.get("metadata") or {})
+        picture = meta.get("picture") or {}
+        name = _safe(message_id)
+        path = self.folder / (str(picture.get("file") or "") or f"{name}.jpg")
+        had = bool(picture) or (bool(name) and path.is_file())
+        if picture.get("kept"):
+            return False
+        if picture:
+            meta.pop("picture", None)
+            try:
+                db = getattr(self.conversations, "db", None)
+                if db is not None:
+                    import json as _json
+                    db.execute("UPDATE messages SET metadata = ? WHERE id = ?",
+                               (_json.dumps(meta, ensure_ascii=False), message_id))
+                else:
+                    self.conversations.set_metadata(message_id, {"picture": {}})
+            except Exception:
+                log.info("a picture not looked at could not be taken out of its message", exc_info=True)
+        try:
+            if name and path.is_file():
+                path.unlink()
+        except OSError:
+            log.debug("a picture not looked at could not be let go of", exc_info=True)
+        return had
 
     def _message(self, message_id: str) -> Optional[Dict[str, Any]]:
         try:

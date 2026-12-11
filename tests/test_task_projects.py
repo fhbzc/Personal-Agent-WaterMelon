@@ -10,6 +10,8 @@ id when that one is also 70% of what it was made of (as amended
 import json
 import re
 import unittest
+
+V4_LIGHT = "v4-light (the user, 2026-11-25: no grouping): the state heartbeat's tasks and projects, the project pictures and the Overview are not run - kept for the way back to v0.4.1"
 from datetime import datetime, timedelta, timezone
 
 from personalized_agent.common.events.models import utcnow
@@ -114,6 +116,7 @@ class TheWindowTests(unittest.TestCase):
         self.assertEqual([one["id"] for one in self.tasks.of_project("p-other")], ["other"])
 
 
+@unittest.skip(V4_LIGHT)
 class ComingBackTests(unittest.TestCase):
     """A project named in a run, found among the dormant and ended ones."""
 
@@ -323,11 +326,11 @@ class _Embed:
         return contextlib.nullcontext()
 
 
+@unittest.skip(V4_LIGHT)
 class ARunTests(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.app.config.set("state_projects_enabled", True)
         self.beat = self.app.state_heartbeat
         self.seen = []
         self.beat.models = _writer(self.seen)
@@ -421,14 +424,15 @@ class ARunTests(unittest.TestCase):
         self.assertEqual(grant.described["named_minutes"], 60.0)
 
 
+@unittest.skip(V4_LIGHT)
 class WhatReadsTheProjectsTests(unittest.TestCase):
-    """With the scheme ON, as everyone runs it: learning, Work, the
-    recommendations and the English copies read the projects it made."""
+    """With the scheme ON, as everyone runs it: learning, Work and the English
+    copies read the projects it made. (The Newspaper's pages, made from them too,
+    went with it, 2026-11-22.)"""
 
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.app.config.set("state_projects_enabled", True)
         self.beat = self.app.state_heartbeat
         self.beat.models = _writer([])
         self.beat.embedder = _Embed()
@@ -453,60 +457,6 @@ class WhatReadsTheProjectsTests(unittest.TestCase):
         self.assertEqual(names.get(self.project.id), "The coastal-erosion grant (1)")
         self.assertIsNotNone(experience.unit(self.project.id))
         self.assertEqual(len((experience.full_unit(self.project.id) or {}).get("tasks") or []), 1)
-
-    def test_the_recommendations_read_its_latest_states_under_it(self) -> None:
-        from personalized_agent.heartbeat.connections import recommend
-        found = {one["key"]: one for one in recommend.subjects(self.app.db)}
-        mine = found.get(f"project:{self.project.id}")
-        self.assertIsNotNone(mine, list(found))
-        self.assertTrue(mine["detail"][0].startswith("PROJECT: The coastal-erosion grant (1)"))
-        events = [line for line in mine["detail"] if line.startswith("STATE [")]
-        # Six events of fifteen minutes: far from a day, so all of them,
-        # each with its time.
-        self.assertEqual(len(events), 6, mine["detail"])
-        self.assertTrue(all(" UTC, 15 min]: They edit the grant budget." in line
-                            for line in events), events)
-        self.assertAlmostEqual(mine["weight"], 1.5, places=2)
-
-    def test_a_state_no_run_has_read_comes_alone(self) -> None:
-        from personalized_agent.agent.states.store import State
-        from personalized_agent.heartbeat.connections import recommend
-        self.app.states.add(State(
-            title="They sketch a tide-gauge chart.", detail="",
-            starts_at=utcnow() - timedelta(minutes=20), ends_at=utcnow() - timedelta(minutes=10),
-            metadata={"minutes": 10, "kind": "work"}))
-        found = {one["key"]: one for one in recommend.subjects(self.app.db)}
-        alone = found.get("recent:states")
-        self.assertIsNotNone(alone, list(found))
-        self.assertEqual(len(alone["detail"]), 1)
-        self.assertIn("10 min]: They sketch a tide-gauge chart.", alone["detail"][0])
-
-    def test_a_project_of_less_than_the_hours_is_no_page_of_its_own(self) -> None:
-        # An hour and a half of the grant, against a rule of two: its states
-        # are put with the ones no run has read, not made a page.
-        from unittest import mock
-        from personalized_agent.heartbeat.connections import recommend
-        with mock.patch.object(recommend, "PAGE_PROJECT_HOURS", 2.0):
-            found = {one["key"]: one for one in recommend.subjects(self.app.db)}
-        self.assertNotIn(f"project:{self.project.id}", found)
-        loose = found["recent:states"]
-        self.assertEqual(len(loose["detail"]), 6)
-        self.assertEqual(len(loose["measured"]), 6)
-        self.assertTrue(all(line.startswith("STATE [") for line in loose["detail"]))
-
-    def test_a_day_of_events_and_no_more(self) -> None:
-        # The newest state alone lasts a day: it is all that is read, and
-        # the grant's states before it are not.
-        from personalized_agent.agent.states.store import State
-        from personalized_agent.heartbeat.connections import recommend
-        self.app.states.add(State(
-            title="They run the long tide-model batch.", detail="",
-            starts_at=utcnow() - timedelta(hours=2), ends_at=utcnow() + timedelta(hours=22),
-            metadata={"kind": "work"}))
-        found = {one["key"]: one for one in recommend.subjects(self.app.db)}
-        self.assertNotIn(f"project:{self.project.id}", found)
-        self.assertEqual(len(found["recent:states"]["detail"]), 1)
-        self.assertAlmostEqual(found["recent:states"]["weight"], 24.0, places=2)
 
     def test_its_english_copy_is_not_translated_again(self) -> None:
         from personalized_agent.heartbeat.states.english_copies import _rows

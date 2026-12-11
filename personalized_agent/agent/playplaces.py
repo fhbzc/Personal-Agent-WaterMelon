@@ -222,9 +222,9 @@ def lived(world: Dict[str, Any], zone: Dict[str, Any]) -> Optional[Tuple[str, st
 
 def on_the_road(zone: Dict[str, Any]) -> bool:
     """A place the road of their life passes: a place of its own - not a task's grounds, not a natural place, not the
-    ground between neighbours."""
+    ground between neighbours, not a room's annex (2026-11-22: the room's road, as it was)."""
     return not zone.get("grounds_of") and zone.get("kind") not in NATURAL and not zone.get("between") \
-        and not zone.get("plot") and not zone.get("part_of")
+        and not zone.get("plot") and not zone.get("part_of") and not zone.get("annex_of")
 
 
 def life_road(world: Dict[str, Any], zones: Optional[List[Dict[str, Any]]] = None) -> Dict[str, List[str]]:

@@ -524,7 +524,15 @@ class FilesystemProvider(ListenerProvider):
         # say somebody touched `fetch.py`; they do not say whether they
         # were fixing the rate limiting or reading it to remember what it
         # did, and that difference is the whole of what a state is for.
-        self._excerpt(event_type, data)
+        # AN OPENING THE WATCHER INFERRED, ONLY ITS PATH (the user, 2026-12-02: "文件夹监视发现的只记路径"): it is told
+        # from an access time, which ANY program reading the file sets off - a coding agent reading the code, tests,
+        # git, this application. Measured from 2026-11-25: 4 of 162 such openings had the file in a window in front,
+        # against 11 of 13 the desktop reported - and what the user does read there is in the screen readings.
+        if event_type == "filesystem.opened":
+            data["content_withheld"] = ("seen opened by the folder watcher, which any program reading the file "
+                                        "sets off - only its path is kept")
+        else:
+            self._excerpt(event_type, data)
         if event_type == "filesystem.opened" and self._already_said_opened(
                 data.get("path") or "", happened_at or time.time()):
             # The desktop already reported this opening, promptly, while this

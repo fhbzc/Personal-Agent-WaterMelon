@@ -79,11 +79,12 @@ class ClosedCleanlyTests(_RunsBase):
         self.assertTrue(any(one["kind"] == "closing" for one in events))
         agents = _TwoAgents(rounds_to_complete=1)
         said, after = self._continue(run_id, agents)
-        self.assertTrue(said["rolled_back"]["resume_point"])
+        # GONE ON IN PLACE (the user, 2026-11-30): nothing undone, told the last steps it took, from its own record.
+        self.assertNotIn("rolled_back", said)
         told = [str(request.messages[0]["content"]) for request in agents.asked
-                if "THIS ROUND WAS CUT OFF IN ITS MIDDLE" in str(request.messages[0]["content"])]
+                if "YOU WERE CUT OFF IN THE MIDDLE OF THIS ROUND" in str(request.messages[0]["content"])]
         self.assertTrue(told, "the round it was in, told what it had done")
-        self.assertIn("write_file(notes.md)", told[0])
+        self.assertIn("write_file(", told[0])
         self.assertEqual(after["status"], "done", after["log"][-6:])
 
     def test_in_a_rounds_review_the_round_is_still_known(self) -> None:
@@ -97,8 +98,10 @@ class ClosedCleanlyTests(_RunsBase):
         self.assertIn("write_file(notes.md)", did, "what its work agent did, under review")
 
     def test_between_rounds_after_the_last(self) -> None:
-        # Held in the full review after round 1: the round is recorded.
-        models = _HeldIn("DO THE FULL REVIEW NOW", full_review="always")
+        # Held in the full review after round 1: the round is recorded. A full
+        # review is made before the end only at a card done (c7c4982), so the
+        # first round's card is done.
+        models = _HeldIn("DO THE FULL REVIEW NOW", full_review="always", card_done_each=True)
         run_id, folder = self._start(models)
         kept, point = self._closed(run_id, folder, models)
         self.assertEqual(kept, [run_id])

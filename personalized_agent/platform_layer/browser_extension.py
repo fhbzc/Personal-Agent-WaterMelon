@@ -2,14 +2,30 @@
 之后可能会bundle很多功能; settings里有install extension的位置 (general里,
 update下面), 点击之后跳转install界面").
 
-One extension, for Chrome (and Brave, Vivaldi, Chromium) and Firefox, on
-Windows, macOS and Linux - not Edge (the user, 2026-11-02). Today it puts
-DELEGATE WORK on the right-click menu of every page (background.js); it is
-the place for more of the agent's parts in the browser later.
+One extension, for Chrome (and Brave, Vivaldi, Chromium), Edge and Firefox, on
+Windows, macOS and Linux (Edge left out 2026-11-02, back 2026-11-29: "firefox 和chrome,
+edge都要弄（注意要适配mac和windows)"). It helps with the
+pages themselves: what is read and written on every site kept for the agent
+(capture.js), a form read and filled from the chat (fill.js), a page's full
+screen beside the pinned side panel and its zoom fitted to it (fullscreen.js,
+side.js).
+
+EVERY SITE READ, AT ONCE TO THE AGENT (0.0.9; the user, 2026-11-23: "浏览器extension做
+更aggresively的content retrieval，比如你那些gmail的信息，gpt.com/claude.com的信息都得保留";
+"extension会实时把信息传给app"): a mail thread whole, a conversation with an AI both
+sides, a page's main text - pushed down one native-messaging line as it is read,
+kept by the agent on this computer (heartbeat/activity/web_records.py). Never a
+private window, private mode, a private address, a site asking for private mode,
+a bank, payment or brokerage site; never a password, card or id number, never a
+box's words. The icon marks a page read; its popup shows what was kept, to delete.
+
+NO "DELEGATE WORK" ON ITS RIGHT-CLICK MENU ANY MORE (0.0.8; the user,
+2026-11-23: "现在没有delegate work 这个按钮了，extension里这部分也要删除。全部在chat
+里说就行"): work is started by saying it in the chat.
 
 It reaches the agent by the browser's NATIVE MESSAGING: the browser starts
 this program (`--native-host`, platform_layer/native_host.py) and hands it
-what was right-clicked on its standard input - no network, no port, and only
+the extension's messages on its standard input - no network, no port, and only
 this extension may (the host names its ids: the unpacked one's, fixed by
 KEY, and each store's, STORE_IDS; Firefox's FIREFOX_ID).
 
@@ -63,9 +79,17 @@ FIREFOX_ID = "delegate@personal-agent-watermelon"
 #: install调用的是注册好的链接，而不是本地链接 ... 用户不需要看extension的源代码").
 #: Chrome's for every Chromium browser here (Brave, Vivaldi, Chromium take it
 #: too); Firefox's by the extension's own id, whatever the listing is called.
-#: Not in Edge's store (the user, 2026-11-02).
+#: EDGE TOO (the user, 2026-11-29: "firefox 和chrome, edge都要弄"): its own store's page once it is listed there
+#: (EDGE_STORE, its id in STORE_IDS); until then Chrome's - Edge adds an extension from the Chrome Web Store once
+#: the user allows "extensions from other stores", and it keeps the Chrome store's id, which the host answers.
+#: ITS CHROME ITEM NOW enpf... (the user, 2026-11-30: "app 里的安装链接现在指向另一个 Chrome item ... 这个你是不是改一下"):
+#: the one under the user's publisher, where 0.0.11 went. ikdgd... (0.0.1, another publisher) is NOT ANSWERED: an install
+#: of it counts as none, and the user is sent to install this one ("不认旧的，如果用旧版的现在视为没安装，要让用户安装新的").
+CHROME_STORE = "https://chromewebstore.google.com/detail/enpfojdmdfpejfckaakkplgebchdcjpa"
+EDGE_STORE = ""     # https://microsoftedge.microsoft.com/addons/detail/<its id>, once listed
 STORES: Dict[str, str] = {
-    "chrome": "https://chromewebstore.google.com/detail/ikdgdhidoljaomoicjlfdchckaklbcbh",
+    "chrome": CHROME_STORE,
+    "edge": EDGE_STORE or CHROME_STORE,
     "firefox": "https://addons.mozilla.org/firefox/addon/delegate@personal-agent-watermelon/",
 }
 #: ITS IDS IN THE STORES (the user, 2026-11-02: "在chrome和firefox上都release
@@ -75,14 +99,41 @@ STORES: Dict[str, str] = {
 #: (shown in its dashboard after the first upload). Firefox keeps its id
 #: (FIREFOX_ID) in its store too.
 STORE_IDS: Tuple[str, ...] = (
-    "ikdgdhidoljaomoicjlfdchckaklbcbh",      # the Chrome Web Store (2026-11-02)
+    "enpfojdmdfpejfckaakkplgebchdcjpa",      # the Chrome Web Store, its item from 0.0.11 (2026-11-30) - the only one
+    # Edge Add-ons' id goes here once the store gives it (with EDGE_STORE).
 )
 #: THE EXTENSION'S OWN VERSION (the user, 2026-11-02) - not the agent's: raised
 #: only when the extension itself changes (its files, its manifest, its words),
 #: and only then uploaded to the stores again, which take a higher one each
 #: time. The agent's updates leave it as it is.
-EXTENSION_VERSION = "0.0.7"    # 0.0.2: says how it was installed ("here"),
+EXTENSION_VERSION = "0.0.14"   # 0.0.2: says how it was installed ("here"),
 #: 0.0.7: FULL SCREEN BESIDE THE PINNED SIDE PANEL (fullscreen.js, side.js; the user, 2026-11-16).
+#: 0.0.8: NO DELEGATE WORK ON THE RIGHT-CLICK MENU (the user, 2026-11-23: "extension里这部分也要删除"):
+#: its menu, its box and its help page gone, with the permissions only they asked for.
+#: 0.0.9: EVERY SITE READ AND KEPT, AT ONCE (capture.js in place of visible.js; the user, 2026-11-23); the icon's
+#: popup (popup.html) shows what was kept of the page, to delete; a form read and filled from the chat, Next pressed
+#: between its pages - never the final submit (fill.js).
+#: 0.0.10: GOOGLE DOCS AND OVERLEAF (the user, 2026-11-24): a Google Doc's name, outline and its own plain-text
+#: download (background.js asks it - a Doc's words are drawn on a canvas); Overleaf's project, the file open, its
+#: outline and the compiled PDF's text - never its editor (capture.js).
+#: 0.0.11: THE TAB IN FRONT (the user, 2026-11-29: "有extension的输入就用这个"): its address and title, said to the agent
+#: as the user turns to it (background.js "tab-front") - which page a browser window shows (page_addresses.py).
+#: 0.0.12: A PASSAGE CHANGED IN A BOX OF THE PAGE (edit.js; the user, 2026-11-30: "为什么不能借用extension直接edit text换
+#: 呢" - "改"): an email draft's sentence changed as if typed, nothing sent; and its own version said with "here", for
+#: the chat's agent to know what each browser's can do.
+#: 0.0.13: FULL SCREEN OVER THE PAGE'S OWN BARS (fullscreen.js; the user, 2026-12-01: Bilibili's top bar stayed over its
+#: video): the player's containers let go of it, every bar fixed to the window hidden while it shows. And WHAT IS IN
+#: VIEW (capture.js `view`; the user, 2026-12-02: "extension读可见内容是不是更准"): each capture says the page's text on
+#: the screen, again as it scrolls - the agent's reading of what was seen, the whole page still what is kept.
+#: 0.0.14: A PAGE THAT NEVER STANDS STILL IS STILL READ (capture.js `soon`; the user, 2026-12-04): a video's or a
+#: game's page, changing several times a second, put its look off for ever - now at most ten seconds. Its own readers
+#: for Gmail's inbox, a Google search (its AI overview as far as seen), and the video sites (capture.js VIDEO_SITES:
+#: Bilibili, YouTube, Douyin, Xiaohongshu, Kuaishou) - a video by its title, uploader, description and tags, never
+#: its comments; their home and feeds by their title alone, no picture taken.
+#: (still 0.0.14, not uploaded yet - 2026-12-08: "你做吧") ON A FORM, WHICH OPTION WAS CHOSEN (capture.js choicesOf: a
+#: radio's, a checkbox's, a list's option's own words, never what is typed); GOOGLE FORMS read by its own reader (its
+#: questions, options and the one chosen; the page after Submit); and a page reached from its own site, shown a second,
+#: read as it is left (`readAsLeft`) - a form's "Your response has been recorded" was on the screen two seconds.
                                # and says "here" every six hours (alarms)
                                # 0.0.3: says what can be seen of a page (visible.js);
                                # never in a private window
@@ -92,24 +143,17 @@ EXTENSION_VERSION = "0.0.7"    # 0.0.2: says how it was installed ("here"),
                                # 0.0.6: chooses radios and a page's own lists' options (never a
                                # button); says the files to attach - never uploads them
 #: The files of the extension, as they are in resources/browser_extension.
-FILES = ("background.js", "help.html", "help.js", "opening.html", "opening.js", "visible.js", "side.js", "fullscreen.js",
-         "fill.js")
+FILES = ("background.js", "capture.js", "side.js", "fullscreen.js", "fill.js", "edit.js", "popup.html", "popup.js")
 FLAVORS = ("chromium", "firefox")
 ICON_SIZES = (16, 32, 48, 128)
 
 #: Its words, in each display language. Its "description" is the stores' summary:
-#: the extension is the agent's place in the browser - Delegate work its first part
-#: (the user, 2026-11-02: "之后要支持别的功能，所以delegate work 只是一个example").
+#: the extension is the agent's place in the browser - helping with the pages, no
+#: Delegate work on the right-click menu (the user, 2026-11-23: "全部在chat里说就行").
 WORDS: Dict[str, Dict[str, str]] = {
-    "en": {"opening": "Opening…",
-           "delegate": "Delegate work",
-           "learn": "Learn",
-           "description": "Your Personal Agent WaterMelon in the browser - hand it pages, text, links and pictures from the right-click menu.",
-           "help_head": "The agent is not connected to this browser yet",
-           "help_do": "Open Personal Agent WaterMelon, go to Settings, then General, and press "
-                      "\"Install the browser extension\". It connects this browser to the agent "
-                      "on this computer.",
-           "help_then": "Then right-click the page again and pick Delegate work.",
+    # (At most 132 characters: the Chrome Web Store's limit for a manifest's description.)
+    "en": {"description": "Your Personal Agent WaterMelon in the browser: it keeps what you read on the web for your "
+                          "agent, and fills forms from its chat.",
            # A form's boxes filled (fill.js, 0.0.4).
            "fill_head": "Filled by your agent: {n} boxes, outlined. Check them, then submit it yourself.",
            "fill_missed": "Not filled - {field}",
@@ -119,15 +163,20 @@ WORDS: Dict[str, Dict[str, str]] = {
            "fill_why_choice": "no such choice",
            "fill_copy": "Copy", "fill_copied": "Copied", "fill_close": "Close",
            # Its files, told - never uploaded (2026-11-13).
-           "fill_attach_head": "Attach these yourself:", "fill_copy_path": "Copy where it is"},
-    "zh": {"opening": "正在打开…",
-           "delegate": "委托工作",
-           "learn": "学习",
-           "description": "浏览器里的 Personal Agent WaterMelon：从右键菜单把网页、文字、链接和图片交给你的 agent。",
-           "help_head": "agent 还没有连接到这个浏览器",
-           "help_do": "打开 Personal Agent WaterMelon，进入 设置 > 通用，点“安装浏览器扩展”。"
-                      "它会把这个浏览器连接到这台电脑上的 agent。",
-           "help_then": "然后再在网页上右键，选“委托工作”。",
+           "fill_attach_head": "Attach these yourself:", "fill_copy_path": "Copy where it is",
+           # From the chat, 0.0.9: what is unsure, a file attached, Next pressed - never the final submit.
+           "fill_unsure": "Unsure - check it: {field}", "fill_attached": "Attached: {name}",
+           "fill_next": "Next pressed - page {n}", "fill_final": "The last page: check it and submit it yourself.",
+           "fill_missing_required": "Required, not filled: {field}",
+           # The icon's popup (popup.html): what was kept of this page.
+           "popup_title": "Kept of this page", "popup_none": "Nothing of this page was kept.",
+           "popup_off": "The agent is not running: what was read waits for it here.",
+           "popup_delete": "Delete what was kept", "popup_deleted": "Deleted.",
+           "popup_never": "Never read here: private windows, private mode, your private addresses, banks, payments "
+                          "and brokerages. Never kept: passwords, cards, id numbers, codes, what you type.",
+           "badge_title": "Read for your agent"},
+    "zh": {"description": "浏览器里的 Personal Agent WaterMelon：把你在网上读的和写的留给这台电脑上的 agent，"
+                          "按聊天里说的填好表单交给你检查，并让网页在侧边栏旁放得下。",
            "fill_head": "你的 agent 已填好 {n} 个框，已高亮。请检查后自己提交。",
            "fill_missed": "没有填 - {field}",
            "fill_why_none": "没找到对应的框",
@@ -135,7 +184,16 @@ WORDS: Dict[str, Dict[str, str]] = {
            "fill_why_yours": "里面已有你自己写的内容",
            "fill_why_choice": "没有这个选项",
            "fill_copy": "复制", "fill_copied": "已复制", "fill_close": "关闭",
-           "fill_attach_head": "这些附件请自己上传：", "fill_copy_path": "复制文件位置"},
+           "fill_attach_head": "这些附件请自己上传：", "fill_copy_path": "复制文件位置",
+           "fill_unsure": "不确定，请检查：{field}", "fill_attached": "已附上：{name}",
+           "fill_next": "已按下一步 - 第 {n} 页", "fill_final": "最后一页：请检查后自己提交。",
+           "fill_missing_required": "必填但没有填：{field}",
+           "popup_title": "这个网页留下的内容", "popup_none": "这个网页没有留下任何内容。",
+           "popup_off": "agent 没有在运行：读到的内容先在这里等它。",
+           "popup_delete": "删除留下的内容", "popup_deleted": "已删除。",
+           "popup_never": "从不读取：无痕窗口、私密模式、你的私密网址、银行、支付和证券网站。从不保留：密码、卡号、证件号、"
+                          "验证码、你正在输入的内容。",
+           "badge_title": "已为你的 agent 读取"},
 }
 
 
@@ -164,17 +222,25 @@ def manifest(flavor: str, version: str = EXTENSION_VERSION) -> Dict[str, Any]:
         "manifest_version": 3, "name": "Personal Agent WaterMelon",
         "short_name": "Personal Agent", "version": _version(version),
         "description": "__MSG_description__", "default_locale": "en",
-        # "storage": where the agent's page is (its port), kept between
-        # right-clicks - no warning is shown for it.
+        # "storage": each tab's zoom before it was fitted beside the side panel
+        # (storage.session, side.js) - no warning is shown for it.
         # "alarms" (0.0.2): its word to the agent every six hours - a permission
         # the browser shows no one, so the update adding it is not paused.
-        "permissions": ["contextMenus", "nativeMessaging", "activeTab", "scripting", "storage",
-                        "alarms"],
+        # NOT "contextMenus", "activeTab" or "scripting" (0.0.8; the user, 2026-11-23: "extension里这部分
+        # 也要删除"): only Delegate work's menu and its reading of the page right-clicked asked for them -
+        # the scripts that read and fill a page are the manifest's own (content_scripts).
+        "permissions": ["nativeMessaging", "storage", "alarms"],
+        # EVERY SITE (0.0.9; the user, 2026-11-23: "Scope: every"): what is read and written there kept for the
+        # agent on this computer (capture.js) - the stores' review is told why (docs/browser-extension-stores.md).
+        "host_permissions": ["<all_urls>"],
+        # THE ICON (0.0.9): a page read is marked on it; its popup shows what was kept, to delete.
+        "action": {"default_title": "Personal Agent WaterMelon", "default_popup": "popup.html"},
         # A SCRIPT IN EVERY PAGE, FOR WHAT CAN BE SEEN OF IT (the user, 2026-11-05, in place of
         # 2026-11-01's none): it goes to the user's own agent on this computer, nowhere else.
         # 0.0.4: AND ITS BOXES FILLED when the agent opened it for a form it handed over (fill.js,
         # the user, 2026-11-08) - never pressing anything.
-        "content_scripts": [{"matches": ["http://*/*", "https://*/*"], "js": ["visible.js", "fill.js", "side.js"],
+        # 0.0.9: EVERY SITE READ (capture.js, in place of visible.js's part in view; the user, 2026-11-23).
+        "content_scripts": [{"matches": ["http://*/*", "https://*/*"], "js": ["capture.js", "fill.js", "edit.js", "side.js"],
                              "run_at": "document_idle"},
                             # 0.0.7: A PAGE'S FULL SCREEN BESIDE THE PINNED SIDE PANEL (the user, 2026-11-16: "你可以在
                             # 浏览器里做") - in the page's own world, so that its calls are the ones answered.
@@ -188,7 +254,7 @@ def manifest(flavor: str, version: str = EXTENSION_VERSION) -> Dict[str, Any]:
     if flavor == "firefox":
         said["background"] = {"scripts": ["background.js"]}
         # NOTHING COLLECTED - asked of every new extension by Firefox's store:
-        # what is right-clicked goes to the user's own agent, on this
+        # what it reads of a page goes to the user's own agent, on this
         # computer (native messaging), and nowhere else.
         said["browser_specific_settings"] = {"gecko": {
             # 128: a content script in the page's own world (fullscreen.js) - Firefox's from 128 (ESR) on.
@@ -198,11 +264,8 @@ def manifest(flavor: str, version: str = EXTENSION_VERSION) -> Dict[str, Any]:
         said["background"] = {"service_worker": "background.js"}
         said["key"] = KEY
         said["minimum_chrome_version"] = "116"
-        # THE BOX OPENED AT ONCE (the user, 2026-11-02): the agent's own page
-        # - and only it - may ask the extension for its sign-in, once
-        # (background.js, `onMessageExternal`). No access to it is asked.
-        said["externally_connectable"] = {"matches": ["http://127.0.0.1/*",
-                                                      "http://localhost/*"]}
+        # (No "externally_connectable" since 0.0.8: only the Delegate work box, opened by its menu,
+        # asked the extension for its sign-in - the user, 2026-11-23: "全部在chat里说就行".)
     return said
 
 
@@ -306,6 +369,7 @@ def host_manifest(flavor: str, path: Path) -> Dict[str, Any]:
 #: browser's own folder must be there: it is on this computer).
 WINDOWS_KEYS: Tuple[Tuple[str, str, str], ...] = (
     ("Google Chrome", "chromium", r"Software\Google\Chrome\NativeMessagingHosts"),
+    ("Microsoft Edge", "chromium", r"Software\Microsoft\Edge\NativeMessagingHosts"),
     ("Brave", "chromium", r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts"),
     ("Vivaldi", "chromium", r"Software\Vivaldi\NativeMessagingHosts"),
     ("Chromium", "chromium", r"Software\Chromium\NativeMessagingHosts"),
@@ -313,6 +377,7 @@ WINDOWS_KEYS: Tuple[Tuple[str, str, str], ...] = (
 MAC_FOLDERS: Tuple[Tuple[str, str, str], ...] = (
     ("Google Chrome", "chromium", "Library/Application Support/Google/Chrome"),
     ("Google Chrome Beta", "chromium", "Library/Application Support/Google/Chrome Beta"),
+    ("Microsoft Edge", "chromium", "Library/Application Support/Microsoft Edge"),
     ("Brave", "chromium", "Library/Application Support/BraveSoftware/Brave-Browser"),
     ("Vivaldi", "chromium", "Library/Application Support/Vivaldi"),
     ("Chromium", "chromium", "Library/Application Support/Chromium"),
@@ -320,17 +385,11 @@ MAC_FOLDERS: Tuple[Tuple[str, str, str], ...] = (
 LINUX_FOLDERS: Tuple[Tuple[str, str, str], ...] = (
     ("Google Chrome", "chromium", ".config/google-chrome"),
     ("Google Chrome Beta", "chromium", ".config/google-chrome-beta"),
+    ("Microsoft Edge", "chromium", ".config/microsoft-edge"),
     ("Brave", "chromium", ".config/BraveSoftware/Brave-Browser"),
     ("Vivaldi", "chromium", ".config/vivaldi"),
     ("Chromium", "chromium", ".config/chromium"),
     ("Firefox", "firefox", ".mozilla"))
-
-
-#: EDGE NO LONGER (the user, 2026-11-02): where an earlier version made the host
-#: known to it - taken out by `remove`, never written again.
-LEGACY_EDGE = {"win32": r"Software\Microsoft\Edge\NativeMessagingHosts",
-               "darwin": "Library/Application Support/Microsoft Edge",
-               "linux": ".config/microsoft-edge"}
 
 
 def _host_folder(flavor: str, base: Path) -> Path:
@@ -408,14 +467,12 @@ def remove(data_dir: Path, platform: str = sys.platform, home: Optional[Path] = 
     the host - only those naming this one - and the agent's own folder."""
     if platform == "win32":
         registry = registry or Registry()
-        for key in [key for _name, _flavor, key in WINDOWS_KEYS] + [LEGACY_EDGE["win32"]]:
+        for _name, _flavor, key in WINDOWS_KEYS:
             if registry.get(f"{key}\\{HOST}"):
                 registry.delete(f"{key}\\{HOST}")
     else:
         home = Path(home or Path.home())
-        legacy = LEGACY_EDGE["darwin" if platform == "darwin" else "linux"]
-        for _name, flavor, base in [*(MAC_FOLDERS if platform == "darwin" else LINUX_FOLDERS),
-                                    ("Microsoft Edge", "chromium", legacy)]:
+        for _name, flavor, base in (MAC_FOLDERS if platform == "darwin" else LINUX_FOLDERS):
             (_host_folder(flavor, home / base) / f"{HOST}.json").unlink(missing_ok=True)
     if folder(data_dir).exists():
         shutil.rmtree(folder(data_dir))
@@ -468,10 +525,10 @@ def install(data_dir: Path, command: List[str], version: str, icon: Any = None,
 
 
 def open_store(browser: str, platform: str = sys.platform) -> bool:
-    """The extension's page in its store, opened in that browser - "chrome"
-    or "firefox"; in the default browser where that one is not found here.
+    """The extension's page in its store, opened in that browser - "chrome",
+    "edge" or "firefox"; in the default browser where that one is not found here.
     Only opened: nothing clicked in it."""
-    which = "firefox" if browser == "firefox" else "chrome"
+    which = browser if browser in ("firefox", "edge") else "chrome"
     url = STORES.get(which)
     if not url:
         return False
@@ -515,9 +572,10 @@ EXTENSIONS_PAGES = {"chromium": "chrome://extensions", "edge": "edge://extension
                     "firefox_addons": "about:addons"}
 
 
-#: Each browser's program, as Windows names its process - for the icon
-#: beside selected text, which leaves a browser with the extension to it.
-PROCESSES = {"Google Chrome": "chrome.exe", "Microsoft Edge": "msedge.exe",
+#: The browsers the extension may say it is in, by their programs as Windows names them. (The icon
+#: beside selected text, which left a browser with the extension to it, is gone - the user,
+#: 2026-11-23: "Remove them all"; work is started in the chat.)
+PROCESSES ={"Google Chrome": "chrome.exe", "Microsoft Edge": "msedge.exe",
              "Brave": "brave.exe", "Vivaldi": "vivaldi.exe", "Opera": "opera.exe",
              "Firefox": "firefox.exe"}
 #: The extension said it was there within this long: it still is.
@@ -538,13 +596,26 @@ def from_store(caller: str, install: str = "") -> bool:
     return True
 
 
-def mark_seen(data_dir: Path, browser: str, store: bool = True) -> None:
-    """The extension is in this browser: kept, with when (`seen_processes`) -
-    and, the stores' one, apart (`browsers`: Settings' rows)."""
-    if browser not in PROCESSES:
+def mark_seen(data_dir: Path, browser: str, store: bool = True, version: str = "") -> None:
+    """The stores' extension is in this browser: kept, with when (`browsers`: Settings' rows) - and, from 0.0.12, its
+    own version (store_versions.json; one before says none). One loaded by hand is no longer kept apart: only the icon
+    beside selected text asked for it, gone (the user, 2026-11-23)."""
+    if browser not in PROCESSES or not store:
         return
+    version = str(version or "").strip()[:20]
+    if version and all(part.isdigit() for part in version.split(".")):
+        path = folder(data_dir) / "store_versions.json"
+        try:
+            known = json.loads(path.read_text(encoding="utf-8"))
+            known = known if isinstance(known, dict) else {}
+        except (OSError, ValueError):
+            known = {}
+        if known.get(browser) != version:
+            known[browser] = version
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write_json(path, known)
     import time
-    for name in (["seen.json", "store_seen.json"] if store else ["seen.json"]):
+    for name in ["store_seen.json"]:
         path = folder(data_dir) / name
         try:
             said = json.loads(path.read_text(encoding="utf-8"))
@@ -559,7 +630,10 @@ def mark_seen(data_dir: Path, browser: str, store: bool = True) -> None:
 #: THE TWO ROWS of Settings (the user, 2026-11-02: "直接就应该列出2个版本
 #: (chrome, firefox), 然后检查状态是否安装"): each store's browser, and the
 #: browsers whose word counts for it - Chrome's store serves the others too.
+#: EDGE'S OWN ROW (the user, 2026-11-29: "firefox 和chrome, edge都要弄"): its word ("Microsoft Edge", background.js
+#: browserName) counted for it alone.
 ROWS = (("chrome", "Chrome", ("Google Chrome", "Brave", "Vivaldi", "Opera")),
+        ("edge", "Edge", ("Microsoft Edge",)),
         ("firefox", "Firefox", ("Firefox",)))
 
 
@@ -570,6 +644,8 @@ def _browser_homes(key: str, platform: str = sys.platform) -> List[Path]:
         local, roaming = Path(os.environ.get("LOCALAPPDATA") or home), Path(os.environ.get("APPDATA") or home)
         if key == "firefox":
             return [roaming / "Mozilla" / "Firefox" / "Profiles"]
+        if key == "edge":
+            return [local / "Microsoft" / "Edge" / "User Data"]
         return [local / "Google" / "Chrome" / "User Data",
                 local / "BraveSoftware" / "Brave-Browser" / "User Data",
                 local / "Vivaldi" / "User Data", roaming / "Opera Software"]
@@ -577,11 +653,15 @@ def _browser_homes(key: str, platform: str = sys.platform) -> List[Path]:
         support = home / "Library" / "Application Support"
         if key == "firefox":
             return [support / "Firefox" / "Profiles"]
+        if key == "edge":
+            return [support / "Microsoft Edge"]
         return [support / "Google" / "Chrome", support / "BraveSoftware" / "Brave-Browser",
                 support / "Vivaldi", support / "com.operasoftware.Opera"]
     if key == "firefox":
         return [home / ".mozilla" / "firefox"]
     config = home / ".config"
+    if key == "edge":
+        return [config / "microsoft-edge"]
     return [config / "google-chrome", config / "BraveSoftware" / "Brave-Browser",
             config / "vivaldi", config / "opera"]
 
@@ -604,14 +684,17 @@ def _on_disk(key: str) -> Optional[bool]:
 FILL_ORDER_SECONDS = 600
 
 
-def leave_fill_order(data_dir: Path, url: str, parts: Any, attach: Any = None) -> str:
+def leave_fill_order(data_dir: Path, url: str, parts: Any, attach: Any = None, next_pages: bool = False) -> str:
     """The boxes of the page about to be opened, for the extension to fill (fill.js) - its id. `attach`:
-    the files it wants, said on the page for the user to attach - never uploaded (2026-11-13)."""
+    the files it wants, said on the page for the user to attach - never uploaded (2026-11-13).
+    `next_pages`: a form's next page carried from the one before, Next pressed from the chat (0.0.9, the user,
+    2026-11-23: "Multi-page Next: 可以的") - Next pressed on it too, never its final submit."""
     import time
     import uuid
     from urllib.parse import urlsplit
     host = urlsplit(str(url or "")).hostname or ""
-    kept = [{"field": str(one.get("field") or "")[:200], "text": str(one.get("text") or "")[:20000]}
+    kept = [{"field": str(one.get("field") or "")[:200], "text": str(one.get("text") or "")[:20000],
+             **({"unsure": True} if one.get("unsure") else {})}
             for one in (parts or []) if isinstance(one, dict)][:500]
     files = [{"field": str(one.get("field") or "")[:200], "name": str(one.get("name") or "")[:200],
               "path": str(one.get("path") or "")[:1000]}
@@ -622,7 +705,8 @@ def leave_fill_order(data_dir: Path, url: str, parts: Any, attach: Any = None) -
     where = folder(data_dir) / "fill"
     where.mkdir(parents=True, exist_ok=True)
     _write_json(where / f"{ident}.json", {"id": ident, "url": str(url), "host": host,
-                                         "parts": kept, "attach": files, "at": time.time()})
+                                         "parts": kept, "attach": files, "at": time.time(),
+                                         **({"next": True} if next_pages else {})})
     return ident
 
 
@@ -650,7 +734,7 @@ def take_fill_order(data_dir: Path, url: str, keep: bool = False) -> Optional[Di
                 continue
         if mine:
             found = {"id": order.get("id"), "parts": order.get("parts") or [],
-                     "attach": order.get("attach") or []}
+                     "attach": order.get("attach") or [], **({"next": True} if order.get("next") else {})}
     return found
 
 
@@ -664,43 +748,6 @@ def finish_fill_order(data_dir: Path, ident: str) -> bool:
         return True
     except OSError:
         return False
-
-
-def keep_visible(data_dir: Path, title: str, text: str, url: str = "") -> None:
-    """What can be seen of the page in front, as the extension says: the last word only, on this
-    computer, for the recommendations' match (heartbeat/monitor/match.py)."""
-    import time
-    from ..common import privacy_folders as private
-    path = folder(data_dir) / "visible.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        among = json.loads((folder(data_dir) / private.ADDRESSES_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        among = []
-    if private.site_signal(title) or (url and private.address_in(url, list(among or []))):
-        # A PRIVATE PAGE - its site asking (agent-private-mode), or at a private address: nothing
-        # of it kept, and what was kept before let go of; its title told, its window known by it.
-        _write_json(path, {"at": time.time(), "title": "", "text": ""})
-        if title and not private.site_signal(title):
-            pages = folder(data_dir) / private.PAGES_FILE
-            try:
-                told = json.loads(pages.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                told = {}
-            told = {key: at for key, at in (told or {}).items()
-                    if time.time() - float(at) < private.PAGES_FOR_SECONDS}
-            told[str(title)[:300]] = time.time()
-            _write_json(pages, dict(list(told.items())[-500:]))
-        return
-    _write_json(path, {"at": time.time(), "title": str(title)[:300], "text": str(text)[:6000]})
-
-
-def visible_report(data_dir: Path) -> Dict[str, Any]:
-    try:
-        said = json.loads((folder(data_dir) / "visible.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return said if isinstance(said, dict) else {}
 
 
 def _seen(data_dir: Path, name: str = "store_seen.json") -> Dict[str, float]:
@@ -722,27 +769,40 @@ def browsers(data_dir: Path) -> List[Dict[str, Any]]:
     如果被暂停了，也要提醒用户"); "absent", never. Its store's page to get it."""
     import time
     seen, since = _seen(data_dir), time.time() - SEEN_DAYS * 86400
+    versions = versions_said(data_dir)
     out = []
     for key, name, said_as in ROWS:
         last = max([seen[one] for one in said_as if one in seen] or [0.0])
         if last and _on_disk(key) is False:
             last = 0.0
         state = "installed" if last >= since else "quiet" if last else "absent"
+        # ITS VERSION, as the browser heard from last says it (0.0.12 on; "" - one before, which said none)
+        latest = max([one for one in said_as if one in seen], key=lambda one: seen[one], default="")
         out.append({"key": key, "name": name, "installed": state == "installed",
                     "state": state, "seen_at": last or None,
+                    "version": versions.get(latest, "") if last else "",
                     "store": STORES.get(key, "")})
     return out
 
 
-def seen_processes(data_dir: Path) -> set:
-    """The programs of the browsers the extension is in - any of it, the
-    stores' or one loaded by hand: its own icon is there, so the agent's is
-    not."""
-    import time
-    said = _seen(data_dir, "seen.json")
-    since = time.time() - SEEN_DAYS * 86400
-    return {PROCESSES[name] for name, at in said.items()
-            if name in PROCESSES and isinstance(at, (int, float)) and at >= since}
+def versions_said(data_dir: Path) -> Dict[str, str]:
+    """Each browser's extension's version, as it said it ("here", 0.0.12 on)."""
+    try:
+        said = json.loads((folder(data_dir) / "store_versions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(name): str(version) for name, version in (said.items() if isinstance(said, dict) else [])}
+
+
+def can(version: str, what: str) -> bool:
+    """Whether an extension of this version can do `what` ("text-edit": 0.0.12 on). None said: one before 0.0.12."""
+    least = {"text-edit": (0, 0, 12)}.get(what)
+    if least is None:
+        return True
+    try:
+        return tuple(int(part) for part in str(version or "").split(".")) >= least
+    except ValueError:
+        return False
 
 
 def open_extensions_page(browser: str, platform: str = sys.platform) -> bool:
@@ -767,7 +827,9 @@ def _browser_program(browser: str, platform: str) -> Optional[List[str]]:
     if platform == "darwin":
         app = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave Browser",
                "firefox": "Firefox"}.get(browser)
-        if app and Path(f"/Applications/{app}.app").exists():
+        # The computer's Applications or the user's own (~/Applications).
+        if app and any((where / f"{app}.app").exists() for where in (Path("/Applications"),
+                                                                       Path.home() / "Applications")):
             return ["open", "-a", app]
         return None
     if platform == "win32":
@@ -818,5 +880,4 @@ def reveal(path: str, platform: str = sys.platform) -> bool:
 
 __all__ = ["HOST", "KEY", "CHROMIUM_ID", "FIREFOX_ID", "STORE_IDS", "EXTENSION_VERSION", "package", "keep_current", "open_store", "from_store", "install", "remove", "status",
            "prepare", "register", "connected", "manifest", "host_manifest", "launcher",
-           "open_extensions_page", "reveal", "extension_id", "WORDS", "keep_visible",
-           "visible_report"]
+           "open_extensions_page", "reveal", "extension_id", "WORDS"]

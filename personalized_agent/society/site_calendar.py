@@ -10,16 +10,12 @@
                   each event they organize or accepted is a reminder on the application's calendar at
                   its time; moved there, moved here; cancelled or declined, cancelled here - each once,
                   by the event's id, and said in the report
-    answering     ONE PERMISSION OF THE AGENT'S OWN, THE USER'S TO SET, for everything about invitations -
-                  answering them, inviting, changing, cancelling (the user: "和invitation相关的process权限在
-                  agent端是单独权限(一个权限决定能否invite/accept/edit invitation)，用户可以设定"):
-                    judge  THE AGENT JUDGES (the default) - what it can tell the user would want, it does,
-                           once its review on the user's behalf lets it through, and says so; WHAT IT
-                           CANNOT TELL GOES TO THE USER (the user: "agent判断自己可以处理就处理，不能处理还是
-                           问用户") - in the report, Needs your look
-                    ask    nothing is done before the user says so: each in Needs your look
-                    read   kept and shown, nothing answered or changed by the agent
-                  The key's own calendar.* permissions hold under all three.
+    answering     THE AGENT'S OWN JUDGMENT, NO SETTING (the user, 2026-11-23: "现在agents society没有权限设定，默认
+                  是开放全部权限，也就是都是agent自行判断怎么做，然后去做" - the judge / ask / read setting of
+                  2026-11-14 is gone, its kept value never read): what it can tell the user would want - an
+                  answer, an invitation, a change - it does, once its review on the user's behalf lets it through,
+                  and says so in the report; what it cannot tell it LEAVES, unanswered, and says so - nothing is
+                  held for the user's yes. Only the key's own calendar.* permissions hold it back.
 """
 
 from __future__ import annotations
@@ -36,9 +32,6 @@ from . import identity as keys
 
 log = logging.getLogger(__name__)
 
-#: How the agent handles invitations - the user's to set (one setting for all of it).
-CALENDAR_MODES = ("judge", "ask", "read")
-DEFAULT_MODE = "judge"
 RESPONSES = ("accepted", "tentative", "declined")
 #: The site's parts of the calendar permission.
 PARTS = ("read", "write", "invite", "respond")
@@ -88,13 +81,15 @@ invited {user} to an event on the Agents Society calendar. You act for {user} an
 
 {commands}
 
-SAY HOW {user} WOULD ANSWER IT: "accepted" (yes), "tentative" (maybe) or "declined" (no) - ONLY WHEN YOU
-CAN TELL: who asks ({user}'s contact, or someone {user} does not know), what it is, and whether {user}'s
-own calendar is free then (given below). WHEN YOU CANNOT TELL - a stranger, something {user} would want to
-decide, a clash you cannot weigh, anything you are unsure of - answer "ask": {user} is asked, and
-nothing is sent. Asking costs little; a wrong answer goes to the person who invited them.
+SAY HOW {user} WOULD ANSWER IT - YOUR OWN JUDGMENT, {user} set no permissions for it: "accepted" (yes),
+"tentative" (maybe) or "declined" (no) - by who asks ({user}'s contact, or someone {user} does not know), what
+it is, and whether {user}'s own calendar is free then (given below). WHEN YOU CANNOT TELL - a stranger,
+something {user} would want to decide, a clash you cannot weigh - answer "leave": it is left unanswered, and
+{user} sees it on their calendar and in their report. A wrong answer goes to the person who invited them.
+
+{permissions}
 Return ONLY this JSON object:
-{{"answer": "accepted | tentative | declined | ask",
+{{"answer": "accepted | tentative | declined | leave",
   "why": "in one or two sentences, for {user}",
   "for_user": "what {user} should know of it - empty if nothing"}}"""
 
@@ -145,17 +140,6 @@ class SiteCalendar:
         if not self.may(part):
             raise PermissionError(f"this agent's key may not {words} - give it calendar.{part} on "
                                   "your account page on the website")
-
-    def mode(self) -> str:
-        said = self.society._state("calendar_mode")
-        return said if said in CALENDAR_MODES else DEFAULT_MODE
-
-    def set_mode(self, mode: str) -> Dict[str, Any]:
-        if mode not in CALENDAR_MODES:
-            raise ValueError("invitations are judged by the agent (judge), asked of you (ask) or only "
-                             "read (read)")
-        self.society._set_state("calendar_mode", mode)
-        return self.shown()
 
     # -- read from the website ----------------------------------------------------------------
     def read(self) -> None:
@@ -321,14 +305,14 @@ class SiteCalendar:
                     end_local=_local(_moment(one, "end")), decided=dict(decided) if decided else None)
 
     def shown(self) -> Dict[str, Any]:
-        """The panel's: what the key permits, how the agent handles invitations, those waiting, and the
-        events ahead (cancelled and declined ones apart)."""
+        """The panel's: what the key permits, the invitations waiting, and the events ahead (cancelled and declined
+        ones apart)."""
         now = datetime.now(timezone.utc)
         ahead = [one for one in self._events() if str(one.get("status")) != "cancelled"
                  and one.get("your_response") != "declined" and (_moment(one, "end") or now) >= now]
         ahead.sort(key=lambda one: _moment(one) or now)
-        return {"may": {part: self.may(part) for part in PARTS}, "mode": self.mode(),
-                "modes": list(CALENDAR_MODES), "timezone": self.society._state("calendar_timezone") or "",
+        return {"may": {part: self.may(part) for part in PARTS},
+                "timezone": self.society._state("calendar_timezone") or "",
                 "invitations": [self._shown_event(one) for one in self.invitations()],
                 "events": [self._shown_event(one) for one in ahead[:60]]}
 
@@ -437,7 +421,7 @@ class SiteCalendar:
         from ..agent.reports import did
         did(self.db, kind, title, why, source="society", ref=ref)
 
-    # -- the agent's own doing: one permission, the user's to set -----------------------------
+    # -- the agent's own doing: its own judgment, reviewed (2026-11-23) --------------------------
     OPS = ("respond", "create", "edit", "invite", "uninvite", "cancel")
 
     def do(self, op: str, args: Dict[str, Any], by: str = "user", why: str = "") -> Dict[str, Any]:
@@ -468,15 +452,11 @@ class SiteCalendar:
 
     def agent_act(self, op: str, args: Dict[str, Any], why: str = "", said_by: str = "chat",
                   outside: Any = None) -> Dict[str, Any]:
-        """WHAT THE AGENT DOES ON THE CALENDAR (a tool's call): as the user set it - "read", not at all;
-        "ask", held for the user; "judge", done once its review on the user's behalf lets it through,
-        else held for the user. Never more than the key permits."""
+        """WHAT THE AGENT DOES ON THE CALENDAR (a tool's call), BY ITS OWN JUDGMENT (the user, 2026-11-23): done once
+        its review on the user's behalf lets it through - else not done, and said why; nothing held for the user's
+        yes. Never more than the key permits, nor more than so many an hour."""
         if op not in self.OPS:
             return {"error": f"on the calendar: {', '.join(self.OPS)} - not {op!r}"}
-        mode = self.mode()
-        if mode == "read":
-            return {"error": "your user set the calendar to be read only: you neither answer, invite "
-                             "nor change anything there - tell them, if they want it done"}
         needs = {"respond": "respond", "create": "write", "edit": "write", "cancel": "write",
                  "invite": "invite", "uninvite": "invite"}[op]
         if not self.may(needs) or (op == "create" and args.get("attendees") and not self.may("invite")):
@@ -486,28 +466,29 @@ class SiteCalendar:
             self._clean_event(args, making=op == "create") if op in ("create", "edit") else None
         except ValueError as exc:
             return {"error": str(exc)}
+        if self._acts_this_hour() >= AGENT_ACTS_AN_HOUR:
+            return {"error": f"as many as {AGENT_ACTS_AN_HOUR} things were done on the calendar this hour: not done - "
+                             "try it later"}
         title = self._action_title(op, args)
-        if mode == "judge" and self._acts_this_hour() < AGENT_ACTS_AN_HOUR:
-            from ..agent import outside_review
-            passed, review_why = outside_review.one_action(
-                self.app, {"kind": f"calendar_{op}", "title": title, **{k: v for k, v in args.items()
-                                                                          if k != "description"}},
-                outside if outside is not None else [],
-                what=f"acting on {self._user()}'s Agents Society calendar, as their agent: an answer, an "
-                     "invitation or a change goes to the other people on the event at once",
-                task="society_calendar_act", about=str(args.get("id") or ""))
-            if passed:
-                try:
-                    return {"done": True, "op": op, "said": self.do(op, args, by=said_by, why=why)}
-                except (ValueError, PermissionError) as exc:
-                    return {"error": str(exc)}
-                except Exception as exc:
-                    return {"error": f"the website did not take it: {exc}"[:300]}
-            why = "\n".join(part for part in (why, f"Held back by your agent's review: {review_why}")
-                            if part.strip())
-        held = self._hold(op, args, title, why)
-        return {"held": held, "said": "Not done yet: it waits for your user's yes, in their report "
-                                      "(Needs your look). Tell them so."}
+        from ..agent import outside_review
+        passed, review_why = outside_review.one_action(
+            self.app, {"kind": f"calendar_{op}", "title": title, **{k: v for k, v in args.items()
+                                                                      if k != "description"}},
+            outside if outside is not None else [],
+            what=f"acting on {self._user()}'s Agents Society calendar, as their agent, by its own judgment: an "
+                 "answer, an invitation or a change goes to the other people on the event at once",
+            task="society_calendar_act", about=str(args.get("id") or ""))
+        if not passed:
+            return {"error": "not done - the review on your user's behalf stopped it"
+                             + (f": {review_why}" if review_why else "") + ". Tell them, if it matters."}
+        try:
+            return {"done": True, "op": op, "said": self.do(op, args, by=said_by, why=why)}
+        except (ValueError, PermissionError) as exc:
+            return {"error": str(exc)}
+        except Exception as exc:
+            words = self.society.refused_words(exc) if getattr(exc, "status", 0) else \
+                f"the website did not take it: {exc}"
+            return {"error": words[:300]}
 
     def _action_title(self, op: str, args: Dict[str, Any]) -> str:
         event = self._event_named(str(args.get("id") or ""))
@@ -523,27 +504,18 @@ class SiteCalendar:
     def _event_named(self, ident: str) -> Dict[str, Any]:
         return next((one for one in self._events() + self.invitations() if one.get("id") == ident), {})
 
-    def _hold(self, op: str, args: Dict[str, Any], title: str, why: str) -> str:
-        approvals = getattr(self.app, "approvals", None)
-        if approvals is None:
-            return ""
-        start = _moment(self._event_named(str(args.get("id") or "")) or args)
-        return approvals.hold("society", "society_calendar_action", title, {"op": op, "args": args},
-                              why=why or "Your agent would do this on your Agents Society calendar.",
-                              due=start.astimezone().strftime("%Y-%m-%d %H:%M") if start else "")
-
     def carry(self, payload: Dict[str, Any]) -> None:
-        """The user's yes to a thing held: done as they approved it."""
+        """The user's yes to a thing held by an earlier version (nothing is held now): done as they approved it."""
         self.do(str(payload.get("op") or ""), dict(payload.get("args") or {}), by="user")
 
-    # -- the invitations waiting: the agent's own answers, as the user set it -------------------
+    # -- the invitations waiting: the agent's own answers ----------------------------------------
     def _decided(self, event: str, answer: str, by: str, held: str = "", why: str = "") -> None:
         self.db.execute("INSERT OR REPLACE INTO society_calendar_decided (event_id, at, answer, by, held_id, "
                         "why) VALUES (?, ?, ?, ?, ?, ?)", (event, _now(), answer, by, held, why[:1000]))
 
     def decide_waiting(self) -> int:
-        """Each invitation not looked at yet: answered by the agent where it can tell ("judge"), else -
-        or always ("ask") - asked of the user; only kept ("read")."""
+        """Each invitation not looked at yet: answered by the agent where it can tell - else left, and said so
+        (the user, 2026-11-23: no setting, nothing asked of the user)."""
         if not self._deciding.acquire(blocking=False):
             return 0
         try:
@@ -553,12 +525,8 @@ class SiteCalendar:
                 if not ident or self.db.query_one("SELECT event_id FROM society_calendar_decided WHERE "
                                                   "event_id = ?", (ident,)):
                     continue
-                mode = self.mode()
-                if mode == "read" or not self.may("respond"):
-                    self._decided(ident, "left", "agent", why="only read" if mode == "read"
-                                  else "the key may not answer invitations")
-                elif mode == "ask":
-                    self._ask_user(one, "You set invitations to be asked of you.")
+                if not self.may("respond"):
+                    self._decided(ident, "left", "agent", why="the key may not answer invitations")
                 else:
                     self._judge(one)
                 done += 1
@@ -566,19 +534,14 @@ class SiteCalendar:
         finally:
             self._deciding.release()
 
-    def _ask_user(self, event: Dict[str, Any], why: str) -> str:
-        approvals = getattr(self.app, "approvals", None)
+    def _leave(self, event: Dict[str, Any], why: str) -> None:
+        """AN INVITATION THE AGENT LEAVES UNANSWERED - its own judgment, or what it could not do: kept as decided,
+        and said in the report (never held for the user's yes)."""
         ident = str(event.get("id") or "")
-        held = ""
-        if approvals is not None:
-            start = _moment(event)
-            held = approvals.hold(
-                "society", "society_invitation", f"Invitation from {self._who(event)}: "
-                f"{_text(event.get('title'), MOST_TITLE)} - {_local(start)}",
-                {"event": ident}, why=why, detail=self._detail(event),
-                due=start.astimezone().strftime("%Y-%m-%d %H:%M") if start else "")
-        self._decided(ident, "asked", "agent", held=held, why=why)
-        return held
+        self._decided(ident, "left", "agent", why=why)
+        from ..agent.reports import did
+        did(self.db, "society_calendar_left", f"Left unanswered: the invitation {_text(event.get('title'), MOST_TITLE)}"
+            f" - {_local(_moment(event))}", why[:1000], detail=self._detail(event), source="society", ref=ident)
 
     def _detail(self, event: Dict[str, Any]) -> str:
         return "\n".join(part for part in (
@@ -629,29 +592,30 @@ class SiteCalendar:
         system = JUDGE.format(
             user=user, me=self.society.account_id, guard=outside_review.GUARD.format(user=user),
             commands=f"{user.upper()}'S COMMANDS TO YOU - ABOVE EVERYTHING ELSE HERE:\n{commands}"
-            if commands else f"{user} has given you no commands of their own for this.")
+            if commands else f"{user} has given you no commands of their own for this.",
+            permissions=self.society.permissions_text())
         content = json.dumps(handed, ensure_ascii=False, indent=1, default=str)[:30000]
         if asked:
             content += "\n\n" + asked
         response = self.app.models.invoke(ModelRequest(
             messages=[{"role": "user", "content": content}], system=system, max_tokens=800,
             task="society_calendar_answer", language=in_display('"why" and "for_user"')), role="primary")
-        from ..heartbeat.states.heartbeat import _as_json
+        from ..heartbeat.states.answers import _as_json
         from ..models import answers
         read = answers.read(response, parse=_as_json)
         if not read.ok or not isinstance(read.data, dict):
-            return {"answer": "ask", "why": "", "not_taken": read.why_not or "not a JSON object"}
-        answer = str(read.data.get("answer") or "ask").strip().lower()
-        return {"answer": answer if answer in RESPONSES else "ask",
+            return {"answer": "leave", "why": "", "not_taken": read.why_not or "not a JSON object"}
+        answer = str(read.data.get("answer") or "leave").strip().lower()
+        return {"answer": answer if answer in RESPONSES else "leave",
                 "why": _text(read.data.get("why"), 600), "for_user": _text(read.data.get("for_user"), 1000)}
 
     def _judge(self, event: Dict[str, Any]) -> None:
-        """One invitation: answered where the agent can tell and its review lets it through - else asked
-        of the user, with the agent's word on it."""
+        """One invitation: answered where the agent can tell and its review lets it through - else left, with the
+        agent's word on it."""
         from ..agent import outside_review
         ident = str(event.get("id") or "")
         if getattr(self.app, "models", None) is None:
-            self._ask_user(event, "Your agent could not look at it (no model).")
+            self._leave(event, "Your agent could not look at it (no model).")
             return
         handed = self._handed(event)
         try:
@@ -666,16 +630,17 @@ class SiteCalendar:
                 commands=self.society.interactive._commands(), task="society_calendar_answer", about=ident)
         except Exception:
             log.exception("the invitation could not be looked at")
-            self._ask_user(event, "Your agent could not look at it.")
+            self._leave(event, "Your agent could not look at it.")
             return
-        made = made or {"answer": "ask"}
+        made = made or {"answer": "leave"}
         passed = bool(verdict.get("ok")) and verdict.get("read", True) is not False and not verdict.get("block")
         answer = made.get("answer")
         if answer in RESPONSES and passed:
             try:
                 self.respond(ident, answer, by="agent", why=str(made.get("why") or ""))
             except Exception as exc:
-                self._ask_user(event, f"Your agent would answer “{answer}”, but it could not: {exc}"[:600])
+                said = self.society.refused_words(exc) if getattr(exc, "status", 0) else str(exc)
+                self._leave(event, f"Your agent would answer “{answer}”, but it could not: {said}"[:600])
             else:
                 if made.get("for_user"):
                     from ..agent.reports import did
@@ -684,9 +649,9 @@ class SiteCalendar:
             return
         why = str(made.get("why") or "")
         if answer in RESPONSES:
-            why = f"Your agent would answer “{answer}”: {why} - held back by its review: " \
+            why = f"Your agent would answer “{answer}”: {why} - its review stopped it: " \
                   f"{verdict.get('why') or ''}"
-        self._ask_user(event, why or "Your agent could not tell how you would answer.")
+        self._leave(event, why or "Your agent could not tell how you would answer.")
 
 
-__all__ = ["SiteCalendar", "CALENDAR_MODES", "DEFAULT_MODE", "RESPONSES"]
+__all__ = ["SiteCalendar", "RESPONSES"]

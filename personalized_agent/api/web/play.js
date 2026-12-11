@@ -28,6 +28,7 @@ function playFree(held, depth = 0) {
   if (typeof HTMLCanvasElement !== "undefined" && held instanceof HTMLCanvasElement) {
     if (held === play.canvas || held === play.mini) return;    // the view's own, and the map's on the page
     held.width = 0; held.height = 0;
+    if (held.soft) { playFree(held.soft, depth + 1); held.soft = null; }   // its twin in the page's memory (playFinePixel)
     return;
   }
   const values = held instanceof Map || held instanceof Set ? [...held.values()] : Array.isArray(held) ? held
@@ -103,7 +104,7 @@ const PLAY_RUG_INKS = [["#9b3b2e", "#e9c38a"], ["#2f6b5a", "#e8dcb5"], ["#3a4f8f
                        ["#b8742c", "#f6e7c1"], ["#5b6b2e", "#efe0b0"]];
 const PLAY_SIZES = Object.fromEntries(Object.entries(PLAY_ITEMS).map(([k, v]) => [k, v ? [v[3], v[4]] : [2, 2]]));
 // A progress widget and a great piece: their sizes their own (playItemSize) - these only if none is given.
-Object.assign(PLAY_SIZES, { widget: [2, 2], piece: [3, 3] });
+Object.assign(PLAY_SIZES, { widget: [2, 2], piece: [3, 3], keepsake: [1, 1] });   // a keepsake: its own "w" and "h"
 /* MADE TO HANG (agent/playworld.py; the user, 2026-11-19: "现在为什么还是大量用灯笼这个挂件"): drawn here - a chandelier,
    a hanging plant, a wind chime, a birdcage, a mobile, a hanging cloth. */
 const PLAY_HANGINGS = {
@@ -266,6 +267,56 @@ const PLAY_ZOOM_MOST = 4;
 const PLAY_ZOOM_FAR = 3;
 const PLAY_ZOOM_ON_OPEN = 1;
 const PLAY_WHERE_KEY = "playWhere";
+/* A NEW WORLD OPENS CLOSE, AND ONE SEES NO FARTHER THAN IT IS DRAWN (the user, 2026-11-23: "为什么我一开始的view就可以很大，
+   这是个新世界，一开始我的view应该是很小的"): the zoom is kept with the world it was kept for (its "born") - another
+   world opens at PLAY_ZOOM_ON_OPEN, the kept one let go (one kept before this, a bare number, let go too). And how far
+   out one may look follows what is drawn so far (playDrawnBox): out only to the first step whose view holds all of it -
+   a house and a little land round it, little more than that; farther as the world grows, PLAY_ZOOM_FAR past a tile's
+   own at most. Zooming in as before. */
+const PLAY_ZOOM_ROOM = { closed: 2, open: 6 };    // tiles round what is drawn: the house alone; a land's ground round its places
+function playZoomKept(born) {
+  let kept = null;
+  try { kept = JSON.parse(localStorage.getItem(PLAY_ZOOM_KEY) || "null"); } catch (_err) { kept = null; }
+  return kept && typeof kept === "object" && born && kept.born === born && Number.isFinite(kept.zoom) ? kept.zoom : PLAY_ZOOM_ON_OPEN;
+}
+function playZoomKeep() {
+  try {
+    localStorage.setItem(PLAY_ZOOM_KEY, JSON.stringify({ zoom: play.zoom, born: (play.world && play.world.born) || "" }));
+  } catch (_err) { /* this time only */ }
+}
+/* What is drawn of the world laid (its places, its landmarks' squares, its roads), with the ground round it: [x0, y0,
+   x1, y1] in tiles - once for each laid world. The house alone: the house and a tile or two. */
+function playDrawnBox(map) {
+  if (!map) return null;
+  if (map.drawnBox !== undefined) return map.drawnBox;
+  let box = null;
+  const add = (x0, y0, x1, y1) => {
+    box = box ? [Math.min(box[0], x0), Math.min(box[1], y0), Math.max(box[2], x1), Math.max(box[3], y1)] : [x0, y0, x1, y1];
+  };
+  for (const one of map.zones || []) if (one.rect) add(...one.rect);
+  if (!map.closed) {
+    for (const one of map.landmarks || []) if (one.square) add(...one.square);
+    for (const key of (map.paths ? map.paths.keys() : [])) { const [x, y] = key.split(",").map(Number); add(x, y, x + 1, y + 1); }
+  }
+  if (box) {
+    const room = map.closed ? PLAY_ZOOM_ROOM.closed : PLAY_ZOOM_ROOM.open;
+    box = [box[0] - room, box[1] - room, box[2] + room, box[3] + room];
+  }
+  map.drawnBox = box;
+  return box;
+}
+/* The farthest zoom out: the first step out from a tile's own (0) whose view, `width` x `height` pixels, holds the
+   drawn box whole - never past PLAY_ZOOM_FAR, never nearer than 0. Nothing drawn: as far as ever. */
+function playZoomFarthest(base, width, height, box) {
+  const floor = 1 - base - PLAY_ZOOM_FAR;
+  if (!box) return floor;
+  const wide = box[2] - box[0], tall = box[3] - box[1];
+  for (let z = 0; z > floor; z -= 1) {
+    const whole = base + z, scale = whole >= 1 ? whole : Math.pow(2, whole - 1);
+    if (width / (PLAY_TILE * scale) >= wide && height / (PLAY_TILE * scale) >= tall) return z;
+  }
+  return floor;
+}
 
 /* Where the walker is, kept - while it walks (now and then), and when the view shuts or is hidden. */
 function playKeepWhere() {
@@ -286,7 +337,8 @@ function playEl() {
   box.setAttribute("aria-label", "Play");
   box.innerHTML = `<canvas class="side-play-canvas" tabindex="0" data-play-label="Your world - walk with the arrow keys" aria-label="${escapeHtml(playWords("Your world - walk with the arrow keys"))}"></canvas>
     <p class="side-play-hint" data-play-say="Arrow keys to walk, WASD to look around, Shift to run, Space to jump, E to look, Q for the next thing, M for the map">${escapeHtml(playWords("Arrow keys to walk, WASD to look around, Shift to run, Space to jump, E to look, Q for the next thing, M for the map"))}</p>
-    <p class="side-play-off" hidden data-play-say="Your world is not growing - switched off in Settings > Modules > Play world.">${escapeHtml(playWords("Your world is not growing - switched off in Settings > Modules > Play world."))}</p>
+    <p class="side-play-off" hidden data-play-say="Your world is not growing - switched off in Settings > Functions > Play.">${
+      (typeof gotoLinkify === "function" ? gotoLinkify : (html) => html)(escapeHtml(playWords("Your world is not growing - switched off in Settings > Functions > Play.")))}</p>
     <div class="side-play-corner"><p class="side-play-growing" hidden></p>
     <canvas class="side-play-mini" width="336" height="256" data-play-label="Map of your world" aria-label="${escapeHtml(playWords("Map of your world"))}"
       data-play-title="Map of your world - press or drag to look there, an arrow key to come back; press twice to make it larger or smaller" title="${escapeHtml(playWords("Map of your world - press or drag to look there, an arrow key to come back; press twice to make it larger or smaller"))}"></canvas></div>
@@ -328,7 +380,7 @@ function playEl() {
   new ResizeObserver(() => playFit()).observe(box);
   play.canvas.addEventListener("pointerdown", () => play.canvas.focus());
   play.canvas.addEventListener("blur", () => setTimeout(() => playNote(`the world lost the keys to ${playNoteKeys()}`), 0));
-  try { play.zoom = Number(localStorage.getItem(PLAY_ZOOM_KEY)) || 0; } catch (_err) { play.zoom = 0; }
+  play.zoom = PLAY_ZOOM_ON_OPEN;              // as kept for this world once it is loaded (playOpen, playZoomKept)
   box.querySelector(".side-play-zoom").addEventListener("click", (event) => {
     const step = event.target.closest && event.target.closest("[data-play-zoom]");
     if (step) playZoom(Number(step.dataset.playZoom));
@@ -341,10 +393,43 @@ function playEl() {
     if (event.target.closest && event.target.closest("[data-play-map]")) playMiniToggle();
     if (event.target.closest && event.target.closest("[data-play-power]")) playPowerSet(!playPowered());
   });
+  // THE VIEW MOVED BY THE POINTER AT ITS EDGE (the user, 2026-11-21: "我的鼠标在play的时候，放在屏幕特别左边，右边，上边，下边会支持
+  // 移动"; "按住shift移动加快"): within PLAY_EDGE_PAN_PX of a side, the view moves that way as W A S D move it (and faster
+  // with Shift); away from the edges, or off the view, it stops.
+  play.canvas.addEventListener("mousemove", (event) => {
+    const rect = play.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top, m = PLAY_EDGE_PAN_PX;
+    const ways = new Set();
+    if (x < m) ways.add("left"); else if (x > rect.width - m) ways.add("right");
+    if (y < m) ways.add("up"); else if (y > rect.height - m) ways.add("down");
+    play.edgePan = ways;
+    // ITS POINTER AN ARROW THAT WAY (the user, 2026-11-21: "鼠标移动的时候，鼠标要变成箭头的形式"): n, s, e, w - or a corner's.
+    const way = `${ways.has("up") ? "n" : ways.has("down") ? "s" : ""}${ways.has("left") ? "w" : ways.has("right") ? "e" : ""}`;
+    play.canvas.style.cursor = way ? playEdgeCursor(way) : "";
+    play.running = event.shiftKey || play.running;
+    if (ways.size) {
+      if (!play.lookAt) play.lookAt = [play.me.x, play.me.y];
+      playRun();
+    }
+  });
+  play.canvas.addEventListener("mouseleave", () => { play.edgePan = null; play.canvas.style.cursor = ""; });
   play.canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     event.stopPropagation();                   // the world's, not the panel's
+    // ROUND THE POINTER, NOT THE MIDDLE (the user, 2026-11-21: "鼠标view放大的时候 ... 要改成以我鼠标为中心放大"): what is under
+    // the pointer stays under it - the view then looks there (play.lookAt) till a step is taken, as WASD's look does.
+    const rect = play.canvas.getBoundingClientRect();
+    const ratio = rect.width ? play.canvas.width / rect.width : 1;
+    const px = (event.clientX - rect.left) * ratio - play.canvas.width / 2;
+    const py = (event.clientY - rect.top) * ratio - play.canvas.height / 2;
+    const before = PLAY_TILE * play.scale, middle = play.lookAt || [play.me.x, play.me.y];
+    const under = [middle[0] + px / before, middle[1] + py / before];
     playZoom(event.deltaY < 0 ? 1 : -1);
+    const after = PLAY_TILE * play.scale;
+    if (after !== before && Math.hypot(px, py) > 4 * ratio) {
+      play.lookAt = [under[0] - px / after, under[1] - py / after];
+      playDraw();
+    }
   }, { passive: false });
   box.querySelector(".side-play-card").addEventListener("click", (event) => {
     const picture = event.target.closest && event.target.closest("img");
@@ -375,11 +460,29 @@ function playNoteSend() {
   playFirst.sent = true;
   api.post("/api/play/note", { notes: playFirst.notes.slice(0, PLAY_NOTES_MOST) }).catch(() => {});
 }
+/* AFTER THE FIRST MINUTE, WHERE IT HELD (the user, 2026-11-21: "我现在在的这个位置还是会卡"): each task of the page longer
+   than PLAY_LATER_TASK_MS and each frame slower than PLAY_SLOW_FRAME_MS, with where the walker stood, the zoom and how many
+   vehicles were heard - kept a while and told at most every PLAY_LATER_EVERY_MS (debugger mode only, as the first seconds). */
+const PLAY_LATER_TASK_MS = 250, PLAY_LATER_EVERY_MS = 30000, PLAY_LATER_MOST = 30;
+const playLater = { notes: [], timer: 0 };
+function playLaterNote(what) {
+  if (!playFirst.sent || !play.on || play.off || playLater.notes.length >= PLAY_LATER_MOST) return;
+  const heard = typeof playSound !== "undefined" && playSound.passing ? playSound.passing.size : 0;
+  playLater.notes.push(`${new Date().toTimeString().slice(0, 8)} ${what}; walker ${play.me.x.toFixed(1)},${play.me.y.toFixed(1)}`
+    + ` zoom ${Number(play.zoom || 1).toFixed(2)} vehicles heard ${heard}`);
+  if (!playLater.timer) playLater.timer = setTimeout(playLaterSend, PLAY_LATER_EVERY_MS);
+}
+function playLaterSend() {
+  playLater.timer = 0;
+  const notes = playLater.notes.splice(0);
+  if (notes.length) api.post("/api/play/note", { notes, later: true }).catch(() => {});
+}
 (function playWatchThePage() {
   try {
     new PerformanceObserver((list) => {
       for (const one of list.getEntries()) {
         if (one.duration >= PLAY_LONG_TASK_MS) playNote(`the page held ${Math.round(one.duration)}ms (from ${Math.round(one.startTime - playFirst.at)}ms)`);
+        if (one.duration >= PLAY_LATER_TASK_MS) playLaterNote(`the page held ${Math.round(one.duration)}ms`);
       }
     }).observe({ type: "longtask", buffered: false });
   } catch (_err) { /* not in this browser */ }
@@ -419,15 +522,17 @@ async function playOpen() {
   if (typeof sideBoard !== "undefined" && sideBoard.open && typeof sideBoardClose === "function") sideBoardClose();   // no small screen in play
   playPressed();
   playAvatarOff(true);
-  playSoundStart();                            // opened by a press: the page may make sound now
+  // opened by a press: the page may make sound now. ITS OWN MOMENT (the user, 2026-11-24: "你现在的play还是一闪一闪的，你看看"
+  // - the page held 1002 ms as Play opened): the sound's start (a new AudioContext, ~350-470 ms on Windows) in a task
+  // of its own, not in the one that opens the view - pressed already, the page may still make sound then.
+  setTimeout(playSoundStart, 0);
   play.canvas.focus({ preventScroll: true });  // the keys the world's at once, not the button's while it loads
   await playLoadSheets();
   await playLoadWorld();
   // AS IT WAS LEFT (the user, 2026-11-20: "你每次切换到play的时候，要保存上一次退出的view size"): the zoom it was closed
   // at, the walker in the middle; the first time ever, a close look (2026-11-17: "比较narrow的view").
-  let kept = null;
-  try { kept = localStorage.getItem(PLAY_ZOOM_KEY); } catch (_err) { kept = null; }
-  play.zoom = kept !== null && kept !== "" && Number.isFinite(Number(kept)) ? Number(kept) : PLAY_ZOOM_ON_OPEN;
+  // A new world: a close look again (2026-11-23, playZoomKept).
+  play.zoom = playZoomKept(play.world && play.world.born);
   playFit();
   playWhere();
   // NEVER OPENED BOXED IN (the user, 2026-11-18: "还是刚刚的问题，一开始不能移动"): a place grown full since it was left
@@ -456,9 +561,15 @@ function playPowerSet(on) {
 /* EVERYTHING PLAY HOLDS, LET GO (switched off): its world and map, the blocks laid and drawn, the map's pictures, the
    tiles and pictures made, its timers and sound - the page keeps nothing of it; turned on, all is loaded again. */
 function playUnload() {
+  // EVERY CACHE OF PICTURES (the user, 2026-11-23: the side panel at 2 GB after Play was shut - the great pieces', the
+  // coasters' and the clouds' pictures, and the sky's small canvases, had been added after this list and were kept;
+  // tests/test_play_layers.py holds every `play.X = play.X || new Map()` to being let go here).
   for (const held of [play.chunks, play.wallTiles, play.pictures, play.materialTiles, play.madeTiles, play.wallFaces,
                       play.fineThings, play.svgPieces, play.floorPixels, play.miniBase, play.miniBuilding,
-                      typeof playSky === "object" && playSky ? playSky.night : null]) {
+                      play.pieces, play.coasters, play.cloudPictures, play.keepsakeSprites,
+                      typeof playSky === "object" && playSky ? playSky.night : null,
+                      typeof playSky === "object" && playSky ? playSky.weatherSmall : null,
+                      typeof playSky === "object" && playSky ? playSky.nightSmall : null]) {
     try { playFree(held); } catch (_err) { /* let go all the same */ }
   }
   if (playKeepWorker) { try { playKeepWorker.terminate(); } catch (_err) { /* gone */ } }
@@ -471,23 +582,53 @@ function playUnload() {
   play.map = null;
   play.world = null;
   play.lookAt = null;
-  if (play.chunks) playChunksClear();
+  if (play.chunks) playChunksClear(false);         // the old pictures too
   if (play.wallTiles) play.wallTiles.clear();
   if (play.pictures && play.pictures.clear) play.pictures.clear();
   play.miniBase = null; play.miniBuilding = null; play.miniKept = null; play.miniKeptDirty = null;
   play.materialTiles = {}; play.madeTiles = {};
   // AND THE PICTURES MADE FOR IT (2026-11-20: after switching off, 98 pixel pictures, 34 great pieces and 31 wall faces
   // were still held - their pixels in the page's memory and the GPU's, never in the scripts' own count).
+  // NONE OF THEM MADE ANOTHER KIND OF THING (the user, 2026-11-24: "为什么我现在关闭play的按钮，memory使用还是居高不下"):
+  // one never made - `svgPieces` - became a plain object here, and Play opened again after its minute threw at the
+  // first frame ("play.svgPieces is not iterable", playLetGoFar). Let go, it is made again as it was.
   for (const name of ["fineThings", "svgPieces", "wallFaces"]) {
     const kept = play[name];
-    if (kept instanceof Map) kept.clear(); else play[name] = {};
+    if (kept instanceof Map) kept.clear(); else play[name] = null;
   }
   play.miniWhole = null; play.signLifts = null; play.region = null; play.zone = null; play.near = null;
   if (play.floorPixels) play.floorPixels.clear();
-  if (typeof playSky === "object" && playSky) playSky.night = null;   // the night's own canvas, as large as the view
+  play.keepsakeList = null; play.keepsakeListOf = null;
+  for (const name of ["pieces", "coasters", "cloudPictures", "chunkAsked", "svgPiecesWaiting", "keepsakeSprites"]) {
+    if (play[name] instanceof Map) play[name].clear();
+  }
+  if (typeof playSky === "object" && playSky) {
+    playSky.night = null;                            // the night's own canvas, as large as the view
+    playSky.weatherSmall = null; playSky.nightSmall = null;
+  }
   play.birds = []; play.critters = []; play.dust = [];
   if (play.canvas) { play.canvas.width = 1; play.canvas.height = 1; }
   if (play.mini) { play.mini.getContext("2d").clearRect(0, 0, play.mini.width, play.mini.height); }
+  // AND WHAT IT IS DRAWN AND HEARD WITH (the user, 2026-11-24: "为什么我现在关闭play的按钮，memory使用还是居高不下"): the
+  // tile sheets' pictures, the rooms' materials (asked for again when it opens: it had kept only that they were asked,
+  // and opened again its rooms had no floors of their own), the sound's own context with every piece of music and
+  // sound it had made ready (a tune decoded is tens of MB), and the store of blocks' open handle.
+  play.sheets = {};
+  play.materialsLoaded = null;
+  playSoundLetGo();
+  if (playChunkDbOpen) { playChunkDbOpen.then((db) => { try { if (db) db.close(); } catch (_err) { /* closed */ } }); playChunkDbOpen = null; }
+}
+/* THE SOUND LET GO OF WHOLE (playUnload): its context closed, its music and sounds made ready dropped, its timers ended -
+   opened again, playSoundStart makes it all anew (play-sound.js, which asks for a context only when it has none). */
+function playSoundLetGo() {
+  if (typeof playSound !== "object" || !playSound) return;
+  try { if (typeof playSoundStop === "function") playSoundStop(); } catch (_err) { /* stopped all the same */ }
+  clearInterval(playSound.timer); clearTimeout(playSound.fireTimer); clearInterval(playSound.birds);
+  const ctx = playSound.ctx;
+  Object.assign(playSound, { ctx: null, out: null, music: null, effects: null, ambience: null, noise: null, musicIn: null,
+                             beds: null, heard: null, tracks: null, sfx: null, trackNow: null, trackName: "", passing: null,
+                             pending: null, timer: 0, fireTimer: 0, birds: 0 });
+  if (ctx && typeof ctx.close === "function") ctx.close().catch(() => {});
 }
 
 function playClose() {
@@ -504,7 +645,10 @@ function playClose() {
   clearTimeout(play.letGoTimer);
   play.letGoTimer = setTimeout(() => { if (!play.on) playUnload(); }, PLAY_KEPT_SHUT_MS);
 }
-const PLAY_KEPT_SHUT_MS = 60000;
+// LET GO OF AT ONCE, NEARLY (the user, 2026-11-24: "为什么我现在关闭play的按钮，memory使用还是居高不下"): kept a minute, a
+// Play just shut held all it had - ~500 MB of the GPU's and ~200 MB of the page's in a test - for that minute; now a
+// moment only, for a press that opens it again at once. Opened later, it loads again (its blocks from the store).
+const PLAY_KEPT_SHUT_MS = 3000;
 
 /* The avatar off the screen while it walks here; back when the view shuts, or the panel is put away. */
 function playAvatarOff(on) {
@@ -723,13 +867,15 @@ function playToggle() {
 function playPlace() {
   const head = document.querySelector("#notes-page .notes-head");
   const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-  play.el.style.top = `${Math.round((head ? head.getBoundingClientRect().bottom : 0) / zoom)}px`;
+  // NO STRIP OF THE CHAT SHOWING BETWEEN THE HEAD AND IT (the user, 2026-11-22: "这个似乎有个毛边是什么" - rounded, it sat a
+  // pixel or two under the head and the chat's words showed through): down, and one pixel under the head.
+  play.el.style.top = `${Math.max(0, Math.floor((head ? head.getBoundingClientRect().bottom : 0) / zoom) - 1)}px`;
 }
 
 function playZoom(step) {
   if (step === 0) play.zoom = 0; else play.zoom += step;
-  try { localStorage.setItem(PLAY_ZOOM_KEY, String(play.zoom)); } catch (_err) { /* this time only */ }
   playFit();
+  playZoomKeep();                              // as far as it went (playFit holds it within the world drawn)
 }
 
 function playFit() {
@@ -740,7 +886,8 @@ function playFit() {
   play.canvas.height = Math.max(1, Math.round(box.height * ratio));
   // About fourteen tiles across at first, whole pixels each: crisp - then as zoomed.
   const base = Math.max(1, Math.round(play.canvas.width / (14 * PLAY_TILE)));
-  play.zoom = Math.max(1 - base - PLAY_ZOOM_FAR, Math.min(PLAY_ZOOM_MOST, play.zoom));
+  play.zoom = Math.max(playZoomFarthest(base, play.canvas.width, play.canvas.height, playDrawnBox(play.map)),
+                       Math.min(PLAY_ZOOM_MOST, play.zoom));
   const whole = base + play.zoom;
   play.scale = whole >= 1 ? whole : Math.pow(2, whole - 1);
   play.ctx.imageSmoothingEnabled = false;
@@ -817,7 +964,9 @@ function playLoadSheets() {
    agent/playworld.py _translate); the world shown in the one chosen - what has no words of that language yet, as it
    was written. Chosen again in settings: the world shown again in it. */
 const PLAY_WORDS = ["name", "why", "room_idea", "grounds_name", "summary", "floor_text", "card_title", "news_text",
-                    "feeling", "to_them", "look", "task_note", "fun_fact", "task_title"];   // a land's feeling and its words to them; a card's lines (agent/playworld.py _words_of)
+                    "feeling", "to_them", "look", "task_note", "fun_fact", "task_title",
+                    // A KEEPSAKE'S CARD (agent/playkeepsakes.py CARD_WORDS; 2026-11-24): its moment, its surprise, its design
+                    "moment_what", "moment_project", "keepsake_idea", "surprise", "design_poem", "design_music", "design_painting", "design_how"];   // a land's feeling and its words to them; a card's lines (agent/playworld.py _words_of)
 /* Whether words hold another language than the one shown (agent/playworld.py _not_in - the same test). */
 function playNotIn(text, language) {
   const words = String(text || "");
@@ -923,16 +1072,24 @@ async function playLoadWorld() {
   // MORE COMING WHILE IT IS BEHIND (the user, 2026-11-19: "这个是停滞了吗，怎么没有adding more了"): growing now, or not yet
   // caught up - between two parts too - "adding more", and looked at again.
   play.growing = Boolean(said.growing || said.behind);
+  // NOT ENOUGH TOKENS, SAID WHERE IT SAYS IT IS ADDING MORE - NOT AN ERROR (the user, 2026-11-22: "包括play什么的暂停，也要让
+  // 他知道是token不够而不是没有subscription"): its calls held for the subscription's room, or a usage limit met
+  // (agent/playworld.py held) - when it should come back, and looked at again each minute meanwhile.
+  play.held = said.held && typeof said.held === "object" && Object.keys(said.held).length ? said.held : null;
   playStatus();
   play.el.querySelector(".side-play-off").hidden = said.grows !== false;
-  if (play.growing) setTimeout(() => {
+  if (play.growing || play.held) setTimeout(() => {
     if (!play.on) return;
     const began = performance.now();
     playLoadWorld().then(() => { playDraw(); playNote(`the world loaded again in ${Math.round(performance.now() - began)}ms`); });
-  }, 8000);
+  }, play.held ? 60000 : 8000);
   const language = playLanguage();
   if (play.world && play.worldText === fresh && play.worldLanguage === language) return;
-  const first = !play.world;
+  const first = !play.world, bornBefore = play.world && play.world.born;
+  // the marks of what is laid and drawn now, under the world as it was - the same world grown, in the same words
+  const carry = !first && said.world && said.world.born === bornBefore && play.worldLanguage === language
+    ? playCarryMarks(play.map) : null;
+  const areaBefore = play.area;
   play.world = playInLanguage(said.world, language);
   // THE AGENT'S MADE THINGS AND FLOORS (agent/playmade.py): each thing a kind of its size, drawn from its picture.
   play.made = said.made || { items: {}, floors: {}, walls: {} };
@@ -951,14 +1108,23 @@ async function playLoadWorld() {
   await playRouteMemoReady(play.area);                  // the ways found the last time this world was laid
   setTimeout(playChunkStorePrune, 20000);                 // the store of blocks kept within its most
   play.map = playLay(play.world, play.area);
+  // what did not change kept as it is (playCarryOver): its ground laid, its clouds, its pictures (playChunksClear)
+  const same = carry && play.area === areaBefore ? playCarryOver(carry, play.map) : null;
   setTimeout(playRouteMemoKeep, 4000);                    // kept once laid (and its lines found)
   setTimeout(playRouteMemoKeep, 30000);
   // The minimap drawn again for this world - out of sight, the one shown kept till the new one is whole; the first
   // time, as it comes.
-  if (play.miniBase && play.mini && !play.mini.hidden) playMiniBase(true);
+  // THE MAP HIDDEN, ITS PICTURE KEPT TOO (the user, 2026-11-24: "现在play 移动屏幕还是会闪烁，而且走路也会一卡一卡的"): far
+  // out the view is the map's picture - let go when the map was hidden (M), the next frame was the dark alone and the
+  // land came back block by block, at each new part of the world (every few seconds while it grows). The same
+  // world's, in the same area: drawn again out of sight too, the old one shown till then.
+  const sameMap = play.miniBase && play.miniBase.area === play.area && bornBefore === play.world.born;
+  if (play.miniBase && play.mini && (!play.mini.hidden || sameMap)) playMiniBase(true);
   else play.miniBase = null;
   play.zoneKinds = null;
-  playChunksClear();
+  playChunksClear(bornBefore === play.world.born, same);  // the same world grown: its old pictures shown till drawn again
+  // ANOTHER WORLD DRAWN WHILE IT IS OPEN (2026-11-23): a close look at it, as at a world opened new (playZoomKept).
+  if (!first && bornBefore !== play.world.born) { play.zoom = PLAY_ZOOM_ON_OPEN; playFit(); playZoomKeep(); }
   if (first) {
     const home = play.map.zones.length ? play.map.zones[0].zone : play.world.zones[0];
     const at = playDoor(home);
@@ -1004,7 +1170,8 @@ function playWallTile(piece) {
   set();
   const tex = (play.wallFaces || {})[face];
   if (!tex || tex === "loading") return canvas;           // not kept: made again once its face is drawn
-  c.globalCompositeOperation = "source-atop"; c.globalAlpha = 0.9; c.drawImage(tex, 0, 0);
+  // its face's twin in the page's memory, as this tile is (playSoftOf) - not read back from the GPU
+  c.globalCompositeOperation = "source-atop"; c.globalAlpha = 0.9; c.drawImage(playSoftOf(tex), 0, 0);
   c.globalCompositeOperation = "multiply"; c.globalAlpha = 0.45; set();
   c.globalCompositeOperation = "destination-in"; c.globalAlpha = 1; set();
   play.wallTiles.set(piece, canvas);
@@ -1051,6 +1218,11 @@ function playLetGoFar(c0, c1, r0, r1, half) {
       if (play.chunkAsked) play.chunkAsked.delete(key);      // asked again from the store when it comes back
     }
   }
+  for (const key of [...((play.chunksBefore && play.chunksBefore.keys()) || [])]) {   // the old pictures far off too
+    const isHalf = key.endsWith("h"), [cx, cy] = key.replace("h", "").split(",").map(Number);
+    if (isHalf !== half || out(cx, cy, R)) { playFree(play.chunksBefore.get(key)); play.chunksBefore.delete(key); }
+  }
+  if (play.chunksBefore && !play.chunksBefore.size) play.chunksBefore = null;
   if (play.map && play.map.laid) {
     const wx = Math.floor(play.me.x / PLAY_CHUNK), wy = Math.floor(play.me.y / PLAY_CHUNK);
     for (const key of [...play.map.laid.keys()]) {
@@ -1069,41 +1241,130 @@ function playLetGoFar(c0, c1, r0, r1, half) {
 function playMoving() {
   return Boolean((play.keys && play.keys.size) || (play.pan && play.pan.size) || play.ride || playRunning);
 }
-/* THE BLOCKS ROUND THE VIEW, MADE READY WHILE NOTHING HAPPENS (2026-11-20, "复用"): a ring a block wide about what is in
-   sight, laid and drawn one at a time when the page is idle - walked into, they are there. */
-function playPrepareSoon() {
-  if (play.preparing || typeof requestIdleCallback !== "function") return;
-  play.preparing = true;
-  requestIdleCallback((deadline) => {
-    play.preparing = false;
-    if (!play.on || play.off || !play.map || playMoving() || deadline.timeRemaining() < 8) return;
-    const size = PLAY_TILE * play.scale, chunkSize = PLAY_CHUNK * size, canvas = play.canvas;
-    if (play.scale < 0.5) return;
-    const c0 = Math.floor(play.camera.x / chunkSize) - 1, c1 = Math.floor((play.camera.x + canvas.width) / chunkSize) + 1;
-    const r0 = Math.floor(play.camera.y / chunkSize) - 1, r1 = Math.floor((play.camera.y + canvas.height) / chunkSize) + 1;
-    play.chunksWanted = Math.max(play.chunksWanted || 0, (c1 - c0 + 1) * (r1 - r0 + 1) + 4);
-    for (let cy = r0; cy <= r1; cy += 1) {
-      for (let cx = c0; cx <= c1; cx += 1) {
-        const half = play.scale < 1, key = playChunkKey(cx, cy, half);
-        if (!play.chunks.has(key)) {
-          // FROM THE STORE FIRST (playChunkFromStore): drawn anew only when it has none; asked, it draws when read
-          const state = playChunkFromStore(cx, cy, half);
-          if (state === "asking") continue;
-          if (state === "missing") {
-            playChunk(cx, cy, half);                           // one, then the next idle moment
-            playPrepareSoon();
-            return;
-          }
-        }
-        // drawn: its block laid too, for what moves on it - while idle, one at a time
-        if (play.scale >= 1 && !play.map.laid.has(`${cx},${cy}`) && cx > c0 && cx < c1 && cy > r0 && cy < r1) {
-          playBlock(play.map, cx, cy);
-          playPrepareSoon();
-          return;
-        }
-      }
+/* WALKING SMOOTH, THE LAND IN SIGHT DRAWN ALL THE SAME (the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的").
+   Before (after "你现在还是跑步的时候屏幕会一闪一闪的" - land run into shown as the map's blur till each stop), a whole
+   block was laid, or drawn, every 250 ms while moving: ~100-200 ms of the page's thread in one frame, four jerks a
+   second. Now each is laid and painted in steps (play-regions.js playLaySteps, playChunkPaintSteps), a few
+   milliseconds of each frame - PLAY_PREP_MOVING_MS while moving, PLAY_PREP_STILL_MS standing - and more while the page
+   is idle between frames (requestIdleCallback), in this order (playPrepWanted): the walker's own block laid; the blocks
+   in sight not drawn; the blocks in sight laid (its bushes, its water moving, its lamps); the walker's next block the
+   way it goes; then PLAY_PREP_AHEAD rows of blocks past the edge it goes towards, drawn before they come into sight;
+   standing, the ring round the view. Each asked of the store first (read off the page's thread). Zoomed out past a
+   tile's own size, while moving, nothing in sight laid (2026-11-20: "view很大的时候（比如1/2的时候)，拖动还是卡"). */
+const PLAY_PREP_MOVING_MS = 6, PLAY_PREP_STILL_MS = 12, PLAY_PREP_IDLE_MS = 8, PLAY_PREP_AHEAD = 2;
+/* The way the view goes: the keys held, the view's W A S D, the pointer at an edge - else as the view moved since the
+   last frame (a ride, a walk to a place). [dx, dy], each -1, 0 or 1. */
+function playPrepWay() {
+  const ways = new Set([...(play.keys || []), ...(play.pan || []), ...(play.edgePan || [])]);
+  let dx = (ways.has("right") ? 1 : 0) - (ways.has("left") ? 1 : 0), dy = (ways.has("down") ? 1 : 0) - (ways.has("up") ? 1 : 0);
+  const was = play.prepCamera, now = [play.camera.x, play.camera.y];
+  play.prepCamera = now;
+  if (!dx && !dy && was) { dx = Math.sign(Math.round(now[0] - was[0])); dy = Math.sign(Math.round(now[1] - was[1])); }
+  return [dx, dy];
+}
+/* What is to be made ready, most wanted first: [cx, cy, drawn (its picture too, else laid only), urgent (in sight or
+   under the walker: frames run on till it is done)]. */
+function playPrepWanted(c0, c1, r0, r1, half, moving, far) {
+  const out = [], had = new Set();
+  const add = (cx, cy, draw, urgent) => {
+    const key = `${cx},${cy},${draw ? 1 : 0}`;
+    if (!had.has(key)) { had.add(key); out.push([cx, cy, draw, urgent]); }
+  };
+  const [mx, my] = (play.lookAt || [play.me.x, play.me.y]).map((v) => v / PLAY_CHUNK);
+  const nearest = (list) => list.sort((p, q) => Math.hypot(p[0] + 0.5 - mx, p[1] + 0.5 - my) - Math.hypot(q[0] + 0.5 - mx, q[1] + 0.5 - my));
+  const wx = Math.floor(play.me.x / PLAY_CHUNK), wy = Math.floor(play.me.y / PLAY_CHUNK);
+  const [dx, dy] = playPrepWay();
+  add(wx, wy, false, true);                                  // where the walker stands: its steps, laid
+  const sight = [];
+  for (let cy = r0; cy <= r1; cy += 1) for (let cx = c0; cx <= c1; cx += 1) sight.push([cx, cy]);
+  nearest(sight);
+  const drawn = !far && !(moving && half);                   // zoomed out and moving: what is in sight stands in
+  if (drawn) {
+    for (const [cx, cy] of sight) add(cx, cy, true, true);
+    for (const [cx, cy] of sight) add(cx, cy, false, true);
+  }
+  if (dx || dy) add(wx + dx, wy + dy, false, false);        // the walker's next block, laid before it is walked into
+  if (!drawn) return out;
+  if (moving && !half && (dx || dy)) {
+    // AHEAD: the rows of blocks past the edge it goes towards, the nearest first
+    for (let k = 1; k <= PLAY_PREP_AHEAD; k += 1) {
+      const ahead = [], col = dx > 0 ? c1 + k : c0 - k, row = dy > 0 ? r1 + k : r0 - k;
+      if (dx) for (let cy = r0 - (dy < 0 ? k : 0); cy <= r1 + (dy > 0 ? k : 0); cy += 1) ahead.push([col, cy]);
+      if (dy) for (let cx = c0 - (dx < 0 ? k : 0); cx <= c1 + (dx > 0 ? k : 0); cx += 1) ahead.push([cx, row]);
+      for (const [cx, cy] of nearest(ahead)) add(cx, cy, true, false);
+      if (k === 1) for (const [cx, cy] of ahead) add(cx, cy, false, false);
     }
-  }, { timeout: 2000 });
+  } else if (!moving) {
+    // STANDING: the ring a block wide round the view (2026-11-20, "复用") - walked into, they are there
+    const ring = [];
+    for (let cy = r0 - 1; cy <= r1 + 1; cy += 1) {
+      for (let cx = c0 - 1; cx <= c1 + 1; cx += 1) if (cx < c0 || cx > c1 || cy < r0 || cy > r1) ring.push([cx, cy]);
+    }
+    for (const [cx, cy] of nearest(ring)) add(cx, cy, true, false);
+  }
+  // last, the nine round the walker laid: what is heard (playHeard) from them
+  for (let cy = wy - 1; cy <= wy + 1; cy += 1) for (let cx = wx - 1; cx <= wx + 1; cx += 1) add(cx, cy, false, false);
+  return out;
+}
+/* The work of making ready, in `list`'s order, for `ms` at most: each block's picture asked of the store first, laid a
+   little (playBlockSlice), painted a little (playChunkSlice). { spent, painted (pictures made whole), left (time ran
+   out first), urgent (on one in sight or under the walker) }. */
+function playPrepWork(list, half, ms) {
+  // enough when the next step - as long as the longest so far - would run past `ms` (one step at the least)
+  const start = performance.now();
+  let last = start, longest = 0;
+  const enough = () => {
+    const now = performance.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+    return now - start + longest > ms;
+  };
+  const out = { spent: 0, painted: 0, left: false, urgent: false };
+  const map = play.map;
+  for (const [cx, cy, draw, urgent] of list) {
+    if (!map || play.map !== map) break;
+    const laid = map.laid.has(`${cx},${cy}`);
+    if (draw) {
+      if (play.chunks.has(playChunkKey(cx, cy, half))) continue;
+      // FROM THE STORE FIRST (playChunkFromStore): drawn anew only when it has none; asked, it draws when read
+      const state = playChunkFromStore(cx, cy, half);
+      if (state !== "missing") continue;
+    } else if (laid) continue;
+    if (enough()) { out.left = true; out.urgent = urgent; break; }
+    if (!laid && !playBlockSlice(map, cx, cy, enough)) { out.left = true; out.urgent = urgent; break; }
+    if (!draw) continue;
+    if (enough()) { out.left = true; out.urgent = urgent; break; }
+    if (!playChunkSlice(cx, cy, half, enough)) { out.left = true; out.urgent = urgent; break; }
+    out.painted += 1;
+  }
+  out.spent = performance.now() - start;
+  return out;
+}
+/* This frame's share of the work (PLAY_PREP_MOVING_MS / PLAY_PREP_STILL_MS) - however many times the frame is drawn
+   (a picture read from the store draws it again). */
+function playPrepFrame(list, half, moving) {
+  const now = performance.now(), budget = moving ? PLAY_PREP_MOVING_MS : PLAY_PREP_STILL_MS;
+  if (!play.prepFrame || now - play.prepFrame.at > 16) play.prepFrame = { at: now, spent: 0 };
+  const ms = budget - play.prepFrame.spent;
+  if (ms <= 0.5) return { spent: 0, painted: 0, left: true, urgent: list.length > 0 && list[0][3] };
+  const out = playPrepWork(list, half, ms);
+  play.prepFrame.spent += out.spent;
+  return out;
+}
+/* MORE WHILE THE PAGE IS IDLE: between frames, what the frames left (play.prepList), PLAY_PREP_IDLE_MS at a time; a
+   picture made whole for the view drawn at once when nothing else draws it. */
+function playPrepIdle() {
+  if (play.prepIdle || typeof requestIdleCallback !== "function") return;
+  play.prepIdle = true;
+  requestIdleCallback((deadline) => {
+    play.prepIdle = false;
+    if (!play.on || play.off || !play.map || !play.prepList) return;
+    const ms = deadline.didTimeout ? 3 : Math.min(PLAY_PREP_IDLE_MS, deadline.timeRemaining() - 1);
+    if (ms < 2) { playPrepIdle(); return; }
+    const done = playPrepWork(play.prepList, play.prepHalf, ms);
+    if (done.painted && !playRunning) playDraw();           // shown now (and the rest asked again from there)
+    else if (done.left) playPrepIdle();
+  }, { timeout: 1000 });
 }
 function playChunkKey(cx, cy, half) { return half ? `${cx},${cy}h` : `${cx},${cy}`; }
 /* The ways found the last time this world was laid in this area (play-regions.js playRoute), read before it is laid. */
@@ -1134,11 +1395,75 @@ function playRouteMemoKeep() {
   });
 }
 /* All the blocks' pictures let go of - freed at once (a new world, new tiles, a picture come in). */
-function playChunksClear() {
+/* THE BLOCKS DRAWN AGAIN, THE OLD SHOWN TILL THEN (the user, 2026-11-23: "而且你现在play走路的时候屏幕一闪一闪的"): every
+   block was let go at once each time something it shows came in - a floor's picture loaded (one at a time, in a new
+   world many), the materials' tiles, the hangings, the world reloaded while it grows (every few seconds) - and while
+   the walker walks none is laid, so each was the dark or the map's blurred picture of it till the walk stopped: the
+   whole view blinking. Now the old pictures are kept aside (play.chunksBefore) and drawn where a block is not yet drawn
+   again; each let go when its new one is there, or when it is far from the view. `keepShown` false (another area, Play
+   let go of): all let go at once. */
+// `same`: the blocks (cx,cy) whose marks did not change (playCarryOver) - their pictures stay as they are.
+function playChunksClear(keepShown = true, same = null) {
   if (!play.chunks) return;
-  for (const one of play.chunks.values()) playFree(one);
-  play.chunks.clear();
+  const before = play.chunksBefore || new Map();
+  for (const [key, one] of [...play.chunks]) {
+    if (keepShown && same && same.has(key.replace("h", ""))) {
+      if (before.has(key)) { playFree(before.get(key)); before.delete(key); }    // an older one of it, not needed
+      continue;
+    }
+    play.chunks.delete(key);
+    if (!keepShown) { playFree(one); continue; }
+    if (before.has(key) && before.get(key) !== one) playFree(before.get(key));
+    before.set(key, one);
+  }
+  if (!keepShown) { for (const one of before.values()) playFree(one); before.clear(); }
+  play.chunksBefore = before.size ? before : null;
   if (play.chunkAsked) play.chunkAsked.clear();
+  // the pictures half painted too (playChunkSlice): painted with what is let go of, or of another world
+  if (play.painting) { for (const job of play.painting.values()) playFree(job.canvas); play.painting.clear(); }
+}
+/* WHAT DID NOT CHANGE, KEPT AS IT IS WHEN THE WORLD COMES AGAIN (the user, 2026-11-24: "你现在的play还是一闪一闪的，你看
+   看"): a world that grows is sent again every few seconds, and each time every block was let go - its picture asked
+   of the store again or painted anew, its ground laid anew (and till then no bush, no moving water, no lamp's light,
+   no cloud of it), the night's dark made again as each came back: the view blinking at each new part of the world.
+   Each block's mark (playMiniSig - what it is made of, as far as it reaches) is taken under the world as it was
+   (playCarryMarks, before play.world changes), and after the new world is laid the blocks whose marks are the same
+   keep their ground laid, their clouds and their pictures (playCarryOver, playChunksClear `same`); only the others
+   are laid and drawn again, their old pictures shown till then. */
+function playCarryMarks(map) {
+  if (!map || !map.laid) return null;
+  const keys = new Set(map.laid.keys());
+  for (const key of play.chunks.keys()) keys.add(key.replace("h", ""));
+  const marks = new Map();
+  for (const key of keys) {
+    const [cx, cy] = key.split(",").map(Number);
+    if (Number.isFinite(cx) && Number.isFinite(cy)) marks.set(key, playMiniSig(map, cx, cy));
+  }
+  return { map, marks };
+}
+function playCarryOver(carry, next) {
+  const same = new Set();
+  if (!carry || !next || !next.laid) return same;
+  const was = carry.map;
+  // THE CLOUDS AS THEY WERE, EVERY BLOCK'S (far out they are drawn from these alone - all of them were gone till the
+  // map was made again, the whole sky blinking at each new part of the world): a block laid again, or drawn again on
+  // the map, puts its own in their place.
+  if (was.cloudsSeen && was.cloudsSeen.size) next.cloudsSeen = new Map(was.cloudsSeen);
+  for (const [key, mark] of carry.marks) {
+    const [cx, cy] = key.split(",").map(Number);
+    if (playMiniSig(next, cx, cy) !== mark) continue;
+    same.add(key);
+    if (was.laid.has(key) && !next.laid.has(key)) next.laid.set(key, was.laid.get(key));
+  }
+  return same;
+}
+/* A block drawn again: its old picture let go. */
+function playChunkBeforeGone(key) {
+  const before = play.chunksBefore && play.chunksBefore.get(key);
+  if (!before) return;
+  if (before !== play.chunks.get(key)) playFree(before);
+  play.chunksBefore.delete(key);
+  if (!play.chunksBefore.size) play.chunksBefore = null;
 }
 /* BLOCKS DRAWN ONCE, KEPT (the user, 2026-11-20: "4个都做" - what was drawn reused): each block's picture, as drawn,
    kept in the page's own store (IndexedDB, in the panel's folder) with the mark of what made it (playMiniSig) - drawn
@@ -1148,12 +1473,13 @@ function playChunksClear() {
    carries a print of the drawing's own code and grounds (playChunkDrawing), so a block drawn another way is drawn
    anew by itself; PLAY_CHUNK_KEPT_VERSION is left for what that print cannot see (a tile sheet's picture). At most
    PLAY_CHUNKS_STORED_MOST kept, the oldest kept let go. */
-const PLAY_CHUNK_KEPT_VERSION = 1, PLAY_CHUNK_DB = "play-blocks", PLAY_CHUNKS_STORED_MOST = 1500;
+const PLAY_CHUNK_KEPT_VERSION = 2, PLAY_CHUNK_DB = "play-blocks", PLAY_CHUNKS_STORED_MOST = 1500;
 let playChunkDrawingPrint = null;
 function playChunkDrawing() {
   if (playChunkDrawingPrint) return playChunkDrawingPrint;
   let text = "";
   for (const one of [playChunk, playChunkPaint, playTile, playWallTile, playLight, playThing, playFloorArt, playLayBlock,
+                     playLandRims, playRimMark, playRimsOf, playPixelDisc, playChunkPaintSteps, playLaySteps,
                      typeof playFinePixel === "function" ? playFinePixel : null]) {
     if (typeof one === "function") text += one.toString();
   }
@@ -1213,6 +1539,7 @@ function playChunkFromStore(cx, cy, half) {
     if (!bitmap || play.map !== map || !play.on) { if (bitmap) bitmap.close(); play.chunkAsked.set(key, "missing"); if (play.on) playDraw(); return; }
     play.chunkAsked.set(key, "kept");
     play.chunks.set(key, bitmap);
+    playChunkBeforeGone(key);
     playDraw();
   }).catch(() => { play.chunkAsked.set(key, "missing"); });
   return "asking";
@@ -1279,9 +1606,429 @@ function playChunkKeep(cx, cy, half, canvas) {
     });
   }, "image/png"));
 }
+/* EACH LAND'S EDGE IN ITS THEME'S OWN WAYS (the user, 2026-11-21: "天空之城这块地，这个地的边缘变成白云状的块"; "硬边可以有好几种，
+   让模型交错着选 - 比如有部分是云朵，有部分是你的黑底的"; "每个主题有自己的代码边，好几种，agent可以挑着设计"): where a land
+   meets what is past it (the dark, the open sea, the sky, space), its edge drawn one of its theme's ways (PLAY_RIMS_OF) -
+   those the art director chose for it (region.rims: agent/playmuse.py RIMS_OF), alternating along it in stretches, else
+   its theme's first two. "plain" is the edge as it falls, nothing drawn. On the land's last row and a tile or two past it;
+   each mark inside its own tile, so blocks meet without a seam. */
+const PLAY_RIMS_OF = {
+  meadow: ["grass", "flowers", "bushes"], autumn: ["leaves", "grass", "mist"], enchanted: ["flowers", "stardust", "mist"],
+  desert: ["dunes", "pebbles", "plain"], seaside: ["foam", "dunes", "pebbles"], forest: ["bushes", "roots", "grass"],
+  highland: ["pebbles", "grass", "mist"], snow: ["snowdrift", "icicles", "plain"], city: ["neon", "plain", "pebbles"],
+  farmland: ["grass", "reeds", "flowers"], cavern: ["pebbles", "plain", "crystals"], lakeside: ["reeds", "foam", "grass"],
+  toytown: ["candyfloss", "sweets", "plain"], underwater: ["bubbles", "coral", "plain"], skycity: ["clouds", "balustrade", "cloud_wisps"],
+  castle: ["crenels", "hedge", "pebbles"], chinese: ["mountain_mist", "bamboo", "plain"], space: ["asteroids", "stardust", "plain"],
+  scifi: ["neon", "plain", "stardust"], graveyard: ["mist", "pebbles", "plain"], christmas: ["snowdrift", "icicles", "sweets"],
+  newyear: ["confetti", "plain", "snowdrift"], halloween: ["pumpkins", "mist", "leaves"], valentine: ["hearts", "flowers", "candyfloss"],
+  funfair: ["confetti", "neon", "plain"], botanical: ["flowers", "bushes", "grass"], primeval: ["bushes", "lava_glow", "roots"],
+  zoo: ["grass", "bushes", "pebbles"], ruins: ["pebbles", "overgrowth", "plain"], wasteland: ["rust_debris", "overgrowth", "plain"],
+};
+// how each is drawn: puffs (round heaps: body, shade, highlight), blocks, strokes, rings, dots, a glowing line, icicles
+const PLAY_RIM_LOOKS = {
+  // BIG, HEAVY CLOUD (the user, 2026-11-21: "你这个边缘应该是大团的厚重的白云"): the sky next to the land filled with it, its
+  // outer edge in great round heaps, shaded below, lit above.
+  // CUMULUS OVER THE EDGE (the user, 2026-11-21: "大团的厚重的白云"; "云朵实际占用的格子要超过1格，能够部分覆盖那个里面的黑色
+  // （但是碰撞体积只有一格，人走上去像在云下走）"): drawn as a layer of their own over the walker (playCloudsOverDraw) -
+  // nothing in the ground's tiles.
+  clouds: { how: "over", out: 1 },
+  cloud_wisps: { how: "over", out: 1 },                    // long flat wisps, drawn over (playCloudsOverDraw)
+  mountain_mist: { how: "puff", body: "rgba(214, 224, 232, 0.85)", shade: "rgba(160, 178, 196, 0.6)", r: [4, 7], out: 2 },
+  mist: { how: "puff", body: "rgba(200, 210, 205, 0.55)", shade: "rgba(150, 165, 160, 0.4)", r: [4, 7], out: 2 },
+  snowdrift: { how: "puff", body: "#f4f8fc", shade: "#b9cde3", r: [3, 6], out: 1 },
+  dunes: { how: "puff", body: "#e6cd8f", shade: "#c4a466", r: [4, 7], out: 1 },
+  foam: { how: "puff", body: "#f2fbff", shade: "#8fc7e6", r: [2, 4], out: 1 },
+  bushes: { how: "puff", body: "#4f8f3a", shade: "#2f5e24", light: "#7dbb5a", r: [3, 6], out: 1 },
+  hedge: { how: "block", body: "#3f7a34", shade: "#244d1f", size: [5, 9], out: 1 },
+  leaves: { how: "puff", body: "#d9822b", shade: "#8f4a17", light: "#f2b45a", r: [2, 5], out: 1 },
+  candyfloss: { how: "puff", body: "#ffd6ec", shade: "#f29cc8", light: "#ffffff", r: [4, 7], out: 2 },
+  coral: { how: "puff", body: "#ff8a7a", shade: "#c25a5a", light: "#ffc2a8", r: [2, 4], out: 1 },
+  pumpkins: { how: "puff", body: "#ff7a1a", shade: "#a8480c", light: "#ffb35a", r: [2, 4], out: 1 },
+  overgrowth: { how: "puff", body: "#3c6b2e", shade: "#22401b", light: "#5f9443", r: [2, 5], out: 1 },
+  lava_glow: { how: "puff", body: "rgba(255, 110, 40, 0.8)", shade: "rgba(150, 40, 10, 0.7)", light: "#ffd04a", r: [2, 4], out: 1 },
+  pebbles: { how: "block", body: "#8f939a", shade: "#5c6067", size: [2, 5], out: 1 },
+  asteroids: { how: "block", body: "#5b5866", shade: "#34323d", size: [3, 7], out: 2 },
+  crenels: { how: "block", body: "#9a958a", shade: "#5f5a50", size: [5, 7], out: 1 },
+  rust_debris: { how: "block", body: "#8a4b2a", shade: "#4d2a17", size: [2, 6], out: 1 },
+  crystals: { how: "block", body: "#9ad8ff", shade: "#5a7fd0", size: [2, 4], out: 1 },
+  sweets: { how: "dots", colours: ["#ff6fa8", "#7fd8ff", "#fff06a", "#9aff8a"], size: 3, count: 4, out: 1 },
+  confetti: { how: "dots", colours: ["#ff4a4a", "#ffd700", "#4ad8ff", "#ff7df5", "#7dff6a"], size: 2, count: 6, out: 2 },
+  hearts: { how: "dots", colours: ["#ff6fa8", "#ff9ec0"], size: 3, count: 3, out: 1 },
+  flowers: { how: "dots", colours: ["#ffffff", "#ffe14a", "#ff9ed8", "#9ad8ff"], size: 2, count: 4, out: 1, under: "#5f9a43" },
+  stardust: { how: "dots", colours: ["#ffffff", "#ffe9a8", "#bcd4ff"], size: 1, count: 6, out: 2 },
+  grass: { how: "strokes", colour: "#5f9a43", dark: "#3f6f2c", length: [3, 6], count: 6, out: 1 },
+  reeds: { how: "strokes", colour: "#8a9a4a", dark: "#5a6a2c", length: [6, 11], count: 5, out: 1 },
+  bamboo: { how: "strokes", colour: "#7fae4a", dark: "#4f7a2c", length: [9, 14], count: 3, out: 1, thick: 2 },
+  roots: { how: "strokes", colour: "#6b4a2c", dark: "#3f2a17", length: [3, 7], count: 4, out: 1, slant: true },
+  bubbles: { how: "rings", colour: "rgba(220, 245, 255, 0.85)", r: [1, 4], count: 3, out: 2 },
+  neon: { how: "line", colour: "#3fe0ff", glow: "rgba(63, 224, 255, 0.35)", second: "#ff4fd8", out: 0 },
+  icicles: { how: "icicles", colour: "#dff3ff", shade: "#9ec9e6", out: 1 },
+  // a white balustrade of sculpted stone along a sky land's last row: its rail, its balusters, a post now and then
+  // its posts gold-capped (the user, 2026-11-21: "可以加金色柱头，有种罗马风")
+  balustrade: { how: "balustrade", colour: "#f7f9fc", light: "#ffffff", shade: "#dde4ee", line: "#bcc6d4",
+                gold: "#e2b84a", goldLight: "#fff0b0", goldShade: "#a07a24", out: 0 },
+};
+const PLAY_RIM_FAR = 3, PLAY_RIM_STRETCH = 9;
+function playPixelDisc(context, cx, cy, r) {
+  for (let dy = -r; dy <= r; dy += 1) {
+    const half = Math.floor(Math.sqrt(r * r - dy * dy));
+    context.fillRect(Math.round(cx - half), Math.round(cy + dy), half * 2 + 1, 1);
+  }
+}
+/* The ways a land's edge is drawn: those chosen for it of its theme's, else its theme's first two. */
+function playRimsOf(region) {
+  const own = PLAY_RIMS_OF[region && region.biome] || PLAY_RIMS_OF.meadow;
+  const chosen = ((region && region.rims) || []).filter((one) => own.includes(one));
+  return chosen.length ? chosen : own.slice(0, 2);
+}
+/* One tile's mark of one way, inside the tile (tx, ty in pixels of the block); `near` 1 on the edge, 2 a tile past it. */
+function playRimMark(context, look, px, py, wx, wy, near, side, past = false) {
+  const at = (k, r) => [px + Math.round(r + playHash(wx, wy, 411 + k) * Math.max(0, 14 - 2 * r)),
+                        py + Math.round(r + playHash(wx, wy, 421 + k) * Math.max(0, 14 - 2 * r))];
+  const many = near > 1 ? 0.6 : 1;
+  if (look.how === "over") return;                         // drawn over all, apart (playCloudsOverDraw)
+  if (look.how === "puff" && look.mass && past) {
+    // a cloud's mass: the sky within its reach filled whole, shaded along its bottom; its outermost row heaped round
+    if (near < look.out) {
+      context.fillStyle = look.body; context.fillRect(px, py, 16, 16);
+      context.fillStyle = look.shade; context.fillRect(px, py + 13, 16, 3);
+      context.fillStyle = look.light; playPixelDisc(context, px + 5 + Math.floor(playHash(wx, wy, 551) * 6), py + 5, 3);
+      return;
+    }
+    for (let k = 0; k < 4; k += 1) {
+      const r = Math.round(look.r[0] + playHash(wx, wy, 401 + k) * (look.r[1] - look.r[0]));
+      const [cx, cy] = at(k, r);
+      context.fillStyle = look.shade; playPixelDisc(context, cx, Math.min(py + 15 - r, cy + 1), r);
+      context.fillStyle = look.body; playPixelDisc(context, cx, cy, r);
+      context.fillStyle = look.light; playPixelDisc(context, cx - Math.ceil(r / 3), cy - Math.ceil(r / 3), Math.max(1, Math.floor(r / 3)));
+    }
+    return;
+  }
+  if (look.how === "puff") {
+    const puffs = Math.max(1, Math.round(3 * many));
+    for (let k = 0; k < puffs; k += 1) {
+      const r = Math.round(look.r[0] + playHash(wx, wy, 401 + k) * (look.r[1] - look.r[0]) * (near > 1 ? 0.7 : 1));
+      const [cx, cy] = at(k, r);
+      context.fillStyle = look.shade; playPixelDisc(context, cx + 1, cy + 1, r);
+      context.fillStyle = look.body; playPixelDisc(context, cx, cy, r);
+      if (look.light && r > 2) { context.fillStyle = look.light; playPixelDisc(context, cx - Math.ceil(r / 3), cy - Math.ceil(r / 3), Math.max(1, Math.floor(r / 3))); }
+    }
+  } else if (look.how === "block") {
+    const n = Math.max(1, Math.round(3 * many));
+    for (let k = 0; k < n; k += 1) {
+      const w = Math.round(look.size[0] + playHash(wx, wy, 431 + k) * (look.size[1] - look.size[0]));
+      const h = Math.max(2, Math.round(w * (0.6 + 0.5 * playHash(wx, wy, 441 + k))));
+      const x = px + Math.floor(playHash(wx, wy, 451 + k) * (15 - w)), y = py + Math.floor(playHash(wx, wy, 461 + k) * (15 - h));
+      context.fillStyle = look.shade; context.fillRect(x + 1, y + 1, w, h);
+      context.fillStyle = look.body; context.fillRect(x, y, w, h);
+    }
+  } else if (look.how === "dots") {
+    // A BED, NOT A DASH (the user, 2026-11-23: "旁边这些东西是什么" - the green under the flowers was one 12 x 4 bar in
+    // every tile, the same place in each, so a row of them read as a ruled dashed line): ragged, each tile its own -
+    // its ends and its height by where it is, now and then none.
+    if (look.under && near === 1 && playHash(wx, wy, 497) < 0.8) {
+      context.fillStyle = look.under;
+      const from = Math.floor(playHash(wx, wy, 498) * 5), to = 16 - Math.floor(playHash(wx, wy, 499) * 5);
+      for (let x = from; x < to; x += 2) {
+        const h = 2 + Math.floor(playHash(wx * 16 + x, wy, 496) * 4);
+        context.fillRect(px + x, py + 14 - h, Math.min(2, to - x), h);
+      }
+    }
+    const n = Math.round(look.count * many);
+    for (let k = 0; k < n; k += 1) {
+      context.fillStyle = look.colours[Math.floor(playHash(wx, wy, 471 + k) * look.colours.length)];
+      const x = px + Math.floor(playHash(wx, wy, 481 + k) * (15 - look.size)), y = py + Math.floor(playHash(wx, wy, 491 + k) * (15 - look.size));
+      context.fillRect(x, y, look.size, look.size);
+    }
+  } else if (look.how === "strokes") {
+    if (near > 1) return;
+    for (let k = 0; k < look.count; k += 1) {
+      const length = Math.round(look.length[0] + playHash(wx, wy, 501 + k) * (look.length[1] - look.length[0]));
+      const x = px + 1 + Math.floor(playHash(wx, wy, 511 + k) * 13), base = py + 15;
+      context.fillStyle = k % 2 ? look.dark : look.colour;
+      const thick = look.thick || 1;
+      for (let s = 0; s < length; s += 1) {
+        const lean = look.slant ? Math.round((s / length) * 3 * (k % 2 ? 1 : -1)) : 0;
+        const xx = Math.max(px, Math.min(px + 15 - thick, x + lean));
+        context.fillRect(xx, base - s, thick, 1);
+      }
+    }
+  } else if (look.how === "rings") {
+    for (let k = 0; k < look.count; k += 1) {
+      const r = Math.round(look.r[0] + playHash(wx, wy, 521 + k) * (look.r[1] - look.r[0]));
+      const [cx, cy] = at(k + 5, r);
+      context.fillStyle = look.colour;
+      for (let a = 0; a < 12; a += 1) context.fillRect(Math.round(cx + Math.cos(a / 12 * Math.PI * 2) * r), Math.round(cy + Math.sin(a / 12 * Math.PI * 2) * r), 1, 1);
+    }
+  } else if (look.how === "line") {
+    if (near > 1 || !side) return;
+    const colour = playHash(Math.floor(wx / 5), Math.floor(wy / 5), 531) < 0.5 ? look.colour : (look.second || look.colour);
+    context.fillStyle = look.glow;
+    const [sx, sy] = side;
+    if (sx) context.fillRect(sx > 0 ? px + 11 : px + 1, py, 4, 16); else context.fillRect(px, sy > 0 ? py + 11 : py + 1, 16, 4);
+    context.fillStyle = colour;
+    if (sx) context.fillRect(sx > 0 ? px + 13 : px + 2, py, 1, 16); else context.fillRect(px, sy > 0 ? py + 13 : py + 2, 16, 1);
+  } else if (look.how === "balustrade") {
+    // FINE, NOT HEAVY (the user, 2026-11-21: "栏杆不够大，不够白"; then "栏杆细一点，精美一点"): a slender white balustrade - a
+    // narrow rail lit along its top, vase-shaped balusters, now and then a post with its cap and a ball - pale lines.
+    if (near > 1 || !side) return;
+    const [sx, sy] = side;
+    const post = Math.floor(playHash(Math.floor(wx / 3), Math.floor(wy / 3), 561) * 3) === 0;
+    const W = look.colour, S = look.shade, O = look.line, L = look.light || W;
+    if (sy) {                                               // along the top or the bottom: seen from the front
+      const top = py + 5, depth = 8;                        // its rail at top + 0..1, its base at top + 7
+      context.fillStyle = O; context.fillRect(px, top - 1, 16, 1); context.fillRect(px, top + depth, 16, 1);
+      context.fillStyle = W; context.fillRect(px, top, 16, 2); context.fillRect(px, top + depth - 1, 16, 1);
+      context.fillStyle = L; context.fillRect(px, top, 16, 1);                         // the rail lit along its top
+      context.fillStyle = S; context.fillRect(px, top + 2, 16, 1);                     // its shade under the rail
+      const vase = [1, 2, 2, 1, 1];                                                    // a baluster's width, row by row
+      for (let x = 1; x < 16; x += 3) {
+        vase.forEach((w, row) => {
+          context.fillStyle = W; context.fillRect(px + x, top + 2 + row, w, 1);
+          if (w > 1) { context.fillStyle = S; context.fillRect(px + x + 1, top + 2 + row, 1, 1); }
+        });
+      }
+      if (post) {
+        context.fillStyle = O; context.fillRect(px + 6, top - 3, 5, 12);
+        context.fillStyle = W; context.fillRect(px + 7, top - 2, 3, 10);
+        context.fillStyle = S; context.fillRect(px + 9, top - 1, 1, 9);
+        const G = look.gold || W, GL = look.goldLight || L, GS = look.goldShade || O;
+        context.fillStyle = GS; context.fillRect(px + 5, top - 3, 7, 1);               // its cap, gold
+        context.fillStyle = G; context.fillRect(px + 6, top - 4, 5, 1);
+        context.fillStyle = G; context.fillRect(px + 7, top - 5, 3, 1);                // and its ball, gold, lit
+        context.fillStyle = GL; context.fillRect(px + 7, top - 5, 1, 1);
+        context.fillStyle = GS; context.fillRect(px + 7, top + depth - 1, 3, 1);       // a gold band at its foot
+      }
+    } else {                                                // along its left or its right: seen from above
+      const rail = sx > 0 ? px + 10 : px + 3;
+      context.fillStyle = S; context.fillRect(sx > 0 ? rail + 4 : rail - 2, py, 1, 16);   // its side, toward the sky
+      context.fillStyle = O; context.fillRect(rail - 1, py, 1, 16); context.fillRect(rail + 3, py, 1, 16);
+      context.fillStyle = W; context.fillRect(rail, py, 3, 16);
+      context.fillStyle = L; context.fillRect(rail, py, 1, 16);                          // lit along one side
+      context.fillStyle = S; context.fillRect(rail + 2, py, 1, 16);
+      for (let y = 2; y < 16; y += 4) {                                                // its balusters' little knobs
+        context.fillStyle = O; context.fillRect(rail - 2, py + y, 1, 1); context.fillRect(rail + 4, py + y, 1, 1);
+        context.fillStyle = W; context.fillRect(rail - 1, py + y, 5, 1);
+      }
+      if (post) {                                                                    // a post: a round gold cap, lit
+        const G = look.gold || W, GL = look.goldLight || L, GS = look.goldShade || O;
+        context.fillStyle = GS; context.fillRect(rail - 1, py + 6, 5, 5); context.fillRect(rail - 2, py + 7, 7, 3);
+        context.fillStyle = G; context.fillRect(rail, py + 7, 3, 3); context.fillRect(rail - 1, py + 8, 5, 1);
+        context.fillStyle = GL; context.fillRect(rail, py + 7, 1, 1);
+      }
+    }
+  } else if (look.how === "icicles") {
+    if (near > 1) return;
+    for (let k = 0; k < 4; k += 1) {
+      const x = px + 1 + k * 4, length = 3 + Math.floor(playHash(wx, wy, 541 + k) * 7);
+      for (let s = 0; s < length; s += 1) {
+        const w = Math.max(1, 3 - Math.floor(s * 3 / length));
+        context.fillStyle = s === 0 ? look.shade : look.colour;
+        context.fillRect(x + Math.floor((3 - w) / 2), py + s, w, 1);
+      }
+    }
+  }
+}
+function playLandRims(context, block, x0, y0, rows = [0, PLAY_CHUNK]) {
+  // THE HOUSE ALONE HAS NO LAND'S EDGE (the user, 2026-11-23, of green bars with coloured dots in a row along the top
+  // and down the side of a new world's house, grass tufts below it, in the dark: "旁边这些东西是什么"): while the first
+  // land is closed, all past the house's walls is dark (play-regions.js index.closed) - and its edge was drawn as a
+  // land's, a meadow's flowers and grass on the walls and the tile past them. Its walls are its edge.
+  if (play.map && play.map.closed) return;
+  const M = PLAY_LAY_MARGIN, W = block.W, H = block.ground.length / W, none = block.none;
+  let any = false;
+  for (let k = 0; k < none.length && !any; k += 5) any = Boolean(none[k]);
+  if (!any) return;
+  const regions = (play.map && play.map.regions) || [];
+  // ITS ROWS `rows` ONLY (playChunkPaintSteps paints a block's edge a few rows at a time), and each ring round a tile
+  // looked over once - not the whole square again for each ring (the user, 2026-11-24: "走路会一卡一卡的": ~50 ms a
+  // block at the land's edge, in one go); the same tile found first, so the same edge drawn.
+  for (let ty = rows[0]; ty < Math.min(PLAY_CHUNK, rows[1]); ty += 1) {
+    for (let tx = 0; tx < PLAY_CHUNK; tx += 1) {
+      const bx = tx + M, by = ty + M, here = Boolean(none[by * W + bx]);     // past the land's edge
+      // how far from the other side - the land, for a tile past it; what is past, for one of the land - and which way
+      let near = 0, side = null;
+      for (let r = 1; r <= PLAY_RIM_FAR && !near; r += 1) {
+        for (let dy = -r; dy <= r && !near; dy += 1) {
+          const y = by + dy;
+          if (y < 0 || y >= H) continue;
+          const edgeRow = dy === -r || dy === r;
+          for (let dx = -r; dx <= r; dx += edgeRow ? 1 : 2 * r) {
+            const x = bx + dx;
+            if (x < 0 || x >= W || Boolean(none[y * W + x]) === here) continue;
+            near = r; side = Math.abs(dx) >= Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)];
+            break;
+          }
+        }
+      }
+      if (!near || (!here && near > 1)) continue;          // the land's own last row only; past it a tile or two
+      const region = regions[block.owner[by * W + bx]] || regions[0];
+      const ways = playRimsOf(region);
+      const wx = x0 + tx, wy = y0 + ty;
+      // ALTERNATING ALONG IT, in stretches (PLAY_RIM_STRETCH tiles about): which of its ways this stretch is
+      const way = ways[Math.min(ways.length - 1, Math.floor(playNoise(wx, wy, 77, PLAY_RIM_STRETCH) * ways.length))];
+      const look = PLAY_RIM_LOOKS[way];
+      if (!look || way === "plain" || (here && near > (look.out || 0))) continue;
+      playRimMark(context, look, tx * 16, ty * 16, wx, wy, near, here ? null : side, here);
+    }
+  }
+}
+/* A SKY LAND IN A SEA OF CLOUD (the user, 2026-11-21: "大团的厚重的白云"; "云朵实际占用的格子要超过1格，能够部分覆盖那个里面的
+   黑色（但是碰撞体积只有一格，人走上去像在云下走）"; "有点像泡沫铺在云边缘，没有一种城市被云包围的感觉"): where its edge is drawn
+   in clouds (playRimsOf, its stretches), a big soft clump every three tiles or so on the sky beside it, its middle pulled
+   over the land; out in its sky, three or four tiles off, a far layer, bluer and paler, drawn behind; where its edge is in
+   wisps, long flat ones. Each clump a few great puffs heaped, flat below - shaded only round its outline and in a fold or
+   two low in it, lit above left. Found once for each block laid (kept on it); each picture made once at 16 pixels a tile
+   and drawn over the walker, scaled, before the sky. What stops a step is the edge as it was. */
+const PLAY_CUMULUS = { body: "#f6f9fd", light: "#ffffff", shade: "#d6e0ee", deep: "#b0c0d8" };
+const PLAY_CUMULUS_FAR = { body: "#d6e6f6", light: "#e8f2fc", shade: "#bed0e6", deep: "#a5bad6" };
+function playCloudClumps(block) {
+  if (block.cloudClumps) return block.cloudClumps;
+  const out = [];
+  const M = PLAY_LAY_MARGIN, W = block.W, H = block.ground.length / W;
+  const sky = (bx, by) => bx >= 0 && by >= 0 && bx < W && by < H && block.ground[by * W + bx] === "voidSky";
+  const land = (bx, by) => bx >= 0 && by >= 0 && bx < W && by < H && !block.none[by * W + bx];
+  const regions = (play.map && play.map.regions) || [];
+  const x0 = block.cx * PLAY_CHUNK, y0 = block.cy * PLAY_CHUNK;
+  for (let ty = 0; ty < PLAY_CHUNK; ty += 1) {
+    for (let tx = 0; tx < PLAY_CHUNK; tx += 1) {
+      const bx = tx + M, by = ty + M;
+      if (!sky(bx, by)) continue;
+      // the nearest land within the block's margin, and which way it lies
+      let far = 0, lx = 0, ly = 0;
+      for (let r = 1; r <= M && !far; r += 1) {
+        for (let dy = -r; dy <= r && !far; dy += 1) {
+          for (let dx = -r; dx <= r; dx += 1) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) === r && land(bx + dx, by + dy)) { far = r; lx = dx; ly = dy; break; }
+          }
+        }
+      }
+      if (!far || far === 2) continue;
+      const wx = x0 + tx, wy = y0 + ty;
+      const region = regions[block.owner[by * W + bx]] || regions[0];
+      const ways = playRimsOf(region);
+      if (!ways.includes("clouds") && !ways.includes("cloud_wisps")) continue;
+      const way = ways[Math.min(ways.length - 1, Math.floor(playNoise(wx, wy, 77, PLAY_RIM_STRETCH) * ways.length))];
+      const seed = (wx * 73856093) ^ (wy * 19349663);
+      if (far >= 3) {                                     // the far layer, out in the sky (wherever the land has clouds)
+        if (playHash(wx, wy, 621) < 0.07) {
+          out.push({ x: wx + 0.5, y: wy + 0.5, seed, size: Math.round((2.6 + playHash(wx, wy, 631) * 1.6) * 4) / 4, far: true });
+        }
+        continue;
+      }
+      const k = Math.hypot(lx, ly) || 1;
+      if (way === "clouds" && playHash(wx, wy, 601) < 0.34) {
+        out.push({ x: wx + 0.5 + (lx / k) * 0.7, y: wy + 0.5 + (ly / k) * 0.7, seed,
+                   size: Math.round((2.0 + playHash(wx, wy, 611) * 1.4) * 4) / 4 });
+      } else if (way === "cloud_wisps" && playHash(wx, wy, 641) < 0.3) {
+        out.push({ x: wx + 0.5 + (lx / k) * 0.4, y: wy + 0.5 + (ly / k) * 0.4, seed,
+                   size: Math.round((1.6 + playHash(wx, wy, 651) * 1.2) * 4) / 4, wisp: true });
+      }
+    }
+  }
+  out.sort((a, b) => (b.far ? 1 : 0) - (a.far ? 1 : 0) || a.y - b.y);   // the far behind, then from the top down
+  block.cloudClumps = out;
+  return out;
+}
+/* One clump's picture, at 16 pixels a tile - kept by its seed, size and kind. */
+function playCloudPicture(seed, size, kind = "") {
+  play.cloudPictures = play.cloudPictures || new Map();
+  const key = `${seed}:${size}:${kind}`;
+  if (play.cloudPictures.has(key)) return play.cloudPictures.get(key);
+  const T = 16, wisp = kind === "wisp";
+  const w = Math.ceil((size * (wisp ? 3.4 : 2.4) + 1) * T), h = Math.ceil((size * (wisp ? 0.9 : 1.8) + 1) * T);
+  const mx = w / 2, my = h / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const c = canvas.getContext("2d");
+  const colours = kind === "far" ? PLAY_CUMULUS_FAR : PLAY_CUMULUS;
+  if (kind === "far") c.globalAlpha = 0.9;
+  if (wisp) c.globalAlpha = 0.75;
+  const rnd = (k) => playHash(seed & 0xffff, (seed >> 16) & 0xffff, 700 + k);
+  const disc = (cx, cy, rx, ry = rx) => {
+    for (let dy = -Math.floor(ry); dy <= Math.floor(ry); dy += 1) {
+      const half = Math.floor(rx * Math.sqrt(Math.max(0, 1 - (dy * dy) / (ry * ry))));
+      c.fillRect(Math.round(cx - half), Math.round(cy + dy), half * 2 + 1, 1);
+    }
+  };
+  if (wisp) {                                              // a few long, flat streaks, one over another
+    for (let k = 0; k < 3; k += 1) {
+      const cx = mx + (rnd(k * 2 + 1) - 0.5) * size * T, cy = my + (k - 1) * size * 0.22 * T;
+      const rx = (0.7 + rnd(k * 2 + 2) * 0.5) * size * T, ry = (0.14 + rnd(k + 9) * 0.08) * size * T;
+      c.fillStyle = colours.shade; disc(cx + 1, cy + 2, rx, ry);
+      c.fillStyle = colours.body; disc(cx, cy, rx, ry);
+    }
+  } else {
+    const base = my + size * 0.5 * T;
+    const puffs = [];
+    const n = 6 + Math.floor(rnd(0) * 4);
+    for (let k = 0; k < n; k += 1) {
+      const u = rnd(k * 3 + 1) * 2 - 1;                    // across, -1 to 1
+      const r = (0.42 + rnd(k * 3 + 3) * 0.33) * size * T;
+      const top = 1 - Math.pow(Math.abs(u), 1.4);          // higher in the middle: a heap
+      puffs.push([mx + u * size * 0.8 * T, base - r * 0.7 - top * size * 0.55 * T * (0.5 + 0.5 * rnd(k * 3 + 2)), r]);
+    }
+    c.fillStyle = colours.deep;
+    for (const [cx, cy, r] of puffs) disc(cx + 2, Math.min(base + 2, cy + 3), r);   // the outline's shadow, below right
+    c.fillStyle = colours.shade;
+    for (const [cx, cy, r] of puffs) disc(cx, cy, r);
+    c.fillStyle = colours.body;
+    for (const [cx, cy, r] of puffs) disc(cx - r * 0.12, cy - r * 0.16, r * 0.9);   // one lit body over all
+    const lower = [...puffs].sort((p, q) => q[1] - p[1]).slice(0, Math.max(2, Math.floor(puffs.length / 3)));
+    for (const [cx, cy, r] of lower) {                                              // a soft fold low in it
+      c.fillStyle = colours.shade; disc(cx + r * 0.1, cy + r * 0.35, r * 0.55);
+      c.fillStyle = colours.body; disc(cx, cy + r * 0.22, r * 0.55);
+    }
+    c.fillStyle = colours.light;
+    for (const [cx, cy, r] of [...puffs].sort((p, q) => p[1] - q[1]).slice(0, 2)) disc(cx - r * 0.3, cy - r * 0.35, r * 0.4);
+  }
+  if (play.cloudPictures.size > 500) play.cloudPictures.delete(play.cloudPictures.keys().next().value);
+  const picture = { canvas, w, h };
+  play.cloudPictures.set(key, picture);
+  return picture;
+}
+/* Each block's clouds once found - kept with the map's picture of it, so they are seen from far out too ("你现在的白云为什么
+   俯视图看不出来"), where no block is laid. */
+function playCloudsSeen() {
+  if (!play.map) return new Map();
+  return play.map.cloudsSeen || (play.map.cloudsSeen = new Map());
+}
+function playCloudsOverDraw(size, c0, c1, r0, r1, far = false) {
+  const laid = play.map && play.map.laid;
+  if (!laid) return;
+  const { ctx } = play, k = size / 16;
+  const smooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = k < 1;                      // shrunk far out: smoothed, not a speckle
+  // the far layer first, every block's, then the near (a far clump of the next block never over a near one)
+  const clumps = [];
+  const seen = playCloudsSeen();
+  for (let cy = r0 - 1; cy <= r1 + 1; cy += 1) {
+    for (let cx = c0 - 1; cx <= c1 + 1; cx += 1) {
+      const block = far ? null : laid.get(`${cx},${cy}`);
+      if (block) { const found = playCloudClumps(block); seen.set(`${cx},${cy}`, found); clumps.push(...found); }
+      else { const kept = seen.get(`${cx},${cy}`); if (kept) clumps.push(...kept); }
+    }
+  }
+  clumps.sort((a, b) => (b.far ? 1 : 0) - (a.far ? 1 : 0) || a.y - b.y);
+  for (const one of clumps) {
+    const picture = playCloudPicture(one.seed, one.size, one.far ? "far" : one.wisp ? "wisp" : "");
+    const w = picture.w * k, h = picture.h * k;
+    const sx = one.x * size - play.camera.x - w / 2, sy = one.y * size - play.camera.y - h / 2;
+    if (sx > play.canvas.width || sy > play.canvas.height || sx + w < 0 || sy + h < 0) continue;
+    ctx.drawImage(picture.canvas, Math.round(sx), Math.round(sy), Math.round(w), Math.round(h));
+  }
+  ctx.imageSmoothingEnabled = smooth;
+}
 /* A block's ground, roads, floors, what stands about, its light and its things - painted into `context` (at whatever
-   scale it is set to: the screen's block, or the map's, playChunk). */
+   scale it is set to: the screen's block, or the map's, playChunk) - whole, at once. */
 function playChunkPaint(context, block, cx, cy, mini) {
+  const steps = playChunkPaintSteps(context, block, cx, cy, mini);
+  while (!steps.next().done) { /* on to its end */ }
+}
+/* PAINTED A FEW ROWS AT A TIME (the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的"): as a block is laid
+   (play-regions.js playLaySteps), its picture is painted in steps that stop where they are - a few rows of tiles, its
+   edges, its light - over a few frames (playChunkSlice), shown only once it is whole. */
+function* playChunkPaintSteps(context, block, cx, cy, mini) {
   const x0 = cx * PLAY_CHUNK, y0 = cy * PLAY_CHUNK, M = PLAY_LAY_MARGIN;
   for (let ty = 0; ty < PLAY_CHUNK; ty += 1) {
     for (let tx = 0; tx < PLAY_CHUNK; tx += 1) {
@@ -1299,7 +2046,9 @@ function playChunkPaint(context, block, cx, cy, mini) {
         }
       }
     }
+    if (ty % 4 === 3) yield;
   }
+  for (let ty = 0; ty < PLAY_CHUNK; ty += 4) { playLandRims(context, block, x0, y0, [ty, ty + 4]); yield; }
   // EACH ROAD ITS EDGE (the user, 2026-11-20: "路都黏在一块了 ... 还是一团"): where a road meets what is not road, a
   // darker line - a road told from the paved ground of a city, and two roads side by side from each other.
   const paths = play.map && play.map.paths;
@@ -1310,17 +2059,29 @@ function playChunkPaint(context, block, cx, cy, mini) {
         const wx = x0 + tx, wy = y0 + ty;
         const here = paths.get(`${wx},${wy}`);
         if (!here) continue;
-        // where it meets what is not road - or another road, of another stuff
-        const apart = (nx, ny) => { const there = paths.get(`${nx},${ny}`); return !there || (there.material || "") !== (here.material || ""); };
+        // where it meets what is not road - or another road, of another stuff, running BESIDE it (the user, 2026-11-21:
+        // "路和路交界这种不需要线（应该是个T形）": where one road runs into another, no line - a T, a crossing)
+        const same = (x, y, m) => { const r = paths.get(`${x},${y}`); return Boolean(r) && (r.material || "") === m; };
+        const along = (x, y, m, across) => across ? same(x - 1, y, m) || same(x + 1, y, m) : same(x, y - 1, m) || same(x, y + 1, m);
+        const apart = (nx, ny) => {
+          const there = paths.get(`${nx},${ny}`);
+          if (!there) return true;
+          const mine = here.material || "", theirs = there.material || "";
+          if (theirs === mine) return false;
+          const across = ny !== wy;                       // the edge lies across (above or below): side by side if both run along it
+          return along(wx, wy, mine, across) && along(nx, ny, theirs, across);
+        };
         if (apart(wx, wy - 1)) context.fillRect(tx * 16, ty * 16, 16, 2);
         if (apart(wx, wy + 1)) context.fillRect(tx * 16, ty * 16 + 14, 16, 2);
         if (apart(wx - 1, wy)) context.fillRect(tx * 16, ty * 16, 2, 16);
         if (apart(wx + 1, wy)) context.fillRect(tx * 16 + 14, ty * 16, 2, 16);
       }
+      if (ty % 8 === 7) yield;
     }
   }
   // A place's floor made its project's: its logo, a picture the agent drew, its name spelled large (playFloorArt).
   for (const zone of play.world.zones) playFloorArt(context, zone, x0, y0);
+  yield;
   // What stands about (the land's, the theme's, the landmark), then the light of each tile over all of it.
   for (const one of block.deco) {
     if (one.rustle) continue;                   // a bush: drawn each frame (playBushesDraw), to sway when touched
@@ -1334,13 +2095,16 @@ function playChunkPaint(context, block, cx, cy, mini) {
     if (image) context.drawImage(image, col * 17, row * 17, scaled ? 16 : sw * 17 - 1, scaled ? 16 : sh * 17 - 1,
                                  (one.x - x0) * 16, (one.y - up - y0) * 16, sw * 16, sh * 16);
   }
+  yield;
   playLight(context, block);
+  yield;
   // The things in the rooms, top to bottom - in their own colours (the user's pictures among them).
   const items = play.world.items.filter((one) => {
     const [iw, ih] = playItemSize(one);
     return one.x + iw > x0 && one.x < x0 + PLAY_CHUNK && one.y + ih > y0 && one.y < y0 + PLAY_CHUNK;
   }).sort((a, b) => (PLAY_UNDER_KINDS.has(b.kind) - PLAY_UNDER_KINDS.has(a.kind)) || (playLayer(a) - playLayer(b)) || a.y - b.y);
-  for (const item of items) {
+  for (const [n, item] of items.entries()) {
+    if (n && n % 8 === 0) yield;                               // eight things at a time
     const x = (item.x - x0) * 16, y = (item.y - y0) * 16;
     // ITS CARD OF THE WORK AS IT STANDS (agent/playworld.py _mark_card): set aside, faded; under way, its scaffold.
     if (item.card_status === "set_aside") context.globalAlpha = 0.45;
@@ -1362,12 +2126,15 @@ function playChunk(cx, cy, half = false, mini = false) {
   const key = playChunkKey(cx, cy, half);
   if (!mini && play.chunks.has(key)) return play.chunks.get(key);
   const block = playBlock(play.map, cx, cy);            // laid now, if it was not
+  if (!mini && play.painting && play.painting.has(key)) return playChunkSlice(cx, cy, half, () => false);   // begun: on to its end
   const canvas = document.createElement("canvas");
   // FOR THE MAP (`mini`, the user, 2026-11-20: "音乐在view最大的时候一卡一卡的"): drawn at the map's own size, in the page's
   // memory - a block drawn whole on the GPU and shrunk had to be read back from it, the page held for it; not kept.
   if (mini) {
     canvas.width = canvas.height = PLAY_CHUNK * PLAY_MINI_PX;
-    const small = canvas.getContext("2d", PLAY_OFF_PAGE);
+    // NOTHING OF THE GPU'S DRAWN INTO IT (the user, 2026-11-24: "现在play 移动屏幕还是会闪烁，而且走路也会一卡一卡的"): each
+    // tile the GPU held, read back as the block was finished, held the page 150-600 ms a block - drawn from its twin.
+    const small = playSoftContext(canvas.getContext("2d", PLAY_OFF_PAGE));
     small.scale(PLAY_MINI_PX / PLAY_TILE, PLAY_MINI_PX / PLAY_TILE);
     small.imageSmoothingEnabled = true;
     small.imageSmoothingQuality = "high";
@@ -1380,12 +2147,31 @@ function playChunk(cx, cy, half = false, mini = false) {
   canvas.width = canvas.height = PLAY_CHUNK * PLAY_TILE * (half ? 0.5 : 1);
   play.chunkIncomplete = false;                          // set while drawing when a picture in it is still to come
   // THE GPU'S (2026-11-20, "移动会卡"): put on the screen every frame - a software one was sent to the GPU again each
-  // time; at most `chunksWanted` of them kept, let go when Play is switched off (playUnload).
-  const context = canvas.getContext("2d");
+  // time; at most `chunksWanted` of them kept, let go when Play is switched off (playUnload). PAINTED IN THE PAGE'S
+  // MEMORY, THEN COPIED THERE ONCE (playChunkContext, playChunkDone).
+  playChunkPaint(playChunkContext(canvas, half), block, cx, cy, false);
+  return playChunkDone(key, cx, cy, half, canvas);
+}
+/* RUNNING, THE GPU NOT HELD BY THE PAINTING (the user, 2026-11-24: "我现在play, 还是会shift 走的时候，走两步就卡"): a block
+   painted on the GPU - its thousand tiles, a few rows each frame - held the GPU's own thread 16-92 ms at a time while
+   running into land not yet drawn (20-21 such in a 26 s run, 40-44 frames dropped), the page's thread free all along.
+   Now painted in the page's memory (drawing from the GPU's pictures' twins there, playSoftContext - nothing read back),
+   and copied to the GPU in one piece once whole (playChunkDone): none over 16 ms, 5-7 frames dropped. */
+function playChunkContext(canvas, half) {
+  const context = playSoftContext(canvas.getContext("2d", PLAY_OFF_PAGE));
   if (half) context.scale(0.5, 0.5);
   context.imageSmoothingEnabled = false;
-  playChunkPaint(context, block, cx, cy, false);
+  return context;
+}
+/* A block's picture whole: among the blocks drawn, its old one let go, kept in the store. */
+function playChunkDone(key, cx, cy, half, painted) {
+  // the GPU's copy, made once from what was painted in the page's memory (playChunkContext) - that let go of at once
+  const canvas = document.createElement("canvas");
+  canvas.width = painted.width; canvas.height = painted.height;
+  canvas.getContext("2d").drawImage(painted, 0, 0);
+  playFree(painted);
   play.chunks.set(key, canvas);
+  playChunkBeforeGone(key);
   playChunkKeep(cx, cy, half, canvas);
   // Kept within reason: the blocks longest out of sight let go of.
   if (play.chunks.size > Math.max(48, play.chunksWanted || 0)) {
@@ -1396,6 +2182,41 @@ function playChunk(cx, cy, half = false, mini = false) {
   }
   return canvas;
 }
+/* A block's picture painted on a little (the user, 2026-11-24: "走路会一卡一卡的"): its steps (playChunkPaintSteps)
+   until `enough()` says the time is up - its picture once whole, else null (painted on the next time). Its block laid
+   first (play-regions.js playBlockSlice): null till it is. At most PLAY_PAINTING_MOST half painted, the oldest let go;
+   all let go when the pictures are (playChunksClear: a picture come in, another world, Play shut). */
+const PLAY_PAINTING_MOST = 3;
+function playChunkSlice(cx, cy, half, enough) {
+  const key = playChunkKey(cx, cy, half);
+  if (play.chunks.has(key)) return play.chunks.get(key);
+  if (!play.painting) play.painting = new Map();
+  let job = play.painting.get(key);
+  if (!job) {
+    const block = play.map.laid.get(`${cx},${cy}`);
+    if (!block) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = PLAY_CHUNK * PLAY_TILE * (half ? 0.5 : 1);
+    job = { canvas, incomplete: false, steps: playChunkPaintSteps(playChunkContext(canvas, half), block, cx, cy, false) };
+    play.painting.set(key, job);
+    if (play.painting.size > PLAY_PAINTING_MOST) {
+      const [oldKey, old] = play.painting.entries().next().value;
+      playFree(old.canvas);
+      play.painting.delete(oldKey);
+    }
+  }
+  for (;;) {
+    play.chunkIncomplete = false;                        // a picture still to come, told by this one's own steps
+    const step = job.steps.next();
+    job.incomplete = job.incomplete || play.chunkIncomplete;
+    if (step.done) {
+      play.painting.delete(key);
+      play.chunkIncomplete = job.incomplete;
+      return playChunkDone(key, cx, cy, half, job.canvas);
+    }
+    if (enough()) return null;
+  }
+}
 
 /* A THING MADE LARGE (agent/playworld.py item_size: its "scale" - the user, 2026-11-18: "可以是做一个item但是那个Item
    很大"): its tiles, and its picture, that many times its kind's every way. */
@@ -1405,7 +2226,7 @@ function playItemScale(item) {
   return item.picture_url || item.picture ? Math.max(1, Math.min(6, Math.floor(Number(item.scale) || 1))) : 1;
 }
 function playItemSize(item) {
-  if (item.kind === "piece") return [Math.max(1, item.w || 1), Math.max(1, item.h || 1)];
+  if (item.kind === "piece" || item.kind === "keepsake") return [Math.max(1, item.w || 1), Math.max(1, item.h || 1)];
   if (item.kind === "widget") return PLAY_WIDGET_SIZES[item.widget] || (String(item.widget || "").startsWith("field_") ? [3, 2] : [2, 2]);
   const [w, h] = PLAY_SIZES[item.kind] || [1, 1], s = playItemScale(item);
   return [w * s, h * s];
@@ -1437,7 +2258,8 @@ const PLAY_WIDGET_SIZES = {
 function playWidgetProgress(item) {
   const trees = (play.world && play.world.work_trees) || {};
   if (item.card) {
-    const all = Object.values(trees).flat();
+    // its card now - else, gone from its tree, as it last was (agent/playworld.py _keep_gone, 2026-11-22)
+    const all = Object.values(trees).flat().concat(Object.values((play.world && play.world.work_trees_before) || {}).flat());
     const card = all.find((one) => one.id === item.card);
     if (!card) return { share: 0, aside: false };
     if (card.status === "done") return { share: 1, aside: false };
@@ -1448,7 +2270,8 @@ function playWidgetProgress(item) {
       for (const one of all) if (one.parent === id && !under.includes(one)) { under.push(one); todo.push(one.id); }
     }
     const done = under.filter((one) => one.status === "done").length;
-    return { share: under.length ? done / under.length : (card.status === "working" ? 0.5 : 0), aside: false, working: card.status === "working" };
+    const going = card.status === "working" || card.status === "waiting";      // waiting: begun, paused for another's part
+    return { share: under.length ? done / under.length : (going ? 0.5 : 0), aside: false, working: going };
   }
   const zone = play.world && play.world.zones.find((one) => one.id === item.zone);
   const kept = zone && zone.great && ((play.world.great || {})[zone.great] || {});
@@ -1584,6 +2407,7 @@ function playWidgetDraw(context, item, x, y) {
 function playThing(context, item, x, y) {
   if (item.kind === "widget") { playWidgetDraw(context, item, x, y); return; }   // a progress widget: its stage now
   if (item.kind === "piece") return;                     // a great piece: drawn over the world (playPiecesDraw)
+  if (item.kind === "keepsake") { playKeepsakeDraw(context, item, x, y); return; }   // its pixels in a gold edge
   if (PLAY_HANGINGS[item.kind]) { playHangingDraw(context, item.kind, x, y); return; }   // made to hang: drawn here
   if (play.made && (play.made.items || {})[item.kind]) return;   // made by the agent: in fine pixels (playFineThingsDraw)
   if (play.themeHangings && play.themeHangings[item.kind]) { playThemeHangingDraw(context, play.themeHangings[item.kind], x, y); return; }
@@ -1672,6 +2496,136 @@ function playPixels(context, item, x, y) {
     context.fillStyle = colour;
     context.fillRect(ox + rx * cell, oy + ry * cell, cell, cell);
   }));
+}
+
+/* A KEEPSAKE (agent/playkeepsakes.py; the user, 2026-11-24: "那你所有的keepsakes需要有金光/高亮之类的，明显看出和其他item的
+   区别"): its own pixels at its own size with a soft gold edge round them - drawn once into a picture of its own (kept by
+   its id), never worked out again a pixel at a time each frame. Its breathing glow and the sparks drifting up off it are
+   a light layer of their own (playKeepsakesDraw), and at night it glows as a light does (play-sky.js playNightDraw). A
+   plain thing - the catalogue's furniture, the scenery - has neither. */
+const PLAY_KEEPSAKE_GOLD = "#ffd34d";
+function playKeepsakeSprite(item) {
+  play.keepsakeSprites = play.keepsakeSprites || new Map();
+  const key = `${item.id}:${item.w}x${item.h}`;
+  if (play.keepsakeSprites.has(key)) return play.keepsakeSprites.get(key);
+  const w = Math.max(1, item.w || 1), h = Math.max(1, item.h || 1);
+  const rows = (item.pixels && item.pixels.rows) || [], palette = (item.pixels && item.pixels.palette) || [];
+  const cols = Math.max(1, ...rows.map((r) => r.length));
+  const cell = Math.max(1, Math.floor(Math.min((w * 16) / cols, (h * 16) / Math.max(1, rows.length))));
+  const pad = 2 * cell;
+  const canvas = document.createElement("canvas");
+  canvas.width = w * 16 + pad * 2; canvas.height = h * 16 + pad * 2;
+  const c = canvas.getContext("2d", PLAY_OFF_PAGE);
+  const ox = pad + Math.floor((w * 16 - cols * cell) / 2), oy = pad + (h * 16 - rows.length * cell);
+  const solid = new Set();
+  rows.forEach((row, ry) => [...row].forEach((ch, rx) => { if (ch !== "." && palette[Number(ch)]) solid.add(`${rx},${ry}`); }));
+  // ITS GOLD EDGE: every empty pixel beside one of its own, bright; the ring outside that, faint.
+  const ring = (inner, alpha) => {
+    const out = new Set();
+    for (const at of inner) {
+      const [rx, ry] = at.split(",").map(Number);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const k = `${rx + dx},${ry + dy}`;
+        if (!inner.has(k)) out.add(k);
+      }
+    }
+    c.globalAlpha = alpha; c.fillStyle = PLAY_KEEPSAKE_GOLD;
+    for (const k of out) { const [rx, ry] = k.split(",").map(Number); c.fillRect(ox + rx * cell, oy + ry * cell, cell, cell); }
+    c.globalAlpha = 1;
+    return out;
+  };
+  const edge = ring(solid, 0.95);
+  ring(new Set([...solid, ...edge]), 0.35);
+  rows.forEach((row, ry) => [...row].forEach((ch, rx) => {
+    const colour = ch === "." ? null : palette[Number(ch)];
+    if (!colour) return;
+    c.fillStyle = colour;
+    c.fillRect(ox + rx * cell, oy + ry * cell, cell, cell);
+  }));
+  const made = { canvas, pad };
+  play.keepsakeSprites.set(key, made);
+  return made;
+}
+function playKeepsakeDraw(context, item, x, y) {
+  const made = playKeepsakeSprite(item);
+  context.drawImage(made.canvas, x - made.pad, y - made.pad);
+}
+/* The world's keepsakes - small and large - kept as a list till the world is read again. */
+function playKeepsakeList() {
+  const items = (play.world && play.world.items) || [];
+  if (play.keepsakeListOf !== items) { play.keepsakeListOf = items; play.keepsakeList = items.filter((one) => one.keepsake); }
+  return play.keepsakeList;
+}
+/* Still where the reader asks the screen to move less: its glow steady, no sparks. */
+function playKeepsakeStill() {
+  try { return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (_err) { return false; }
+}
+/* EVERY KEEPSAKE GLOWS (the user, 2026-11-24): a breathing gold light round it and a few sparks drifting up off it, by day
+   and by night - over its picture, never hiding it (added light only); a great piece's ringed in gold at its foot too.
+   Only what is in sight; nothing for a plain thing. */
+function playKeepsakesDraw(size) {
+  const list = playKeepsakeList();
+  if (!list.length) return;
+  const { ctx, canvas } = play;
+  const still = playKeepsakeStill(), t = performance.now() / 1000;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const item of list) {
+    const w = Math.max(1, item.w || 1), h = Math.max(1, item.h || 1);
+    const up = item.kind === "piece" ? Math.min(h + 2, 4) : 0;          // a great piece rises over its ground
+    const x0 = item.x * size - play.camera.x, y0 = (item.y - up) * size - play.camera.y;
+    const pw = w * size, ph = (h + up) * size;
+    if (x0 > canvas.width + size || x0 + pw < -size || y0 > canvas.height + size || y0 + ph < -size) continue;
+    const seed = Number(String(item.id || "").replace(/\D/g, "")) || 1;
+    const breath = still ? 0.6 : 0.5 + 0.5 * Math.sin(t * 1.6 + seed);
+    const cx = x0 + pw / 2, cy = y0 + ph * 0.6, r = Math.max(pw, ph) * 0.75 + size * 0.4;
+    const g = ctx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
+    g.addColorStop(0, `rgba(255, 211, 77, ${(0.14 + 0.12 * breath).toFixed(3)})`);
+    g.addColorStop(1, "rgba(255, 211, 77, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    if (item.kind === "piece") {                                       // its foot ringed in gold
+      ctx.strokeStyle = `rgba(255, 211, 77, ${(0.35 + 0.25 * breath).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, size / 10);
+      ctx.beginPath(); ctx.ellipse(cx, (item.y + h) * size - play.camera.y - size * 0.2, pw * 0.55, size * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (still) continue;
+    for (let k = 0; k < 4; k += 1) {                                   // sparks drifting up, each its own way
+      const life = (t * 0.45 + playHash(seed, k, 37)) % 1;
+      const sx = x0 + pw * (0.15 + 0.7 * playHash(seed, k + 9, 37)) + Math.sin(t * 2 + k) * size * 0.08;
+      const sy = y0 + ph * 0.9 - life * (ph * 0.8 + size);
+      const s = Math.max(1, size * 0.09) * (1 - life * 0.5);
+      ctx.fillStyle = `rgba(255, 236, 150, ${((1 - life) * 0.9).toFixed(3)})`;
+      ctx.fillRect(sx - s / 2, sy - s * 1.5, s, s * 3);
+      ctx.fillRect(sx - s * 1.5, sy - s / 2, s * 3, s);
+    }
+  }
+  ctx.restore();
+}
+/* A KEEPSAKE'S CARD (the user, 2026-11-24: "要说明对应的意义"; then "我是怎么设计它的，不要机械的说诗是什么，就说一个设计想法和
+   创意，介绍图上的内容是什么，为什么这么画，和它为什么会让你惊喜合并"): its painting, the moment it keeps (its project, its day,
+   what happened), why it is here, and THE IDEA - one paragraph: the design idea, what is in the picture, why it is drawn
+   so, why it may surprise - with the paintings it was designed from listed small under it, each a link. All in the
+   world's own words, put into the language shown as its name is. (One of the first keepsakes, before the one
+   paragraph: its design's last line and its surprise said as one.) */
+function playKeepsakeCard(item) {
+  const m = item.moment || {};
+  // THE PAINTING ITSELF, AS THE PAGE DRAWS IT (the user, 2026-11-24: "你这个图片和你的构思match吗？" - the kept picture,
+  // turned from it on the server, had drawn its light over everything): its SVG first, in an <img> (nothing of it runs);
+  // the kept picture only where there is no SVG.
+  const src = item.painting_svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(item.painting_svg)}`
+    : item.painting ? `/api/play/picture?id=${encodeURIComponent(item.painting)}` : "";
+  const kept = [item.moment_project || m.project, playPeriod(item.days) || m.when, item.moment_what || m.what].filter(Boolean).join(" · ");
+  const idea = item.keepsake_idea || [item.design_how, item.surprise].filter(Boolean).join(" ");
+  return `<div class="side-play-keepsake">
+      ${src ? `<img class="side-play-card-real side-play-keepsake-painting" src="${escapeHtml(src)}" alt="${escapeHtml(item.painting_title || item.name || "")}" style="cursor: zoom-in">` : ""}
+      <span class="side-play-card-when side-play-keepsake-mark">${escapeHtml(playWords("A keepsake"))}</span>
+      ${kept ? `<p class="side-play-card-from chat-message"><b>${escapeHtml(playWords("The moment it keeps"))}:</b> ${escapeHtml(kept)}</p>` : ""}
+      ${item.why ? `<p class="chat-message side-play-card-said">${escapeHtml(item.why)}</p>` : ""}
+      ${idea ? `<p class="side-play-card-from chat-message side-play-keepsake-idea"><b>${escapeHtml(playWords("The idea"))}:</b> ${escapeHtml(idea)}</p>` : ""}
+      ${""/* (What it was designed from is no longer listed on the card - the user, 2026-11-24: "取材自哪些画不需要";
+            kept in the library for the designer only.) */}
+    </div>`;
 }
 
 /* ONE OF ITS PICTURES MADE A THING: a statue - the picture made small and stony on a pedestal; a banner - hanging cloth
@@ -1764,7 +2718,22 @@ function playDraw() {
   if (scale < 0.5 && !play.miniBase && play.mini) playMiniBase();   // the map put away: its picture made all the same
   const far = scale < 0.5, half = scale < 1, map = play.miniBase;
   playLetGoFar(c0, c1, r0, r1, half);                      // what is far from the view, let go of
-  play.chunksWanted = (c1 - c0 + 3) * (r1 - r0 + 3) + 4;       // as many kept as are in sight and the ring round it
+  // as many kept as are in sight, the ring round it and the rows ahead (playPrepWanted)
+  play.chunksWanted = (c1 - c0 + 3 + PLAY_PREP_AHEAD) * (r1 - r0 + 3 + PLAY_PREP_AHEAD) + 4;
+  // THE FRAME'S SHARE OF THE WORK FIRST (the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的"): a few
+  // milliseconds of laying and painting (playPrepFrame) - what is in sight first, then what it goes towards - and a
+  // block made whole drawn in this very frame. Left over: standing, the next frame goes on with it; the last frame of a
+  // walk, on once it stops; and between frames while the page is idle (playPrepIdle).
+  const moving = playMoving() || (play.lastLook && performance.now() - play.lastLook < 400);
+  play.prepList = playPrepWanted(c0, c1, r0, r1, half, moving, far);
+  play.prepHalf = half;
+  const prep = playPrepFrame(play.prepList, half, moving);
+  if (prep.left) {
+    if (prep.urgent && !moving) {
+      if (!play.prepAsked) { play.prepAsked = true; requestAnimationFrame(() => { play.prepAsked = false; playDraw(); }); }
+    } else if (prep.urgent && !play.layLater) play.layLater = setTimeout(() => { play.layLater = null; if (!playRunning) playDraw(); }, 150);
+    playPrepIdle();
+  }
   if (far && map && map.tiles) {
     // FAR OUT: the map's own picture of the world, at this size - every block of it drawn once already, kept.
     const k = size / PLAY_MINI_PX;
@@ -1773,37 +2742,25 @@ function playDraw() {
                   map.tiles.width * k, map.tiles.height * k);
     ctx.imageSmoothingEnabled = false;
   } else {
-    // ONE NEW BLOCK A FRAME, THE REST STOOD IN FOR (the user, 2026-11-20: "移动会卡 ... 复用"): a block not yet laid is
-    // tens of milliseconds - all those coming into sight laid in one frame held it; one now (the nearest the walker),
-    // the others meanwhile drawn from the map's own picture of them, and laid the frames after.
+    // NOT YET DRAWN, STOOD IN FOR (the user, 2026-11-20: "移动会卡 ... 复用"): a block whose picture is still being made
+    // (playPrepFrame, a little each frame) or read from the store is shown as it was drawn before, else from the map's
+    // own picture of it. MOVING, NONE LAID far out (the user, 2026-11-20: "view很大的时候（比如1/2的时候)，拖动还是卡").
     const waiting = [];
     for (let cy = r0; cy <= r1; cy += 1) {
       for (let cx = c0; cx <= c1; cx += 1) {
         const key = playChunkKey(cx, cy, half), x = Math.round(cx * chunkSize - play.camera.x), y = Math.round(cy * chunkSize - play.camera.y);
         if (play.chunks.has(key)) { ctx.drawImage(play.chunks.get(key), x, y, chunkSize, chunkSize); continue; }
         if (far) continue;                                     // far out with no map yet: none laid now
-        const stored = playChunkFromStore(cx, cy, half);       // kept from before: read, not laid (async)
-        waiting.push([cx, cy, x, y, stored === "missing"]);
+        playChunkFromStore(cx, cy, half);                      // kept from before: read, not laid (async)
+        waiting.push([cx, cy, x, y]);
       }
     }
     if (waiting.length) {
-      const mx = play.me.x / PLAY_CHUNK, my = play.me.y / PLAY_CHUNK;
-      waiting.sort((p, q) => Math.hypot(p[0] + 0.5 - mx, p[1] + 0.5 - my) - Math.hypot(q[0] + 0.5 - mx, q[1] + 0.5 - my));
-      // MOVING, NONE LAID (the user, 2026-11-20: "view很大的时候（比如1/2的时候)，拖动还是卡"): while the view is
-      // dragged or walked, every block not yet laid stands in from the map's picture; laid one a frame once it stops.
-      const moving = playMoving() || (play.lastLook && performance.now() - play.lastLook < 400);
-      const toLay = waiting.findIndex((one) => one[4]);        // one the store does not have
-      if (!moving && toLay >= 0 && !play.map.laid.has(`${waiting[toLay][0]},${waiting[toLay][1]}`)) {
-        // LAID THIS FRAME, DRAWN THE NEXT (2026-11-20, "流畅"): laying a block and drawing it were one frame's ~17 ms
-        playBlock(play.map, waiting[toLay][0], waiting[toLay][1]);
-      } else if (!moving && toLay >= 0) {
-        const [cx, cy, x, y] = waiting.splice(toLay, 1)[0];
-        ctx.drawImage(playChunk(cx, cy, half), x, y, chunkSize, chunkSize);
-      } else if (!play.layLater) {
-        play.layLater = setTimeout(() => { play.layLater = null; playDraw(); }, 450);    // after it stops
-      }
       const shown = play.miniBase && (play.miniBase.shownTiles || play.miniBase.tiles);
       for (const [wx, wy, x2, y2] of waiting) {
+        // as it was drawn before, till it is drawn again (playChunksClear) - not the dark, not the map's blur
+        const before = play.chunksBefore && play.chunksBefore.get(playChunkKey(wx, wy, half));
+        if (before) { ctx.drawImage(before, x2, y2, chunkSize, chunkSize); continue; }
         if (shown) {
           const R = PLAY_MINI_PX, side = PLAY_CHUNK * R;
           ctx.imageSmoothingEnabled = true;
@@ -1812,8 +2769,7 @@ function playDraw() {
           ctx.imageSmoothingEnabled = false;
         }
       }
-      if (waiting.some((one) => one[4]) && !moving) requestAnimationFrame(() => playDraw());     // the next to lay, the next frame
-    } else playPrepareSoon();                                  // all in sight laid: those round it, while idle
+    }
   }
   // EACH LAYER ON ITS OWN (2026-11-19: one great piece the page could not draw stopped the frame, and the walker was
   // never drawn - "agent 在play上的形象消失了"): a layer that fails is told once and the frame goes on.
@@ -1827,28 +2783,71 @@ function playDraw() {
     }
     ctx.restore();
   };
-  // Far out, what is too small to be seen is not drawn: the land, its great pieces and buildings, what moves on it.
-  if (!far) {
-    // ZOOMED OUT, STILL (the user, 2026-11-20: "view很大的时候 ... 整个地图很卡"): the land's motion - water, clouds, motes -
-    // looked for tile by tile in sight, 43 of a frame's 55 ms at a half; drawn from a tile's own size up only, and nothing
-    // then redrawn a few times a second for it.
-    if (scale >= 1) layer("motion", () => playMotionDraw(size, c0, c1, r0, r1));   // water flowing, clouds drifting, stars, bubbles...
-    else play.motionSeen = false;
-    layer("bushes", () => playBushesDraw(size, c0, c1, r0, r1, false));
-    layer("coasters", () => playCoastersDraw(size));
-    layer("routes", () => playRoutesDraw(size));                 // the way through, as it was lived: arrows, numbered signs
+  // WHAT IS OVER WHAT, BY ONE TABLE (the user, 2026-11-21: "以后怎么防止出现这个问题"): every layer drawn in the order of
+  // its height (PLAY_LAYERS), the walker put in at its own (playWalkerHeight) - swimming, under the rails and what runs
+  // on them; on foot, over them. A layer that is not in the table is not drawn.
+  const view = { size, c0, c1, r0, r1, far, scale };
+  const walkerAt = playWalkerHeight() ?? PLAY_HEIGHTS.onFoot;   // riding: its mark far out, nothing else
+  let walkerDrawn = false;
+  for (const one of PLAY_LAYERS) {
+    if (!walkerDrawn && one.h > walkerAt) { layer("walker", () => playWalkerDraw(size, scale)); walkerDrawn = true; }
+    if (one.near && far) continue;
+    if (one.when && !one.when(view)) continue;
+    layer(one.name, () => one.draw(view));
   }
-  layer("pieces", () => playPiecesDraw(size));                 // great pieces (playPiecePicture), over the ground
-  if (!far) layer("fine things", () => playFineThingsDraw(size));   // the user's pictures and the agent's paintings
-  layer("facades", () => playFacadesDraw(size));
-  if (typeof playActDraw === "function") layer("acts", () => playActDraw(size));
-  if (!far) layer("signs", () => playSignsDraw(size));
+  if (!walkerDrawn) layer("walker", () => playWalkerDraw(size, scale));
+}
+
+/* HEIGHTS: WHAT IS OVER WHAT, ONE RULE FOR ALL (the user, 2026-11-21: "这种铁轨+水下，人应该在铁轨下" - "以后怎么防止出现这个
+   问题" - "都做"). Each layer has its height; drawn lowest first. The walker's height is its own state's: in the water
+   under the rails, the trains and the bridges' things; on foot over them; riding, drawn by what it rides. A new layer
+   is put in this table with its height (tests/test_play_layers.py holds it to that, and to the order of the heights).
+   `near`: not drawn far out; `when`: drawn only when it says. */
+const PLAY_HEIGHTS = { ground: 1, built: 2, raised: 3, onFoot: 3.5, overhead: 4, sky: 5, screen: 6 };
+const PLAY_LAYERS = [
+  // THE GROUND, ITS MOTION AND WHAT LIES ON IT
+  { name: "motion", h: 1.0, near: true, draw: (v) => { if (v.scale >= 1) playMotionDraw(v.size, v.c0, v.c1, v.r0, v.r1); else play.motionSeen = false; } },
+  { name: "bushes", h: 1.1, near: true, draw: (v) => playBushesDraw(v.size, v.c0, v.c1, v.r0, v.r1, false) },
+  { name: "coasters", h: 1.2, near: true, draw: (v) => playCoastersDraw(v.size) },
+  { name: "routes", h: 1.3, near: true, draw: (v) => playRoutesDraw(v.size) },   // arrows and numbered signs on the floor
+  // WHAT IS BUILT ON IT
+  { name: "pieces", h: 2.0, draw: (v) => playPiecesDraw(v.size) },              // great pieces (playPiecePicture)
+  { name: "fine things", h: 2.1, near: true, draw: (v) => playFineThingsDraw(v.size) },   // pictures and paintings
+  { name: "facades", h: 2.2, draw: (v) => playFacadesDraw(v.size) },
+  { name: "keepsakes", h: 2.3, near: true, draw: (v) => playKeepsakesDraw(v.size) },   // each keepsake's gold glow (2026-11-24)
+  // RAISED, AND WHAT MOVES: rails over the water, the lines and what runs on them, creatures, portals
+  { name: "acts", h: 3.0, when: () => typeof playActDraw === "function", draw: (v) => playActDraw(v.size) },
+  { name: "signs", h: 3.2, near: true, draw: (v) => playSignsDraw(v.size) },
+  // (the walker on foot: PLAY_HEIGHTS.onFoot)
+  // OVER THE WALKER
+  { name: "bush over feet", h: 4.0, draw: (v) => playBushesDraw(v.size, v.c0, v.c1, v.r0, v.r1, true) },
+  { name: "act over", h: 4.1, when: () => typeof playActOver === "function", draw: (v) => playActOver(v.size) },
+  { name: "clouds over", h: 4.5, draw: (v) => playCloudsOverDraw(v.size, v.c0, v.c1, v.r0, v.r1, v.far) },
+  // THE SKY OVER IT ALL (play-sky.js); THEN WHAT IS READ ON THE SCREEN, read at night as by day
+  { name: "sky", h: 5.0, draw: () => playSkyDraw(play.ctx, play.canvas) },
+  { name: "map", h: 6.0, draw: () => playMiniDraw() },
+  { name: "said", h: 6.1, when: () => Boolean(play.saidAnchor), draw: () => playSaidDraw(...play.saidAnchor) },
+  { name: "banner", h: 6.2, draw: () => playBannerDraw() },
+];
+
+/* The walker's height now - null when it rides (what it rides draws it). In the water: just over the ground, under the
+   rails and what runs on them; else on foot. */
+function playWalkerHeight() {
+  if (play.ride) return null;
+  if (play.swimming) return PLAY_HEIGHTS.ground + 0.5;
+  return PLAY_HEIGHTS.onFoot;
+}
+
+/* The walker: zoomed out, a mark where it is; close, the watermelon - walking, jumping, swimming, sitting. */
+function playWalkerDraw(size, scale) {
+  const { ctx } = play;
   if (scale < 1) {                                             // zoomed out: where the walker is, a mark that can be seen
     const mx = play.me.x * size - play.camera.x, my = play.me.y * size - play.camera.y - size / 2;
-    const r = Math.max(5, Math.round(7 * (window.devicePixelRatio || 1)));
+    // SMALLER (the user, 2026-11-24: "你现在play的这个显示agent的圆太大了"): about half - a dot with a thin white ring.
+    const r = Math.max(3, Math.round(3.5 * (window.devicePixelRatio || 1)));
     ctx.beginPath(); ctx.arc(mx, my, r, 0, Math.PI * 2);
     ctx.fillStyle = "#e5484d"; ctx.fill();
-    ctx.lineWidth = Math.max(2, r / 3); ctx.strokeStyle = "#ffffff"; ctx.stroke();
+    ctx.lineWidth = Math.max(1, r / 3); ctx.strokeStyle = "#ffffff"; ctx.stroke();
   }
   // The watermelon, the way it goes; a step's frames while it walks, standing when not.
   const sheet = play.sheets.me;
@@ -1892,13 +2891,6 @@ function playDraw() {
     }
     play.saidAnchor = [px + size / 2, py - Math.round(up * size * 0.7)];
   }
-  playBushesDraw(size, c0, c1, r0, r1, true);   // the bush it stands in, over its feet
-  if (typeof playActOver === "function") playActOver(size);
-  // The sky over it all (play-sky.js); then what is said and the sign, above the sky - read at night as by day.
-  playSkyDraw(ctx, canvas);
-  playMiniDraw();
-  if (play.saidAnchor) playSaidDraw(...play.saidAnchor);
-  playBannerDraw();
 }
 
 /* SIGNS (the user, 2026-11-17: "你的房间要加上门牌（代表日期，主题什么的），外场建筑，地标性建筑物也要有牌子"): a small
@@ -1909,7 +2901,7 @@ const PLAY_LANDMARK_NAMES = { fountain: "Fountain", statue: "Statue", great_tree
                               rocket: "Rocket", ancient_ruins: "Ancient Ruins", mausoleum: "Mausoleum", fair: "Fairground",
                               greenhouse: "Greenhouse", christmas_tree: "Christmas Tree", lantern_gate: "Lantern Gate",
                               giant_heart: "Giant Heart", skyline: "Skyline", castle_keep: "Castle Keep",
-                              candy_garden: "Candy Garden", chinese_garden: "Chinese Garden" };
+                              candy_garden: "Candy Garden", chinese_garden: "Chinese Garden", broken_skyline: "Broken Skyline" };
 /* WHEN A PLACE WAS LIVED (the user, 2026-11-17: "日期是这个project是什么时候的"): its own days - a task's, or the days
    drawn - else the days of the growth that made it; its building date apart, in its details only. */
 function playLived(zone) {
@@ -2096,7 +3088,8 @@ function playSigns() {
     // A task's place: its own name always on its sign (the user: a project's room had no sign with the project's name).
     const title = zone.task_title && !String(zone.name || "").toLowerCase().includes(zone.task_title.toLowerCase()) ? zone.task_title : "";
     const lived = playPeriod(playLived(zone));
-    signs.push({ at, name: zone.name || zone.kind, under: [lived, kind].filter(Boolean).join(" · "), zone, kind, title });
+    signs.push({ at, name: zone.name || zone.kind, under: [lived, kind].filter(Boolean).join(" · "), zone, kind, title,
+                 ...(zone.great ? { great: true } : {}) });
   }
   const life = index.life || { posts: [], order: [] };
   for (const post of life.posts) {
@@ -2119,6 +3112,12 @@ function playSigns() {
   return signs;
 }
 
+/* A GREAT GROUND'S SIGN THE LARGER (the user, 2026-12-02: "如果是大块地的牌子，应该要大一些"): its letters this much
+   larger than its parts' and every other place's. */
+const PLAY_GREAT_SIGN = 1.5;
+function playSignFont(sign, fontPx) {
+  return sign && sign.great ? Math.round(fontPx * PLAY_GREAT_SIGN) : fontPx;
+}
 /* WHERE A SIGN'S BOARD WOULD BE (playSignsDraw, playPostDraw - the same sums): its left, right, top, bottom on the
    screen, before any raising. */
 function playSignBox(sign, x, y, size, fontPx) {
@@ -2133,6 +3132,7 @@ function playSignBox(sign, x, y, size, fontPx) {
     box = sign.post.dx < 0 ? { left: x - w - tip / 2, right: x + tip / 2, top, bottom: top + h }
       : { left: x - tip / 2, right: x + w + tip, top, bottom: top + h };
   } else {
+    fontPx = playSignFont(sign, fontPx);
     ctx.font = `bold ${fontPx}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
     const nameW = Math.min(ctx.measureText(sign.name).width, fontPx * 13.5);
     ctx.font = `${Math.round(fontPx * 0.8)}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
@@ -2197,7 +3197,7 @@ const PLAY_SIGN_BY_STYLE = { mansion: "gold", classic: "gold", futuristic: "meta
                              magic: "scroll", zen: "scroll", ruins: "stone", haunted: "stone", toy: "neon", sky: "pink" };
 const PLAY_SIGN_BY_LAND = { newyear: "red", valentine: "pink", funfair: "neon", city: "metal", scifi: "metal", space: "metal",
                             ruins: "stone", graveyard: "stone", halloween: "stone", enchanted: "scroll", skycity: "gold",
-                            underwater: "metal", castle: "stone", chinese: "red", toytown: "pink" };
+                            underwater: "metal", castle: "stone", chinese: "red", toytown: "pink", wasteland: "metal" };
 function playSignStyle(sign) {
   const zone = sign.zone, region = (zone && play.map && play.map.byId && play.map.regions[play.map.byId[zone.region]]) || sign.region;
   return (zone && zone.sign) || (zone && PLAY_SIGN_BY_STYLE[zone.style]) || (region && PLAY_SIGN_BY_LAND[region.biome]) || "wood";
@@ -2229,7 +3229,8 @@ function playSignsDraw(size) {
   const signs = playSigns();
   if (!signs.length) return;
   const { ctx, canvas } = play;
-  const fontPx = Math.max(14, Math.round(play.scale * 4.2));    // larger (the user, 2026-11-17: "门牌标志字体大一点")
+  const baseFont = Math.max(14, Math.round(play.scale * 4.2));  // larger (the user, 2026-11-17: "门牌标志字体大一点")
+  let fontPx = baseFont;                                         // each board's own (playSignFont)
   // NONE OVER ANOTHER (the user, 2026-11-19: "你很多门牌都互相遮挡，要用代码防止这个"): each sign's board where it would be
   // drawn, the places' boards first, the nearer first; one that would cover a board already placed raised over it - a
   // post's pole made as much longer - till it is clear.
@@ -2240,8 +3241,9 @@ function playSignsDraw(size) {
   const sizeKey = `${size}|${fontPx}`;
   if (!play.signLifts || play.signLifts.key !== sizeKey || play.signLifts.signs !== signs) {
     const placed = [], kept = new Map();
+    // a great ground's board placed first: its parts' raised over it, never it over them
     const all = signs.map((sign) => ({ sign, x: Math.round(sign.at[0] * size), y: Math.round(sign.at[1] * size) }))
-      .sort((a, b) => (Boolean(a.sign.post) - Boolean(b.sign.post)) || b.y - a.y);
+      .sort((a, b) => (Boolean(a.sign.post) - Boolean(b.sign.post)) || (Boolean(b.sign.great) - Boolean(a.sign.great)) || b.y - a.y);
     for (const one of all) {
       const box = playSignBox(one.sign, one.x, one.y, size, fontPx);
       let lift = 0;
@@ -2261,7 +3263,9 @@ function playSignsDraw(size) {
     .sort((a, b) => (Boolean(a.sign.post) - Boolean(b.sign.post)) || b.y - a.y);
   for (let { sign, x, y } of order.slice().reverse()) {
     const lift = lifts.get(sign) || 0;
+    fontPx = baseFont;
     if (sign.post) { playPostDraw(sign, x, y, size, fontPx, lift); continue; }
+    fontPx = playSignFont(sign, baseFont);
     ctx.save();
     ctx.font = `bold ${fontPx}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
     const most = fontPx * 13;                                    // a sign's width at the most
@@ -2355,19 +3359,26 @@ function playBannerDraw() {
     const px = Math.max(13, Math.round(play.scale * 4));
     ctx.font = `${px}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
     const most = Math.min(canvas.width * 0.8, px * 26);
-    const wrap = (text) => {
-      const out = [];
-      let line = "";
-      for (const ch of String(text || "")) {
-        if (ctx.measureText(line + ch).width > most && line) { out.push(line); line = ""; }
-        line += ch;
-      }
-      if (line) out.push(line);
-      return out;
-    };
-    const rows = [...(banner.feeling ? wrap(banner.feeling).map((one) => ["feeling", one]) : []),
-                  ...(banner.toThem ? wrap(banner.toThem).map((one) => ["words", one]) : [])].slice(0, 6);
-    const cw = Math.max(...rows.map(([, one]) => ctx.measureText(one).width)) + px * 1.6, ch = rows.length * px * 1.45 + px;
+    // ITS LINES BROKEN ONCE, NOT EACH FRAME (the user, 2026-11-24: "我现在play, 还是会shift 走的时候，走两步就卡"): measured
+    // letter by letter at every frame of its seven seconds, a land's words took 20-40 ms of each frame as one ran into it.
+    const fit = `${px}|${most}`;
+    if (!banner.card || banner.card.fit !== fit) {
+      const wrap = (text) => {
+        const out = [];
+        let line = "";
+        for (const ch of String(text || "")) {
+          if (ctx.measureText(line + ch).width > most && line) { out.push(line); line = ""; }
+          line += ch;
+        }
+        if (line) out.push(line);
+        return out;
+      };
+      const lines = [...(banner.feeling ? wrap(banner.feeling).map((one) => ["feeling", one]) : []),
+                     ...(banner.toThem ? wrap(banner.toThem).map((one) => ["words", one]) : [])].slice(0, 6);
+      banner.card = { fit, rows: lines, wide: Math.max(...lines.map(([, one]) => ctx.measureText(one).width)) };
+    }
+    const rows = banner.card.rows;
+    const cw = banner.card.wide + px * 1.6, ch = rows.length * px * 1.45 + px;
     const cx = Math.round((canvas.width - cw) / 2), cy = y + h + px * 0.6;
     ctx.fillStyle = "rgba(43, 28, 16, 0.82)";
     ctx.fillRect(cx, cy, cw, ch);
@@ -2384,7 +3395,10 @@ function playBannerDraw() {
 /* A region's tune outdoors: its own if the agent wrote one, else its land's. Its other sounds come from its things. */
 function playRegionSound(region) {
   if (!region) return null;
-  return { id: `region-${region.id}`, kind: region.land.tune || "town", music: region.music, scene: region.scene || "" };
+  // ITS LAST STRETCH'S MUSIC (region.mood_look.music, 2026-12-02: "要的"), else the land's own.
+  const look = region.mood_look || {};
+  return { id: `region-${region.id}`, kind: region.land.tune || "town", music: look.music || region.music,
+           scene: region.scene || "" };
 }
 
 /* Words the page's language has for a text of its own (the starting village's name, the hints). */
@@ -2414,18 +3428,22 @@ function playHeard() {
     const sound = PLAY_ITEM_SOUND[item.kind];
     if (sound) hear(sound, item.x + 0.5, item.y + 0.5, item.zone);
   }
+  // FROM THE BLOCKS LAID ONLY (the user, 2026-11-24: "另外你那个play现在确实走路会一卡一卡的"): heard four times a second,
+  // the nine blocks round the walker were laid here whole - a new block's neighbours in one go on each crossing; now
+  // laid a little each frame (playPrepWanted), heard once they are.
   const bx = Math.floor(mx / PLAY_CHUNK), by = Math.floor(my / PLAY_CHUNK);
   for (let cy = by - 1; cy <= by + 1; cy += 1) {
     for (let cx = bx - 1; cx <= bx + 1; cx += 1) {
-      for (const one of playBlock(map, cx, cy).deco) if (one.sound) hear(one.sound, one.x + one.spec[3] / 2, one.y + one.spec[4] / 2, "");
+      const block = map.laid.get(`${cx},${cy}`);
+      if (block) for (const one of block.deco) if (one.sound) hear(one.sound, one.x + one.spec[3] / 2, one.y + one.spec[4] / 2, "");
     }
   }
   // Water as it lies - the nearest of it within reach.
   const reach = PLAY_REACH.water;
   for (let y = Math.floor(my - reach); y <= my + reach; y += 1) {
     for (let x = Math.floor(mx - reach); x <= mx + reach; x += 1) {
-      const [block, i] = playCell(map, x, y);
-      if (block.ground[i].startsWith("water")) hear("water", x + 0.5, y + 0.5, "");
+      const cell = playCellIfLaid(map, x, y);
+      if (cell && cell[0].ground[cell[1]].startsWith("water")) hear("water", x + 0.5, y + 0.5, "");
     }
   }
   return out;
@@ -2433,35 +3451,83 @@ function playHeard() {
 
 /* THE STATUS BAR (the user, 2026-11-17: "你的world 要显示，是基于截止到XX日期前的activity画的"; "要有一个状态栏，显示当前
    季节（季节是根据日程发生的季节），然后阴晴圆缺，天气"): what the world is drawn from, up to which day; then the
-   game's own: its moon, the weather where the walker is, and its hour. */
-const PLAY_MOONS = [["New moon", "🌑"], ["Waxing crescent", "🌒"], ["First quarter", "🌓"], ["Waxing gibbous", "🌔"],
-                    ["Full moon", "🌕"], ["Waning gibbous", "🌖"], ["Last quarter", "🌗"], ["Waning crescent", "🌘"]];
-const PLAY_WEATHER_MARKS = { fair: ["Fair", "☀"], cloudy: ["Cloudy", "☁"], rain: ["Rain", "🌧"], snow: ["Snow", "❄"], fog: ["Fog", "🌫"] };
+   game's own: the land the walker is in (no more its moon, 2026-11-23), the weather there, and its hour. */
+/* The land the walker is in, in words (the status bar): its name as the world shows it, and its scene - "秋光里的黎明发射场 ·
+   发射场" - the scene left out where the name is just it, or where it has none; the house alone, "Home". */
+function playSceneWords(scene) {
+  const words = String(scene || "").replace(/_/g, " ").trim();
+  return words ? playWords(words.charAt(0).toUpperCase() + words.slice(1)) : "";
+}
+function playLandWords(region, closed) {
+  if (closed) return playWords("Home");
+  if (!region) return "";
+  const name = playWords(String(region.name || "").trim()), scene = playSceneWords(region.scene);
+  if (!name) return scene;
+  return scene && name !== scene ? `${name} · ${scene}` : name;
+}
+const PLAY_WEATHER_MARKS = { fair: ["Fair", "☀"], cloudy: ["Cloudy", "☁"], rain: ["Rain", "🌧"], snow: ["Snow", "❄"], fog: ["Fog", "🌫"],
+                             storm: ["Thunderstorm", "⛈"], wind: ["Gale", "💨"], sandstorm: ["Sandstorm", "🏜"], tornado: ["Tornado", "🌪"] };
+/* Its calls waiting for tokens, in words (playLoadWorld's play.held): "paused - not enough tokens, back about 15:45";
+   SAVE - a pace, not a shortage (the user, 2026-11-28: "本周用得偏快，可选功能暂停") - "paused - used fast this week, optional
+   features wait", back by its window's reset at the latest. */
+const PLAY_USED_FAST = { "5h": "paused - used fast in these 5 hours, optional features wait",
+  "7d": "paused - used fast this week, optional features wait", "": "paused - used fast, optional features wait" };
+const PLAY_WARNED = { "5h": "paused - Claude says use is high in these 5 hours, optional features wait",
+  "7d": "paused - Claude says use is high this week, optional features wait",
+  "": "paused - Claude says use is high, optional features wait" };
+function playHeldWords(held) {
+  const at = new Date((held && held.back) || "");
+  const said = held && held.why === "warning" ? PLAY_WARNED : PLAY_USED_FAST;
+  const fast = held && held.level === "save" ? playWords(said[held.window] || said[""]) : "";
+  if (!held || !held.back || Number.isNaN(at.getTime())) return fast || playWords("paused - not enough tokens");
+  const now = new Date();
+  const lang = playLanguage() === "zh" ? "zh-CN" : "en";
+  const clock = at.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  const when = at.toDateString() === now.toDateString() ? clock
+    : at - now < 6 * 86400000 ? `${at.toLocaleDateString(lang, { weekday: "short" })} ${clock}`
+      : `${at.toLocaleDateString(lang, { month: "numeric", day: "numeric" })} ${clock}`;
+  if (fast) return playWords("{0} - back by {1} at the latest").replace("{0}", fast).replace("{1}", when);
+  return playWords("paused - not enough tokens, back about {0}").replace("{0}", when);
+}
 function playStatus() {
   const note = play.el && play.el.querySelector(".side-play-growing");
   if (!note) return;
   const lines = [];
-  if (play.upTo) {
-    lines.push([playWords("Drawn from your activity up to {0}").replace("{0}", play.upTo),
-                play.growing ? playWords("adding more...") : ""].filter(Boolean).join(" · "));
+  if (play.upTo || play.held) {
+    lines.push([play.upTo ? playWords("Drawn from your activity up to {0}").replace("{0}", play.upTo) : "",
+                play.held ? playHeldWords(play.held) : play.growing ? playWords("adding more...") : ""].filter(Boolean).join(" · "));
   }
   // IN THE GAME NO DATE, NO SEASON (the user, 2026-11-17: "游戏里是没有日期的，季节什么也不会变化，只有天气和白天晚上（并且
-  // 游戏里时间是一直会走的，程序没开也会走)"): the moon by the game's days, the weather, and the game's hour - which runs
+  // 游戏里时间是一直会走的，程序没开也会走)"): the land one is in, the weather, and the game's hour - which runs
   // on whether the application is open or not.
   // THE HOUSE ALONE, SAID (the user, 2026-11-19): the world outside comes when the agent knows how their days feel.
   if (play.map && play.map.closed) lines.push(playWords("Only your home for now - the world outside opens once I know how your days feel"));
-  const region = play.region;
-  const [moonName, moonMark] = PLAY_MOONS[Math.round(playMoonPhase() * 8) % 8];
-  const parts = [`${moonMark} ${playWords(moonName)}`];
-  if (region) {
-    const [weather, mark] = PLAY_WEATHER_MARKS[playSkyWeather(region)] || PLAY_WEATHER_MARKS.fair;
-    const { light, warm } = playSkyDaylight(region);
+  // the land as the world laid now has it (its name given when the house's land opened, 2026-11-23) - and where the walker
+  // stands if no step has said it yet (THE TIME AND THE WEATHER ALWAYS SAID: the user, 2026-11-23: "之前的时间和天气/夜晚要
+  // 留着" - they were said only once a step had set play.region; before it, the moon alone)
+  let region = play.region && play.map && (play.map.regions || []).find((one) => one.id === play.region.id) || play.region;
+  if (!region && play.map) { try { region = playRegionAt(play.map, play.me.x, play.me.y); } catch (_err) { region = null; } }
+  // THE LAND ONE IS IN, NOT THE MOON (the user, 2026-11-23: "你这个月相东西没用，还不如显示当前地形/主题"): its name and its
+  // scene (playLandWords); the house alone, "Home". The moon is still drawn in the night sky.
+  const land = playLandWords(region, Boolean(play.map && play.map.closed));
+  if (land) lines.push(`📍 ${land}`);
+  const parts = [];
+  {                                                  // the hour always; the weather where there is a land
+    const sky = region || {};
+    if (region) {
+      const [weather, mark] = PLAY_WEATHER_MARKS[playSkyWeather(region)] || PLAY_WEATHER_MARKS.fair;
+      parts.push(`${mark} ${playWords(weather)}`);
+    }
+    const { light, warm } = playSkyDaylight(sky);
     const clock = playGameTime();
-    const hour = light < 0.2 ? "Night" : warm > 0.3 ? (clock.hour < 12 ? "Dawn" : "Dusk") : "Daytime";
+    // A PLACE OF ETERNAL NIGHT SAYS SO (the user, 2026-11-21: "你游戏里的14:43，为什么是夜晚"): its light is not the
+    // clock's - "Eternal night", not "Night" beside an afternoon hour.
+    const fixed = { eternal_night: "Eternal night", eternal_dusk: "Eternal dusk", eternal_spring: "Eternal spring" }[sky.weather];
+    const hour = fixed || (light < 0.2 ? "Night" : warm > 0.3 ? (clock.hour < 12 ? "Dawn" : "Dusk") : "Daytime");
     const hh = String(Math.floor(clock.hour)).padStart(2, "0"), mm = String(Math.floor((clock.hour % 1) * 60)).padStart(2, "0");
-    parts.push(`${mark} ${playWords(weather)}`, `${playWords(hour)} ${hh}:${mm}`);
+    parts.push(`${playWords(hour)} ${hh}:${mm}`);
   }
-  lines.push(parts.join(" · "));
+  if (parts.length) lines.push(parts.join(" · "));
   note.innerHTML = lines.map((one) => `<span>${escapeHtml(one)}</span>`).join("<br>");
   note.hidden = false;
 }
@@ -2472,7 +3538,7 @@ setInterval(() => { if (play.on) playStatus(); }, 5000);           // the game's
    white frame. Its picture made once a world; each frame only the dot and the frame. M, or a press, hides it. */
 const PLAY_MINI_LAND = { meadow: "#6aa84f", autumn: "#c9733a", enchanted: "#9b5de5", desert: "#d9bb72", seaside: "#e2d29c",
                          forest: "#3f7d3a", highland: "#9aa0a6", snow: "#e8eef5", city: "#9aa3ad", farmland: "#8fbf4f",
-                         cavern: "#7a6046", lakeside: "#5fa86b", toytown: "#f6c6d8", castle: "#7f9a5a", chinese: "#5f9a62", underwater: "#2f6f9f", skycity: "#dfeefb",
+                         cavern: "#7a6046", lakeside: "#5fa86b", toytown: "#f6c6d8", castle: "#7f9a5a", chinese: "#5f9a62", wasteland: "#7d7466", underwater: "#2f6f9f", skycity: "#dfeefb",
                          space: "#4a4d5c", scifi: "#7f8ea3", zoo: "#7cb85a", ruins: "#c9b48a", graveyard: "#4c5a46",
                          christmas: "#eef3f8", newyear: "#7fbf5a", halloween: "#7a6a3a", valentine: "#9fd36a", funfair: "#c8c0b0",
                          botanical: "#5fb04a", primeval: "#2f5a2c" };
@@ -2492,6 +3558,11 @@ function playMiniLook(event) {
   play.lookAt = play.miniBase.back(mx, my);
   playDraw();
 }
+/* Whether the view is being moved about on the map now (playMiniLook) - or was, PLAY_MINI_LOOK_REST_MS ago. */
+const PLAY_MINI_LOOK_REST_MS = 600;
+function playMiniLooking() {
+  return Boolean(play.lastLook && performance.now() - play.lastLook < PLAY_MINI_LOOK_REST_MS);
+}
 function playMiniLarger() {
   if (!play.mini) return;
   const large = !play.mini.classList.contains("large");
@@ -2509,8 +3580,14 @@ const PLAY_MINI_DARK = "#15161a", PLAY_MINI_PX = 4;
 // 的内容，不然都不变呀"): each block's picture with what made it, in the world's folder (/api/play/minimap) - no
 // browser's few megabytes, where half was let go each time; drawn again only for a block whose own things changed, or
 // when its drawing is changed on purpose (PLAY_MINI_KEPT_VERSION, raised by hand) - never because the code was touched.
-const PLAY_MINI_KEPT_VERSION = 7, PLAY_MINI_KEPT_KEY = "playMiniPictures";
+// 10 (2026-11-24): a land's open side, its roads and the night beyond it laid anew ("阴影区域太大了"; roads of one material).
+// 11 (2026-11-24): land borders, one land per tile with a stone seam ("这个地块交界处的混乱要改掉").
+// 12 (2026-12-02): a built land's wild sparse, a street's things by a road only, fields, graves, enclosures, groves in
+// their own patterns (play-regions.js PLAY_BUILT_WILD, PLAY_LAND_STYLE).
+const PLAY_MINI_KEPT_VERSION = 12, PLAY_MINI_KEPT_KEY = "playMiniPictures";
 function playMiniKeptVersion() { return String(PLAY_MINI_KEPT_VERSION); }
+/* The kept pictures' clouds as read now: one kept before (its clouds read after its block was let go - none) made again. */
+const PLAY_MINI_CLOUDS_V = 2;
 function playMiniKept() {
   if (play.miniKept) return play.miniKept;
   play.miniKept = new Map();
@@ -2543,7 +3620,11 @@ function playMiniKeep(mine) {
     mine.tiles.toBlob((blob) => {
       if (!blob) { send(null); return; }
       const reader = new FileReader();
-      reader.onload = () => { const whole = { ...box, sigs, url: String(reader.result || "") }; play.miniWhole = whole; send(whole); };
+      // ITS CLOUDS WITH IT (the user, 2026-11-23: the sky city's clouds only after zooming out and in): a block put in
+      // place from this picture is never laid - its clumps kept beside it, given back when it is put in place.
+      const seen = playCloudsSeen();
+      const clouds = Object.fromEntries(Object.keys(sigs).filter((key) => seen.has(key)).map((key) => [key, seen.get(key)]));
+      reader.onload = () => { const whole = { ...box, sigs, url: String(reader.result || ""), clouds, cv: PLAY_MINI_CLOUDS_V }; play.miniWhole = whole; send(whole); };
       reader.onerror = () => send(null);
       reader.readAsDataURL(blob);
     }, "image/png");
@@ -2556,6 +3637,18 @@ function playMiniKeep(mine) {
 function playMiniHash(text, h = 2166136261) {
   for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return h;
+}
+/* A LAND AS ITS BLOCKS LOOK, NOT AS IT IS TOLD (the user, 2026-11-24: "现在play 移动屏幕还是会闪烁，而且走路也会一卡一卡的"):
+   the mark of every block (playMiniSig - the map's pictures, and the walk's kept in the store, playChunkMark) carried
+   the whole of each land, and each time the world grew its days, its feeling, its mood, its music or its weather
+   changed - every block of the map drawn again (72 of them, ~300 ms each, the page held for each) and every block
+   walked into laid and painted anew. Only what is laid and painted counts now; the words and the time of a land are
+   left out (PLAY_LAND_UNSEEN) - a field not named there counts, so a new one is never missed. */
+const PLAY_LAND_UNSEEN = new Set(["days", "feeling", "mood", "music", "to_them", "why", "words", "catch", "name", "look",
+  "own", "scene", "opened", "made", "animals", "weather"]);
+function playLandLooks(region) {
+  if (!region || typeof region !== "object") return region;
+  return Object.fromEntries(Object.entries(region).filter(([key]) => !PLAY_LAND_UNSEEN.has(key)));
 }
 function playMiniSig(index, cx, cy) {
   if (!index.miniOwn) {
@@ -2578,7 +3671,7 @@ function playMiniSig(index, cx, cy) {
     }
     for (const post of (index.life && index.life.posts) || []) put(Math.floor(post.x / C), Math.floor(post.y / C), `p${post.x},${post.y}`);
     index.miniOwn = new Map([...own].map(([key, parts]) => [key, playMiniHash(parts.sort().join("|")).toString(36)]));
-    index.miniLands = playMiniHash(JSON.stringify(play.world.regions || [])).toString(36);
+    index.miniLands = playMiniHash(JSON.stringify((play.world.regions || []).map(playLandLooks))).toString(36);
   }
   const R = Math.ceil((PLAY_LAND_MOST + PLAY_LAY_MARGIN + 2) / PLAY_CHUNK);
   const parts = [index.miniLands];
@@ -2608,6 +3701,9 @@ function playMiniShrink(cx, cy) {
     c.fillStyle = post.start ? "#f2c94c" : "#8a5a2b";
     c.fillRect((post.x - x0) * R, (post.y - y0) * R - R, R, R * 2);
   }
+  // ITS CLOUDS, WHILE IT IS LAID (the user, 2026-11-22: "天空之城的云朵在view很广的时候，是看不到的，要先放进加载了才能看到"):
+  // read after the block was let go, they were none - and kept so with its picture, never seen from far out.
+  small.clouds = playCloudClumps(block);
   if (!hadBlock) play.map.laid.delete(key);
   return small;
 }
@@ -2617,7 +3713,8 @@ function playMiniBlock(tiles, left, top, cx, cy, done) {
   const c = tiles.getContext("2d", PLAY_OFF_PAGE);
   const at = [(cx * PLAY_CHUNK - left) * R, (cy * PLAY_CHUNK - top) * R];
   const was = kept.get(key);
-  if (was && was.sig === sig && was.url) {                                // as it was: its kept picture
+  if (was && was.sig === sig && was.url && was.cv === PLAY_MINI_CLOUDS_V) {   // as it was: its kept picture
+    if (was.clouds) playCloudsSeen().set(key, was.clouds);
     const image = new Image();
     image.onload = () => { c.drawImage(image, at[0], at[1]); done(); };
     image.onerror = () => { kept.delete(key); playMiniBlock(tiles, left, top, cx, cy, done); };
@@ -2630,7 +3727,10 @@ function playMiniBlock(tiles, left, top, cx, cy, done) {
   // MADE A FILE OFF THE PAGE'S THREAD (the user, 2026-11-20: "音乐在view最大的时候一卡一卡的"): toDataURL made the PNG on
   // the page's thread, block after block while the map was drawn far out - toBlob makes it beside, and it is kept
   // when ready (playMiniKeep sends what is ready).
-  const keep = (url) => { if (url) { kept.set(key, { sig, url }); (play.miniKeptDirty = play.miniKeptDirty || new Set()).add(key); } };
+  // its clouds kept with its picture (seen from far out: playCloudsOverDraw) - read while it was laid (playMiniShrink)
+  const clouds = small.clouds || [];
+  playCloudsSeen().set(key, clouds);
+  const keep = (url) => { if (url) { kept.set(key, { sig, url, clouds, cv: PLAY_MINI_CLOUDS_V }); (play.miniKeptDirty = play.miniKeptDirty || new Set()).add(key); } };
   try {
     small.toBlob((blob) => {
       playFree(small);                                 // drawn into the map and made a file: freed now
@@ -2669,7 +3769,7 @@ function playMiniBase(behind = false) {
   base.width = W; base.height = H;
   // `back`: a point of the map to the world's tiles (a press on it, playMiniLook).
   const mine = { canvas: base, at, k, back: (mx, my) => [left + (mx - ox) / k, top + (my - oy) / k],
-                 tiles, left, top };                            // the world's picture, for the view far out (playDraw)
+                 tiles, left, top, area: play.area };           // the world's picture, for the view far out (playDraw)
   const compose = () => {
     const c = base.getContext("2d", PLAY_OFF_PAGE);
     c.fillStyle = PLAY_MINI_DARK;
@@ -2717,7 +3817,9 @@ function playMiniBase(behind = false) {
     if ((behind ? play.miniBuilding : play.miniBase) !== mine || play.map !== index) return;
     // NOT WHILE THEY MOVE (the user, 2026-11-20: "移动会卡"): a block of the map is a tenth of a second or more of
     // work - waited on while a key is held, the view moves or a ride runs; a second after, on again.
-    if (playMoving()) { setTimeout(step, 1000); return; }
+    // NOR WHILE THE MAP IS LOOKED OVER (the user, 2026-11-24: "现在play 移动屏幕还是会闪烁，而且走路也会一卡一卡的"): the
+    // view dragged about on the map (playMiniLook) moves as a walk does - on once it has rested a moment.
+    if (playMoving() || playMiniLooking()) { setTimeout(step, 1000); return; }
     const until = performance.now() + 14;
     while (todo.length && performance.now() < until) {
       const [cx, cy] = todo.shift();
@@ -2736,14 +3838,30 @@ function playMiniBase(behind = false) {
   // with each block's mark - put in place whole; only the blocks whose marks changed drawn again after.
   const whole = () => {
     const was = play.miniWhole;
-    if (!was || !was.url || was.left !== left || was.top !== top || was.w !== tiles.width || was.h !== tiles.height) return Promise.resolve();
+    // THE MAP A FEW TILES LARGER OR SMALLER, ITS PICTURE KEPT ALL THE SAME (the user, 2026-11-24: "现在play 移动屏幕还是会
+    // 闪烁，而且走路也会一卡一卡的"): a place or a road grown past the map's edge made it a tile wider, and the whole map was
+    // drawn again block by block - the kept picture is put where it lies in the new one, and a block kept from it only
+    // if its mark is the same and all of it that is in the new map was in the picture (else drawn again).
+    if (!was || !was.url || ![was.left, was.top, was.w, was.h].every(Number.isFinite)) return Promise.resolve();
+    const dx = (was.left - left) * R, dy = (was.top - top) * R;
+    const inside = (cx, cy) => {
+      const x0 = Math.max(0, (cx * PLAY_CHUNK - left) * R), y0 = Math.max(0, (cy * PLAY_CHUNK - top) * R);
+      const x1 = Math.min(tiles.width, (cx * PLAY_CHUNK - left) * R + PLAY_CHUNK * R);
+      const y1 = Math.min(tiles.height, (cy * PLAY_CHUNK - top) * R + PLAY_CHUNK * R);
+      return x0 >= dx && y0 >= dy && x1 <= dx + was.w && y1 <= dy + was.h;
+    };
     return new Promise((done) => {
       const image = new Image();
       image.onload = () => {
-        tiles.getContext("2d", PLAY_OFF_PAGE).drawImage(image, 0, 0);
+        tiles.getContext("2d", PLAY_OFF_PAGE).drawImage(image, dx, dy);
         for (let k = todo.length - 1; k >= 0; k -= 1) {
           const key = `${todo[k][0]},${todo[k][1]}`;
-          if (was.sigs && was.sigs[key] === mine.sigs.get(key)) todo.splice(k, 1);    // as it was: in the picture
+          // as it was: in the picture - with its clouds (a picture kept before they were kept with it: drawn again once)
+          const clouds = was.cv === PLAY_MINI_CLOUDS_V && was.clouds ? was.clouds[key] : undefined;
+          if (was.sigs && was.sigs[key] === mine.sigs.get(key) && Array.isArray(clouds) && inside(todo[k][0], todo[k][1])) {
+            playCloudsSeen().set(key, clouds);
+            todo.splice(k, 1);
+          }
         }
         if (!todo.length) { finished = true; shown(); }
         done();
@@ -2975,9 +4093,13 @@ function playBushesDraw(size, c0, c1, r0, r1, over) {
     }
     return;
   }
+  // ONLY ON BLOCKS LAID (the user, 2026-11-24: "走路会一卡一卡的"): a block come into sight was laid here whole, in the
+  // frame, for its bushes - now laid a little each frame (playPrepFrame), its bushes drawn once it is
   for (let cy = r0; cy <= r1; cy += 1) {
     for (let cx = c0; cx <= c1; cx += 1) {
-      for (const bush of playBlock(play.map, cx, cy).bushes.values()) {
+      const block = play.map.laid.get(`${cx},${cy}`);
+      if (!block) continue;
+      for (const bush of block.bushes.values()) {
         if (Math.floor(bush.x / PLAY_CHUNK) === cx && Math.floor(bush.y / PLAY_CHUNK) === cy) one(bush, false);
       }
     }
@@ -3224,6 +4346,13 @@ function playWhere() {
   }
   // THE REGION ENTERED (play-regions.js): its name on the sign, a chime - not where the walk began.
   const region = playRegionAt(play.map, tx, ty);
+  // THE LOOK WHERE THE WALKER IS (play-regions.js playLookAt; the user, 2026-12-03): the sky's leaning, what drifts, the
+  // lamps and the music - the stretch of the place nearest; its music changed, heard as it would be on coming outside.
+  const lookHere = region && typeof playLookAt === "function" ? playLookAt(region, tx, ty) : null;
+  const looked = Boolean(region && lookHere && region.mood_look !== lookHere);
+  if (looked) region.mood_look = lookHere;
+  const entered = Boolean(region && (!play.region || region.id !== play.region.id));
+  if (looked && !entered && !zone) playSoundRoom(playOutsideHeard(tx, ty));
   if (region && (!play.region || region.id !== play.region.id)) {
     const first = !play.region;
     play.region = region;
@@ -3268,19 +4397,24 @@ function playWhere() {
     if (d < best && (item.why || item.name || item.picture_url)) reach.push([d, item]);
   }
   reach.sort((a, b) => a[0] - b[0]);
-  const reachIds = reach.map(([, one]) => one.id).sort().join(",");
-  if (reachIds !== play.reachIds) { play.reachIds = reachIds; play.nearTurn = 0; }
-  play.reach = reach.map(([, one]) => one);
-  if (reach.length) near = reach[(play.nearTurn || 0) % reach.length][1];
-  // A SIGN NEAR (the user: "每个房间或者外景的标牌都要有交互"): its place told, if no thing is nearer.
-  if (!near && typeof playActNear === "function") near = playActNear(tx, ty);   // a portal, a stop
-  if (!near) {
-    let bestSign = 1.6;
-    for (const sign of playSigns()) {
-      const d = Math.hypot(tx - sign.at[0], ty - (sign.at[1] - 0.4));
-      if (d < bestSign) { bestSign = d; near = sign; }
-    }
+  // A STOP FIRST, THEN THE THINGS (the user, 2026-11-21: "这个好像是个可以坐的地方，但是很难点到" - at a station's door its
+  // building was within reach, so the ride was offered only from one narrow spot): a portal or a stop near is what E
+  // takes first; Q goes on to the things beside it.
+  const stopNear = typeof playActNear === "function" ? playActNear(tx, ty) : null;
+  // A SIGN NEAR (the user: "每个房间或者外景的标牌都要有交互"): its place told - and IN THE TURN TOO, after the things (the user,
+  // 2026-11-21: "这个补栏的牧场的牌子读不到了" - with things within reach, a sign was never offered, Q or not).
+  let signNear = null, bestSign = 1.6;
+  for (const sign of playSigns()) {
+    const d = Math.hypot(tx - sign.at[0], ty - (sign.at[1] - 0.4));
+    if (d < bestSign) { bestSign = d; signNear = sign; }
   }
+  const reachIds = (stopNear ? `stop:${stopNear.at.join(",")},` : "") + reach.map(([, one]) => one.id).sort().join(",")
+    + (signNear ? `,sign:${signNear.at.join(",")}` : "");
+  // ONLY ONCE Q IS PRESSED (the user, 2026-11-21: "那个黄框，只在按Q选择的时候才会弹出"): the outline shown from Q until
+  // what is within reach changes (play-act.js playNearMarkDraw).
+  if (reachIds !== play.reachIds) { play.reachIds = reachIds; play.nearTurn = 0; play.nearMarked = false; }
+  play.reach = [...(stopNear ? [stopNear] : []), ...reach.map(([, one]) => one), ...(signNear ? [signNear] : [])];
+  if (play.reach.length) near = play.reach[(play.nearTurn || 0) % play.reach.length];
   if (near !== play.near) { play.near = near; playCard(); if (near) playSoundNear(); }
 }
 
@@ -3331,7 +4465,7 @@ function playSignCard(sign) {
 }
 
 /* ITS MUSES (agent/playmuse.py; the user, 2026-11-18: "让agent用诗歌，音乐，绘画，视频各找一个符合她意境的内容"): the poem,
-   the music, the painting and the video its place was designed from - what was found, by its link. */
+   the music and the painting its place was designed from - what was found, by its link (no video since 2026-11-22). */
 function playMuseCard(zone) {
   const m = zone.muse;
   if (!m) return "";
@@ -3341,7 +4475,6 @@ function playMuseCard(zone) {
   if (m.poem) rows.push(`<b>${escapeHtml(playWords("Poem"))}:</b> ${escapeHtml(who(m.poem))}${link(m.poem)}${(m.poem.lines || []).length ? `<br><i>${m.poem.lines.map(escapeHtml).join("<br>")}</i>` : ""}`);
   if (m.music) rows.push(`<b>${escapeHtml(playWords("Music"))}:</b> ${escapeHtml(who(m.music))}${link(m.music)}`);
   if (m.painting) rows.push(`<b>${escapeHtml(playWords("Painting"))}:</b> ${escapeHtml(who(m.painting))}${link(m.painting)}`);
-  if (m.video) rows.push(`<b>${escapeHtml(playWords("Video"))}:</b> ${escapeHtml(who(m.video))}${link(m.video)}${m.video.why ? ` - ${escapeHtml(m.video.why)}` : ""}`);
   if (m.design) rows.push(`<b>${escapeHtml(playWords("What they asked of it"))}:</b> ${escapeHtml(m.design)}`);
   return rows.length ? `<p class="side-play-card-from chat-message">${rows.join("<br>")}</p>` : "";
 }
@@ -3389,12 +4522,13 @@ function playNewsCard(item) {
   return `<p class="side-play-card-from chat-message"><b>${escapeHtml(playWords("The world then"))}:</b><br>${rows.join("<br>")}</p>`;
 }
 /* A CARD OF THE WORK, AS ITS THING SAYS IT (the user, 2026-11-19: "每个card都要有一个（或者多个item)代表"). */
-const PLAY_CARD_STATUS = { open: "Open", working: "Under way", done: "Done", set_aside: "Set aside" };
+// A to-do's two states of its own besides (agent/playtrees.py: the trees from the project pictures, 2026-11-22).
+const PLAY_CARD_STATUS = { open: "Open", working: "Under way", done: "Done", set_aside: "Set aside", waiting: "Waiting", unconfirmed: "Unconfirmed" };
 function playCard() {
   const card = play.el.querySelector(".side-play-card");
   const item = play.near;
   if (!item) { card.hidden = true; return; }
-  if (item.at) { card.innerHTML = playSignCard(item); card.hidden = false; return; }          // a sign, not a thing
+  if (item.at) { card.innerHTML = playSignCard(item); card.hidden = false; playCardAboveHint(card); return; }   // a sign, not a thing
   const made = String(item.made || "").slice(0, 10);
   // ITS REAL PICTURE, IN ITS CARD (the user, 2026-11-19: "item会和截图connect起来"; "图片用户可以点击，显示原图"): its
   // screenshot, or the picture it shows - pressed, the original whole, in its own box (sideLarger).
@@ -3405,8 +4539,9 @@ function playCard() {
     <div class="side-play-card-words">
       <strong class="chat-message">${escapeHtml(item.name || item.kind)}</strong>
       <span class="side-play-card-when">${escapeHtml(playPeriod(item.days) || "")}</span>
+      ${item.keepsake ? playKeepsakeCard(item) : ""}
       ${item.group ? `<span class="side-play-card-when">${escapeHtml(`${playWords("One of")} ${play.world.items.filter((one) => one.group === item.group).length}`)}</span>` : ""}
-      ${item.why ? `<p class="chat-message side-play-card-said">${escapeHtml(item.why)}</p>` : ""}
+      ${item.why && !item.keepsake ? `<p class="chat-message side-play-card-said">${escapeHtml(item.why)}</p>` : ""}
       ${(item.poem || []).length ? `<p class="chat-message"><i>${item.poem.map(escapeHtml).join("<br>")}</i></p>` : ""}
       ${playNewsCard(item)}
       ${playGreatThingCard(item)}
@@ -3420,9 +4555,17 @@ function playCard() {
     </div>`;
   const shown = card.querySelector(".side-play-card-real");
   if (shown && typeof sideLarger === "function") {
-    shown.addEventListener("click", () => sideLarger(item.original_url || real));
+    shown.addEventListener("click", () => sideLarger(item.original_url || real || shown.getAttribute("src")));
   }
   card.hidden = false;
+  playCardAboveHint(card);
+}
+/* THE CARD ABOVE THE KEYS' HINT, NEVER OVER IT (the user, 2026-11-24: "这个字不要cover下面的提示语"): in a narrow panel the
+   hint wraps to two lines and grew up under the card's fixed bottom - the card now stands just above it, however tall. */
+function playCardAboveHint(card) {
+  const hint = play.el && play.el.querySelector(".side-play-hint");
+  const tall = hint && !hint.hidden ? hint.offsetHeight : 0;
+  card.style.bottom = tall ? `${8 + tall + 6}px` : "";
 }
 
 /* THE GREAT ROLLER COASTER (the user, 2026-11-17: "过山车可以有超大的（另外你看看过山车大亨里的场景和过山车元素）"): after
@@ -3901,8 +5044,42 @@ function playFinePixel(source, width, height, options = {}) {
   shown.getContext("2d").drawImage(canvas, bx, by, bw, bh, 0, 0, bw, bh);
   shown.ox = bx; shown.oy = by;
   shown.palette = canvas.palette;
+  // ITS TWIN IN THE PAGE'S MEMORY, FOR WHAT IS DRAWN THERE (the user, 2026-11-24: "现在play 移动屏幕还是会闪烁，而且走路也会
+  // 一卡一卡的"): a map block is drawn in the page's memory (playChunk `mini`), and each of these the GPU's that went into
+  // it - a room's floor or wall tile - was read back from the GPU when the block was finished: 150-600 ms a block, a
+  // block at a time, the page held again and again while the map was drawn anew. The small ones (a tile, a little
+  // picture) keep a copy of their pixels here from the start (`soft`); a larger one is copied once, the first time
+  // the map needs it (playSoftOf).
+  if (bw * bh <= PLAY_SOFT_TWIN_MOST) {
+    const soft = document.createElement("canvas");
+    soft.width = bw; soft.height = bh;
+    soft.getContext("2d", PLAY_OFF_PAGE).drawImage(canvas, bx, by, bw, bh, 0, 0, bw, bh);
+    shown.soft = soft;
+  } else shown.fine = true;
   canvas.width = 0; canvas.height = 0;                 // the working copy freed now
   return shown;
+}
+/* WHAT THE PAGE'S OWN MEMORY DRAWS FROM (playFinePixel's `soft`): a picture the GPU holds, its twin here - made once,
+   the first time, for a large one; anything else as it is. */
+const PLAY_SOFT_TWIN_MOST = 64 * 64;
+function playSoftOf(source) {
+  if (!source || typeof source !== "object") return source;
+  if (source.soft) return source.soft;
+  if (source.fine && source.width && source.height && typeof HTMLCanvasElement !== "undefined" && source instanceof HTMLCanvasElement) {
+    const soft = document.createElement("canvas");
+    soft.width = source.width; soft.height = source.height;
+    soft.getContext("2d", PLAY_OFF_PAGE).drawImage(source, 0, 0);      // read back once, kept
+    source.soft = soft;
+    return soft;
+  }
+  return source;
+}
+/* A context of the page's memory that draws from the twins only (a map block, playChunk `mini`): its drawImage
+   given the twin of what it is asked to draw - every way into it, the tiles', the things', the floors' art. */
+function playSoftContext(context) {
+  const draw = context.drawImage;
+  context.drawImage = function (source, ...rest) { return draw.call(this, playSoftOf(source), ...rest); };
+  return context;
 }
 /* A PICTURE (SVG) INTO AN IMAGE: when it is ready, `done(image)`. */
 /* ONE HEAVY PICTURE AT A TIME (the user, 2026-11-20: "音乐在view最大的时候一卡一卡的"): what a drawing does once it is
@@ -4432,9 +5609,10 @@ function playPieceAct(item) {
   }
   if (climbs && !play.climbing) {
     play.climbing = true;
+    const before = play.zoom;                  // back to it after - however far the world drawn let it go out (2026-11-23)
     playZoom(-2);
     play.banner = { name: playWords("From the top of") + " " + (item.name || ""), since: "", at: performance.now(), words: null };
-    setTimeout(() => { play.climbing = false; playZoom(2); }, 5000);
+    setTimeout(() => { play.climbing = false; play.zoom = before; playFit(); playZoomKeep(); }, 5000);
     return true;
   }
   return false;
@@ -4505,7 +5683,21 @@ const PLAY_MOTES = {
   // Three themes more (2026-11-21): petals over old China, sweets' sparkle over the toy town, dust on the castle's wind.
   chinese: { colour: "#ffc8d8", fall: 0.4, size: 0.08, wind: 1 }, toytown: { colour: "#ffffff", fall: 0.3, size: 0.06 },
   castle: { colour: "rgba(230,225,210,0.6)", fall: 0, size: 0.08, wind: 1 },
+  wasteland: { colour: "rgba(200,185,160,0.6)", fall: 0, size: 0.08, wind: 1 },          // dust on the wind
 };
+/* WHAT DRIFTS IN A LAND'S AIR AS ITS LAST STRETCH FELT (region.mood_look.drift, 2026-12-02): in place of its land's own;
+   "none" nothing. */
+const PLAY_MOOD_MOTES = {
+  leaves: { colour: "#d9822b", fall: 1, size: 0.12 }, snow: { colour: "#ffffff", fall: 1, size: 0.09 },
+  petals: { colour: "#ffc8d8", fall: 0.4, size: 0.08, wind: 1 }, fireflies: { colour: "#fff6a0", fall: -0.3, size: 0.07, glow: true },
+  pollen: { colour: "#fff2b0", fall: -0.1, size: 0.05 }, sparks: { colour: "#ffd34d", fall: -0.5, size: 0.06, glow: true },
+  dust: { colour: "rgba(220,220,220,0.6)", fall: 0, size: 0.1, wind: 1 },
+};
+function playMoteOf(region) {
+  const drift = ((region && region.mood_look) || {}).drift;
+  if (drift === "none") return null;
+  return PLAY_MOOD_MOTES[drift] || PLAY_MOTES[(region && region.biome) || ""] || null;
+}
 function playMotionDraw(size, c0, c1, r0, r1) {
   const map = play.map;
   if (!map || !play.on) return;
@@ -4516,13 +5708,31 @@ function playMotionDraw(size, c0, c1, r0, r1) {
   const sx = (x) => x * size - play.camera.x, sy = (y) => y * size - play.camera.y;
   play.motionSeen = false;
   ctx.save();
-  // The water and the dark, tile by tile in sight.
+  // ONLY WHERE ITS BLOCK IS LAID: the motion lays nothing - a block read from the store is laid a little each frame
+  // (playPrepFrame), and its water moves from then. ITS BLOCK FOUND ONCE A ROW OF IT (the user, 2026-11-24: "走路会一卡
+  // 一卡的"): each tile asked its block anew (playCellIfLaid - two names made, the kept order touched) was ~8 ms of a
+  // frame a tile's size out; now the block it is in, kept while the tiles stay in it.
+  let lastCx = NaN, lastCy = NaN, lastBlock = null;
+  const groundIfLaid = (x, y) => {
+    const cx = Math.floor(x / PLAY_CHUNK), cy = Math.floor(y / PLAY_CHUNK);
+    if (cx !== lastCx || cy !== lastCy) { lastCx = cx; lastCy = cy; lastBlock = map.laid ? map.laid.get(`${cx},${cy}`) || null : null; }
+    return lastBlock ? String(lastBlock.ground[(y - lastBlock.y0) * lastBlock.W + (x - lastBlock.x0)] || "") : null;
+  };
+  // The water and the dark, tile by tile in sight - each row's block found as the row crosses into it.
   for (let y = y0; y < y1; y += 1) {
+    const by = Math.floor(y / PLAY_CHUNK);
+    let rowBlock = null, rowCx = NaN, rowAt = 0;
     for (let x = x0; x < x1; x += 1) {
-      let piece = "";
-      // only where its block is laid (playCellIfLaid): the motion lays nothing - a block read from the store is laid
-      // while the page is idle (playPrepareSoon), and its water moves from then
-      try { const cell = playCellIfLaid(map, x, y); if (!cell) continue; piece = String(cell[0].ground[cell[1]] || ""); } catch (_err) { continue; }
+      const bx = Math.floor(x / PLAY_CHUNK);
+      if (bx !== rowCx) {
+        rowCx = bx;
+        rowBlock = (map.laid && map.laid.get(`${bx},${by}`)) || null;
+        if (rowBlock) rowAt = (y - rowBlock.y0) * rowBlock.W - rowBlock.x0;
+      }
+      if (!rowBlock) continue;
+      const piece = rowBlock.ground[rowAt + x] || "";
+      const first = piece.charCodeAt(0);                           // only water ("w", "seaDeep") and space ("v") move
+      if (first !== 119 && first !== 115 && first !== 118) continue;
       const h = playHash(x, y, 71);
       // WATER THAT MOVES, NOT BLINKS (the user, 2026-11-20: "你现在水的效果太不好了，要不改成时不时出现的浪花 ... 这个横向移动
       // 的效果还行（但是不够明显）时隐时现的完全不行"): on a river or a lake, streaks of light running on, steady and
@@ -4550,8 +5760,7 @@ function playMotionDraw(size, c0, c1, r0, r1) {
         // at the shore: foam lapping where the water meets the land
         let shoreSide = null;
         for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-          let next = "";
-          try { const cell = playCellIfLaid(map, x + dx, y + dy); next = cell ? String(cell[0].ground[cell[1]] || "") : ""; } catch (_err) { next = ""; }
+          const next = groundIfLaid(x + dx, y + dy) || "";
           if (next && !next.startsWith("water") && !next.startsWith("seaDeep") && !next.startsWith("void") && next !== "none") { shoreSide = [dx, dy]; break; }
         }
         if (shoreSide) {
@@ -4577,8 +5786,17 @@ function playMotionDraw(size, c0, c1, r0, r1) {
   // 移"): the world in squares, a few things in each at a place of their own, drifting within it - over the land it is
   // over, in that land's way (clouds over a city in the sky, bubbles under the sea, each other land its motes); the
   // view moving never carries them with it.
+  // each drift's land found once for its tile (2026-11-24, "走路会一卡一卡的": ~200 asked anew each frame)
+  const lands = map.motionLands = map.motionLands || new Map();
+  if (lands.size > 20000) lands.clear();
   const biomeAt = (x, y) => {
-    try { return map.regions[playWhose(map, Math.floor(x), Math.floor(y)).a].biome || ""; } catch (_err) { return ""; }
+    try {
+      const at = `${Math.floor(x)},${Math.floor(y)}`;
+      let a = lands.get(at);
+      if (a === undefined) { a = playWhose(map, Math.floor(x), Math.floor(y)).a; lands.set(at, a); }
+      play.motionRegion = map.regions[a];                    // the land itself, for its drift (playMoteOf)
+      return map.regions[a].biome || "";
+    } catch (_err) { return ""; }
   };
   const wrap = (v, P) => ((v % P) + P) % P;
   const squares = (P, count, each) => {
@@ -4608,7 +5826,7 @@ function playMotionDraw(size, c0, c1, r0, r1) {
     ctx.beginPath(); ctx.arc(sx(bx), sy(by), size * (0.08 + (k % 3) * 0.04), 0, Math.PI * 2); ctx.stroke();
   });
   squares(20, 12, (X, Y, ax, ay, k, biome) => {                    // each other land its own drift
-    const m = PLAY_MOTES[biome];
+    const m = playMoteOf(play.motionRegion && play.motionRegion.biome === biome ? play.motionRegion : { biome });
     if (!m) return;
     play.motionSeen = true;
     const speed = 0.4 + (k % 7) * 0.08;
@@ -4642,21 +5860,22 @@ function playRun() {
       play.last = now;
       const moved = playStep(seconds);
       if (play.spaceHeld && playJumpHeight() === 0) playJump();      // held: landed, up again
-      if (play.pan && play.pan.size && play.lookAt) {                 // W A S D held: the view moves on
+      const panning = new Set([...(play.pan || []), ...(play.edgePan || [])]);   // W A S D, and the pointer at an edge
+      if (panning.size && play.lookAt) {                              // W A S D held: the view moves on
         // FASTER WITH SHIFT (the user, 2026-11-20: "wasd 移动view的时候按住shift也可以加速"), as walking runs with it; and
         // zoomed out, as fast across the screen as close up.
         const speed = PLAY_PAN_SPEED * (play.running ? PLAY_PAN_FAST : 1) * (play.scale < 1 ? 1 / play.scale : 1);
-        for (const way of play.pan) {
+        for (const way of panning) {
           play.lookAt[0] += PLAY_PAN[way][0] * speed * seconds;
           play.lookAt[1] += PLAY_PAN[way][1] * speed * seconds;
         }
       }
-      const busy = play.banner || play.spaceHeld || (play.pan && play.pan.size) || playJumpHeight() > 0 || (play.said && performance.now() < play.said.until) || play.dust.length
+      const busy = play.banner || play.spaceHeld || (play.pan && play.pan.size) || (play.edgePan && play.edgePan.size) || playJumpHeight() > 0 || (play.said && performance.now() < play.said.until) || play.dust.length
         || play.leaves.length || (play.touched && performance.now() - play.touched.touchedAt < PLAY_SWAY_MS);
       const drawing = performance.now();
       if (moved || busy) playDraw();
       const took = performance.now() - drawing;
-      if (took > PLAY_SLOW_FRAME_MS) playNote(`a slow frame: ${Math.round(took)}ms`);
+      if (took > PLAY_SLOW_FRAME_MS) { playNote(`a slow frame: ${Math.round(took)}ms`); playLaterNote(`a slow frame: ${Math.round(took)}ms`); }
       if (moved || busy || play.keys.size) requestAnimationFrame(tick);
       else { playDraw(); playRunning = false; }
     } catch (err) {
@@ -4671,6 +5890,21 @@ function playRun() {
 // THE ARROWS WALK, WASD LOOKS ROUND (the user, 2026-11-20: "wasd改成控制view框移动，上下左右改成agent移动"): the view moved
 // away from the walker while W A S D are held; a step with the arrows brings it back.
 const PLAY_KEYS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+const PLAY_EDGE_PAN_PX = 28;                 // how near a side the pointer moves the view
+/* A ONE-WAY ARROW, POINTING WHERE THE VIEW GOES (the user, 2026-11-22: "是指移动方向的箭头，不是双向箭头"): drawn once a way,
+   white with a dark edge, its point the pointer's hot spot; the system's two-way arrow only where a drawn one is not taken. */
+const PLAY_EDGE_ANGLE = { e: 0, se: 45, s: 90, sw: 135, w: 180, nw: 225, n: 270, ne: 315 };
+const playEdgeCursors = {};
+function playEdgeCursor(way) {
+  if (playEdgeCursors[way]) return playEdgeCursors[way];
+  const angle = PLAY_EDGE_ANGLE[way] || 0;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><g transform="rotate(${angle} 16 16)">`
+    + `<path d="M29 16 L17 5 L17 11 L4 11 L4 21 L17 21 L17 27 Z" fill="#ffffff" stroke="#1d1d1d" stroke-width="2" stroke-linejoin="round"/></g></svg>`;
+  const rad = angle * Math.PI / 180;
+  const hx = Math.round(16 + Math.cos(rad) * 13), hy = Math.round(16 + Math.sin(rad) * 13);
+  playEdgeCursors[way] = `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hx} ${hy}, ${way}-resize`;
+  return playEdgeCursors[way];
+}
 const PLAY_PAN_KEYS = { a: "left", A: "left", d: "right", D: "right", w: "up", W: "up", s: "down", S: "down" };
 const PLAY_PAN_SPEED = 14;                   // tiles a second
 const PLAY_PAN_FAST = 3;                     // as many times faster, Shift held
@@ -4711,7 +5945,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (!typing && ["q", "Q", "Tab"].includes(event.key) && play.reach && play.reach.length > 1) {
     event.preventDefault();                    // the next thing within reach (playWhere)
-    if (!event.repeat) { play.nearTurn = (play.nearTurn || 0) + 1; playWhere(); playDraw(); }
+    if (!event.repeat) { play.nearTurn = (play.nearTurn || 0) + 1; play.nearMarked = true; playWhere(); playDraw(); }
     return;
   }
   const pan = PLAY_PAN_KEYS[event.key];

@@ -1,10 +1,9 @@
-"""THE AVATAR TALKS WHILE A REPLY COMES OUT (the user, 2026-11-06), the quick one or the full one,
-and stops when it ends."""
+"""THE AGENT SAYS IT IS SPEAKING WHILE A REPLY COMES OUT (the user, 2026-11-06), the quick one or the full one
+(once for the avatar's mouth - the avatar never shown since 2026-11-23)."""
 
 from __future__ import annotations
 
 import json
-import queue
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -13,7 +12,6 @@ import support  # noqa: F401
 from support import TemporaryAgent
 
 from personalized_agent.agent.core import agent_core
-from personalized_agent.ui.desktop import DesktopAgent
 
 
 class _Base(unittest.TestCase):
@@ -74,42 +72,6 @@ class TheAgentSaysSoTests(_Base):
         with mock.patch.object(self.app.agent, "run_instruction", written):
             self.app.agent.handle_message("hello", on_text=lambda _text: None)
         self.assertEqual(self.spoken, [agent_core.STREAM_SECONDS])
-
-
-class TheMouthTests(unittest.TestCase):
-    def _desk(self):
-        planned, cancelled = [], []
-
-        def after(ms, then):
-            planned.append((ms, then))
-            return len(planned)
-        desk = SimpleNamespace(state="idle", queue=queue.Queue(), _spoken=None,
-                               root=SimpleNamespace(after=after, after_cancel=cancelled.append))
-        desk.set_state = lambda state: setattr(desk, "state", state)
-        desk._spoken = lambda: DesktopAgent._spoken(desk)
-        return desk, planned, cancelled
-
-    def test_it_talks_and_stops_when_no_more_comes(self) -> None:
-        desk, planned, cancelled = self._desk()
-        DesktopAgent._speak_for(desk, 1.5)
-        self.assertEqual(desk.state, "talking")
-        DesktopAgent._speak_for(desk, 1.5)
-        self.assertEqual(cancelled, [1], "more came: it goes on")
-        self.assertEqual(planned[-1][0], 1500)
-        planned[-1][1]()
-        self.assertEqual(desk.state, "idle")
-
-    def test_it_leaves_another_state_alone(self) -> None:
-        desk, planned, _cancelled = self._desk()
-        DesktopAgent._speak_for(desk, 1.0)
-        desk.state = "notification"
-        planned[-1][1]()
-        self.assertEqual(desk.state, "notification")
-
-    def test_told_through_the_queue(self) -> None:
-        desk, _planned, _cancelled = self._desk()
-        DesktopAgent._on_speaking(desk, "agent.speaking", {"seconds": 2.0})
-        self.assertEqual(desk.queue.get_nowait(), ("speaking", 2.0))
 
 
 if __name__ == "__main__":

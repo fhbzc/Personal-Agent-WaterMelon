@@ -1,7 +1,8 @@
-"""The Connections tab as the user uses it: the people grouped by
+"""Connections as the user uses it - a view of the Society page since 2026-11-22: the people grouped by
 relationship and by organisation, searched, one opened, edited with a reason
-and deleted with one - asked in the page first; and on the Overview, what the
-user needs to know, worked out again on request."""
+and deleted with one - asked in the page first; and the contacts' own round on the
+web - its line in the State heartbeat panel, its times of day in Settings (the
+Newspaper it once went with taken out, the user, 2026-11-22)."""
 
 from __future__ import annotations
 
@@ -48,6 +49,11 @@ def _render(engine, stub, steps, budget=30000, width=1500):
     match = re.search(r"<title>(.*?)</title>", completed.stdout or "", re.S)
     assert match, "the page never finished rendering"
     return json.loads(html.unescape(match.group(1)))
+
+
+# CONNECTIONS, A PART OF THE SOCIETY PAGE (the user, 2026-11-22: "放到society里"): opened from its view there.
+OPEN_CONNECTIONS = ("click(document.querySelector('#tabs button[data-tab=\"society\"]'));await wait();"
+                    "click(document.querySelector('[data-society-view=\"connections\"]'));")
 
 
 def _person(ident, name, relationship, org, **more):
@@ -104,26 +110,11 @@ LIST = {"people": PEOPLE,
         "inbox_decided": [{"id": "in0", "title": "A profile of yours to add: X https://x.com/h",
                            "status": "dismissed", "decided_at": "2026-10-09T08:00:00",
                            "reason": "not mine", "sources": [], "change": {}}],
-        "briefing": {"id": "b1", "at": "2026-10-10T08:00:00+00:00", "issue": 12,
-                     "needs": [{"need": "a reviewer", "for": "the paper"}],
-                     "items": [{"title": "Ada changed teams", "detail": "She now leads ML.",
-                                "people": ["p1"], "names": ["Ada Lovelace"], "kind": "person",
-                                "for": "the paper", "importance": 4, "why": "She reviews it.",
-                                "sources": ["https://example.org/ada"],
-                                "image": {"kept": "abc.jpg"}},
-                               {"title": "Two of them know each other",
-                                "detail": "Bob and Cara met.", "people": ["p2", "p3"],
-                                "names": ["Bob Stone", "Cara Lee"], "kind": "across",
-                                "for": "", "importance": 2, "why": "", "sources": []},
-                               {"title": "Kaiyukan reopens", "detail": "From 1 Nov.",
-                                "people": [], "names": [], "kind": "web",
-                                "for": "the aquarium videos", "importance": 1, "why": "",
-                                "sources": ["https://kaiyukan.example/news"]}],
-                     "stats": {"calls": 2, "web": 1, "tokens_in": 10, "tokens_out": 5,
-                               "stale_offered": 0}},
-        "progress": {"running": False, "stage": "", "done": 4, "total": 4,
+        "progress": {"running": False, "stage": "done", "done": 4, "total": 4,
                      "started_at": "2026-10-10T07:59:00", "finished_at": "2026-10-10T08:00:00",
-                     "items": 2},
+                     "pictures": 1},
+        "schedule": {"times": ["08:00"], "time_zone": "WEST (UTC+0100)",
+                     "next": "2026-10-11T08:00:00+01:00"},
         "deleted": 1, "lessons": {"kept": 3, "most": 100, "summarised": 7}}
 
 DETAIL = dict(PEOPLE[0], accounts=[{"id": "a1", "platform": "GitHub", "handle": "ada",
@@ -157,13 +148,6 @@ class TheConnectionsPanelTests(unittest.TestCase):
 
     def _stub(self):
         return {"/api/connections": LIST, "/api/connections/lessons": LESSONS,
-                # The Overview card's own, lighter read.
-                "/api/connections/briefing": {"briefing": LIST["briefing"],
-                                              "progress": LIST["progress"],
-                                              "issues": [
-                    {"id": "b1", "at": "2026-10-10T08:00:00+00:00", "issue": 12, "stories": 3},
-                    {"id": "b0", "at": "2026-10-09T08:00:00+00:00", "issue": 11,
-                     "stories": 1}]},
                 "/api/connections/person?id=p1": DETAIL,
                 "/api/connections/person?id=me1": dict(LIST["me"], actions=[]),
                 "/api/connections/merge_preview?id=p1&other=p3": {
@@ -184,7 +168,7 @@ class TheConnectionsPanelTests(unittest.TestCase):
         sends it. (A contact: the user's own profile is not edited here since
         2026-11-12 - it is their Agents Society account's.)"""
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"connections\"]'));"
+            OPEN_CONNECTIONS +
             "await wait(500);"
             "click(document.querySelector('[data-cx-person=\"p1\"]'));await wait(400);"
             "click(document.querySelector('#cx-person [data-cx-edit-open]'));await wait();"
@@ -205,9 +189,11 @@ class TheConnectionsPanelTests(unittest.TestCase):
 
     def test_people_grouped_searched_opened_edited_and_deleted(self) -> None:
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"connections\"]'));"
+            OPEN_CONNECTIONS +
             "await wait(500);"
-            "out.active=document.querySelector('#connections').classList.contains('active');"
+            "out.active=document.querySelector('#society').classList.contains('active')"
+            "  &&!document.querySelector('#society-view-connections').hidden;"
+            "out.noTab=!document.querySelector('#tabs button[data-tab=\"connections\"]');"
             "const groups=()=>[...document.querySelectorAll('#cx-list details')].map(d=>"
             "[text(d.querySelector('.cx-group-name')),text(d.querySelector('.cx-group-count'))]);"
             "out.byRelationship=groups();"
@@ -308,6 +294,7 @@ class TheConnectionsPanelTests(unittest.TestCase):
         self.assertEqual(result["err"], "")
         out = result["out"]
         self.assertTrue(out["active"])
+        self.assertTrue(out["noTab"], "no tab of its own any more")
         # Relationships in the API's order: friend before colleague.
         self.assertEqual(out["byRelationship"], [["Friend", "2"], ["Colleague", "2"]])
         self.assertIn("Cara <b>Lee</b>", out["rowNames"])
@@ -382,7 +369,7 @@ class TheConnectionsPanelTests(unittest.TestCase):
 
     def test_a_merge_shows_what_comes_over_before_it_can_be_confirmed(self) -> None:
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"connections\"]'));"
+            OPEN_CONNECTIONS +
             "await wait(500);"
             "click(document.querySelector('[data-cx-person=\"p1\"]'));await wait(400);"
             "click(document.querySelector('[data-cx-ask=\"merge\"]'));"
@@ -405,7 +392,7 @@ class TheConnectionsPanelTests(unittest.TestCase):
 
     def test_an_account_is_moved_to_another_person(self) -> None:
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"connections\"]'));"
+            OPEN_CONNECTIONS +
             "await wait(500);"
             "click(document.querySelector('[data-cx-person=\"p1\"]'));await wait(400);"
             "const box=document.querySelector('[data-cx-move-box=\"a1\"]');"
@@ -427,239 +414,63 @@ class TheConnectionsPanelTests(unittest.TestCase):
         self.assertEqual(out["moves"], [{"action": "move_account", "id": "p2",
                                          "account": "a1", "reason": "it is Bob's"}])
 
-    def test_what_you_need_to_know_and_working_it_out_again(self) -> None:
-        """A newspaper's front page: the issue's number and when it was
-        worked out, the most important story leading with its picture and
-        why it matters, the small ones in brief; every issue kept, and an
-        earlier one read by choosing it."""
-        steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"recommend\"]'));"
-            "await followKnowCard();await wait(300);"
-            "const card=document.querySelector('#recommend');"
-            "out.inItsTab=!!document.querySelector('#recommend #ov-know');"
-            "out.onOverview=!!document.querySelector('#overview #ov-know');"
-            "out.mast=text(card.querySelector('.paper-mast'));"
-            "out.lead=text(card.querySelector('.paper-lead .paper-headline'));"
-            "out.standfirst=text(card.querySelector('.paper-lead .paper-standfirst'));"
-            "out.picture=card.querySelector('.paper-lead img').getAttribute('src');"
-            "out.brief=[...card.querySelectorAll('.paper-brief .paper-headline')].map(text);"
-            "out.text=text(card);"
-            "out.issues=[...card.querySelectorAll('[data-know-issue] option')].map(o=>o.value);"
-            "const pick=card.querySelector('[data-know-issue]');pick.value='b0';"
-            "pick.dispatchEvent(new Event('change',{bubbles:true}));await wait(300);"
-            "out.asked=(window.__gets||[]).filter(u=>u.includes('/api/connections/briefing?id=b0'))"
-            ".length;"
-            "click(document.querySelector('#ov-know-run'));await wait(400);"
-            "out.runs=window.__posts.filter(x=>x.p==='/api/connections/run').length;"
-            # The State heartbeat's line reads the same small endpoint.
-            "STUB['/api/connections/briefing']={briefing:null,progress:{running:true,"
-            "stage:'reading pages',done:2,total:4}};"
-            "await loadStateBeatConnections();"
-            "out.beat=text(document.querySelector('#dbg-states-connections'));"
-            "out.beatBar=!!document.querySelector('#dbg-states-connections .sb-progress-bar');")
-        result = _render(self.engine, self._stub(), steps)
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        self.assertTrue(out["inItsTab"])
-        self.assertFalse(out["onOverview"], "a tab of its own, not on the Overview")
-        self.assertIn("What you need to know", out["mast"])
-        self.assertIn("No. 12, worked out", out["mast"])
-        self.assertIn("2026", out["mast"])
-        self.assertEqual(out["lead"], "Ada changed teams")
-        self.assertEqual(out["standfirst"], "She reviews it.")
-        self.assertEqual(out["picture"], "/api/connections/briefing/picture?name=abc.jpg")
-        self.assertEqual(out["brief"], ["Two of them know each other", "Kaiyukan reopens"])
-        self.assertIn("For the paper", out["text"])
-        self.assertIn("kaiyukan.example", out["text"])
-        self.assertEqual(out["issues"], ["b1", "b0"])
-        self.assertEqual(out["asked"], 1)
-        self.assertEqual(out["runs"], 1)
-        self.assertIn("Connections: reading pages", out["beat"])
-        self.assertIn("(2 of 4)", out["beat"])
-        self.assertTrue(out["beatBar"])
-
-    def test_customized_recommendation_is_a_paper_of_pages(self) -> None:
-        """An issue of Newspaper: a page per topic - the web's
-        and the contacts' together - turned at the top; each story saying
-        what in it is new to the reader, and taking their say."""
+    def test_no_newspaper(self) -> None:
+        """The Newspaper taken out (the user, 2026-11-22): no tab, no page, nothing asks
+        for an issue. The State heartbeat's line reads the contacts' round from the
+        Connections list: a bar while it runs, when it last looked once it has."""
         stub = self._stub()
-        stories = [
-            {"id": "s1", "title": "A new qubit record", "detail": "Coherence doubled.",
-             "new_to_you": "the record itself", "topic_id": "t1", "kind": "web",
-             "sources": ["https://news.example.org/q"], "score": 0.9},
-            {"id": "s2", "title": "Ada joined a quantum lab", "detail": "She moved.",
-             "topic_id": "t1", "kind": "person", "names": ["Ada Lovelace"], "people": ["p1"],
-             "sources": [], "score": 0.7},
-            {"id": "s3", "title": "Soup science", "detail": "Onions.", "topic_id": "t2",
-             "explore": True, "sources": ["https://food.example/s"], "score": 0.5}]
-        stub["/api/connections/briefing"] = {
-            "briefing": {"id": "b9", "at": "2026-10-14T08:00:00+00:00", "issue": 13,
-                         "items": stories, "stats": {"paper": {
-                             "front": ["s1", "s2", "s3"], "brief": [],
-                             "pages": [{"key": "t1", "title": "Quantum computing",
-                                        "stories": ["s1", "s2"]}]}}},
-            "issues": [{"id": "b9", "at": "2026-10-14T08:00:00+00:00", "issue": 13,
-                        "stories": 3}],
-            "says": {"s2": "less"},
-            "progress": {"running": False},
-            "schedule": {"next": "2026-10-15T08:00:00+01:00", "times": ["08:00"]}}
-        stub["/api/recommend/feedback"] = {"ok": True}
+        stub["/api/connections"] = dict(LIST, progress={"running": True,
+                                                     "stage": "looking you up on the public web",
+                                                     "done": 2, "total": 4})
         steps = (
-            "const order=[...document.querySelectorAll('#tabs button')].map(b=>b.dataset.tab);"
-            "out.second=order[1];"
-            "click(document.querySelector('#tabs button[data-tab=\"recommend\"]'));"
-            "await followKnowCard();await wait(300);"
-            "const card=document.querySelector('#recommend');"
-            "out.mast=text(card.querySelector('.paper-mast'));"
-            "out.when=text(document.querySelector('#ov-know-when'));"
-            "out.tabs=[...document.querySelectorAll('#rec-pages [data-know-page]')].map(text);"
-            "out.issuePicker=!!document.querySelector('#rec-pages [data-know-issue]');"
-            "const side=document.querySelector('#rec-pages').getBoundingClientRect();"
-            "const main=document.querySelector('#ov-know').getBoundingClientRect();"
-            "out.leftOfMain=side.right<=main.left+1&&side.width>0;"
-            "out.frontLead=text(card.querySelector('.paper-lead .paper-headline'));"
-            "out.front=text(card);"
-            "out.saidBefore=[...card.querySelectorAll('.paper-said')].map(text);"
-            "click(document.querySelector('#rec-pages [data-know-page=\"t1\"]'));await wait(100);"
-            "out.page=text(document.querySelector('#ov-know .paper-section'));"
-            "out.onPage=[...document.querySelectorAll('#ov-know .paper-headline')].map(text);"
-            "click(document.querySelector('#ov-know [data-know-say=\"knew\"][data-story=\"s1\"]'));"
-            "await wait(200);"
-            "out.said=window.__posts.filter(x=>x.p==='/api/recommend/feedback').map(x=>x.body);"
-            "out.saidAfter=[...document.querySelectorAll('#ov-know .paper-said')].map(text);"
-            "click(document.querySelector('#ov-know [data-know-say=\"knew\"][data-story=\"s1\"]'));"
-            "await wait(200);"
-            "out.sentAgain=window.__posts.filter(x=>x.p==='/api/recommend/feedback').length;")
+            "out.tab=!!document.querySelector('#tabs button[data-tab=\"recommend\"]');"
+            "out.page=!!document.querySelector('#recommend,#ov-know,#readingdebug,#recommenddebug');"
+            "out.tabs=[...document.querySelectorAll('#tabs button')].map(b=>b.textContent.trim());"
+            "out.asked=[...new Set((window.__gets||[]).map(u=>u.split('?')[0]))];")
         result = _render(self.engine, stub, steps)
-        self.assertEqual(result["err"], "")
+        self.assertEqual(result["err"], "", result["err"])
         out = result["out"]
-        self.assertEqual(out["second"], "recommend", "right after the Overview")
-        self.assertIn("Newspaper", out["mast"])
-        self.assertIn("No. 13", out["mast"])
-        self.assertIn("Next issue", out["when"])
-        self.assertTrue(out["leftOfMain"], "the pages down the left, the paper on the right")
-        self.assertTrue(out["issuePicker"])
-        # The issue's pages: the collection is a panel of its own.
-        self.assertTrue(out["tabs"][0].startswith("A1 Front page"), out["tabs"])
-        self.assertTrue(out["tabs"][1].startswith("B1 Quantum computing"), out["tabs"])
-        # What the user said before, kept and shown.
-        self.assertEqual(out["saidBefore"], ["Not interested"])
-        self.assertEqual(out["frontLead"], "A new qubit record")
-        self.assertIn("New to you: the record itself", out["front"])
-        self.assertIn("Something different", out["front"])
-        self.assertEqual(out["page"], "Quantum computing")
-        self.assertEqual(out["onPage"], ["A new qubit record", "Ada joined a quantum lab"])
-        self.assertEqual(out["said"], [{"issue": "b9", "story": "s1", "action": "knew"}])
-        # Kept on the story at once - and the same again is not sent twice.
-        self.assertIn("Already knew", out["saidAfter"])
-        self.assertEqual(out["sentAgain"], 1)
+        self.assertFalse(out["tab"])
+        self.assertFalse(out["page"])
+        self.assertNotIn("Newspaper", out["tabs"])
 
-    def test_a_story_begins_with_how_it_ties_to_the_users_work(self) -> None:
-        """Not a label saying why it is here: the story's first sentence
-        ties it to something the user is doing, and the rest follows."""
-        stub = self._stub()
-        stories = [
-            {"id": "s1", "title": "Ten-slide talks that land", "kind": "web",
-             "opening": "While you trim the soil talk to fifteen minutes,",
-             "detail": "two groups show how they cut theirs to ten slides.",
-             "why": "Your talk is next week.", "because": "the soil talk",
-             "topic_id": "t1", "sources": ["https://talks.example.org/t"], "score": 0.9},
-            {"id": "s2", "title": "Kiln prices fall", "kind": "web",
-             "detail": "A plain one.", "because": "the pottery class",
-             "topic_id": "t1", "sources": ["https://kiln.example.org/k"], "score": 0.5}]
-        stub["/api/connections/briefing"] = {
-            "briefing": {"id": "b9", "at": "2026-10-14T08:00:00+00:00", "issue": 13,
-                         "items": stories, "stats": {"paper": {
-                             "front": ["s1", "s2"], "brief": [],
-                             "pages": [{"key": "t1", "title": "Talks",
-                                        "stories": ["s1", "s2"]}]}}},
-            "issues": [{"id": "b9", "at": "2026-10-14T08:00:00+00:00", "issue": 13,
-                        "stories": 2}],
-            "says": {}, "progress": {"running": False},
-            "schedule": {"next": "2026-10-15T08:00:00+01:00", "times": ["08:00"]}}
+    def test_the_contacts_times_of_day_are_set_in_settings(self) -> None:
+        """The contacts' own clock (connections_times): a time box each in Settings, one
+        added and set, kept with the card's Save; every one taken off said so."""
+        import copy
+        from test_settings_views import MODELS, MODULES, OCR, SETTINGS
+        settings = copy.deepcopy(SETTINGS)
+        settings["values"]["connections_times"] = "08:00"
+        settings["schema"].append({
+            "key": "connections_times", "label": "Contacts looked up, each day at",
+            "type": "string", "section": "Heartbeat",
+            "description": "When your contacts are looked up on the public web."})
+        stub = dict(self._stub(), **{"/api/settings": settings, "/api/models": MODELS,
+                                     "/api/settings/defaults": {"user_defaults": {}},
+                                     "/api/modules": MODULES, "/api/ocr": OCR})
         steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"recommend\"]'));"
-            "await followKnowCard();await wait(300);"
-            "const card=document.querySelector('#recommend');"
-            "const sections=[...card.querySelectorAll('section')];"
-            "const lead=sections.find(s=>text(s).includes('Ten-slide'));"
-            "const plain=sections.find(s=>text(s).includes('Kiln prices'));"
-            "out.opening=text(lead.querySelector('.paper-opening'));"
-            "out.leadBody=text(lead.querySelector('.paper-body'));"
-            "out.colours=[getComputedStyle(lead.querySelector('.paper-opening')).color,"
-            "getComputedStyle(lead.querySelector('.paper-body')).color];"
-            "out.plainOpening=!!plain.querySelector('.paper-opening');"
-            "out.leadText=text(lead);"
-            "out.plainText=text(plain);")
-        result = _render(self.engine, stub, steps)
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        # Its own paragraph, first, in its own colour; then the story.
-        self.assertEqual(out["opening"], "While you trim the soil talk to fifteen minutes,")
-        self.assertEqual(out["leadBody"], "two groups show how they cut theirs to ten slides.")
-        self.assertNotEqual(out["colours"][0], out["colours"][1])
-        self.assertFalse(out["plainOpening"])
-        self.assertNotIn("Why it is here", out["leadText"])
-        self.assertNotIn("Your talk is next week.", out["leadText"])
-        # One without an opening keeps the reason it had.
-        self.assertIn("Why it is here: the pottery class", out["plainText"])
-
-    def test_the_times_of_day_are_set_on_its_own_tab(self) -> None:
-        """When an issue is made: on Newspaper's tab, not in
-        Settings - changed where it stands, no Edit: a time added, set and
-        kept at once; one taken off with its × - the last one too: then no
-        issue is made by itself, only with the button, and it says so. And
-        its switch beside them: an issue by itself only while it is on."""
-        stub = self._stub()
-        stub["/api/connections/briefing"] = {
-            "briefing": None, "issues": [], "progress": {"running": False},
-            "schedule": {"times": ["08:00"], "on": True, "time_zone": "WEST (UTC+0100)",
-                         "next": "2026-10-15T08:00:00+01:00"}}
-        steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"recommend\"]'));"
-            "await followKnowCard();await wait(200);"
-            "const box=document.querySelector('#rec-times');"
-            "out.shown=text(box);"
-            "out.switchOn=box.querySelector('#rec-auto-on').checked;"
-            "out.inSettings=!!document.querySelector('#settings .times-control');"
-            "out.edit=!!box.querySelector('[data-rec-times-edit]');"
-            "out.lastCanGo=!box.querySelector('.times-one button').disabled;"
-            "out.noneHidden=box.querySelector('.times-none').hidden;"
+            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
+            "await loadSettings();await wait();"
+            "const box=document.querySelector('.times-control[data-key=\"connections_times\"]');"
+            "out.found=!!box;"
+            "out.times=[...box.querySelectorAll('input[type=time]')].map(i=>i.value);"
             "click([...box.querySelectorAll('button')].find(b=>b.textContent==='Add a time'));"
             "const times=[...box.querySelectorAll('input[type=time]')];"
             "times[1].value='18:30';times[1].dispatchEvent(new Event('change',{bubbles:true}));"
-            "await wait(900);"
+            "await wait();"
+            "out.unsent=window.__posts.filter(x=>x.p==='/api/settings').length;"
+            "click(box.closest('#settings-form').querySelector('[data-settings-save]'));await wait(300);"
             "out.sent=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);"
-            "click(box.querySelectorAll('.times-one button')[0]);await wait(900);"
-            "out.removed=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body).slice(-1);"
-            "out.oneLeft=box.querySelectorAll('.times-one').length;"
-            "click(box.querySelector('.times-one button'));await wait(900);"
-            "out.none=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body).slice(-1);"
-            "out.noneLeft=box.querySelectorAll('.times-one').length;"
-            "out.noneSaid=box.querySelector('.times-none').hidden?'':text(box.querySelector('.times-none'));"
-            "const on=box.querySelector('#rec-auto-on');on.checked=false;"
-            "on.dispatchEvent(new Event('change',{bubbles:true}));await wait(300);"
-            "out.switched=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body).slice(-1);")
+            "box.querySelectorAll('.times-one button').forEach(b=>click(b));await wait();"
+            "out.noneSaid=box.querySelector('.times-none').hidden?'':text(box.querySelector('.times-none'));")
         result = _render(self.engine, stub, steps)
-        self.assertEqual(result["err"], "")
+        self.assertEqual(result["err"], "", result["err"])
         out = result["out"]
-        self.assertIn("Make an issue by itself", out["shown"])
-        self.assertIn("each day at", out["shown"])
-        self.assertTrue(out["switchOn"])
-        self.assertIn("WEST", out["shown"])
-        self.assertFalse(out["inSettings"])
-        self.assertFalse(out["edit"], "no Edit")
-        self.assertTrue(out["lastCanGo"], "the only time can be taken off too")
-        self.assertTrue(out["noneHidden"])
-        self.assertEqual(out["sent"], [{"values": {"recommend_times": "08:00, 18:30"}}])
-        self.assertEqual(out["removed"], [{"values": {"recommend_times": "18:30"}}])
-        self.assertEqual(out["oneLeft"], 1)
-        # Every time off: none sent, and said - an issue only with the button.
-        self.assertEqual(out["none"], [{"values": {"recommend_times": ""}}])
-        self.assertEqual(out["noneLeft"], 0)
-        self.assertIn("only when you press Make an issue now", out["noneSaid"])
-        # The switch turned off: sent at once.
-        self.assertEqual(out["switched"], [{"values": {"recommend_auto_on": False}}])
+        self.assertTrue(out["found"])
+        self.assertEqual(out["times"], ["08:00"])
+        self.assertEqual(out["unsent"], 0, "held until Save")
+        self.assertEqual(out["sent"], [{"values": {"connections_times": "08:00, 18:30"}}])
+        self.assertEqual(out["noneSaid"], "No daily time: looked up only when you ask in Connections.")
 
     def test_your_changes_are_a_section_of_the_lessons_tab(self) -> None:
         stub = self._stub()
@@ -706,20 +517,28 @@ class TheConnectionsPanelTests(unittest.TestCase):
                                             "reason": "back at work"}])
         self.assertEqual(out["deletes"], [{"kind": "connections", "id": "x1"}])
 
-    def test_nothing_worked_out_yet(self) -> None:
-        stub = self._stub()
-        stub["/api/connections"] = dict(LIST, briefing=None)
-        stub["/api/connections/briefing"] = {"briefing": None, "progress": LIST["progress"]}
-        result = _render(self.engine, stub,
-                         "await followKnowCard();await wait(300);"
-                         "out.text=text(document.querySelector('#ov-know .paper-empty'));"
-                         "out.title=text(document.querySelector('#ov-know .paper-title'));")
-        self.assertEqual(result["err"], "")
-        # Said, with when it will be.
-        self.assertTrue(result["out"]["text"].startswith("No issue yet:"))
-        self.assertIn("at the times set in Settings", result["out"]["text"])
-        self.assertEqual(result["out"]["title"], "Newspaper")
 
+
+class ThePanelsTimingsTests(unittest.TestCase):
+    """2026-12-02: "society -> connections 这么卡，切换人什么的都很卡" - "改B": measured into the log first."""
+
+    def test_each_person_list_picture_and_hold_measured_and_sent(self) -> None:
+        js = (WEB / "app.js").read_text(encoding="utf-8")
+        for said in ("async function openCxPerson(id, why = \"chosen\")", "async function loadConnections(why = \"after_a_change\")",
+                     "a person opened (${why}): ${whole}ms to the screen", "the list (${why}): ${cxMs(began)}ms to the screen",
+                     "a picture looked for (", "new PerformanceObserver(", "observe({ type: \"longtask\"",
+                     "cxTimeMark(\"society_inbox_read_again\")", "cxTimeNote(`page_held=",
+                     "api.post(\"/api/connections/timing\", { notes })"):
+            self.assertIn(said, js)
+        start = js.index("const cxTime = {")
+        timing = js[start:js.index("/* What the API says when it has not said", start)]
+        self.assertNotIn(".name", timing, "never a name in the timings")
+
+    def test_the_timings_go_into_the_log(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        routes = (root / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
+        self.assertIn('@route("POST", "/api/connections/timing")', routes)
+        self.assertIn("log.info(\"the Connections panel's timings:", routes)
 
 if __name__ == "__main__":
     unittest.main()

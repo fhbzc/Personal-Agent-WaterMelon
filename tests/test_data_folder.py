@@ -254,12 +254,19 @@ class NeverListenedToTests(unittest.TestCase):
     def test_the_tray_says_which_agent_it_is(self) -> None:
         from personalized_agent.ui.tray import tooltip
 
+        # A short root of its own, never made on disk: the temp folder's own path may be long enough to be cut
+        # (the user, 2026-12-03: "修").
         class App:
-            root = Path(tempfile.gettempdir()) / "PA-release-test"
+            root = Path(Path.home().anchor or "/") / "PA-release-test"
 
             def avatar_name(self):
                 return "Watermelon"
         self.assertEqual(tooltip(App()), f"Watermelon ({App.root})")
+        # A long one is cut at the tray's 127 characters, its start kept.
+        App.root = Path(Path.home().anchor or "/") / ("long-folder-" * 15)
+        said = tooltip(App())
+        self.assertEqual(len(said), 127)
+        self.assertEqual(said, f"Watermelon ({App.root})"[:127])
         from personalized_agent.common.paths import default_root
         App.root = default_root()
         self.assertEqual(tooltip(App()), "Watermelon")
@@ -339,7 +346,7 @@ class OnlyAnAgentsOwnFolderTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_what_may_be_a_data_folder(self) -> None:
-        from personalized_agent.common.paths import data_folder_problem, holds_agent_data
+        from personalized_agent.common.paths import data_folder_problem
         self.assertEqual(data_folder_problem(self.dir / "New"), "", "not there yet")
         self.assertEqual(data_folder_problem(self.dir), "", "empty")
         earlier = self.dir / "Earlier"
@@ -348,8 +355,6 @@ class OnlyAnAgentsOwnFolderTests(unittest.TestCase):
         (earlier / "workspace").mkdir()
         (earlier / "desktop.ini").write_text("", encoding="utf-8")
         self.assertEqual(data_folder_problem(earlier), "", "an earlier agent's")
-        self.assertTrue(holds_agent_data(earlier))
-        self.assertFalse(holds_agent_data(self.dir / "New"))
 
     def test_and_what_may_not(self) -> None:
         from personalized_agent.common.paths import data_folder_problem

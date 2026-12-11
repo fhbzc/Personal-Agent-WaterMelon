@@ -203,6 +203,9 @@ PINNED_LANGUAGES: List[str] = ["en"]
 # -- which language a model writes in: said in one way, at the call ---------------------------
 #: What a model call's output - or part of it - is written in.
 DISPLAY, INTERNAL = "display", "internal"
+#: THE CHAT'S ANSWER (the user, 2026-11-23: "chat的话除非用户给你的input是别的languagde, 否则用display laguagde"): the
+#: display language - unless the user's newest message is written in another language, then that one.
+REPLY = "reply"
 #: The whole of what the user will read.
 EVERYTHING_READ = "everything the user will read"
 
@@ -233,6 +236,7 @@ class Language:
 
     def __repr__(self) -> str:
         return " + ".join(f"in_language({rule[len(GIVEN):]!r}, {what!r})" if rule.startswith(GIVEN)
+                          else "in_reply()" if rule == REPLY
                           else f"in_{'english' if rule == INTERNAL else 'display'}({what!r})"
                           for rule, what in self.parts) or "Language()"
 
@@ -264,6 +268,13 @@ class Language:
             if what != EVERYTHING_READ:
                 line += f" That is: {what}."
             lines.append(line)
+        if any(rule == REPLY for rule, _what in self.parts):   # the chat's answer (in_reply)
+            name = name_of(display_language(config))
+            lines.append(
+                f"WRITE YOUR ANSWER IN THIS LANGUAGE: {name} - UNLESS the user's newest message is written in another "
+                f"language: then answer in the language that message is written in. Headings, labels and lists "
+                f"follow the same language. Quoted material, file paths, identifiers and code keep their original "
+                f"wording. If the user asks, in their own words, for another language, write in that one.")
         if shown:
             line = (f"WRITE IT IN THIS LANGUAGE: {name_of(display_language(config))}. "
                     + display_instruction(config))
@@ -313,6 +324,12 @@ def in_language(code: str, what: str = EVERYTHING_READ) -> Language:
     return Language(((f"{GIVEN}{code}", str(what)),))
 
 
+def in_reply() -> Language:
+    """THE CHAT'S ANSWER (the user, 2026-11-23): in the display language unless the user's newest message is written in
+    another - then in that one."""
+    return Language(((REPLY, EVERYTHING_READ),))
+
+
 def in_english(what: str) -> Language:
     """These parts of the output in English: kept for the agent's own use."""
     return Language(((INTERNAL, str(what)),))
@@ -321,4 +338,5 @@ def in_english(what: str) -> Language:
 __all__ = ["LANGUAGES", "CODES", "BASE", "DEFAULT", "normalise",
            "system_language", "name_of", "label_of", "display_language",
            "display_instruction", "PINNED_LANGUAGES", "Language", "in_display",
-           "in_english", "in_language", "GIVEN", "DISPLAY", "INTERNAL", "EVERYTHING_READ", "needs_english_copy"]
+           "in_english", "in_language", "in_reply", "GIVEN", "DISPLAY", "INTERNAL", "REPLY", "EVERYTHING_READ",
+           "needs_english_copy"]

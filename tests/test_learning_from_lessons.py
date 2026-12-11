@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import support  # noqa: F401
 from support import TemporaryAgent
 
-from personalized_agent.debugger import recommendation
 from personalized_agent.heartbeat.lessons.moment import line_of, moment_of
 from personalized_agent.learning import from_lessons as fl
 from personalized_agent.learning import reasons as rs
@@ -47,7 +46,7 @@ class _Base(unittest.TestCase):
         self.app = self.agent.app
         self.db = self.app.db
         self.store = LearningStore(self.db)
-        self.app.monitor.latest = dict(SIGNALS)
+        self.app.activity.latest = dict(SIGNALS)
 
     def _answered(self, action="bad_notification", title="The build should be done", said="",
                   kind="notifications", category="background job"):
@@ -81,7 +80,7 @@ class TheLessonKeepsItTests(_Base):
 
     def test_an_answer_says_the_moment_it_was_shown_at_not_now(self) -> None:
         shown = self.app.notifications.notify("Tide tables", "New ones", kind="proactive")
-        self.app.monitor.latest = {"mode": "resting", "project": "Something else"}
+        self.app.activity.latest = {"mode": "resting", "project": "Something else"}
         self.app.learn_answer(self.app.notifications.get(shown.id), "got_it")
         row = self.db.query_one("SELECT summary FROM lesson_evidence ORDER BY at DESC LIMIT 1")
         self.assertIn('project "Harbour survey"', row["summary"])
@@ -326,21 +325,6 @@ class TheReasonsTests(_Base):
         self.assertEqual(reason["statement"], "They trust what they can check")
         self.assertEqual(reason["history"], [])
 
-    def test_a_change_made_on_an_answer_can_be_read_in_the_debugger(self) -> None:
-        self._an_answer_against_the_work(self.REWRITTEN)
-        changed = recommendation._learned(self.app)["changed"]
-        self.assertEqual(len(changed), 1)
-        self.assertEqual(changed[0]["was"], "They trust what they can check")
-        self.assertEqual(changed[0]["now"], "They trust what they can check, in what lasts")
-        self.assertEqual(changed[0]["answers"], ["notifications: background job"])
-
-    def test_a_part_of_the_debugger_that_fails_leaves_the_others(self) -> None:
-        from unittest import mock
-        with mock.patch.object(recommendation, "_learned", side_effect=ImportError("old code")):
-            said = recommendation.report(self.app)
-        self.assertEqual(said["learned"], {"error": "old code"})
-        self.assertIn("switches", said)
-
     def test_a_change_made_on_the_work_is_not_listed_there(self) -> None:
         work = self._work_reason()
         reason = self.store.reason(work)
@@ -420,23 +404,23 @@ class TheReasonsTests(_Base):
 
 
 class FoundByEveryDecisionTests(_Base):
-    def test_a_reason_comes_with_the_lessons_said_to_be_one(self) -> None:
+    # WHAT THE LEARNING READ, GIVEN TO NO DECISION (the user, 2026-11-24: "只需要留着example library和learning from my
+    # feedback就行了"): a learned reason no longer comes with the lessons (retrieve.py `LEARNED_REASONS`).
+    def test_a_learned_reason_no_longer_comes_with_the_lessons(self) -> None:
         reasons = TheReasonsTests._work_reason
         rid = reasons(self, "Harbour tables must be checked before anything is told", source="stated")
-        retriever = self.app.calendar_nature.retriever
+        retriever = self.app.lesson_retriever
         retriever._reasons_at = 0.0
         said = retriever.text(("notifications", "recommendations", "general"), "harbour tables")
-        self.assertIn("Harbour tables must be checked", said)
-        self.assertIn("from why they judge so", said)
-        self.assertIn("1 case", said)
-        self.assertIn(rid, said)
+        self.assertNotIn("Harbour tables must be checked", said)
+        self.assertNotIn("from why they judge so", said)
+        self.assertNotIn(rid, said)
 
-    def test_a_reason_of_answers_comes_with_them(self) -> None:
-        rid = TheReasonsTests._reason_of_answers(self, "Harbour tables wait for the morning")
-        retriever = self.app.calendar_nature.retriever
+    def test_nor_a_reason_of_answers(self) -> None:
+        TheReasonsTests._reason_of_answers(self, "Harbour tables wait for the morning")
+        retriever = self.app.lesson_retriever
         retriever._reasons_at = 0.0
-        said = next(one for one in retriever._learned_reasons() if one["id"] == rid)
-        self.assertIn("Write to a colleague", said["statement"])
+        self.assertEqual(retriever._learned_reasons(), [])
 
     def test_turned_off_it_is_not_given(self) -> None:
         reasons = TheReasonsTests._work_reason
@@ -444,7 +428,7 @@ class FoundByEveryDecisionTests(_Base):
         unit = self.store.unit("u1")
         unit["state"] = "inactive"
         self.store.save_unit(unit)
-        retriever = self.app.calendar_nature.retriever
+        retriever = self.app.lesson_retriever
         retriever._reasons_at = 0.0
         self.assertEqual(retriever._learned_reasons(), [])
 

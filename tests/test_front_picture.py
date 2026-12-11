@@ -65,6 +65,32 @@ class PicturesTests(unittest.TestCase):
         self.assertTrue(shot.get("path"), "taken for the first message, nothing pressed before it")
         self.assertEqual(len(self.taken), 1)
 
+    def test_the_chats_message_never_waits_for_its_words(self) -> None:
+        """The user, 2026-11-08: "chat的这个可以跳过。不需要识别" - and 2026-11-25: the panel opened from its edge, nothing
+        pressed first, the whole screen's words were read before the picture went (five seconds and more)."""
+        self.config["front_picture_whole_screen"] = False
+        shot = self.pictures.for_a_message(title="Tides", words=False)
+        self.assertTrue(shot.get("path"))
+        self.assertEqual(self.read, [], "no words read for the chat's")
+        self.pictures.for_a_message(title="Tides", words=False)
+        self.assertEqual(self.read, [], "nor for the next")
+        # Another's that asks for them still has them read.
+        self.image = _screen("Meeting notes", shade=230)
+        self.pictures.for_a_message(title="Notes", words=True)
+        self.assertEqual(self.read, [1])
+
+    def test_shown_first_read_after(self) -> None:
+        """The user, 2026-11-25: "你可以做OCR, 先把照片显示出来再OCR呗" - taken unread, its words read behind it."""
+        self.config["front_picture_whole_screen"] = False
+        shot = self.pictures.for_a_message(title="Tides", words=False)
+        self.assertEqual(self.read, [], "nothing read before it is shown")
+        said = self.pictures.checked_later(shot)(5)
+        self.assertEqual((said["held"], said["words"]), (False, "High water at noon"))
+        self.pictures.read_words = lambda _image: "Sign in\npassword: tidewater-4471"
+        said = self.pictures.checked_later(shot)(5)
+        self.assertTrue(said["held"], "a password on the screen: no model sees it")
+        self.assertEqual(said["words"], "")
+
     def test_a_picture_with_its_words(self) -> None:
         shot = self._press()
         self.assertTrue(Path(shot["path"]).is_file())
@@ -390,27 +416,6 @@ class TheWholeScreenTests(unittest.TestCase):
 class ShownAtOnceTests(unittest.TestCase):
     """The user, 2026-11-08: "你等识别，你可以先把图片截图发上来" - a small copy, before its words."""
 
-    def test_a_small_copy_before_its_words_are_read(self) -> None:
-        import threading as _threading
-        work = tempfile.TemporaryDirectory()
-        self.addCleanup(work.cleanup)
-        reading = _threading.Event()
-
-        def words(_image):
-            reading.wait(5)                      # reading is slow: the copy is there before
-            return "High water"
-        pictures = FrontPictures(_Config(), SimpleNamespace(user_window_image=lambda: _screen()),
-                                 Path(work.name) / "front", lambda: {"title": "Tides"},
-                                 read_words=words)
-        pictures.take()
-        small = pictures.preview(wait=2)
-        self.assertIsNotNone(small, "there before its words")
-        from personalized_agent.agent.front_picture import PREVIEW_SIDE
-        self.assertLessEqual(max(small.size), PREVIEW_SIDE)
-        self.assertFalse(pictures._done.is_set(), "its words still being read")
-        reading.set()
-        self.assertTrue(pictures.latest(wait=5).get("path"))
-
     def test_none_of_a_window_never_read_nor_a_picture_with_a_password(self) -> None:
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -420,8 +425,7 @@ class ShownAtOnceTests(unittest.TestCase):
                                  lambda: {"application": "KeePass", "title": "Vault"},
                                  read_words=lambda _image: "")
         pictures.take()
-        self.assertIsNone(pictures.preview(wait=2))
-        pictures.latest(wait=5)
+        self.assertEqual(pictures.latest(wait=5), {})
         self.assertEqual(pictures.why, "the window in front is one never read")
 
 
@@ -525,3 +529,38 @@ class OneComeUpMeanwhileTests(unittest.TestCase):
             image = provider.user_screen_image(title="Tides")
         self.assertEqual(grabs[-1], [1, 4], "taken with the chat left out as well")
         self.assertEqual(image.getpixel((30, 30)), (255, 255, 255), "not grey: behind it")
+
+
+class TheChatsPictureCheckedBeforeAModelSeesItTests(unittest.TestCase):
+    """The user, 2026-11-25: "先把照片显示出来再OCR呗" - shown in the bubble at once; a model is given it only once its
+    words are read and no password is in them (agent/two_speed.py `_cleared`)."""
+
+    def setUp(self) -> None:
+        from support import TemporaryAgent
+        self.agent = TemporaryAgent()
+        self.addCleanup(self.agent.cleanup)
+        self.two = self.agent.app.two_speed
+
+    def _offer(self, held):
+        asked = []
+
+        def check(seconds=12.0):
+            asked.append(1)
+            return {"held": held, "why": "a password or a code was on the screen" if held else "", "words": ""}
+        return {"pictures": [{"media_type": "image/png", "data": "AAAA"}], "check": check, "message_id": "m1",
+                "text": "x", "looked": False}, asked
+
+    def test_held_it_is_not_given(self) -> None:
+        offer, asked = self._offer(True)
+        self.two._offer_now = offer
+        said = self.two._look_now()
+        self.assertIn("password", said.get("error", ""))
+        self.assertIsNone(offer["pictures"])
+        self.assertFalse(offer["looked"])
+
+    def test_cleared_it_is_given_and_read_once(self) -> None:
+        offer, asked = self._offer(False)
+        self.two._offer_now = offer
+        self.assertTrue(self.two._look_now().get("_pictures"))
+        self.assertTrue(self.two._cleared(offer))
+        self.assertEqual(asked, [1], "read once, however often asked")

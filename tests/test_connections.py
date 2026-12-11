@@ -2,10 +2,10 @@
 what they are doing, and what of it the user needs to know.
 
 The user's design: step 2 of the agent heartbeat finds the people in what the
-user had in front of them; each state heartbeat round works out what their
-current work needs to know of the people - searching the contacts, looking
-up on the public web one whose news is old or one important and long unseen
-- for the Overview, never the calendar. The user's own changes to their
+user had in front of them; a round at the times of day the user chose keeps
+them up to date - searching the contacts, looking up on the public web one
+whose news is old or one important and long unseen - never the calendar (the
+Newspaper it was once part of was taken out, 2026-11-22). The user's own changes to their
 contacts are the connection lessons: kept word for word up to a hundred,
 the older summarised, given dated to every add and update - a person the
 user deleted is not added back without strong newer evidence, said why. All
@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import json
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 
 from support import TemporaryAgent
 
 from personalized_agent.heartbeat.connections import people as people_step
-from personalized_agent.heartbeat.connections.round import ConnectionsRound, work_context
+from personalized_agent.heartbeat.connections.round import ConnectionsRound
 from personalized_agent.heartbeat.connections.store import KEEP_ACTIONS, ConnectionsStore
 from personalized_agent.models.base import ModelResponse, ModelUsage, ToolCall
 
@@ -68,7 +69,8 @@ class TheStoreAndTheLessonsTests(_Base):
         text = self.store.changes_text()
         self.assertIn("delete  Mei Tan", text)
         self.assertIn("the user's reason: not in touch any more", text)
-        self.assertIn(actions[0]["at"][:10], text)
+        # on the user's clock - in the evening another day than the UTC one it is kept in
+        self.assertIn(datetime.fromisoformat(actions[0]["at"]).astimezone().strftime("%Y-%m-%d"), text)
         # Kept, marked deleted - not gone.
         self.assertTrue(self.store.get(mei["id"])["deleted"])
         self.assertNotIn(mei["id"], [one["id"] for one in self.store.people()])
@@ -324,17 +326,6 @@ class TheAgentFillsInTheirPublicProfilesTests(_Base):
         me = self.store.me()
         self.assertFalse(self.store.found_profile(me["id"], "https://github.com/me-myself"))
 
-    def test_the_round_writes_them_with_its_findings(self) -> None:
-        ana = self.store.add("Ana Ruiz", by="user")
-        said = self.app.connections_round._tool(
-            "record_findings",
-            {"id": ana["id"], "profiles": [{"url": "https://github.com/ana-r",
-                                           "why": "her repositories name Acme"}]}, {})
-        self.assertEqual(said.get("profiles_added"), 1, said)
-        self.assertEqual([one["url"] for one in self.store.accounts(ana["id"])],
-                         ["https://github.com/ana-r"])
-
-
 class StepTwoTests(_Base):
     """The agent heartbeat's step 2: the people in a window."""
 
@@ -356,14 +347,10 @@ class StepTwoTests(_Base):
         self.assertIn("colleague", ana["relationships"])
         self.assertEqual(ana["org"], "Acme")
         self.assertIn("Ana R.", ana["aliases"])
-        self.assertEqual(self.store.activity(known["id"])[0]["what"], "Shared the Q4 plan")
+        # NO ACTIVITY WRITTEN ANY MORE (the user, 2026-11-25): what they did is with the states.
+        self.assertEqual(self.store.activity(known["id"]), [])
         bo = self.store.find("Bo Chen")
         self.assertEqual((bo["relationship"], bo["added_by"]), ("recruiter", "agent"))
-        # Once: the same thing on the same day is not added again.
-        people_step.apply(self.store, [{"person_id": known["id"], "name": "Ana Ruiz",
-                                        "activity": [{"at": "2026-10-11T18:00:00+01:00",
-                                                      "what": "Shared the Q4 plan"}]}])
-        self.assertEqual(len(self.store.activity(known["id"])), 1)
 
     def test_one_the_user_deleted_comes_back_only_with_strong_newer_evidence(self) -> None:
         gone = self.store.add("Old Friend", by="user")
@@ -382,25 +369,37 @@ class StepTwoTests(_Base):
         self.assertEqual(action["action"], "add back")
         self.assertIn("co-authoring", action["reason"])
 
-    def test_its_context_lists_the_known_the_deleted_and_the_lessons(self) -> None:
+    def test_its_context_lists_the_known_the_deleted_and_what_the_user_set_no_lessons(self) -> None:
         self.store.add("Ana Ruiz", by="user", relationship="colleague", org="Acme")
         gone = self.store.add("Spam Bot", by="agent")
         self.store.delete(gone["id"], by="user", reason="a newsletter, not a person")
-        said = people_step.context(self.store, "an email from Ana Ruiz about the plan, "
-                                               "and another newsletter from Spam Bot")
+        bo = self.store.add("Bo Lind", by="agent", relationship="acquaintance")
+        self.store.edit(bo["id"], by="user", relationships=["colleague"], reason="we work together")
+        from unittest import mock
+        asked = []
+        with mock.patch.object(self.app.lesson_retriever, "text",
+                               side_effect=lambda *a, **k: asked.append(a) or ""):
+            said = people_step.context(self.store, "an email from Ana Ruiz about the plan, "
+                                                   "another newsletter from Spam Bot, and Bo "
+                                                   "Lind in copy")
         self.assertIn("Ana Ruiz · relationships: colleague · organisations: Acme · "
                       "added by the user", said)
-        self.assertTrue(said.index("Ana Ruiz") < said.index("LESSONS ABOUT THE USER'S CONTACTS"))
         self.assertIn("DELETED by the user on", said)
         self.assertIn("a newsletter, not a person", said)
+        # What the user set themselves, as data on the contact (the user, 2026-11-22).
+        self.assertIn("added by the agent, changed by the user (relationships)", said)
+        # NO LESSONS (the user, 2026-11-22): none looked for, none given.
+        self.assertNotIn("LESSONS", said)
+        self.assertEqual(asked, [])
+        self.assertFalse(hasattr(self.store, "lessons_text"))
 
     def test_a_name_in_the_news_is_not_a_contact(self) -> None:
         """What counts is the context: someone the user deals with - not a
         name they read about, nor the author of what they read."""
         said = " ".join(people_step.INSTRUCTION.split())
         for rule in ("A NAME ON THE SCREEN IS NOT A CONTACT", "DEALS WITH THEM",
-                     "a name in the news", "the author of a paper, a post or a book",
-                     "When in doubt, leave them out"):
+                     "in the news", "the author of what they read",
+                     "In doubt, leave them out"):
             self.assertIn(rule, said)
         self.assertNotIn("the author of a post they read. Not", said)
 
@@ -408,11 +407,13 @@ class StepTwoTests(_Base):
         from personalized_agent.heartbeat.checklist.store import STEPS
         from personalized_agent.heartbeat.core.heartbeat import (GATHERS_FOR_ITSELF,
                                                                  PAUSED_STEPS, STEP_PROMPTS)
-        # What runs: who the user is stays kept, and paused.
+        # What runs: who the user is stays kept, and paused; the notifications step paused too since 2026-12-03 (a
+        # thing's notifications are set by the work step).
         self.assertEqual([one.id for one in STEPS if one.id not in PAUSED_STEPS],
-                         ["step_state", "step_people", "step_notify"])
+                         ["step_state", "step_people"])
         self.assertIn("step_people", GATHERS_FOR_ITSELF)
-        self.assertIn("FIND THE PEOPLE IN THIS WINDOW", STEP_PROMPTS["step_people"]["instruction"])
+        self.assertIn("KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES",
+                      STEP_PROMPTS["step_people"]["instruction"])
         self.assertIn("add_back_because", STEP_PROMPTS["step_people"]["returns"])
 
     def test_a_whole_review_writes_the_people(self) -> None:
@@ -430,8 +431,7 @@ class StepTwoTests(_Base):
                                           ensure_ascii=False, default=str))
                 return SimpleNamespace(text=json.dumps({
                     "states": [], "notifications": [],
-                    "people": [{"name": "Ana Ruiz", "activity": [
-                        {"at": "2026-10-11T09:00:00+01:00", "what": "Sent the Q4 plan"}]}]}),
+                    "people": [{"name": "Ana Ruiz", "recent": "Sent the Q4 plan."}]}),
                     tool_calls=[], usage=None, model="m", provider="p", raw_content="")
 
             def resolve(self, *a, **k):
@@ -446,286 +446,214 @@ class StepTwoTests(_Base):
         self.assertTrue(any("THE USER'S CONTACTS" in one and "Ana Ruiz" in one
                             for one in prompts))
         ana = self.store.find("Ana Ruiz")
-        self.assertEqual(self.store.activity(ana["id"])[0]["what"], "Sent the Q4 plan")
+        # Her two lines, not activity (the user, 2026-11-25).
+        self.assertEqual(self.store.get(ana["id"])["recent"], "Sent the Q4 plan.")
+        self.assertEqual(self.store.activity(ana["id"]), [])
+
+    def test_a_review_gives_in_full_those_its_states_name_and_looks_up_the_rest(self) -> None:
+        """THE CONTACTS THE WINDOW IS ABOUT IN FULL, THE REST BY NAME (the user, 2026-11-24): one
+        named only in step one's state is given whole; one not named is in the index, and the
+        step looks them up by a name of theirs and gets them whole, with their id."""
+        from datetime import timedelta
+        from personalized_agent.common.events.models import ListenerEvent, utcnow
+        orla = self.store.add("Orla Fenwick", by="user", relationship="colleague",
+                              org="Quince Labs")
+        tove = self.store.add("Tove Marsh", by="agent", aliases=["T. Marsh"], org="Pear Co")
+        self.app.raw_store.add_event(ListenerEvent(
+            event_type="screen.text", source="screen", timestamp=utcnow() - timedelta(minutes=3),
+            application="Code.exe", data={"text": "The orchard survey, row four"}))
+        people_asked = []
+
+        class _Models:
+            def invoke(self, request, *a, **k):
+                if request.task == "heartbeat:step_state":
+                    text = json.dumps({"states": [{"title": "Counting trees with Orla Fenwick",
+                                                   "detail": "the orchard survey"}]})
+                    return SimpleNamespace(text=text, tool_calls=[], usage=None, model="m",
+                                           provider="p", raw_content=text)
+                if request.task == "heartbeat:step_people":
+                    people_asked.append(request)
+                    if len(people_asked) == 1:
+                        return SimpleNamespace(
+                            text="Who is T. Marsh?", usage=None, model="m", provider="p",
+                            raw_content="Who is T. Marsh?", tool_calls=[ToolCall(
+                                "call_1", "look_up_contacts", {"names": ["T. Marsh"]})])
+                text = json.dumps({"people": [], "notifications": []})
+                return SimpleNamespace(text=text, tool_calls=[], usage=None, model="m",
+                                       provider="p", raw_content=text)
+
+            def resolve(self, *a, **k):
+                return SimpleNamespace(to_dict=lambda: {})
+
+            def check_availability(self, *a, **k):
+                return SimpleNamespace(available=True, to_dict=lambda: {}, state=None)
+
+        self.app.heartbeat.models = _Models()
+        self.app.heartbeat.run_once(trigger="manual_debug")
+        self.assertEqual(len(people_asked), 2, "it looked someone up, then answered")
+        first = people_asked[0].messages[0]["content"]
+        self.assertIn(f"[{orla['id']}] Orla Fenwick", first, "named in the state: in full")
+        self.assertIn("Quince Labs", first)
+        self.assertNotIn(tove["id"], first)
+        self.assertIn("Tove Marsh (T. Marsh)", first[first.index("THE INDEX"):])
+        self.assertIn("look_up_contacts", [one.name for one in people_asked[0].tools])
+        looked = json.dumps(people_asked[1].messages[-1]["content"], ensure_ascii=False)
+        self.assertIn(f"[{tove['id']}] Tove Marsh", looked)
+        self.assertIn("Pear Co", looked)
 
 
-class _Searcher:
-    """The model of a round: works out what the user would want to know,
-    then - two searches at once - searches the contacts, records and
-    answers, and searches the web and answers. Its tools are called as the
-    API's are (tool calls in the response). Each search takes a moment, so
-    that the two can be seen to overlap (`spans`)."""
+class _Grouper:
+    """The model of the Connections step: the names' tidy, then the wordings' grouping - each new wording filed."""
 
-    def __init__(self, person_id, pause=0.0):
-        import threading
-        self.person_id, self.pause = person_id, pause
-        self.asked = []
-        self.spans = {"contacts": [], "web": []}
-        self._lock = threading.Lock()
-
-    def invoke(self, request, role=""):
-        import time
-        with self._lock:
-            self.asked.append(request)
-        first = json.dumps(request.messages[0], ensure_ascii=False)
-        last = request.messages[-1]["content"]
-        if "THE CHANGES TO FOLD IN" in json.dumps(request.messages, ensure_ascii=False):
-            return ModelResponse(text="The user removed bots early on.",
-                                 usage=ModelUsage(10, 5))
-        if "WHAT THE USER WOULD WANT TO READ NOW" in first:
-            return ModelResponse(text=json.dumps({"needs": [
-                {"need": "who decides the Q4 budget", "for": "Q4 budget", "look": "both",
-                 "search": "Q4 budget owner"},
-                {"need": "aquariums worth a visit", "for": "the aquarium videos",
-                 "look": "web", "search": "best aquariums in Asia 2026"}]}),
-                usage=ModelUsage(10, 10))
-        turn = sum(1 for one in request.messages if one["role"] == "assistant")
-        started = time.monotonic()
-        time.sleep(self.pause)
-        if "Search the web for it" in first:
-            self.spans["web"].append((started, time.monotonic()))
-            if turn == 0:
-                return ModelResponse(tool_calls=[ToolCall(
-                    id="w", name="web_search", arguments={"query": "Osaka aquarium 2026"})],
-                    raw_content="web", usage=ModelUsage(50, 5))
-            return ModelResponse(text=json.dumps({"items": [
-                {"title": "Kaiyukan reopens its whale shark tank", "detail": "From 1 Nov.",
-                 "for": "the aquarium videos", "importance": 2, "why": "they were watching",
-                 "sources": ["https://kaiyukan.example/news"]}]}), usage=ModelUsage(50, 10))
-        self.spans["contacts"].append((started, time.monotonic()))
-        if turn == 0:
-            return ModelResponse(tool_calls=[
-                ToolCall(id="a", name="search_people", arguments={"query": "budget"}),
-                ToolCall(id="b", name="web_search", arguments={"query": "Ana Ruiz Acme"})],
-                raw_content="calls", usage=ModelUsage(100, 10))
-        if turn == 1:
-            return ModelResponse(tool_calls=[ToolCall(id="c", name="record_findings", arguments={
-                "id": self.person_id, "role": "VP Finance",
-                "activity": [{"at": "2026-10-05", "what": "Promoted to VP Finance",
-                              "url": "https://acme.example/news"}]})],
-                raw_content="record", usage=ModelUsage(100, 10))
-        assert isinstance(last, list)
-        return ModelResponse(text=json.dumps({
-            "items": [{"title": "Ana Ruiz is now VP Finance", "detail": "She signs off Q4.",
-                       "people": [self.person_id, "person_unknown"], "kind": "person",
-                       "for": "Q4 budget", "importance": 4, "why": "the budget waits on her",
-                       "sources": ["https://acme.example/news"]},
-                      {"title": "x", "importance": 9}]}), usage=ModelUsage(100, 20))
-
-
-
-class _Updater(_Searcher):
-    """The same searches; and, given the list as it stands, only changes."""
-
-    def __init__(self, person_id):
-        super().__init__(person_id)
-        self.update_asked = None
+    def __init__(self, files=None, md_edits=None):
+        self.files, self.md_edits, self.asked = files or {}, md_edits or [], []
 
     def invoke(self, request, role=""):
-        first = json.dumps(request.messages[0], ensure_ascii=False)
-        if "Update the list." in first:
-            self.update_asked = request
-            current = json.loads(request.messages[0]["content"].split(
-                "each item with its id:\n", 1)[1].split("\n\nWHAT THIS ROUND FOUND", 1)[0])
-            ids = {one["title"]: one["id"] for one in current}
-            return ModelResponse(text=json.dumps({"changes": [
-                {"op": "edit", "id": ids["Ana Ruiz is now VP Finance"],
-                 "item": {"detail": "She signs off Q4 - by 20 October."}, "why": "a date"},
-                {"op": "delete", "id": ids["Kaiyukan reopens its whale shark tank"],
-                 "why": "they stopped watching aquarium videos"},
-                {"op": "delete", "id": ids["x"]},
-                {"op": "add", "item": {"title": "Budget review on Friday", "importance": 3,
-                                       "kind": "across"}}]}), usage=ModelUsage(10, 10))
-        return super().invoke(request, role)
+        self.asked.append(request)
+        text = request.messages[0]["content"]
+        if "ONE THING WRITTEN DIFFERENTLY" in text:
+            return ModelResponse(text='{"groups": []}', usage=ModelUsage(5, 5))
+        return ModelResponse(text=json.dumps({**self.files, "md_edits": self.md_edits}), usage=ModelUsage(5, 5))
+
 
 class TheRoundTests(_Base):
+    """THE CONNECTIONS STEP (the user, 2026-12-04): the names tidied, then what the contacts know and their tags
+    filed under categories - only the new wordings, beside the categories so far; nothing on the web."""
 
-    def _a_state(self, title, loose=False, hours_ago=1):
-        from datetime import datetime, timedelta, timezone
-        at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
-        ident = f"state_{abs(hash(title)) % 10**12}"
-        self.app.db.execute(
-            "INSERT INTO states (id, title, detail, source, about, starts_at, ends_at, status, "
-            "created_at, updated_at) VALUES (?, ?, '', 'agent', '', ?, '', 'active', ?, ?)",
-            (ident, title, at, at, at))
-        if loose:
-            self.app.db.execute("INSERT INTO state_task_loose (state_id, scope, since) "
-                                "VALUES (?, 'live', ?)", (ident, at))
+    def _notes(self):
+        from personalized_agent.common.step_notes import StepNotes, steps_root
+        return StepNotes("connections", steps_root(self.app.paths.data_dir))
 
-    def test_each_issue_is_information_found_fresh(self) -> None:
-        """No list is carried from issue to issue: each issue's stories are
-        found for it - news to read, not who is after the user - and both
-        searches are told what the last issues carried, not to find it again."""
-        ana = self.store.add("Ana Ruiz", by="user", relationship="colleague", closeness=4,
-                             org="Acme", tags=["budget"])
-        self._a_state("The user drafted the Q4 budget")
-        search = lambda q: {"results": []}
-        fetch = lambda url: {"text": ""}
-        ConnectionsRound(self.store, _Searcher(ana["id"]), self.app.db, search=search,
-                         fetch=fetch).run()
-        first = [one["title"] for one in self.store.briefing()["items"]]
-        self.assertTrue(first)
-        self.assertTrue(all(one.get("recommended") for one in self.store.briefing()["items"]))
-        models = _Searcher(ana["id"])
-        ConnectionsRound(self.store, models, self.app.db, search=search, fetch=fetch).run()
-        searches = [one for one in models.asked if "Search the web for it" in
-                    json.dumps(one.messages[0], ensure_ascii=False) or "DO THIS - a search"
-                    in json.dumps(one.messages[0], ensure_ascii=False)]
-        self.assertTrue(searches)
-        for one in searches:
-            content = one.messages[0]["content"]
-            self.assertIn("WHAT THE LAST ISSUES CARRIED", content)
-            self.assertIn(first[0], content)
-            # Information, not who is after the user.
-            self.assertNotIn("who is waiting on them, news that", content)
-        self.assertEqual(self.store.briefing()["stats"]["changes"], [])
-        # Never the list's update: no model was asked to update a list.
-        self.assertFalse([one for one in models.asked if "Update the list." in
-                          json.dumps(one.messages[0], ensure_ascii=False)])
-
-    def test_with_connections_off_an_issue_is_the_news_alone(self) -> None:
-        """The user, 2026-10-30: a classmate turned Connections off and the
-        issue still looked her contacts up. Now no one is looked up and
-        every call is the Newspaper's; on, the contacts' calls are named
-        Connections'."""
-        ana = self.store.add("Ana Ruiz", by="user", relationship="colleague", closeness=4,
-                             org="Acme", tags=["budget"])
-        self._a_state("The user drafted the Q4 budget")
-        searched = []
-        models = _Searcher(ana["id"])
-        round_ = ConnectionsRound(self.store, models, self.app.db,
-                                  search=lambda q: searched.append(q) or {"results": []},
-                                  fetch=lambda url: {"text": ""})
-        round_.people_on = lambda: False
-        round_.run()
-        self.assertEqual(searched, ["Osaka aquarium 2026"], "no contact looked up")
-        self.assertFalse(self.store.get(ana["id"], with_details=True)["role"])
-        self.assertTrue(models.asked)
-        self.assertEqual({one.task for one in models.asked}, {"newspaper"})
-        self.assertTrue(self.store.briefing()["items"], "the news still comes")
-        # On: the contacts' calls are Connections', the news' the Newspaper's.
-        models = _Searcher(ana["id"])
-        ConnectionsRound(self.store, models, self.app.db, search=lambda q: {"results": []},
-                         fetch=lambda url: {"text": ""}).run()
-        tasks = {one.task for one in models.asked}
-        self.assertEqual(tasks, {"connections", "newspaper"})
-        searching = [one for one in models.asked if "Search the web for it" in
-                     json.dumps(one.messages[0], ensure_ascii=False)]
-        self.assertTrue(searching)
-        self.assertTrue(all(one.task == "newspaper" for one in searching))
-
-    def test_what_the_work_needs_to_know_is_found_written_and_ranked(self) -> None:
-        ana = self.store.add("Ana Ruiz", by="user", relationship="colleague", closeness=4,
-                             org="Acme", tags=["budget"])
-        self._a_state("The user is watching a YouTube video about Asian aquariums", loose=True)
-        self._a_state("The user drafted the Q4 budget")
-        self._a_state("Something from last week", hours_ago=24 * 7)
-        searched = []
-        models = _Searcher(ana["id"], pause=0.3)
-        round_ = ConnectionsRound(self.store, models, self.app.db,
-                                  search=lambda q: searched.append(q) or {"results": []},
-                                  fetch=lambda url: {"text": ""})
+    def test_new_wordings_filed_under_categories_and_its_own_md_written(self) -> None:
+        ana = self.store.add("Ana Ruiz", by="user", tags=["ML", "WeChat group"])
+        bo = self.store.add("Bo Lind", by="user", tags=["machine learning"])
+        self.store.know(ana["id"], [{"what": "DNS setup", "evidence": ["ev_1"]}])
+        models = _Grouper({"knows": {"web hosting": ["DNS setup"]},
+                           "tags": {"machine learning": ["ML", "machine learning"], "WeChat group": ["WeChat group"],
+                                    "made up": ["Never given"]}},
+                          [{"old": "", "new": "- Short forms go with their full name (ML -> machine learning).",
+                            "why": "ML and machine learning were one"}])
+        round_ = ConnectionsRound(self.store, models, self.app.db)
+        round_.notes = self._notes
         said = round_.run()
-        # Both searches: the contacts' and the web's.
-        self.assertEqual(sorted(searched), ["Ana Ruiz Acme", "Osaka aquarium 2026"])
-        self.assertEqual(said["used"]["web"], 2)
-        # ... AT ONCE: the web's began before the contacts' ended.
-        contacts_end = max(end for _start, end in models.spans["contacts"])
-        web_start = min(start for start, _end in models.spans["web"])
-        self.assertLess(web_start, contacts_end, models.spans)
-        # Found, written to her, dated, from the web - and checked.
-        ana = self.store.get(ana["id"], with_details=True)
-        self.assertEqual(ana["role"], "VP Finance")
-        self.assertEqual(ana["activity"][0]["source"], "the public web")
-        self.assertTrue(ana["checked_at"])
-        # Ranked for the Overview, the unknown person dropped, bounds kept:
-        # the people's and the web's together, the most important first.
-        briefing = self.store.briefing()
-        self.assertEqual([(one["title"], one["importance"], one["kind"])
-                          for one in briefing["items"]],
-                         [("x", 5, "person"), ("Ana Ruiz is now VP Finance", 4, "person"),
-                          ("Kaiyukan reopens its whale shark tank", 2, "web")])
-        found = briefing["items"][1]
-        self.assertEqual(found["people"], [ana["id"]])
-        self.assertEqual(found["names"], ["Ana Ruiz"])
-        self.assertEqual(briefing["items"][2]["people"], [])
-        self.assertEqual([one["need"] for one in briefing["needs"]],
-                         ["who decides the Q4 budget", "aquariums worth a visit"])
-        # What it started from: the user's high-level tasks, as the state
-        # heartbeat summarised them - never what the agent heartbeat saw
-        # moment to moment.
-        asked = [json.dumps(one.messages[0], ensure_ascii=False) for one in models.asked]
-        needs_prompt = next(one for one in asked if "WOULD WANT TO READ NOW" in one)
-        self.assertIn("every one of their current high-level tasks", needs_prompt)
-        self.assertNotIn("YouTube", needs_prompt)
-        self.assertNotIn("The user drafted the Q4 budget", needs_prompt)
-        contacts_prompt = next(one for one in asked if "a search of their CONTACTS" in one)
-        self.assertIn(f"[{ana['id']}] Ana Ruiz", contacts_prompt)
-        self.assertIn("who decides the Q4 budget", contacts_prompt)
-        web_prompt = next(one for one in asked if "Search the web for it" in one)
-        self.assertIn("aquariums worth a visit", web_prompt)
-        # Never the calendar.
-        self.assertEqual(self.app.scheduler.store.list(), [])
+        self.assertTrue(said["whole"])
+        self.assertEqual(said["grouped"], {"calls": 1, "knows": 1, "tags": 3})
+        asked = models.asked[-1].messages[0]["content"]
+        self.assertIn("- ML (1)", asked)
+        self.assertIn("- DNS setup (1)", asked)
+        self.assertEqual(sorted(self.store.wordings_of("tag", "Machine Learning")), ["ML", "machine learning"])
+        self.assertEqual(self.store.category_of("knows", "dns setup"), "web hosting")
+        self.assertEqual(self.store.wordings_of("tag", "made up"), [], "a wording not asked is not filed")
+        self.assertIn("Short forms go with their full name", self._notes().md())
+        # Nothing new since: no call; a new wording: only it, beside the categories so far.
+        calls = len(models.asked)
+        self.assertEqual(round_._group({"calls": 0, "tokens_in": 0, "tokens_out": 0}, lambda: True)["calls"], 0)
+        self.assertEqual(len(models.asked), calls)
+        self.store.edit(bo["id"], by="user", tags=["machine learning", "deep learning"])
+        round_._group({"calls": 0, "tokens_in": 0, "tokens_out": 0}, lambda: True)
+        asked = models.asked[-1].messages[0]["content"]
+        self.assertIn("- deep learning (1)", asked)
+        self.assertIn("- machine learning (2)", asked[:asked.index("THE NEW WORDINGS")])
+        self.assertNotIn("- ML (1)", asked)
 
-    def test_a_round_summarises_nothing_the_lessons_engine_learns_instead(self) -> None:
-        """With the lessons engine, every change is its evidence: the round
-        no longer folds the older ones into a summary."""
-        person = self.store.add("P", by="user")
-        for n in range(KEEP_ACTIONS + 2):
-            self.store.edit(person["id"], by="user", summary=f"n{n}")
-        models = _Searcher(person["id"])
-        round_ = ConnectionsRound(self.store, models, self.app.db,
-                                  search=lambda q: {}, fetch=lambda u: {})
-        round_.run()
-        self.assertEqual(self.store.lessons_summary()["text"], "")
-        self.assertFalse([one for one in models.asked if "THE CHANGES TO FOLD IN"
-                          in json.dumps(one.messages, ensure_ascii=False)])
-        evidence = self.app.db.query("SELECT * FROM lesson_evidence WHERE kind = 'connections'")
-        self.assertEqual(len(evidence), KEEP_ACTIONS + 3)
+    def test_with_connections_off_no_model_is_asked(self) -> None:
+        self.store.add("Ana Ruiz", by="user", tags=["ML"])
+        models = _Grouper()
+        round_ = ConnectionsRound(self.store, models, self.app.db)
+        round_.people_on = lambda: False
+        self.assertEqual(round_.run()["skipped"], "Connections is off")
+        self.assertEqual(models.asked, [])
 
-    def test_it_searches_until_the_model_stops_only_a_runaway_is_ended(self) -> None:
+    def test_a_whole_round_is_when_it_last_ran(self) -> None:
+        from personalized_agent.heartbeat.connections.schedule import LAST_ROUND
+        round_ = ConnectionsRound(self.store, _Grouper(), self.app.db)
+        self.assertEqual(self.store.meta(LAST_ROUND), "")
+        self.assertTrue(round_.start())
+        round_.wait(20)
+        self.assertTrue(self.store.meta(LAST_ROUND))
+        self.assertEqual((round_.progress["running"], round_.progress["stage"]), (False, "done"))
+        # One stopped before its end is not.
+        self.store.meta(LAST_ROUND, "before")
+        round_._run(lambda: False)
+        self.assertEqual(self.store.meta(LAST_ROUND), "before")
+        self.assertEqual(round_.progress["stage"], "stopped")
+
+    def test_only_a_runaway_is_ended(self) -> None:
         from personalized_agent.heartbeat.connections import round as round_module
-        round_ = ConnectionsRound(self.store, None, self.app.db, search=lambda q: {"ok": q},
-                                  fetch=lambda u: {})
-        used = {"calls": 0, "web": 50, "tokens_in": 10**9, "tokens_out": 10**8}
-        self.assertEqual(round_._tool("web_search", {"query": "x"}, used), {"ok": "x"})
+        round_ = ConnectionsRound(self.store, None, self.app.db)
+        used = {"calls": 0, "tokens_in": 0, "tokens_out": 0}
         self.assertTrue(round_._room(used))
         used["calls"] = round_module.RUNAWAY_CALLS
         self.assertFalse(round_._room(used))
-        used["web"] = round_module.RUNAWAY_WEB
-        self.assertIn("answer with what you found",
-                      round_._tool("web_search", {"query": "x"}, used)["error"])
 
-    def test_work_context_reads_the_state_heartbeats_tasks(self) -> None:
-        self.app.db.execute("INSERT INTO state_projects (id, scope, name, why, created_at, "
-                            "updated_at) VALUES ('p1', 'live', 'Q4 budget', 'plan the spend', "
-                            "'2026-10-01', '2026-10-02')")
-        said = work_context(self.app.db)
-        # A project is a top-level task - their aggregate - and said as one.
-        self.assertIn("TASK: Q4 budget", said)
-        self.assertIn("plan the spend", said)
+    def test_the_old_web_stages_are_gone(self) -> None:
+        from personalized_agent.heartbeat.connections import round as round_module
+        for gone in ("SYSTEM", "PLAN", "MY_SYSTEM", "SUMMARISE", "work_context", "FOLD_FAILED"):
+            self.assertFalse(hasattr(round_module, gone), gone)
+        for gone in ("_look_me_up", "_fold_lessons", "_tool", "_loop"):
+            self.assertFalse(hasattr(ConnectionsRound, gone), gone)
 
-    def test_it_runs_at_its_own_times_not_after_a_state_round(self) -> None:
-        # Newspaper is made at the times of day the user chose
-        # (schedule.py) - no longer a step of the state heartbeat.
-        state = self.app.state_heartbeat
-        record = {"done": True, "reads_until": "2026-10-11T10:00:00+00:00"}
+
+class TheContactsClockTests(_Base):
+    """ITS OWN CLOCK (the user, 2026-11-22): at the times of day set, while Connections is on;
+    the Newspaper's times carried over once."""
+
+    def _now(self, hour=9):
+        from datetime import datetime
+        return datetime.now().astimezone().replace(hour=hour, minute=0, second=0, microsecond=0)
+
+    def test_due_at_its_times_once_while_connections_is_on(self) -> None:
         from unittest import mock
-        with mock.patch.object(type(state), "_round_record", return_value=record),                 mock.patch.object(type(state), "_round_in_progress", return_value=False):
-            self.assertNotIn("connections", state._steps_left())
-        with mock.patch.object(self.app.connections_round, "start",
-                               return_value=True) as start:
-            from datetime import datetime, timedelta
-            self.app.config.set("recommend_times", "08:00", internal=True)
-            now = datetime.now().astimezone().replace(hour=9, minute=0)
-            # Its switch off (as it is at first): nothing by itself.
-            self.assertFalse(self.app.issue_clock.look(now))
-            self.assertEqual(start.call_count, 0)
-            self.app.config.set("recommend_auto_on", True, internal=True)
-            self.assertTrue(self.app.issue_clock.look(now))
+        from personalized_agent.heartbeat.connections.schedule import LAST_ROUND
+        clock = self.app.connections_clock
+        with mock.patch.object(self.app.connections_round, "start", return_value=True) as start:
+            # Once a day by default (2026-11-22); no time set: nothing by itself.
+            self.assertEqual(clock.times(), ["08:00"])
+            self.app.config.set("connections_times", "")
+            self.assertFalse(clock.look(self._now()))
+            self.app.config.set("connections_times", "08:00, 18:30")
+            self.assertEqual(clock.times(), ["08:00", "18:30"])
+            self.app.config.set("module_connections_enabled", False)
+            self.assertFalse(clock.look(self._now()), "Connections off")
+            self.app.config.set("module_connections_enabled", True)
+            self.assertTrue(clock.look(self._now()))
+            self.assertFalse(clock.look(self._now()), "not twice for one time")
             self.assertEqual(start.call_count, 1)
-        # Its bar is still shown on the State heartbeat's panel.
-        self.assertIn("connections", state.status())
+        # A round since the time: not due; the time before it: due.
+        fresh = type(clock)(self.app.config, self.app.connections_round, self.store)
+        self.store.meta(LAST_ROUND, self._now(8).replace(minute=30).isoformat())
+        self.assertFalse(fresh.due(self._now()))
+        self.store.meta(LAST_ROUND, self._now(7).isoformat())
+        self.assertTrue(fresh.due(self._now()))
+        status = fresh.status()
+        self.assertEqual(status["times"], ["08:00", "18:30"])
+        self.assertEqual(set(status), {"times", "time_zone", "next"})
+        self.assertTrue(status["next"])
+
+    def test_the_newspapers_times_carried_over_once_where_it_made_issues(self) -> None:
+        from personalized_agent.heartbeat.connections.schedule import CARRIED, LAST_ROUND, carry_over
+        config = self.app.config
+        config.set(CARRIED, False, internal=True)
+        config.set("connections_times", "", internal=True)
+        config.set("recommend_times", "07:30", internal=True)
+        config.set("recommend_auto_on", True, internal=True)
+        self.app.db.execute("CREATE TABLE IF NOT EXISTS connection_briefings (id TEXT, at TEXT)")
+        self.app.db.execute("INSERT INTO connection_briefings (id, at) VALUES ('i1', "
+                            "'2026-11-21T07:30:00+00:00')")
+        self.store.meta(LAST_ROUND, "")
+        carry_over(config, self.store)
+        self.assertEqual(config.get("connections_times"), "07:30")
+        self.assertEqual(self.store.meta(LAST_ROUND), "2026-11-21T07:30:00+00:00",
+                         "the last issue counts as the last round")
+        # Once: a change of the user's afterwards stays.
+        config.set("connections_times", "")
+        carry_over(config, self.store)
+        self.assertEqual(config.get("connections_times"), "")
+        # Its switch off, it made no issues by itself: no times are carried.
+        config.set(CARRIED, False, internal=True)
+        config.set("recommend_auto_on", False, internal=True)
+        carry_over(config, self.store)
+        self.assertEqual(config.get("connections_times"), "")
 
 
 class TheRoutesTests(_Base):
@@ -772,10 +700,15 @@ class TheRoutesTests(_Base):
         self.assertEqual(lessons["deleted"][0]["deleted_reason"], "moved away")
         self._post("/api/connections/person", {"action": "restore", "id": made["id"]})
         self.assertEqual(len(self._get("/api/connections")["people"]), 1)
-        light = self._get("/api/connections/briefing")
-        self.assertEqual(set(light), {"briefing", "progress", "issues", "schedule", "says",
-                                      # the stories kept, across issues
-                                      "collection", "collected"})
+        # THE NEWSPAPER TAKEN OUT (2026-11-22): no issue with the contacts, and its routes gone;
+        # the round's progress and its own clock instead.
+        self.assertNotIn("briefing", listed)
+        self.assertEqual(set(listed["schedule"]), {"times", "time_zone", "next"})
+        self.assertIn("running", listed["progress"])
+        for gone in (("GET", "/api/connections/briefing"), ("GET", "/api/connections/briefing/picture"),
+                     ("POST", "/api/connections/cancel"), ("POST", "/api/recommend/feedback"),
+                     ("GET", "/api/reading"), ("POST", "/api/reading/run")):
+            self.assertNotIn(gone, self.routes)
         # A profile of the user's own is their Agents Society account's (2026-11-12): not
         # added from here - and never among the contacts.
         with self.assertRaises(ApiError):
@@ -792,43 +725,6 @@ class TheRoutesTests(_Base):
 def _route(app, method, path, body):
     from personalized_agent.api.routes import build_routes
     return build_routes(app)[(method, path)](_Request(body))
-
-
-class _MeLookedUp:
-    """The model of the user's own step: reads their page, records what they
-    did, suggests a change to their details - and of the contacts' step,
-    answers at once."""
-
-    def __init__(self, me_id, contact_id=""):
-        self.me_id, self.contact_id = me_id, contact_id
-        self.asked = []
-
-    def invoke(self, request, role=""):
-        self.asked.append(request)
-        if "THE USER, as known" not in json.dumps(request.messages[0], ensure_ascii=False):
-            if self.contact_id and len(request.messages) == 1:
-                # The contacts' step, trying to write to the user: refused.
-                return ModelResponse(tool_calls=[ToolCall(id="z", name="record_findings",
-                    arguments={"id": self.me_id, "role": "Nope"})], raw_content="x",
-                    usage=ModelUsage(1, 1))
-            return ModelResponse(text='{"needs": [], "items": []}', usage=ModelUsage(1, 1))
-        turn = sum(1 for one in request.messages if one["role"] == "assistant")
-        if turn == 0:
-            return ModelResponse(tool_calls=[
-                ToolCall(id="a", name="fetch_page", arguments={"url": "https://me.example"})],
-                raw_content="read", usage=ModelUsage(10, 1))
-        if turn == 1:
-            return ModelResponse(tool_calls=[
-                ToolCall(id="b", name="record_my_activity", arguments={"activity": [
-                    {"at": "2026-10-01", "what": "Gave a talk at PyCon",
-                     "url": "https://me.example/talks"},
-                    {"at": "2026-10-02", "what": "Something with no page"}]}),
-                ToolCall(id="c", name="propose_my_profile", arguments={"changes": [
-                    {"field": "role", "value": "Research Scientist", "why": "the page says so",
-                     "source": "https://me.example"},
-                    {"field": "org", "value": "", "why": "", "source": "x"}]})],
-                raw_content="write", usage=ModelUsage(10, 1))
-        return ModelResponse(text="Found a talk and a new role.", usage=ModelUsage(10, 1))
 
 
 class YourOwnProfileTests(_Base):
@@ -882,41 +778,6 @@ class YourOwnProfileTests(_Base):
     def _post(self, path, body):
         return _route(self.app, "POST", path, body)
 
-    def test_your_own_step_records_what_you_did_and_asks_nothing_of_your_details(self) -> None:
-        me = self.store.me()
-        self.store.add_profile(me["id"], "https://me.example", by=self.store.SOCIETY)
-        ana = self.store.add("Ana", by="user", closeness=5)
-        models = _MeLookedUp(me["id"], ana["id"])
-        fetched = []
-        round_ = ConnectionsRound(self.store, models, self.app.db,
-                                  search=lambda q: {"results": []},
-                                  fetch=lambda url: fetched.append(url) or {"text": "hi"})
-        said = round_.run()
-        self.assertEqual(said["me"]["activity"], 1)
-        # Your details are your Society account's (2026-11-12): nothing found is asked about.
-        self.assertEqual(said["me"]["asked"], 0)
-        self.assertEqual(fetched, ["https://me.example"])
-        me = self.store.me()
-        # What you did in public: recorded at once, only with its page.
-        self.assertEqual([(one["what"], one["source"]) for one in me["activity"]],
-                         [("Gave a talk at PyCon", "your public page")])
-        self.assertTrue(me["activity"][0]["found_at"] and me["activity"][0]["created_at"])
-        # Your details: NOT changed, and nothing waits in your inbox.
-        self.assertEqual(me["role"], "")
-        self.assertEqual(self.store.inbox(), [])
-        # The contacts' step could not write to you.
-        self.assertNotEqual(self.store.me()["role"], "Nope")
-        # Looked up lately: not again, unless asked.
-        self.assertEqual(round_._look_me_up(dict(calls=0, web=0, tokens_in=0, tokens_out=0),
-                                            lambda: True), {"skipped": "looked up lately"})
-
-    def test_no_profile_of_yours_no_looking_up(self) -> None:
-        round_ = ConnectionsRound(self.store, None, self.app.db, search=lambda q: {},
-                                  fetch=lambda u: {})
-        self.assertEqual(round_._look_me_up(dict(calls=0, web=0, tokens_in=0, tokens_out=0),
-                                            lambda: True),
-                         {"skipped": "no public profile of yours given"})
-
     def test_your_own_profile_is_myself_and_no_lesson(self) -> None:
         """Changes to the user's own profile - found by the agent and checked
         by them, or made by them - are kept, never lessons; and who they are
@@ -937,22 +798,6 @@ class YourOwnProfileTests(_Base):
         self.assertEqual([one["title"] for one in self.store.describe_lessons()["lessons"]],
                          ["Mei Tan"])
         self.assertNotIn("Robin Hale", self.store.changes_text())
-
-    def test_every_issue_is_kept_numbered_the_newest_hundred(self) -> None:
-        if self.store.folder is None:
-            self.skipTest("no folder for pictures")
-        store = self.store
-        old_picture = store.save_briefing_picture(b"old", "png")
-        store.save_briefing([], [{"title": "first", "image": {"kept": old_picture}}], {})
-        for n in range(store.MOST_ISSUES):
-            store.save_briefing([], [{"title": f"story {n}"}], {})
-        issues = store.briefings()
-        self.assertEqual(len(issues), store.MOST_ISSUES)
-        self.assertEqual(issues[0]["issue"], store.MOST_ISSUES + 1)
-        self.assertEqual(issues[-1]["issue"], 2, "the first is gone")
-        self.assertEqual(store.briefing(issues[-1]["id"])["items"][0]["title"], "story 0")
-        # Its picture went with the last issue that had it.
-        self.assertIsNone(store.briefing_picture_path(old_picture))
 
     def test_nothing_of_yours_is_proposed_your_account_has_it(self) -> None:
         """Was: a change to the user's own details found on the web, waiting in their inbox.
@@ -1033,8 +878,7 @@ class OneSpellingForEachThingTests(_Base):
         models = _Tidies([{"kind": "org", "keep": "Northfield University",
                            "same": ["NFU"]},
                           {"kind": "org", "keep": "Nowhere", "same": ["Unheard of"]}])
-        round_ = ConnectionsRound(self.store, models, self.app.db, search=lambda q: {},
-                                  fetch=lambda u: {})
+        round_ = ConnectionsRound(self.store, models, self.app.db)
         said = round_.run()
         # NFU was the user's: theirs is kept, for both.
         self.assertEqual([one["keep"] for one in said["tidied"]["merged"]], ["NFU"])
@@ -1089,9 +933,6 @@ class TimesTests(_Base):
         self.assertEqual(one["at"], "2026-04-01T00:00:00", "undated: dated when found")
         self.assertEqual(one["found_at"], "2026-04-01T00:00:00")
         self.assertTrue(one["created_at"])
-        # The model is told: the times are in what it reads.
-        self.assertIn("TIMES", __import__(
-            "personalized_agent.heartbeat.connections.round", fromlist=["SYSTEM"]).SYSTEM)
 
 
 class ConnectionLessonsInTheLessonsTabTests(_Base):
@@ -1244,37 +1085,113 @@ class SeveralRelationshipsAndOrganisationsTests(_Base):
 
 
 class StepTwoKeepsTheWholeListTests(_Base):
-    """Step 2 is given EVERY contact - their details, accounts and latest
-    activity - and answers with what to do with each: update, add, merge or
-    delete; a person added again, or activity written again, is not."""
+    """Step 2 is given THE CONTACTS ITS WINDOW NAMES IN FULL - their details,
+    accounts and latest activity - and every other contact by name in an
+    index, to be looked up whole (the user, 2026-11-24: "1是可以做的"); it
+    answers with what to do with each: update, add, merge or delete; a person
+    added again, or activity written again, is not."""
 
-    def test_every_contact_with_their_latest_activity(self) -> None:
+    def test_those_named_in_full_with_their_latest_activity(self) -> None:
         ana = self.store.add("Ana Ruiz", by="user", relationship="colleague", org="Acme",
                              profession="accountant")
         self.store.add_account(ana["id"], "LinkedIn", "", "https://linkedin.com/in/ana")
         for n in range(7):
             self.store.add_activity(ana["id"], f"thing {n}", f"2026-10-0{n + 1}")
         mei_zh = self.store.add("谭梅", by="agent")
-        far = self.store.add("Someone Elsewhere", by="agent")
-        said = people_step.context(self.store, "a message from 谭梅 about the draft")
-        self.assertTrue(said.index("谭梅") < said.index("Ana Ruiz"), "named in the window first")
+        far = self.store.add("Someone Elsewhere", by="agent", org="Faraway Ltd",
+                             aliases=["S. Elsewhere"])
+        said = people_step.context(self.store, "a message from 谭梅 about the draft, "
+                                               "Ana Ruiz in copy")
         self.assertIn("job: accountant", said)
         self.assertIn("https://linkedin.com/in/ana", said)
         self.assertIn("thing 6", said)
         self.assertIn("thing 2", said)
         self.assertNotIn("thing 1", said, "the latest five")
         self.assertIn("added by the agent, untouched", said)
-        self.assertIn(far["id"], said)
         self.assertIn(mei_zh["id"], said)
+        self.assertIn(ana["id"], said)
+        # NOT NAMED: a line in the index - their names, to be recognised by; no id, no details.
+        index = said[said.index("THE INDEX"):]
+        self.assertIn("Someone Elsewhere (S. Elsewhere)", index)
+        self.assertNotIn(far["id"], said)
+        self.assertNotIn("Faraway Ltd · ", said)
+        self.assertNotIn("Ana Ruiz", index, "given in full, not again in the index")
+        self.assertIn("look_up_contacts", said)
 
-    def test_past_the_room_a_line_each(self) -> None:
+    def test_a_whole_name_not_letters_inside_other_words(self) -> None:
+        # "Dan" is not in "and any", nor "Oran" in "for an hour": the whole name, as words
+        # - or run together as a handle is.
+        dan = self.store.add("Dan", by="agent")
+        oran = self.store.add("Oran Vosk", by="agent", aliases=["Oran"])
+        handle = self.store.add("Pia Lund", by="agent")
+        chosen = {one["id"] for one in people_step.in_full(
+            self.store, '{"text": "labels and any list, waited for an hour",'
+                        ' "from": "pialund@example.org"}')}
+        self.assertEqual(chosen, {handle["id"]})
+        chosen = {one["id"] for one in people_step.in_full(
+            self.store, '{"text": "Mail\\nDan wrote back"}', states_text="Met Oran about it")}
+        self.assertEqual(chosen, {dan["id"], oran["id"]}, "named in the states counts too")
+
+    def test_the_contact_of_a_wechat_chat_in_full(self) -> None:
+        lin = self.store.add("Lin Qiao", by="agent")
+        self.store.add_account(lin["id"], "WeChat", "Qiao lab mate")
+        said = people_step.context(self.store, "two new messages",
+                                   events=[{"data": {"wechat_chat": "Qiao lab mate"}}])
+        self.assertIn(f"[{lin['id']}] Lin Qiao", said)
+
+    def test_past_the_room_the_named_go_in_the_index(self) -> None:
         from unittest import mock
         for n in range(6):
-            person = self.store.add(f"Person {n}", by="agent", org="Acme")
+            person = self.store.add(f"Person Number{n}", by="agent", org="Acme")
             self.store.add_activity(person["id"], "x" * 300, "2026-10-01")
-        with mock.patch.object(people_step, "MOST_CONTEXT_CHARS", 900):
-            said = people_step.context(self.store, "")
-        self.assertIn("listed in a line only", said)
+        window = " ".join(f"Person Number{n}" for n in range(6))
+        with mock.patch.object(people_step, "MOST_WHOLE", 4):
+            said = people_step.context(self.store, window)
+        self.assertIn("in full, 4;", said)
+        self.assertEqual(said[said.index("THE INDEX"):].count("Person Number"), 2)
+        with mock.patch.object(people_step, "MOST_WHOLE_CHARS", 900):
+            said = people_step.context(self.store, window)
+        self.assertIn("in full, 2;", said)
+        # The activity of one given in full is whole (the user, 2026-12-02: the cuts taken out).
+        self.assertIn("x" * 300, said)
+
+    def test_the_index_is_small(self) -> None:
+        for n in range(400):
+            self.store.add(f"Fictional Person{n:03d}", by="agent", org="An Organisation Inc",
+                           aliases=[f"FP{n:03d}"], profession="a long profession description")
+        said = people_step.context(self.store, "")
+        index = said[said.index("THE INDEX"):said.index("RELATIONSHIPS IN USE")]
+        # The relationships alone (the user, 2026-12-04): no list of organisations or platforms.
+        self.assertNotIn("organisations:", said[said.index("RELATIONSHIPS IN USE"):])
+        self.assertIn("Fictional Person123 (FP123)", index)
+        self.assertLess(len(index), 15000, "400 contacts in under 15K characters")
+        self.assertNotIn("An Organisation Inc ·", index)
+
+    def test_the_deleted_in_the_index_say_so(self) -> None:
+        gone = self.store.add("Spam Bot", by="agent")
+        self.store.delete(gone["id"], by="user", reason="a newsletter, not a person")
+        said = people_step.context(self.store, "")
+        line = [one for one in said.splitlines() if one.startswith("Spam Bot")][0]
+        self.assertIn("DELETED by the user on", line)
+        self.assertIn("a newsletter, not a person", line)
+
+    def test_looked_up_whole_by_name_other_name_account_or_id(self) -> None:
+        ana = self.store.add("Ana Ruiz", by="user", relationship="colleague",
+                             aliases=["A. Ruiz"])
+        self.store.add_account(ana["id"], "GitHub", "anaruiz", "https://github.com/anaruiz")
+        self.store.add_activity(ana["id"], "y" * 400, "2026-10-01")
+        gone = self.store.add("Old Friend", by="user")
+        self.store.delete(gone["id"], by="user", reason="we lost touch")
+        found = people_step.look_up(self.store, ["A. Ruiz", "anaruiz",
+                                                 "https://github.com/anaruiz/", ana["id"],
+                                                 "Old Friend", "Nobody Atall", "colleague"])
+        for key in ("A. Ruiz", "anaruiz", "https://github.com/anaruiz/", ana["id"]):
+            self.assertEqual(len(found[key]), 1, key)
+            self.assertIn(f"[{ana['id']}] Ana Ruiz", found[key][0])
+            self.assertIn("y" * 400, found[key][0], "whole, not cut")
+        self.assertIn("DELETED by the user", found["Old Friend"][0])
+        self.assertIsInstance(found["Nobody Atall"], str)
+        self.assertIn(ana["id"], found["colleague"][0], "other words: the contacts holding them")
 
     def test_an_add_of_someone_listed_is_an_update(self) -> None:
         ana = self.store.add("Ana Ruiz", by="user")
@@ -1287,13 +1204,13 @@ class StepTwoKeepsTheWholeListTests(_Base):
         self.assertEqual(len(self.store.people()), 1, "not added again")
         self.assertIn("A. Ruiz", self.store.get(ana["id"])["aliases"])
 
-    def test_activity_already_kept_is_not_written_again(self) -> None:
+    def test_activity_is_not_written_any_more(self) -> None:
+        """The user, 2026-11-25: what a person did is kept with the states that name them."""
         ana = self.store.add("Ana Ruiz", by="user")
         entry = {"action": "update", "person_id": ana["id"], "name": "Ana Ruiz",
                  "activity": [{"at": "2026-10-05", "what": "Sent the budget"}]}
         people_step.apply(self.store, [entry])
-        people_step.apply(self.store, [entry])
-        self.assertEqual(len(self.store.activity(ana["id"])), 1)
+        self.assertEqual(self.store.activity(ana["id"]), [])
 
     def test_merge_two_entries_that_are_one_person(self) -> None:
         keep = self.store.add("Mei Tan", by="agent")
@@ -1307,8 +1224,8 @@ class StepTwoKeepsTheWholeListTests(_Base):
         self.assertIsNone(self.store.get(other["id"]))
         kept = self.store.get(keep["id"], with_details=True)
         self.assertIn("谭梅", kept["aliases"])
-        self.assertEqual({one["what"] for one in kept["activity"]},
-                         {"Sent the draft", "Booked the room"})
+        # What the other had comes over; nothing new is written as activity (2026-11-25).
+        self.assertEqual({one["what"] for one in kept["activity"]}, {"Sent the draft"})
         refused = people_step.apply(self.store, [{"action": "merge", "person_id": keep["id"],
                                                   "same_as": keep["id"], "why": "x"}])
         self.assertIn("error", refused[0])
@@ -1337,7 +1254,7 @@ class StepTwoKeepsTheWholeListTests(_Base):
     def test_the_instruction_says_how(self) -> None:
         said = " ".join(people_step.INSTRUCTION.split())
         for words in ("WITHOUT DUPLICATES", '"update"', '"add"', '"merge"', '"delete"',
-                      "谭梅 / Mei Tan", "not in other words either",
+                      "谭梅 / Mei Tan",
                       "added by the agent, untouched"):
             self.assertIn(words, said)
 

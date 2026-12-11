@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -64,6 +65,14 @@ def serve(storage: str) -> int:
         sys.stderr.write("the panel host needs the folder its WebView2 store is kept in\n")
         return 2
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", BROWSER_ARGUMENTS)
+    # EACH LINE IT WRITES WITH ITS TIME (2026-12-03, the panel all black: panel_host.log could not say when anything in
+    # it was) - before webview is imported, so that what it prints is timed too. In a build with the Debugger only (the
+    # user: "安装版没有log, 也不会运行代码").
+    watched = _with_debugger()
+    if watched:
+        sys.stderr = TimedLines(sys.stderr)
+        sys.stderr.write(f"the panel host started (pid {os.getpid()})\n")
+        sys.stderr.flush()
     # The answers are the only thing on stdout: anything a library prints goes to stderr (as embed_worker's).
     channel = sys.stdout
     sys.stdout = sys.stderr
@@ -86,7 +95,8 @@ def serve(storage: str) -> int:
             if asked.get("op") == "unseen":
                 # OUT OF THE AGENT'S OWN PICTURE A MOMENT (the user, 2026-11-16: "只是自己截图看不到，其它是可以的"):
                 # only the agent's - the user's own screenshots, a meeting's shared screen, a recording see it.
-                answer({"unseen": leave_out_of_pictures(bool(asked.get("out")))})
+                LEFT_ALONE.clear()
+                answer({"unseen": leave_out_of_pictures(bool(asked.get("out"))), "left_alone": list(LEFT_ALONE)})
                 continue
             if asked.get("op") == "focus":
                 answer({"focused": focus_panel(set(asked.get("titles") or []))})
@@ -101,11 +111,20 @@ def serve(storage: str) -> int:
                     width=int(asked.get("width") or 460), height=int(asked.get("height") or 900),
                     x=int(asked.get("x") if asked.get("x") is not None else -32000),
                     y=int(asked.get("y") or 0), frameless=True, easy_drag=False, text_select=True,
-                    hidden=bool(asked.get("hidden")))
+                    hidden=bool(asked.get("hidden")),
+                    # NEVER HELD TALLER THAN ASKED (the user, 2026-11-30: a drawer collapsed to its head stayed ~100 px
+                    # - "还是这么高呀"): pywebview's own least is 200 x 100; the application sizes its windows itself.
+                    min_size=WINDOW_LEAST)
                 threading.Thread(target=off_the_taskbar, args=(title,), name="panel-no-taskbar", daemon=True).start()
                 # Set up once its page is there: a window made hidden and shown later by the application (put in
                 # its place by Win32) is never "shown" for pywebview - it is loaded.
                 window.events.loaded += lambda shown=window: tell_the_shell_when_active(shown)
+                # A FILE OR FOLDER DROPPED IN A TASK'S RESOURCES, AS ITS PATH (the user, 2026-12-09: "用户选择一个图标，拉进去，
+                # 就代表加上了这个item的链接") - a page is told only the names; the drawer's page, where its panel is.
+                if is_drawer_page(str(asked.get("url") or "")):
+                    window.events.loaded += lambda shown=window: take_dropped_paths(shown)
+                if watched:
+                    window.events.loaded += lambda shown=window: watch_the_page_process(shown)
                 window.events.shown += lambda shown=window: tell_the_shell_when_active(shown)
                 answer({"opened": True})
             except Exception as exc:                  # said, and the desktop opens it as before
@@ -122,6 +141,115 @@ def serve(storage: str) -> int:
     Path(storage).mkdir(parents=True, exist_ok=True)
     webview.start(read, private_mode=False, storage_path=storage)
     return 0
+
+
+def is_drawer_page(url: str) -> bool:
+    """The drawer's page (ui/desktop.py DRAWER_PATH), however its address came: the desktop opens it through the
+    sign-in link, its own address there as `next=` - "%26drawer%3D1" (2026-12-09: a program on the desktop dragged in, not
+    taken - the drop never set up, "drawer=1" looked for as it was written)."""
+    from urllib.parse import parse_qs, unquote, urlsplit
+    seen = [url]
+    for _ in range(3):                                   # the sign-in link's own next, and a next in that
+        query = parse_qs(urlsplit(seen[-1]).query)
+        if "drawer" in query:
+            return query["drawer"][-1] == "1"
+        nxt = (query.get("next") or [""])[-1]
+        if not nxt:
+            break
+        seen.append(unquote(nxt) if "%" in nxt else nxt)
+    return False
+
+
+def take_dropped_paths(window: Any) -> bool:
+    """WHAT IS DROPPED ON THE PAGE, TOLD IT AS PATHS ON THIS COMPUTER: a page's drop knows the files' names alone;
+    pywebview, a handler of its own on the drop, gives each its whole path (`pywebviewFullPath`) - handed to the page's
+    `sideResourcesDropped`, which takes them only for a drop on a task's resources (api/web/notes.js). Nothing kept,
+    nothing opened here. Set up each time its page is loaded (a page loaded again has none). Whether it was.
+    THE SHORT WAY FIRST (`take_dropped_files`); this one where that cannot be: pywebview hands a drop on as a copy of
+    the whole page around it - 9 to 13 MB for the smallest - seconds for one icon (the user, 2026-12-10: "非常慢")"""
+    if take_dropped_files(window):
+        return True
+    try:
+        from webview.dom import DOMEventHandler                            # type: ignore
+    except Exception:
+        return False
+
+    def dropped(event: Any) -> None:
+        files = ((event or {}).get("dataTransfer") or {}).get("files") or []
+        paths = [str(one.get("pywebviewFullPath")) for one in files
+                 if isinstance(one, dict) and one.get("pywebviewFullPath")]
+        if not paths:
+            sys.stderr.write(f"{len(files)} file(s) dropped, no path for them from pywebview\n")
+            return
+        sys.stderr.write(f"{len(paths)} dropped path(s) handed to the page\n")
+        try:
+            window.evaluate_js(f"window.sideResourcesDropped && window.sideResourcesDropped({json.dumps(paths)})")
+        except Exception as exc:
+            sys.stderr.write(f"the dropped paths could not be handed to the page: {type(exc).__name__}\n")
+    try:
+        _KEPT.append(dropped)
+        window.dom.document.events.drop += DOMEventHandler(dropped, prevent_default=False, stop_propagation=False)
+        sys.stderr.write(f"files dropped on {getattr(window, 'title', '')!r} are handed to its page by their paths\n")
+        return True
+    except Exception as exc:
+        sys.stderr.write(f"dropped paths not taken on this page: {type(exc).__name__}: {exc}\n")
+        return False
+
+
+#: Each window's page listened to once, by its handle: what it listens with outlives a page loaded again.
+_DROPS: set = set()
+
+
+def take_dropped_files(window: Any) -> bool:
+    """WHAT IS DROPPED, ITS PATHS ALONE (2026-12-10): the page sends the files it was given, and nothing else, to its
+    WebView2 (`chrome.webview.postMessageWithAdditionalObjects`, notes.js `sideDropSent`) - each comes here with its path,
+    and the paths go back to the page at once. "FilesDropped" is pywebview's own word for such a message: with no drop
+    handler of its own set up it leaves it alone. The page is told it may (`sideDropNative`) each time it is loaded.
+    On the window's own thread. Whether it is set up."""
+    try:
+        from System import Func, Type                                           # type: ignore
+        from webview.platforms.winforms import BrowserView                    # type: ignore
+    except Exception:
+        return False
+    form = BrowserView.instances.get(getattr(window, "uid", ""))
+    if form is None:
+        return False
+    set_up = []
+
+    def on_its_thread() -> None:
+        handle = int(form.Handle.ToInt64())
+        core = getattr(getattr(getattr(form, "browser", None), "webview", None), "CoreWebView2", None)
+        if core is None:
+            return
+
+        def heard(_sender: Any, args: Any) -> None:
+            try:
+                if args.get_WebMessageAsJson() != '"FilesDropped"':
+                    return
+                paths = dropped_paths(args.get_AdditionalObjects())
+                sys.stderr.write(f"{len(paths)} dropped path(s) handed to the page\n")
+                core.ExecuteScriptAsync(
+                    f"window.sideResourcesDropped && window.sideResourcesDropped({json.dumps(paths)})")
+            except Exception as exc:                 # nothing may leave here into the window
+                sys.stderr.write(f"the dropped paths could not be handed to the page: {type(exc).__name__}: {exc}\n"[:300])
+        if handle not in _DROPS:
+            _KEPT.append(heard)
+            core.WebMessageReceived += heard
+            _DROPS.add(handle)
+            sys.stderr.write(f"files dropped in window {handle:#x} are handed to its page by their paths\n")
+        core.ExecuteScriptAsync("window.sideDropNative = true")
+        set_up.append(handle)
+    try:
+        form.Invoke(Func[Type](on_its_thread))
+    except Exception as exc:
+        sys.stderr.write(f"dropped files not taken the short way: {type(exc).__name__}: {exc}\n"[:300])
+        return False
+    return bool(set_up)
+
+
+def dropped_paths(objects: Any) -> list:
+    """The paths of the files a page sent with its message (CoreWebView2File, each with its Path)."""
+    return [str(one.Path) for one in list(objects or []) if getattr(one, "Path", None)]
 
 
 #: SHAppBarMessage's "the bar was activated".
@@ -187,6 +315,106 @@ def appbar_activated(handle: int) -> None:
 
 #: The windows whose first activation was noted.
 _NOTED: set = set()
+
+
+def _with_debugger() -> bool:
+    """Whether this build carries the Debugger - its watching of the panel's pages kept to that build."""
+    try:
+        from ..build_flags import debugger_available
+        return bool(debugger_available())
+    except Exception:
+        return False
+
+
+class TimedLines:
+    """A stream each of whose lines begins with the time it was written (`hh:mm:ss.mmm` of the day, local)."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._at_start = True
+
+    def write(self, text: str) -> int:
+        out = []
+        for piece in str(text).splitlines(keepends=True):
+            if self._at_start:
+                out.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " ")
+            out.append(piece)
+            self._at_start = piece.endswith("\n")
+        try:
+            return self._stream.write("".join(out))
+        except Exception:
+            return 0
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except Exception:
+            pass
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+#: The windows whose page's process is watched - once each.
+_WATCHED: set = set()
+
+
+def watch_the_page_process(window: Any) -> bool:
+    """WHAT WEBVIEW2 SAYS WHEN ITS PAGE'S PROCESS FAILS (2026-12-03, the panel all black, nothing to say why - the user:
+    "加记录"): ProcessFailed - its kind (the page's process gone, or not answering: RenderProcessUnresponsive), why, its
+    exit code - written to panel_host.log with the time and the window. Set up on the window's own thread, once each.
+    Whether it was."""
+    try:
+        from System import Func, Type                                           # type: ignore
+        from webview.platforms.winforms import BrowserView                    # type: ignore
+    except Exception:
+        return False
+    form = BrowserView.instances.get(getattr(window, "uid", ""))
+    if form is None:
+        return False
+    set_up = []
+
+    def on_its_thread() -> None:
+        handle = int(form.Handle.ToInt64())
+        if handle in _WATCHED:
+            set_up.append(handle)
+            return
+        browser = getattr(form, "browser", None)
+        core = getattr(getattr(browser, "webview", None), "CoreWebView2", None)
+        if core is None:
+            sys.stderr.write(f"the page's process in window {handle:#x} cannot be watched: no CoreWebView2 yet\n")
+            sys.stderr.flush()
+            return
+        _WATCHED.add(handle)
+        title = str(form.Text or "")
+
+        def failed(_sender: Any, args: Any) -> None:
+            try:
+                said = []
+                for name in ("ProcessFailedKind", "Reason", "ExitCode", "ProcessDescription", "FailureSourceModulePath"):
+                    try:
+                        said.append(f"{name}={getattr(args, name)}")
+                    except Exception:
+                        continue
+                sys.stderr.write(f"THE PAGE'S PROCESS FAILED in window {handle:#x} ({title}): {', '.join(said)}\n")
+                sys.stderr.flush()
+            except Exception:                    # nothing may leave here into the window
+                pass
+        _KEPT.append(failed)
+        core.ProcessFailed += failed
+        set_up.append(handle)
+        sys.stderr.write(f"the page's process in window {handle:#x} ({title}) is watched\n")
+        sys.stderr.flush()
+    try:
+        form.Invoke(Func[Type](on_its_thread))
+    except Exception as exc:
+        try:
+            sys.stderr.write(f"the page's process could not be watched: {type(exc).__name__}: {exc}\n"[:300])
+            sys.stderr.flush()
+        except Exception:
+            pass
+        return False
+    return bool(set_up)
 
 #: How long the host is waited for to give its page the keys.
 FOCUS_SECONDS = 1.0
@@ -281,9 +509,19 @@ def leave_out_of_pictures(out: bool, title: Optional[str] = None) -> int:
     user32 = ctypes.windll.user32
     done = 0
     for one in own_windows(title):
+        # ONLY THOSE SHOWN (the empty drawer, its 8th report, 2026-11-30: each time the drawer had been hidden a dozen
+        # seconds when a chat message went with its picture of the screen, and a black block stood where the drawer had
+        # been): a hidden window is in no picture - never touched; the hidden ones said back, for the log.
+        if not user32.IsWindowVisible(one):
+            LEFT_ALONE.append(one)
+            continue
         if user32.SetWindowDisplayAffinity(one, WDA_EXCLUDEFROMCAPTURE if out else 0):
             done += 1
     return done
+
+
+#: The hidden windows a picture left alone, since last said (the host answers them with "unseen").
+LEFT_ALONE: List[int] = []
 
 
 # -- the client: in the application ----------------------------------------------------------------
@@ -326,6 +564,10 @@ def host_command(storage: Path) -> List[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, FLAG, str(storage)]
     return [sys.executable, "-m", "personalized_agent.platform_layer.panel_host", str(storage)]
+
+
+#: The least a hosted window may be made (pywebview's own is 200 x 100): a drawer's head alone is ~30 px tall.
+WINDOW_LEAST = (120, 20)
 
 
 class PanelHost:
@@ -524,6 +766,10 @@ class PanelHost:
             return False
         finally:
             self._lock.release()
+        if out and said.get("left_alone"):
+            # THE EMPTY DRAWER'S TRAIL (memory: grep "hidden windows left alone" with "drawer window:")
+            log.info("a picture of the screen: the panel host's hidden windows left alone, not touched: %s",
+                     said.get("left_alone"))
         return bool(said.get("unseen"))
 
     def stop(self) -> None:
