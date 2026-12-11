@@ -154,8 +154,8 @@ class BubblesQueueAndWaitTests(unittest.TestCase):
         self.ui.notify_bubble("Waiting on you", question_id=question.id)
 
         keys = [o["key"] for o in self.ui.drawn[0]["options"]]
-        # Every template also offers Add to to-do (agent/feedback/templates.py).
-        self.assertEqual(keys, ["allow", "deny", "delay", "stop_asking", "to_todo"])
+        # (no "Add to to-do" any more: the list went, 2026-11-28)
+        self.assertEqual(keys, ["allow", "deny", "delay", "stop_asking"])
 
     def test_pressing_a_button_answers_the_question(self) -> None:
         from personalized_agent.agent.feedback.store import KIND_PERMISSION
