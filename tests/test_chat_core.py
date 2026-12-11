@@ -279,7 +279,7 @@ class ChatCoreTests(unittest.TestCase):
         content = summary.messages[0]["content"]
         self.assertTrue(content.startswith("The summary so far: (none yet)"))
         # (its time in the user's zone, the zone said after it - whatever zone the tests run in)
-        self.assertRegex(content, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?: \(UTC[+-]\d{1,2}(?::\d{2})?\))?\] User: "
+        self.assertRegex(content, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?: \(UTC(?:[+-]\d{1,2}(?::\d{2})?)?\))?\] User: "
                                   r"For the Lundy trip, let's take the blue tent")
         # The model is given the summary and told the exact words can be found again; the newest word for word.
         self.assertIn("let's take the blue tent - the green one leaks", turn.system)

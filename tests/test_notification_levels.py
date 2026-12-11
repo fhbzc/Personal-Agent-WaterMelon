@@ -469,13 +469,16 @@ class TheSidePanelTests(unittest.TestCase):
         # 2026-11-16: "你现在整个sidebar都变成chat, agent发notification的时候也是相当于在给用户chat" - each waiting one
         # is the agent's message in the chat, whole: its words, its answers, a reply, its link.
         script = ("const window=globalThis;" + ESCAPE + "const localStamp = (x) => x;"
-                  + _function(source, "notesAt") + _function(source, "linkify") + _function(source, "notesCard") + _function(source, "sideOpenThePage")
+                  + _function(source, "notesAt") + _function(source, "linkify") + _function(source, "sideLinkBare")
+                  + next(line for line in source.splitlines() if line.startswith("const SIDE_BARE_ADDRESS ="))
+                  + _function(source, "notesCard") + _function(source, "sideOpenThePage")
                   + _function(source, "sideQuickHtml") + _function(source, "sideContentHtml")
                   + _function(source, "sideRepliesOf") + _function(source, "sideReplyHtml")
                   + _function(source, "sideCardQuickHtml") + _function(source, "sideReportWhole") + "const SIDE_QUICK = {\"\": [\"Got it\"]};"
                   # a card answered on another card says so (2026-11-24: one request, one question)
                   + _function(source, "sideAnsweredElsewhere") + _function(source, "sideSameAsHtml")
                   + _function(source, "sideExtras") + _function(source, "sideRulesList")
+                  + _function(source, "sideChatAboutHtml") + "const sideWords = (x) => x;"
                   + "const SIDE_EXTRA_MARKS = {}; const SIDE_EXTRA_OPENS = \"\";"
                   + "const part = " + json.dumps(said["sections"][0]) + ";"
                   + "process.stdout.write(JSON.stringify([notesCard(part.rows[0], part.name),"

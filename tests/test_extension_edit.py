@@ -84,6 +84,8 @@ class FullScreenOverThePagesBarsTests(unittest.TestCase):
         self.assertEqual(extension.EXTENSION_VERSION, "0.0.14", "the extension itself changed: its version raised")
 
 
+@unittest.skipUnless(HAS_SOURCE, SOURCES)
+@unittest.skipUnless(_chrome(), "no browser here to change a page in")
 class OnARealPageTests(unittest.TestCase):
 
     def test_one_sentence_of_a_draft_changed_its_lines_kept_and_never_a_password(self) -> None:

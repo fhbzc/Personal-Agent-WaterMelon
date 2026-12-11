@@ -330,6 +330,12 @@ class TheTokenLineTests(_Base):
         queue.resumed(_held("work_session"))
         shown = self.budget.status()["resumed"]
         self.assertEqual(shown["features"], ["Work sessions"])
+        # SAID AT ONCE, in the moment it is marked - whichever way its time is rounded (GitHub's run, 2026-12-10).
+        moment = 1796957130.49010755
+        self.budget.mark_resumed(["Work sessions"], now=moment)
+        for early in (0, 0.000001):
+            self.assertEqual(self.budget.resumed(now=moment - early)["features"], ["Work sessions"])
+        self.budget.mark_resumed(["Work sessions"])
         self.assertEqual(self.budget.resumed(now=time.time() + RESUMED_SHOWN_SECONDS + 5), {})
         page = (support.ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
         self.assertIn("said.resumed", page)

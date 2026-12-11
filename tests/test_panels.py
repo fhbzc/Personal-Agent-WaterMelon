@@ -128,7 +128,9 @@ class FrontendSurfaceTests(unittest.TestCase):
         # back to v0.4.1, and each of these is looked for and let be when it is not there.
         gone = {"ov-approvals-card", "ov-assigned", "ov-round-next", "ov-round-run", "ov-tasks", "ov-tasks-card",
                 # and the State heartbeat debugger's (2026-11-28): its drawing code is the Overview's too.
-                "dbg-statebeat-body", "dbg-states-note"}
+                "dbg-statebeat-body", "dbg-states-note",
+                # and the avatar's own settings card (2026-12-03: the avatars are on the Overview): looked for, let be.
+                "settings-form-avatar"}
         missing = sorted(referenced - ids - created - gone)
         self.assertEqual(missing, [], f"script targets nothing in the markup: {missing}")
 
@@ -150,16 +152,6 @@ class FrontendSurfaceTests(unittest.TestCase):
         twice = sorted(name for name, n
                        in collections.Counter(names).items() if n > 1)
         self.assertEqual(twice, [], f"one id, two elements: {twice}")
-
-    def test_the_calendar_has_a_dated_grid(self) -> None:
-        """Section 10, as amended: a calendar, not a list of tasks."""
-        for marker in ("calendar-surface", "cal-period", "cal-today", "cal-prev", "cal-next"):
-            self.assertIn(marker, self.html, marker)
-        self.assertIn("cal-weekdays", self.js)
-        self.assertIn("cal-date", self.js)
-        # Drawn from the date: six weeks are rendered whether or not tasks exist.
-        self.assertIn("week < 6", self.js)
-        self.assertIn(".cal-day", self.css)
 
     def test_the_overview_has_an_hourly_chart(self) -> None:
         self.assertIn("ov-hourly", self.html)
@@ -188,131 +180,6 @@ class FrontendSurfaceTests(unittest.TestCase):
         self.assertIn("authentication_method_details", self.js)
         self.assertIn("unavailable here", self.js)
         self.assertIn("method-blocked", self.css)
-
-
-class NotificationVisibilityTests(unittest.TestCase):
-    """Section 52.2: the calendar says which tasks will interrupt.
-
-    A per-task setting the user cannot see is one they cannot correct, and
-    "will this interrupt me" is the thing they most want to know about a
-    calendar the agent fills on its own.
-    """
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def _run(self, steps: str, notify: bool, rationale: str = "",
-             extra: dict = None) -> dict:
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        now = datetime.now().replace(hour=14, minute=0, second=0, microsecond=0)
-        task = {
-            "id": "t1", "title": "Confirm the clock", "status": "pending",
-            "execution_type": "model_task",
-            "description": "Checks whether your day fits Lisbon or Madrid.",
-            "scheduled_at": now.isoformat(), "created_at": now.isoformat(),
-            "last_run_at": None, "last_result": "",
-            "task_payload": {"notify_user": notify},
-            "metadata": ({"rationale": rationale} if rationale else {}),
-        }
-        task.update(extra or {})
-        stub = {
-            "/api/tasks": {"tasks": [task]},
-            "/api/states": {"states": [], "covering_now": [], "counts": {}},
-            "/api/status": {"pending_raw_data": {"events": 0, "edits": 0},
-                            "library": {"records": 0, "folders": {}}},
-        }
-        harness = (
-            "<script>window.__posted=[];const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u,o)=>{const p=String(u).split('?')[0];"
-            "if(o&&o.method==='POST')window.__posted.push({p:p,b:String(o.body||'')});"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';"
-            "const wait=()=>new Promise(r=>setTimeout(r,60));"
-            "try{await loadCalendar();await wait();" + steps + "}catch(e){err=e.message;}"
-            "const card=document.querySelector('.event-card');"
-            "const chip=document.querySelector('.cal-chip');"
-            "const why=document.querySelector('.event-why');"
-            "document.title=JSON.stringify({err:err,"
-            "detail:card?card.textContent.split(/[^!-~]+/).join(' ').trim():'',"
-            "chipMarked:chip?chip.classList.contains('notifies'):false,"
-            "chipTitle:chip?chip.getAttribute('title'):'',"
-            "why:!!why,whyOpenByDefault:why?why.open:false,"
-            "posted:window.__posted});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 "--window-size=1400,900",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-            dom = completed.stdout or ""
-        match = re.search(r"<title>(.*?)</title>", dom, re.S)
-        self.assertIsNotNone(match, "the calendar never rendered")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "")
-        return result
-
-    def test_an_event_says_which_step_made_it_what_kind_and_why(self) -> None:
-        """"heartbeat" named a loop with three steps, of which one schedules.
-        The event says which step of the agent put it there, when, which
-        kind of notification it is, and - folded - the reason it gave."""
-        opened = "document.querySelector('.cal-chip').click();await wait();"
-        result = self._run(opened, notify=True, extra={
-            "execution_type": "notification", "created_by": "heartbeat",
-            "reason": "The mail says the manuscript is due Friday.",
-            "task_payload": {"notify_user": True, "template": "passive"},
-            "metadata": {"created_by_step": "agent heartbeat, step 3 - what "
-                                            "notifications need to be added"}})
-        self.assertIn("by agent heartbeat, step 3", result["detail"])
-        self.assertIn("notice - something to know", result["detail"])
-        self.assertIn("Why agent heartbeat, step 3", result["detail"])
-        self.assertIn("manuscript is due Friday", result["detail"])
-        self.assertFalse(result["whyOpenByDefault"])
-
-    def test_a_notifying_task_is_marked_on_the_calendar(self) -> None:
-        result = self._run("", notify=True)
-        self.assertTrue(result["chipMarked"])
-        self.assertIn("interrupts you", result["chipTitle"])
-
-    def test_a_silent_task_is_not_marked(self) -> None:
-        result = self._run("", notify=False)
-        self.assertFalse(result["chipMarked"])
-        self.assertIn("stays on the calendar", result["chipTitle"])
-
-    def test_the_detail_says_which_it_is(self) -> None:
-        opened = "document.querySelector('.cal-chip').click();await wait();"
-        self.assertIn("Interrupts you", self._run(opened, notify=True)["detail"])
-        self.assertIn("Stays on the calendar", self._run(opened, notify=False)["detail"])
-
-    def test_the_detail_offers_no_switch(self) -> None:
-        # Disable and Delete are the only things an event offers.
-        opened = "document.querySelector('.cal-chip').click();await wait();"
-        for notify in (True, False):
-            detail = self._run(opened, notify=notify)["detail"]
-            self.assertNotIn("Make it silent", detail)
-            self.assertNotIn("Notify me", detail)
-
-    def test_the_reasoning_is_there_but_folded_away(self) -> None:
-        result = self._run("document.querySelector('.cal-chip').click();await wait();",
-                           notify=False, rationale="A +0100 offset was seen on 3 Sep.")
-        self.assertTrue(result["why"], "the rationale was not shown at all")
-        self.assertFalse(result["whyOpenByDefault"],
-                         "the reasoning was open, which is what made the detail "
-                         "unreadable in the first place")
-
-    def test_a_task_with_no_reasoning_shows_no_empty_section(self) -> None:
-        result = self._run("document.querySelector('.cal-chip').click();await wait();",
-                           notify=False)
-        self.assertFalse(result["why"])
 
 
 #: Section 14.33: opening and closing div tags, for the layout check.
@@ -2544,7 +2411,8 @@ class ScriptActuallyRunsTests(unittest.TestCase):
     def test_every_top_level_declaration_survives_to_the_end(self) -> None:
         # Naming each one here is what catches a removal: an edit that deletes
         # a declaration leaves everything after it uninitialised.
-        names = ["overviewState", "calendarState", "WEEKDAYS", "DAY_MS", "unfolded",
+        # (the calendar's own went with its tab, 2026-12-03)
+        names = ["overviewState", "unfolded",
                  "INTERACTIONS_SHOWN", "TITLE_CHARS", "SERIES_COLORS", "CHOOSERS"]
         checks = ";".join(
             f"if(typeof {name}==='undefined')throw new Error('{name} is missing')"
@@ -2552,21 +2420,6 @@ class ScriptActuallyRunsTests(unittest.TestCase):
         result = self._load(checks + ";")
         self.assertEqual(result["error"], "")
         self.assertEqual(result["errs"], [])
-
-    def test_the_calendar_draws_its_grid(self) -> None:
-        """Section 10, as amended: drawn from the date, not from the data."""
-        result = self._load("await loadCalendar();")
-        self.assertEqual(result["error"], "")
-        self.assertEqual(result["days"], 42, "six weeks, whatever the data holds")
-        self.assertTrue(result["period"], "the period must be named")
-        self.assertEqual(result["chips"], 1, "and a scheduled task must appear on it")
-
-    def test_the_calendar_draws_its_grid_with_no_tasks_at_all(self) -> None:
-        result = self._load("STUB['/api/tasks']={tasks:[]};await loadCalendar();")
-        self.assertEqual(result["error"], "")
-        self.assertEqual(result["days"], 42, "an empty month still shows its days")
-        self.assertEqual(result["chips"], 0)
-
 
 class ActivityAttributionTests(unittest.TestCase):
     """Section 9, as amended: joining activity to the application it belongs to.
@@ -2957,85 +2810,6 @@ class AssistantWorkIsInteractionTests(unittest.TestCase):
         self.assertIn("monitoring off", field.description)
 
 
-class CalendarMonthOnlyTests(unittest.TestCase):
-    """Section 10, as amended: a time is a thing you can point at.
-
-    Drawing hours and then treating a click as "this day" wastes the grid: the
-    reason to draw hours is that the user can aim at one.
-    """
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def _run(self, steps: str) -> dict:
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        now = datetime.now().replace(hour=14, minute=0, second=0, microsecond=0)
-        stub = {
-            "/api/tasks": {"tasks": [{"id": "t1", "title": "Weekly review",
-                                      "status": "pending", "execution_type": "immediate",
-                                      "scheduled_at": now.isoformat()}]},
-            "/api/states": {"states": [], "covering_now": [], "counts": {}},
-            "/api/status": {"pending_raw_data": {"events": 0, "edits": 0},
-                            "library": {"records": 0, "folders": {}}},
-        }
-        harness = (
-            "<script>const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u)=>{const p=String(u).split('?')[0];"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';"
-            "const wait=()=>new Promise(r=>setTimeout(r,60));"
-            "try{await loadCalendar();await wait();" + steps + "}catch(e){err=e.message;}"
-            "document.title=JSON.stringify({err,"
-            "period:(document.querySelector('#cal-period')||{}).textContent||'',"
-            "slots:document.querySelectorAll('.cal-slot').length,"
-            "views:document.querySelectorAll('#cal-views button').length,"
-            "days:document.querySelectorAll('.cal-day').length});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-            dom = completed.stdout or ""
-        match = re.search(r"<title>(.*?)</title>", dom, re.S)
-        self.assertIsNotNone(match, "the calendar never rendered")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "")
-        return result
-
-    def test_only_the_month_is_left(self) -> None:
-        result = self._run("renderCalendar();await wait();")
-        self.assertEqual(result["days"], 42, "six weeks, drawn from the date")
-        self.assertEqual(result["slots"], 0, "no grid of times")
-        self.assertEqual(result["views"], 0, "no week or day buttons")
-
-    def test_double_clicking_a_day_opens_it_hour_by_hour(self) -> None:
-        # The user's later decision: a day view, as a calendar has, and a
-        # day of the month opened by double-clicking it (test_calendar_day).
-        result = self._run(
-            "document.querySelector('.cal-day[data-date]')"
-            ".dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await wait();")
-        self.assertEqual(result["days"], 0, "the month gave way to the day")
-
-    def test_previous_and_next_move_a_month(self) -> None:
-        start = self._run("")["period"]
-        moved = self._run("document.querySelector('#cal-next').click();await wait();")
-        back = self._run("document.querySelector('#cal-next').click();await wait();"
-                         "document.querySelector('#cal-prev').click();await wait();")
-        self.assertNotEqual(moved["period"], start)
-        self.assertEqual(back["period"], start)
-        self.assertEqual(moved["days"], 42)
-
-
 class ChatFollowUpPanelTests(unittest.TestCase):
     """A reply is asked about by selecting in it - a phrase, or all of it -
     and the answer sits under it, folds, and closes; no deeper. There is no
@@ -3351,9 +3125,9 @@ class LessonsPanelTests(unittest.TestCase):
             "document.querySelector('[data-rule=\"les_a\"] [data-rule-op=\"pin\"]').click();"
             "await wait();")
         result = self._run(steps)
-        for words in ("Lessons in force", "Do not remind about chat meetings until the time "
+        for words in ("Kept from your past activity", "Do not remind about chat meetings until the time "
                       "is set", "83% sure", "4 cases, 1 against", "Forming",
-                      "Keep reminders short", "about 2 more to become a lesson",
+                      "Keep reminders short", "about 2 more to be kept",
                       "2 of your edits not learned from yet", "Learn now", "What you did",
                       "Backs: Do not remind about chat meetings"):
             self.assertIn(words, result["lessons"])
@@ -3418,7 +3192,7 @@ class LessonsPanelTests(unittest.TestCase):
         asked = self._run("await loadLessons();await wait();"
                           "document.querySelector('.lesson-delete').click();"
                           "await wait();")
-        self.assertIn("Delete this lesson?", asked["lessons"])
+        self.assertIn("Delete this record?", asked["lessons"])
         self.assertFalse([p for p in asked["posted"]
                           if p["p"] == "/api/lessons/delete"])
         kept = self._run("await loadLessons();await wait();"
@@ -3874,116 +3648,6 @@ class StateOpensTests(unittest.TestCase):
         self.assertIn('data-state="${escapeHtml(state.id)}"', self.script)
 
 
-class PopoverPlacementTests(unittest.TestCase):
-    """Section 10, as amended: the detail opens beside what it is about.
-
-    A card centred on the screen covers the grid, points at nothing, and makes
-    the reader find their place again when it closes.
-    """
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def _run(self, steps: str, width: int = 1400) -> dict:
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        now = datetime.now().replace(hour=14, minute=0, second=0, microsecond=0)
-        stub = {
-            "/api/tasks": {"tasks": [{
-                "id": "t1", "title": "Weekly review", "status": "pending",
-                "execution_type": "notification", "description": "Read the figures.",
-                "scheduled_at": now.isoformat(), "created_at": now.isoformat(),
-                "last_run_at": None, "last_result": ""}]},
-            "/api/states": {"states": [], "covering_now": [], "counts": {}},
-            "/api/status": {"pending_raw_data": {"events": 0, "edits": 0},
-                            "library": {"records": 0, "folders": {}}},
-        }
-        harness = (
-            "<style>" + (web / "styles.css").read_text(encoding="utf-8") + "</style>"
-            "<script>const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u)=>{const p=String(u).split('?')[0];"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';"
-            "const wait=()=>new Promise(r=>setTimeout(r,80));"
-            # The Calendar is the first tab (v4-light, 2026-11-25): the page's own first refresh draws it and the
-            # waiting list above it - waited for, as a user's first look is, before anything is clicked.
-            "try{await wait();await wait();await wait();await wait();"
-            "await loadCalendar();await loadPending();await wait();" + steps + "}catch(e){err=e.message;}"
-            "const card=document.querySelector('.event-card');"
-            "const chip=document.querySelector('.cal-chip');"
-            "const c=card?card.getBoundingClientRect():null;"
-            "const a=chip?chip.getBoundingClientRect():null;"
-            "document.title=JSON.stringify({err,open:!!card,"
-            "card:c?{left:Math.round(c.left),top:Math.round(c.top),"
-            "right:Math.round(c.right),bottom:Math.round(c.bottom)}:null,"
-            "anchor:a?{left:Math.round(a.left),top:Math.round(a.top),"
-            "right:Math.round(a.right)}:null,"
-            "viewport:{w:window.innerWidth,h:window.innerHeight}});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--window-size={width},900",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-            dom = completed.stdout or ""
-        match = re.search(r"<title>(.*?)</title>", dom, re.S)
-        self.assertIsNotNone(match, "the calendar never rendered")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "")
-        return result
-
-    def test_the_detail_opens_beside_the_event(self) -> None:
-        result = self._run("document.querySelector('.cal-chip').click();await wait();")
-        self.assertTrue(result["open"])
-        card, anchor = result["card"], result["anchor"]
-        # Beside it, not centred over the page.
-        self.assertGreaterEqual(card["left"], anchor["right"],
-                                "the card should sit to the right of the event")
-        # And level with the row it belongs to - or, the event low on the screen, pulled up only as far as it must be
-        # to stay on it (the Calendar is on screen from the start since v4-light; hidden, every place read 0).
-        level = abs(card["top"] - anchor["top"]) < 60
-        pulled_up_to_fit = card["top"] < anchor["top"] and abs(card["bottom"] - (result["viewport"]["h"] - 8)) <= 2
-        self.assertTrue(level or pulled_up_to_fit, f"and level with the row it belongs to: {card} {anchor}")
-
-    def test_it_stays_on_the_screen(self) -> None:
-        result = self._run("document.querySelector('.cal-chip').click();await wait();",
-                           width=760)
-        card = result["card"]
-        self.assertGreaterEqual(card["left"], 0)
-        self.assertLessEqual(card["right"], result["viewport"]["w"])
-        self.assertLessEqual(card["bottom"], result["viewport"]["h"])
-
-    def test_escape_closes_it(self) -> None:
-        result = self._run(
-            "document.querySelector('.cal-chip').click();await wait();"
-            "document.dispatchEvent(new KeyboardEvent('keydown',"
-            "{key:'Escape',bubbles:true}));await wait();")
-        self.assertFalse(result["open"])
-
-    def test_clicking_away_closes_it(self) -> None:
-        result = self._run(
-            "document.querySelector('.cal-chip').click();await wait();"
-            "document.querySelector('#event-detail').click();await wait();")
-        self.assertFalse(result["open"])
-
-    def test_the_grid_is_not_dimmed_behind_it(self) -> None:
-        # The backdrop catches the dismissing click; it is not there to hide
-        # the grid the user is still reading.
-        styles = (ROOT / "personalized_agent" / "api" / "web" / "styles.css").read_text(
-            encoding="utf-8")
-        self.assertIn("#event-detail { position: fixed; inset: 0; z-index: 40; "
-                      "background: transparent; }", styles)
-
-
 class TokenUsageChartTests(unittest.TestCase):
     """Section 14.33, as amended: what the model time was spent on.
 
@@ -4324,104 +3988,6 @@ class TheComponentGraphIsDrawnTests(unittest.TestCase):
         # The map keeping a floor means the shell can overflow, and a shell
         # that hides its overflow would simply cut the last panel off.
         self.assertIn(self._run()["shellOverflow"], ("auto", "scroll"))
-
-
-class ADayWithTooMuchOnItOpensTests(unittest.TestCase):
-    """"+13 more" had to become reachable (month view).
-
-    A month cell holds about three chips before the grid stops looking like a
-    month, so the rest were counted and dropped. The count was a plain label:
-    the day the agent put sixteen things on - exactly the day worth looking
-    at - was the day the calendar told you least about.
-    """
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def _run(self, count: int, steps: str = "") -> dict:
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        page = page.replace(
-            '<link rel="stylesheet" href="/styles.css">',
-            "<style>" + (web / "styles.css").read_text(encoding="utf-8") + "</style>",
-            1)
-        # All on one day, inside whatever month the page opens on - the
-        # local month, which near midnight is not the UTC one.
-        when = datetime.now().astimezone().replace(
-            day=15, hour=9, minute=0, second=0, microsecond=0)
-        tasks = [{"id": f"task_{i}", "title": f"Thing {i}",
-                  "description": "", "scheduled_at": when.isoformat(),
-                  "status": "pending", "execution_type": "notification",
-                  "created_at": when.isoformat(), "metadata": {},
-                  "task_payload": {}, "recurrence": {}, "runs": 0}
-                 for i in range(count)]
-        stub = {
-            "/api/tasks": {"tasks": tasks},
-            "/api/questions": {"questions": []},
-            "/api/status": {"pending_raw_data": {"events": 0, "edits": 0},
-                            "library": {"records": 0, "folders": {}}},
-        }
-        harness = (
-            "<script>const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u,o)=>{const p=String(u).split('?')[0];"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';"
-            "const wait=()=>new Promise(r=>setTimeout(r,80));"
-            "try{await loadCalendar();await wait();" + steps + "}catch(e){err=e.message;}"
-            "const surface=document.getElementById('calendar-surface');"
-            "document.title=JSON.stringify({err:err,"
-            "chips:surface.querySelectorAll('.cal-chip').length,"
-            "more:[...surface.querySelectorAll('.cal-more')].map(b=>"
-            "({text:b.textContent.trim(),tag:b.tagName}))"
-            "});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 "--window-size=1400,1000",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-            dom = completed.stdout or ""
-        match = re.search(r"<title>(.*?)</title>", dom, re.S)
-        self.assertIsNotNone(match, "the calendar never rendered")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "")
-        return result
-
-    def test_a_crowded_day_says_how_many_it_is_holding_back(self) -> None:
-        result = self._run(16)
-        self.assertEqual(result["chips"], 3)
-        self.assertEqual(result["more"][0]["text"], "+13 more")
-
-    def test_the_count_is_something_you_can_press(self) -> None:
-        # It was a <div>. A number that cannot be clicked is a dead end.
-        self.assertEqual(self._run(16)["more"][0]["tag"], "BUTTON")
-
-    def test_pressing_it_shows_every_one_of_them(self) -> None:
-        result = self._run(
-            16, "document.querySelector('.cal-more').click();await wait();")
-        self.assertEqual(result["chips"], 16)
-
-    def test_and_it_can_be_folded_back_up(self) -> None:
-        result = self._run(
-            16,
-            "document.querySelector('.cal-more').click();await wait();"
-            "[...document.querySelectorAll('.cal-more')]"
-            ".find(b=>b.textContent.includes('fewer')).click();await wait();")
-        self.assertEqual(result["chips"], 3)
-
-    def test_a_quiet_day_offers_nothing_to_open(self) -> None:
-        result = self._run(2)
-        self.assertEqual(result["chips"], 2)
-        self.assertEqual(result["more"], [])
 
 
 class TheTokenChartOpensPerDayTests(unittest.TestCase):

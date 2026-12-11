@@ -72,7 +72,7 @@ class DeepFolderRunsTests(unittest.TestCase):
         env["PATH"] = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")
         cmd = os.path.join(env["PATH"], "cmd.exe")
         code = ("import subprocess; print(subprocess.run([%r, '/d', '/c', 'echo hi'], "
-                "stdin=subprocess.DEVNULL, capture_output=True).stdout)" % cmd)
+                "input=b'', capture_output=True).stdout)" % cmd)     # (a pipe: GitHub's Windows opens no nul in there)
         began = time.time()
         try:
             done = I.run_isolated([sys.executable, "-I", "-c", code], cwd=work,

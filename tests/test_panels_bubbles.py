@@ -347,8 +347,7 @@ class ABubbleButtonCanBeReadTests(unittest.TestCase):
         offered = [o.to_dict() for o in options_for(PASSIVE)]
         # Each button says what happens when it is pressed.
         self.assertEqual([o["label"] for o in offered],
-                         ["OK (no more notifications)",
-                          "Add to to-do (no more notifications; listed in To do on the Overview)"])
+                         ["OK (no more notifications)"])     # (no "Add to to-do": the list went, 2026-11-28)
         for option in ({"key": "ok"}, {"key": "ok", "label": ""}, {}):
             with self.subTest(option=option):
                 label = str(option.get("label") or option.get("key") or "OK")

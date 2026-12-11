@@ -178,6 +178,8 @@ class TheHostTests(unittest.TestCase):
         from personalized_agent.heartbeat.activity import web_records
         self.assertEqual(web_records.queued(self.dir), [], "of the moment: never queued")
 
+    @unittest.skipUnless((Path(native_host.__file__).resolve().parents[1] / "resources" / "browser_extension"
+                          / "background.js").is_file(), "the extension's sources are in the private repository alone")
     def test_the_extension_says_the_tab_in_front_never_a_private_windows(self) -> None:
         background = (Path(native_host.__file__).resolve().parents[1] / "resources" / "browser_extension"
                       / "background.js").read_text("utf-8")
