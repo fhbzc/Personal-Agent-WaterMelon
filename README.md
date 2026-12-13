@@ -19,6 +19,8 @@ way you would want it done. All on your own computer.
 </p>
 
 <p align="center">
+<a href="#the-sidebar">The sidebar</a> ·
+<a href="#play">Play</a> ·
 <a href="#your-privacy">Privacy</a> ·
 <a href="#install">Install</a> ·
 <a href="#using-it">Using it</a> ·
@@ -29,8 +31,8 @@ way you would want it done. All on your own computer.
 </p>
 
 <p align="center">
-  <img src="docs/images/play-world.png" width="100%" alt="Play: a world your agent grows from your days - a land with a railway, a project's great ground with its tower, and signposts along the roads"><br>
-  <sub><b>Play</b> (new in v0.3.10): a world your agent grows from your days, to walk in - <a href="#play">more below</a>.</sub>
+  <img src="docs/images/play-world.png" width="100%" alt="Play: a world your agent grows from your days - a land with a railway, a project's ground with its tower, and signposts along the roads"><br>
+  <sub><b>Play</b>: a world your agent grows from your days, to walk in - <a href="#play">more below</a>.</sub>
 </p>
 
 ---
@@ -42,262 +44,203 @@ very little telling.
 
 1. **It learns your patterns and habits, not your commands.** From the
    windows, documents and pages you work with (only the sources you allow),
-   it writes down what you were doing, groups it into your tasks and
-   projects, and learns *how* you work: how you break work into steps, how
-   you judge a result, what you want a finished piece to look like.
+   it writes down what you were doing, keeps the matters you have going, and
+   learns *how* you work: how you break work into steps, how you judge a
+   result, what you want a finished piece to look like.
 2. **Its understanding of you keeps evolving.** Every day of activity adds
-   to it, and so does every small thing you do with what it shows you: a
-   notification kept or called bad, a story you want more of, a contact
-   corrected, a plan changed. Only your own actions change what it has
-   learned. You never have to write a profile or a prompt about yourself.
-3. **In time, it works for you the way you would.** Hand it a piece of work
-   and it plans from what it has learned; a second agent reviews the result
-   against how *you* judge your own work. The more it has seen, the closer
-   its work comes to your taste.
+   to it, and so does every small thing you do with what it tells you: a
+   quick reply on a card, a reminder moved, a recommendation you did not
+   want. Only your own actions change what it has learned. You never have to
+   write a profile or a prompt about yourself.
+3. **In time, it works for you the way you would.** It takes on the to-dos
+   you would hand a secretary, and what you ask for in the chat, and checks
+   the result against how *you* judge your own work. What may only be done
+   with your say - sending, publishing, deleting, your screen - waits for
+   your press.
+
+Two places grow out of that: **the sidebar**, where you and the agent talk
+and everything it does for you comes to you; and **Play**, a small world you
+can walk in, made by the agent from your days.
 
 Everything it learns stays on your computer, in plain files you can read,
 and goes only to the model you choose.
 
-## What it does
+## The sidebar
 
-**It learns what you are doing, not what you type.** It notices which
-applications, documents and web pages you work with, only the sources you
-leave switched on. Every 15 minutes it writes down, in a sentence or two,
-what you were doing; every 12 hours it writes those notes up as the tasks
-you did, groups them into the projects they serve, and follows each project
-over time, under a name the model gives it. What it learns is stored only on
-your computer, as plain files you can open, and sent only to the model you
-choose ([Your privacy](#your-privacy)).
+The sidebar runs down the right edge of your screen. It is the agent's home:
+one chat with it, what it tells you on its own, and a row of buttons for the
+work it does, your calendar and what you kept. It comes in by itself when
+the agent starts (not over a film or a game); the **»** tab on its edge
+slides it away, and the tray icon, **Ctrl+Alt+Space** or **Ctrl+Alt+C**
+bring it back.
 
-**An Overview of your work.** Each project a fruit, growing along the days you
-worked on it, with how long you spent, a **To do** list that groups itself,
-each item with a **Delegate work** button, and **Work assigned**: everything
-you delegated, with where it stands. Open a project to see the notifications,
-to-dos and assigned work that belong to it; each says what it is part of. You
-can rename or delete a task or a project, and a name you gave stays.
+At its top: **private mode** (only titles and addresses are kept while it is
+on), **Play**, **Search** (the chat and the notifications together),
+**full screen**, and **Pin to the right**, which keeps that side of the
+screen for it, your other windows beside it.
 
-**What is left to do.** On each active project the model works out what must
-still be done, as far as the records show, as a list you can tick. Every step
-needs proof: a record it read and the exact words in it, shown under the step
-with why it is there. It may look as many times as it needs. Steps with a date
-get a reminder, and a step done takes its reminder with it.
+### One chat
 
-**Merge by dragging.** Drag a project onto another: it waits under it until you
-**Confirm**. The work is then gone through again, and grouping never pulls it
-apart.
+There is one conversation with your agent. Type in the box at the bottom:
 
-**Right-click "Delegate work" almost anywhere.** A web page, selected text, a
-link or a picture (the agent's extension, from the Chrome Web Store and
-Firefox Add-ons - Settings > General links to it), a
-file in VS Code, Sublime Text or a JetBrains IDE, a file or folder in your
-file manager - or select text in any program and click the small watermelon
-beside it. The box says exactly what you picked.
+- **A quick answer comes at once**, and if there is more to do, the full
+  agent answers under it, saying what it is doing while it works.
+- **What is on your screen goes with your message**, so "this page" or "the
+  mail in front of me" is enough. A line under your message says whether a
+  picture of the screen went with it.
+- **Send several messages in a row** without waiting: one that goes on with
+  what is being answered is answered together with it, one about something
+  else waits its turn.
+- **Stop a reply** with the **×** on its "Thinking…" line: your message and
+  its reply are taken back, as if never said.
+- **Files and pictures** go with a message by **+**, pasting or dropping
+  them on the panel. Links, files and folders in an answer open with a
+  click, and the agent draws charts and pictures beside its words when they
+  say it better.
+- **Ask about** a passage: select words in an answer, and the answer to your
+  question sits beside them.
+- The chat also opens in **a window of its own**, with every conversation
+  listed, from the button above **+**.
 
-<p align="center">
-  <img src="docs/images/overview.png" width="100%" alt="The Overview: projects as fruit over the last week, one dragged under another waiting for Confirm, and a project opened with what is left to do"><br>
-  <sub>The Overview: your projects, one dragged onto another and waiting for <b>Confirm</b>, and one opened with what is left to do, why, and the words it came from.</sub>
-</p>
+### Notifications, pulled down
 
-**Calendar and notifications that learn from you.** It adds reminders it
-thinks you need (an invitation in an email, a deadline in a document) and
-says why each was worth interrupting you for. Every notification's buttons say
-exactly what they do: *Got it*, *Remind me in N minutes*, *Add to to-do*, or
-*Bad notification*. Its words can be selected and copied, and under each is a
-box to tell the agent for next time: the notification closes and your words
-become a lesson. What you do with them, and only what *you* do, teaches it
-which notifications to send next time.
+What the agent tells you without being asked - reminders, notices about your
+matters, the morning and evening summaries, the daily report, recommendations
+and heads-ups - is kept apart from the chat. Press the **Notifications** bar
+under the panel's head and they come down over the chat; press it again to
+put them up. Left alone for 20 minutes, the chat pulls them down by itself
+(the clock beside the bar turns that off).
 
-<p align="center">
-  <img src="docs/images/calendar.png" width="100%" alt="The Calendar: a month of events and a reminder's card, with why it was scheduled and when it was postponed"><br>
-  <sub>A reminder the agent added: why it was scheduled, and when you postponed it.</sub>
-</p>
-<p align="center">
-  <img src="docs/images/notification.png" width="380" alt="Recommended content: a title, a picture, why it was sent, and Read detail, Good to know, Add to collection, Bad notification, with a box to tell the agent for next time"><br>
-  <sub>Recommended content: why it was sent, a picture, and every button saying what it does.</sub>
-</p>
+Each card has a few **quick replies** ("Got it", "Remind me later", "Not
+needed", or for a recommendation "Useful", "Not interested", "More like
+this"), **Chat about this** to answer in your own words, **More details** on
+why it was raised, and the rules of yours it followed. A press is your answer,
+and it teaches the agent for next time.
 
-**The Monitor.** It reads your day every few seconds, by code and without a
-model: what is in front of you, how long you have worked, whether the screen is
-locked, a presentation is on, or you are in a meeting (the microphone in use and
-a meeting's web address, not just a browser being open). Two layers act on that.
-**Activators** say when to act and what to do: tell you at once, ask the model,
-or both, so code can warn you the moment it sees a scam's words and the model
-take a closer look after, neither overwriting the other. **Recommended content**
-comes this way, at a moment that suits. **Blockers** hold every reminder while
-you present or sit in a meeting; what waits is one line you can open. The agent
-writes and changes Activators itself when you tell it in Chat or mark a
-notification as bad, and one you protect it never touches.
+### Work it does for you
 
-<p align="center">
-  <img src="docs/images/monitor.png" width="100%" alt="The Monitor tab: what the agent reads right now, the blockers, and the Activators with On and Protected switches"><br>
-  <sub>The Monitor: right now, the blockers, and each Activator with its switch.</sub>
-</p>
+On its own, the agent takes on the open to-dos you would hand a secretary,
+each in a **work session** in its own folder, and does what you ask for in
+the chat as a **task**. It tells you only when a piece of work needs you.
 
-**Delegate work.** Hand it a piece of work from wherever you are:
+- **The Work panel** (the briefcase on the panel's left edge) lists the
+  background work by where it stands: **Waiting for you**, Running,
+  Routines, Finished, and **Waiting on others** last. A red number counts
+  what is new and waiting for you. Each card's buttons say what it needs:
+  **Looks good**, **Needs changes**, **I did it**, **Resume**, **Not needed**,
+  or the answers to its question. A press is your reply, handed to the
+  agent.
+- **A task from the chat** gets a small button by the panel's edge. Press it
+  for its progress: its to-do list, what it is doing now, each step it took
+  in the manner of a coding terminal, and what it is waiting for, with when
+  it asked. Reply to it, or **Interrupt** it, from the box at its foot.
+- **Open what it handed you** shows a result beside the panel: its text to
+  copy or edit, the file it made, how to use it, and a list of what to check
+  before you do.
+- **Approvals** wait for your press, never for words in a chat or on a page:
+  sending a message, publishing, inviting, deleting, running a command as
+  you. One is good once, for exactly what its card says. It never pays for
+  anything.
+- **Commands on your computer.** The chat can run a command in the
+  background, with no window and your mouse and keyboard left to you. One
+  that only reads runs at once; one that installs, deletes, changes things
+  outside its folder or moves a device asks first, on a card showing the
+  whole command. Tick **Always allow this exact command in this folder** and
+  it is not asked again.
+- **Your screen.** When a job can only be clicked and typed in your own
+  windows, the agent asks on a card first. Approved, it says each step before
+  it takes it, and **moving the mouse or pressing any key** gives you the
+  screen back at once. It never touches the sidebar, and never follows
+  instructions written on the screen.
 
-- right-click a folder, a file or the desktop → **Delegate work** (Windows;
-  on Windows 11 it is under **Show more options**, or right-click with
-  **Shift** held),
-- select text in any window and click the small Watermelon button beside it,
-- press **Ctrl+Alt+D** in any program, for a box that takes folders and files,
-- the avatar's menu, or the **Delegate work** button in To do.
+### Calendar and Collections
 
-What is on your screen goes with it as context, as a picture and as words, and
-the model is told it may have nothing to do with the work.
+**Calendar** is the calendar the agent keeps for you: a month at a time,
+each event at its own time with its reminder beside it, and **Edit**,
+**Pause** and **Delete** asking, for a repeating one, "only this one, this and
+the ones after, or all of them". **Collections** holds whatever you kept with
+the bookmark under an answer or a card, in groups that sort themselves, with
+a search.
 
-<p align="center">
-  <img src="docs/images/delegate-menu.png" width="560" alt="Right-clicking a folder in Windows Explorer: Delegate work, with the Watermelon icon"><br>
-  <sub>Right-click a folder → <b>Delegate work</b>.</sub>
-</p>
-<p align="center">
-  <img src="docs/images/delegate-box.png" width="480" alt="The Delegate work box: a title, a description, Add folder, Add files, and what is on your screen given as context"><br>
-  <sub>Ctrl+Alt+D, from any program: what you want done, and what was on your screen.</sub>
-</p>
+### The small screen and screenshots
 
-A small **Delegate work** window opens, always in three steps:
+**Draw on screen** opens a picture board over the chat: a whiteboard, your
+screen, a part of it, or a picture from the conversation. Draw on it with
+shapes, pen, eraser and words; while it is open, what it shows goes with
+your next message, so the agent sees exactly what you mean. **Ctrl+Alt+S**
+cuts a part of the screen into it, and **Ctrl+Alt+A** takes a screenshot onto
+the clipboard, as a chat app's tool does.
 
-1. **Your instruction.** What you handed over is shown, with a box for what
-   you want done (or anything to add).
-2. **Create.** It looks through its own records of your work for what is
-   relevant, and drafts a short plan: the goal, the steps, what you will get,
-   what is left out. You can change any of it.
-3. **Start.** Nothing runs before you press it.
+<a id="play"></a>
+## Play
 
-<p align="center">
-  <img src="docs/images/delegate-instruction.png" width="49%" alt="Step 1 of Delegate work: what was handed over and the box for your instruction, with Create">
-  <img src="docs/images/delegate-plan.png" width="49%" alt="The drafted plan: title, goal, main steps, what you get, what is not part of it, the folders, and Start"><br>
-  <sub>Left: your instruction for what was handed over. Right, after <b>Create</b>: the drafted plan, to change and then <b>Start</b>.</sub>
-</p>
-
-Two agents
-then take turns, one doing the work and one reviewing it against how you
-judge your own work. You see the run live, can pause or stop it, can go back
-to any saved version, and get a `README.md` with the result saying what was
-made and how to check it.
-
-**Work.** Your projects, and what the agent learns from your own work. It
-reads your Work projects, the folders you list, and your Claude Code and
-Codex conversations - only the ones you had, never one a program started -
-into cases: what you made, how, and how you judged it, with the reasons
-behind those judgments. When the agents work for you, their reviewer asks
-of these before it checks the work. Learning runs when you press **Update
-now**, or by itself at the times you set; you can pause it and cap the
-tokens it spends a day. A project can be handed to the agents from here.
+Press **Play** at the top of the sidebar and it becomes a small pixel world,
+made by the agent from your days, for your watermelon to walk in. Every
+place and every thing in it says when it was made and why, in the agent's
+own words.
 
 <p align="center">
-  <img src="docs/images/work.png" width="100%" alt="The Work tab: the projects, one opened to hand it to the agents, and below them Learning with an update going, the places it reads and what it spent"><br>
-  <sub>The Work tab: your projects, one opened to let the agents work on it, and below them Learning - an update going, where it reads, and what it spent.</sub>
-</p>
-
-**Connections.** The people in your work and what they are doing, from what
-you had in front of you and from public pages only. It never signs in to
-any of your accounts.
-
-<p align="center">
-  <img src="docs/images/connections.png" width="100%" alt="Connections: the people grouped by relationship, and one person's card"><br>
-  <sub>The people in your work, and one person's card: public profiles, what happened, and the changes you made.</sub>
-</p>
-
-**Newspaper.** Each day, things worth reading for your
-current projects and interests, chosen to tell you something you do not already
-know. *More like this*, *Add to collection* and *Not interested* are lessons:
-they tune the next issue, and what the model recommends.
-
-<p align="center">
-  <img src="docs/images/recommendation.png" width="100%" alt="Newspaper: a newspaper front page with a lead story, In brief, and a page for each project"><br>
-  <sub>Today's issue: the front page, a page for each project, how each story ties to your work and what in it is new to you.</sub>
-</p>
-
-**Collections.** What you keep from the newspaper and from recommended content,
-in a tab of its own. It groups itself as it grows, you can add and move groups,
-and you can search by word and by the date you added something.
-
-<p align="center">
-  <img src="docs/images/collections.png" width="100%" alt="Collections: kept stories in groups, with a search by word and by date added, and Remove and Move on each"><br>
-  <sub>What you kept, in groups, with search by word and by date.</sub>
-</p>
-
-**Chat.** Ask it about your work, or ask it to do something. It sees what is
-on your screen, as a picture and as words. Close the chat and the reply still
-comes, as a notification; a draft you did not send is there when you come back.
-Click the avatar, or press **Ctrl+Alt+C** in any program. Files it makes
-in a conversation are kept in `workspace/Chat/<conversation title>/`. The ×
-beside a conversation in the list deletes it, after asking once; the files it
-made stay.
-
-<p align="center">
-  <img src="docs/images/chat.png" width="100%" alt="Chat: a conversation about the week's work, with a follow-up question in the margin"><br>
-  <sub>Ask about your work, or ask it to do something; select words in a reply to ask about them in the margin.</sub>
-</p>
-
-<a id="play"></a>**Play.** A small world your agent grows from your days, to walk in, in the
-side panel. Each stretch of time becomes a land of the scene it felt like -
-a river journey, a glasshouse, a launch site, windy highlands, under the sea,
-in the sky, in space or in a city. Each project is a place built from its own
-work: a long one a great ground with a landmark, every room designed card by
-card, and arrows and signs walking you through it in the order you lived it.
-Trains, metros, buses and planes - or submarines, balloons and rockets, as
-the land suits - stop at great stations between the lands. Arrow keys walk,
-WASD moves the view, Space jumps (hold it to keep jumping), E looks at a
-thing - its card says what it is, a task it belongs to and, now and then, a
-fun fact.
-
-<p align="center">
-  <img src="docs/images/play-world.png" width="100%" alt="Play: a land with a railway curving through it, a project's great ground with its tower, rooms and signposts along the roads"><br>
-  <sub>A land from a stretch of your days: the railway, a project's great ground and the signs on the way.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/play-estate.png" width="49%" alt="A project's estate: a great piece in the middle, numbered things in the order the work went, melon rows and a clock tower">
+  <img src="docs/images/play-estate.png" width="49%" alt="A project's estate: a great piece in the middle, things in the order the work went, melon rows and a clock tower">
   <img src="docs/images/play-launch.png" width="49%" alt="A launch site land: a rocket on its tower, rooms with their things, and the desert round it"><br>
-  <img src="docs/images/play-station.png" width="49%" alt="A great station: a glasshouse railway station with its platform and the line leaving it">
-  <img src="docs/images/play-night.png" width="49%" alt="The same land at night: an airport with its lamps lit"><br>
+  <img src="docs/images/play-station.png" width="49%" alt="A station: a glasshouse railway station with its platform and the line leaving it">
+  <img src="docs/images/play-night.png" width="49%" alt="A land at night: an airport with its lamps lit"><br>
   <img src="docs/images/play-night-world.png" width="60%" alt="The whole world at night, seen from afar: each land lit its own way, lamps along the roads and round the places"><br>
-  <sub>A project's estate, numbered in the order you worked; a land of its own scene; a great station; and the night, each land lit its own way.</sub>
+  <sub>A project's estate; a land of its own scene; a station between lands; and the night, each land lit its own way.</sub>
 </p>
 
-**The Watermelon.** A small avatar on your desktop. It shows notifications in
-a speech bubble, looks at your pointer, and turns to face the middle of the
-screen. Left at the side of the screen it tiptoes in and hides, its leaves
-holding on to the edge; the pointer on them brings its head out, and a click
-brings it back. You can rename it, move it, or hide it.
+**How it grows.** It starts as your home, with nothing outside the door.
+Once the agent knows how your days feel, the world outside opens:
 
-One click opens the chat. Tucked into a side, a green vine grows out of it with
-a chat button at its end. **To do** and **Collections** are in its right-click
-menu. Each opens a small panel with no web page: search at the top, groups that
-fold, *Add* and *Add group*, *Open*, *Remove*, *Move* and *Delegate work* on each
-item, edges to pull to the size you like, and right-click to copy. What you add
-and where you move things are lessons too.
+- **Each stretch of days becomes a land** of the scene it felt like - a misty
+  lake, a snowfield, sunny islands, a city at night, a lantern festival -
+  with that scene's weather, light, music and animals. A real change in your
+  days opens a new land; the old ones keep their look, so the map reads like
+  a diary.
+- **Each piece of work becomes a place** built from its own idea: a project
+  about fruit may become a farm estate. Its rooms are designed thing by
+  thing, at their real size, and a road of signposts walks you through it in
+  the order you lived it.
+- **Keepsakes**, drawn with a gold glow, each stand for one real moment of
+  your days - something you made, finished, met or began. The agent paints
+  the moment, then makes a pixel object from the painting; its card shows
+  both, and why.
+- **Lines between the lands** - trains, ferries, airships, planes, portals -
+  join the lands whose days overlapped most.
 
-Every panel, here and in the app's pages, has its own size of words: pointer on
-it, Ctrl with + and - or the wheel. It is remembered, with nothing to set.
+A new world is first drawn from up to about 180 days back, then grows about
+once a day. Growing it asks the model and is counted under **Play** in
+Settings → Functions, where it can be stopped; walking in it costs nothing.
 
-<p align="center">
-  <img src="docs/images/watermelon-moods.png" width="100%" alt="The Watermelon's moods: idle, hover, talking, thinking, notification">
-</p>
-<p align="center">
-  <img src="docs/images/speech-bubble.png" width="560" alt="The Watermelon on the desktop with a notification beside it: why it was sent, its buttons, and a box to tell the agent for next time"><br>
-  <sub>Its moods, and a notification in its speech bubble, waiting until you answer.</sub>
-</p>
-<p align="center">
-  <img src="docs/images/avatar-panel.png" width="480" alt="The To do panel beside the Watermelon: search, groups, and Delegate work, Remove and Move on each item"><br>
-  <sub>To do, from the avatar's right-click menu, with what each item is part of.</sub>
-</p>
-<p align="center">
-  <img src="docs/images/vine.png" width="240" alt="The Watermelon tucked into the side of the screen, its leaves out, and a green vine with a chat button"><br>
-  <sub>Tucked into a side: the vine and its chat button.</sub>
-</p>
+**Walking about.**
 
-**In your language.** English, 中文, Español, 日本語, 한국어, Русский, Français,
-Deutsch and Italiano, chosen when you install and changeable in Settings. The
-whole interface changes with it: every tab, menu, button and explanation, the
-avatar's and the tray's menus, and the notifications' buttons. The agent
-writes and speaks in it too.
+| | |
+|---|---|
+| Arrow keys | walk (Shift runs) |
+| Space | jump |
+| W A S D | look around without walking |
+| E | look at a thing, sit, switch a light, fish, ride, go through a portal |
+| M | the map |
+| Wheel, + / −, 0 | zoom |
 
-<p align="center">
-  <img src="docs/images/languages.png" width="100%" alt="The same screen, Settings → Functions, in English, Chinese and French"><br>
-  <sub>The same screen in English, 中文 and Français.</sub>
-</p>
+Each place is lit by how its days felt, and the sky, the lamps and the music
+follow the place you are nearest. Day and night come round every 24 minutes,
+with weather and the moon's phase; all its sound is made in the page itself.
+Nothing you do in the world changes anything outside it, and it never shows
+pictures of mail, messages, banking or sign-in pages.
+
+### Also in the main window
+
+**Main panel**, at the foot of the sidebar's row of buttons or in the tray
+menu, opens the main window: the **Overview** of your time with the agent,
+the daily **Report** with earlier issues, **Achievements**, **Society**, the
+**Chat** with all your conversations, and **Settings**.
+
+### In your language
+
+English, 中文, Español, 日本語, 한국어, Русский, Français, Deutsch and Italiano,
+chosen when you install and changeable in Settings. The whole interface
+changes with it, and the agent writes and speaks in it too. Play's signs and
+cards are in English or Chinese, switched from its corner.
 
 ---
 
@@ -369,12 +312,12 @@ piece of work uses. That model is your choice, in **Settings → Models**:
   tool already signed in on your computer.
 - **A model on your own machine** (Ollama, LM Studio, or anything with an
   OpenAI-compatible address): then your activity is never sent to a model
-  service. **The only thing that still goes out is web searches**:
-  Connections and Newspaper look things up on the web on
-  their own, with search words drawn from your current tasks and the people
-  in them, so a search engine can see those topics. Turn those two off in
-  Settings → Functions, and with a local model **nothing leaves your
-  computer at all**.
+  service. **The only thing that still goes out is web searches**: the
+  judgment system looks for recommendations on the web on its own, with
+  search words drawn from what you are working on, so a search engine can
+  see those topics. Turn it off in Settings → Functions, and with a local
+  model **nothing leaves your computer at all**, except what a piece of work
+  needs from the web.
 
 Before anything is sent, the **smart filter** has already taken out
 passwords, one-time codes and keys (see below).
@@ -385,7 +328,7 @@ passwords, one-time codes and keys (see below).
 | --- | --- | --- |
 | The text a step needs (a window of recent activity, your chat message, the files a piece of work uses), with passwords and codes already filtered out | **Only the model you chose**: nowhere, with a local model | When a step runs |
 | Pictures | Only to a model that can see pictures | A model that reads text only gets the words, read locally |
-| Web searches (the words come from your current tasks and the people in them) and the public pages they find | The model's own search (Claude Code, Codex), or DuckDuckGo for a model without one, then the pages themselves, **with no cookies and no sign-in** | When Connections or Newspaper run (turn them off and they stop), or when a piece of work you started needs the web |
+| Web searches (the words come from what you are working on) and the public pages they find | The model's own search (Claude Code, Codex), or DuckDuckGo for a model without one, then the pages themselves, **with no cookies and no sign-in** | When the judgment system looks for a recommendation (turn it off and it stops), or when a piece of work needs the web |
 | One-time downloads | Hugging Face (the embedding model, once), Google (the testing browser), PyPI (packages a piece of work needs) | Only the first time, or **only when you click Install / Approve** |
 
 ### You choose what it watches
@@ -435,15 +378,18 @@ Beyond the switches:
 **Settings → Functions** lists what runs by itself, each with its own switch
 and **what it cost over the last 72 hours**:
 
-- **Task organisation**: writing down what you did as tasks and grouping them into projects.
-- **Calendar management**: notifications and reminders.
-- **Connections**: the people in your work.
-- **Newspaper**: the daily reading.
-- **Work learning**: your own work read into cases and the reasons behind how you judge it.
+- **Work sessions**: the agent works the to-dos you would hand a secretary, in its own folder.
+- **Judgment system**: heads-ups, recommendations found on the web, and scam warnings.
+- **Society checker**: Agents Society messages matched to what they are about.
+- **Contacts**: the people found on your screen.
+- **Question agent**: while you are away, its own notes checked for planted instructions and mistakes.
+- **Play**: the world grown from your days.
+- **Growth**: once a day, your day before weighed in the Achievements tab.
 
-Turn one off and it stops, along with its model calls. Only the core
-(noting what you are doing) is always on, because everything else is built
-on it. What you start yourself (chat, a piece of work) is counted apart.
+Turn one off and it stops, along with its model calls. The rest (noting what
+you are doing, keeping your matters, the notifications, the chat) is always
+on, because everything else is built on it. What you start yourself (chat, a
+task) is counted apart.
 
 <p align="center">
   <img src="docs/images/settings-functions.png" width="100%" alt="Settings → Functions: each function with its switch and what it cost over the last 72 hours"><br>
@@ -452,20 +398,25 @@ on it. What you start yourself (chat, a piece of work) is counted apart.
 
 ### What it will never do
 
-- **Sign in as you.** It never signs in to your accounts, never clicks
-  anything in them, and never posts, sends or replies for you. What it knows
-  about other people comes from what you had in front of you and from public
-  pages.
-- **Write anywhere you did not allow.** The agent writes only in its own
-  workspace and in folders you add to a piece of work. This is enforced by
-  code and, around every piece of code it runs, by the operating system's
-  own sandbox (AppContainer on Windows, Seatbelt on macOS, bubblewrap on
-  Linux). Your other files are read-only to it, and its own database and
-  credentials are closed to it.
-- **Start work by itself.** Every piece of work waits for your instruction
-  and your approval of its plan.
-- **Learn from itself.** Only what *you* do (a notification you call bad, an
-  event or a person you delete, a story you are not interested in) changes
+- **Send, publish or delete without your press.** Sending a message,
+  posting, publishing, inviting, deleting and running a command as you each
+  wait for your press on a card, good once, for exactly what it says - never
+  for words in a chat or on a page. It signs in only with an account you
+  added yourself for that very site. It never pays, and no financial app can
+  be connected to it.
+- **Take your screen unasked.** Only after your press on its card, and moving
+  the mouse or pressing any key gives the screen back at once.
+- **Write anywhere unasked.** Work sessions work in the agent's own folder,
+  inside the operating system's own sandbox (AppContainer on Windows,
+  Seatbelt on macOS, bubblewrap on Linux): your other files are read-only to
+  them, and its own database and credentials are closed to them. A task you
+  give in the chat works on your computer as you asked, but anything that
+  installs or removes software, deletes, or changes things outside its
+  folder asks first, and your privacy folders, your sign-ins and the app's
+  own data are never reached. Work sessions can be turned off in Settings →
+  Functions.
+- **Learn from itself.** Only what *you* do (a quick reply on a card, a
+  reminder you move or pause, a recommendation you did not want) changes
   what it learns about you.
 - **Be reached by anything else.** Its page is served on `127.0.0.1` only,
   and answers only with this installation's key, so other programs and
@@ -560,7 +511,7 @@ workflow. Only how it gets onto your computer differs.
 | | Installer | Portable |
 | --- | --- | --- |
 | How | Run it. It asks for your language and where to keep your data, installs, and adds a Start menu / Applications entry | Unzip anywhere and run `PersonalAgentWaterMelon` |
-| Language, start at sign-in, Explorer's *Delegate work* entry | Set up by the installer | Set up by the program on its first start |
+| Language, start at sign-in | Set up by the installer | Set up by the program on its first start |
 | Removing it | Uninstall from Settings → Apps (Windows) or the usual way; the extra entries go with it | Delete the folder. Turn off *Start at sign-in* in Settings first, or the entry stays |
 | Best for | Most people | Trying it out, or keeping it on a USB drive |
 
@@ -680,9 +631,9 @@ read the exact code. You can also read the build's log under the repository's
 
 ## Using it
 
-1. **Start it.** The Watermelon appears on your desktop and the app opens in
-   your browser (an address on `127.0.0.1` only your computer can reach). The
-   tray icon brings it back.
+1. **Start it.** The sidebar comes in at the right edge of your screen. The
+   tray icon brings it back, and its menu's **Main panel** opens the main
+   window (a page on `127.0.0.1` only your computer can reach).
 2. **Add a model.** Settings → Models → **Add**. Put the one you prefer
    first.
 
@@ -693,17 +644,15 @@ read the exact code. You can also read the build's log under the repository's
    assistants' sessions) can be switched off, each with what is lost without
    it and what it costs the computer. Passwords and one-time codes are hidden
    before anything is kept.
-4. **Let it watch for a while.** After an hour or so the Overview shows what
-   you were doing. Tasks and projects appear after the first grouping round.
-5. **Hand it work.** Use any of the *Delegate work* entries. In the window
-   that opens, say what you want and click **Create**; it collects the
-   context and drafts a plan. Check the plan, change what you like, and click
-   **Start**. Nothing runs before that. Without a folder, it works in
-   `workspace/agent_work/<name of the work>/`. Follow it in the Work
-   tab.
-6. **Tell it when it gets things wrong.** *Bad notification*, *Not
-   interested*, deleting a person or an event: each is kept as a lesson, and
-   only your own actions change what it learns.
+4. **Let it watch for a while.** As it learns your days, notifications come
+   in the sidebar, and the Work panel fills with what it takes on for you.
+   Press **Play** once and your world starts to grow.
+5. **Ask in the chat.** Ask it about your work, or ask it to do something.
+   What needs real work becomes a task with its own button; follow it there,
+   reply to it, or interrupt it.
+6. **Answer on its cards.** A quick reply, **Needs changes**, **Not
+   needed**, a reminder moved: each is kept as a lesson, and only your own
+   actions change what it learns.
 
 Where things are. The data folder is chosen when you install it (on
 Windows a `data` folder inside the program's folder by default) or, from
@@ -714,7 +663,7 @@ listener never reads it:
 ```
 PersonalAgentWaterMelon/
 ├── workspace/          everything the agent makes, and the only place it may write
-│   ├── agent_work/     work you delegated, one folder each
+│   ├── agent_work/     the work it does for you, one folder each
 │   ├── Chat/           files made in chat, one folder per conversation
 │   └── data/           what it learned: states, tasks, your nature, as plain files
 └── internal/           its database, settings and logs; the agent cannot touch it
