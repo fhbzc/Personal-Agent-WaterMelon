@@ -269,6 +269,26 @@ class NotificationModel:
             self.store.change(QUIET_WAIT, [], change)
         return changed[0]
 
+    def drop_waiting(self, held: str) -> int:
+        """A WORK'S QUESTION TAKEN BACK BY ITS WORK (app.withdraw_work_question) while its card still waits for a moment
+        the user is not busy: that card never told. How many were dropped."""
+        held = str(held or "")
+        dropped = [0]
+
+        def drop(rows: List[Dict[str, Any]]) -> None:
+            kept = []
+            for one in rows:
+                asked = ((one.get("said") or {}).get("metadata") or {}).get("work_question")
+                if isinstance(asked, dict) and str(asked.get("held") or "") == held:
+                    dropped[0] += 1
+                    continue
+                kept.append(one)
+            rows[:] = kept
+
+        if held:
+            self.store.change(QUIET_WAIT, [], drop)
+        return dropped[0]
+
     # == INPUTS =======================================================================================================
     def handed(self, entry: Dict[str, Any]) -> bool:
         """THE WORK STAGE HANDED SOMETHING OVER (its `deliver`): decided in the next batch. False - it is not told

@@ -186,7 +186,7 @@ class ThePageReadsItTests(unittest.TestCase):
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         send = notes[notes.index("async function sideSend"):notes.index("/* A full turn told")]
         send = send[send.index("WHAT THE USER MARKED"):]          # the chat's own way, past a reply to one waiting
-        self.assertLess(send.index("sideMarksSaid()"), send.index('sideSay("you", text || " ")'),
+        self.assertLess(send.index("sideMarksSaid()"), send.index('text: text || " "'),
                         "the marks in the words shown: what the agent is told is what the user sees")
         self.assertIn("sideMarksClear()", send)
 

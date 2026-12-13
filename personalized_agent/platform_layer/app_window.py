@@ -479,6 +479,78 @@ def covered_titled(titles: set) -> bool:
         return False
 
 
+#: How far another window must reach over one of ours, both ways, to be over it - a window's rectangle takes in its
+#: shadow, a few pixels round it that hide nothing.
+OVER_IT_LEAST = 16
+
+
+def in_sight_titled(titles: set) -> Optional[str]:
+    """WHETHER ONE OF THE AGENT'S OWN WINDOWS, titled one of `titles`, CAN BE SEEN (the user, 2026-12-12: the Work drawer
+    behind another program's window, a press on its task shut it - "我要再点击一下"): "" when it can; else why not -
+    "not shown", "minimized", or "under <the window over it>": a window of another program above it in the order the
+    screen draws them, shown, not hidden by the system, reaching over it. Windows kept on top of all are left out -
+    the taskbar, a pinned tool: bringing ours forward would not lift it over them. None where it cannot be told."""
+    if _no_windows_here() or sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from . import windows as _windows
+        # Prototypes of their own: what this file's other calls set on the shared user32 is left as it is.
+        user32 = ctypes.WinDLL("user32")
+        user32.GetWindow.restype = wintypes.HWND
+        user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+        user32.IsIconic.argtypes = (wintypes.HWND,)
+        user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        handle = _windows_page(set(titles), hidden=True)
+        if handle is None or not user32.IsWindowVisible(handle):
+            return "not shown"
+        if user32.IsIconic(handle):
+            return "minimized"
+        try:
+            dwm = ctypes.WinDLL("dwmapi")
+        except OSError:
+            dwm = None
+        mine = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(mine))
+        own = {os.getpid(), *_windows.OTHER_OWN_PROCESSES}
+        above = user32.GetWindow(handle, 3)                          # GW_HWNDPREV: the one drawn over it next
+        for _ in range(2000):
+            if not above:
+                return ""
+            over = above
+            above = user32.GetWindow(over, 3)
+            if not user32.IsWindowVisible(over) or user32.IsIconic(over):
+                continue
+            if user32.GetWindowLongW(over, -20) & 0x8:               # GWL_EXSTYLE, WS_EX_TOPMOST
+                continue
+            if dwm is not None:
+                cloaked = wintypes.DWORD()
+                if dwm.DwmGetWindowAttribute(over, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+                    continue                                         # DWMWA_CLOAKED: kept but not drawn
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(over, ctypes.byref(pid))
+            if pid.value in own:
+                continue
+            theirs = wintypes.RECT()
+            user32.GetWindowRect(over, ctypes.byref(theirs))
+            wide = min(mine.right, theirs.right) - max(mine.left, theirs.left)
+            high = min(mine.bottom, theirs.bottom) - max(mine.top, theirs.top)
+            if wide > OVER_IT_LEAST and high > OVER_IT_LEAST:
+                name = ctypes.create_unicode_buffer(120)
+                user32.GetWindowTextW(over, name, 120)
+                return f"under {name.value or 'a window'}"
+        return ""
+    except Exception:
+        log.debug("whether the window can be seen could not be told", exc_info=True)
+        return None
+
+
 def on_top_titled(titles: set, on: bool) -> bool:
     """One of the agent's own windows above every other, or among them again."""
     if _no_windows_here() or sys.platform != "win32":
@@ -992,13 +1064,19 @@ _DRAWER_LAST = {"shown": 0.0, "hidden": 0.0, "hwnd": None, "found_at": 0.0}
 #: placed meanwhile (the user, 2026-11-30: "在小窗口延展的时候，可以在下面用鼠标resize, resize的大小保持").
 #: "box": where it floats (the user, 2026-12-09: "你可以把那些弹出框都变成浮动的，不一定和侧边栏在一起") - (x, y, width,
 #: height whole) on the screen, its top kept in every size; None - not placed yet: at the panel's left (drawer_apart_titled).
-_DRAWER_SIZE = {"mode": "full", "small_h": 0, "dragging": False, "box": None}
+#: "which": the drawer in it now - each is as large, and where, as it was itself left (ui/desktop.py `_drawer_turned`; the
+#: user, 2026-12-11: "每个打开的大小和位置都是单独保存的").
+_DRAWER_SIZE = {"mode": "full", "small_h": 0, "dragging": False, "box": None, "which": ""}
 DRAWER_SIZES = ("full", "small", "bar")
 #: The small one at least so tall, the bar so tall (pixels at 96 dpi).
 #: (its head alone about as tall as its title - the user, 2026-11-30: "完全collapse的时候高度太高了，就留progress这个字的高度差不多就行")
 DRAWER_SMALL_LEAST, DRAWER_BAR = 260, 38    # 30 cut its title (2026-11-30: "这个header 稍微高一点")
 #: Dragged, the small one never lower than this (96 dpi).
 DRAWER_SMALL_FEWEST = 120
+#: LOWER THAN THIS IS NO WHOLE HEIGHT (pixels; the user, 2026-12-11: "work panel经常性变成最小化的size"): its head alone,
+#: 38, had been kept as its height whole - opened whole it was its head, and pressed, its head again. Never kept, and one
+#: kept before this is not used (`_drawer_whole`).
+DRAWER_WHOLE_LEAST = 200
 
 
 def _drawer_rows(top: int, bottom: int, dpi: int) -> Tuple[int, int]:
@@ -1011,6 +1089,14 @@ def _drawer_rows(top: int, bottom: int, dpi: int) -> Tuple[int, int]:
         tall = round(dragged * dpi / 96) if dragged else max((bottom - top) // 3, round(DRAWER_SMALL_LEAST * dpi / 96))
         return top, min(bottom, top + max(round(DRAWER_SMALL_FEWEST * dpi / 96), tall))
     return top, bottom
+
+
+def _drawer_whole(high: int, top: int, handle: int) -> int:
+    """The drawer's height whole: as it was kept - one too low to be it (DRAWER_WHOLE_LEAST): down to the foot of the
+    screen's work area from its top."""
+    if high >= DRAWER_WHOLE_LEAST:
+        return high
+    return max(DRAWER_WHOLE_LEAST, _work_area(handle)[3] - top)
 
 
 def drawer_apart_size_titled(titles: set, drawer_titles: set, mode: str) -> bool:
@@ -1155,6 +1241,8 @@ def drawer_apart_titled(titles: set, drawer_titles: set, width: int) -> bool:
         kept = _DRAWER_SIZE.get("box")
         if kept and len(kept) == 4 and on_a_screen(tuple(kept)):
             left, top, wide, high = (int(one) for one in kept)
+            high = _drawer_whole(high, top, panel)
+            _DRAWER_SIZE["box"] = (left, top, wide, high)
         else:
             rect = wintypes.RECT()
             user32.GetWindowRect(panel, ctypes.byref(rect))
@@ -1182,21 +1270,27 @@ def drawer_apart_titled(titles: set, drawer_titles: set, width: int) -> bool:
         _DRAWER_APART[drawer] = panel
         _DRAWER_LAST["shown"], _DRAWER_LAST["hwnd"] = time.monotonic(), drawer
         if drawer_trail_on():
-            log.info("drawer window: shown (%s before), %s px at x=%s, y=%s, %s - by %s", "shown" if was else "hidden",
-                     wide, left, top, _DRAWER_SIZE.get("mode"), _callers())
+            log.info("drawer window: shown (%s before), %s x %s px at x=%s, y=%s, %s (whole: %s high) - by %s",
+                     f"{_DRAWER_SIZE.get('which') or 'no one said'}, " + ("shown" if was else "hidden"), wide, bottom - top, left, top, _DRAWER_SIZE.get("mode"), high,
+                     _callers())
         return True
     except Exception:
         log.warning("the side panel's drawer could not be shown", exc_info=True)
     return False
 
 
-def drawer_let_go(box: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+def drawer_let_go(box: Tuple[int, int, int, int], sized: Optional[bool] = None) -> Tuple[int, int, int, int]:
     """WHERE THE USER LEFT THE DRAWER'S WINDOW, moved or sized - (x, y, width, height) on the screen: its place kept as
     whole (`_DRAWER_SIZE["box"]`, as tall as it stands whole) - its height taken only while it is whole; small, its
-    height is kept apart (`small_h`); its head alone, never. The place kept."""
+    height is kept apart (`small_h`); its head alone, never. The place kept.
+
+    `sized`: whether its height was dragged, whole, AS IT WAS WHEN IT WAS PRESSED - not looked up now (2026-12-11): its
+    head is pressed to move it and to make it whole, and the press that made it whole again could be done first - its
+    head's height was then taken for its height whole. None: by how it stands."""
     x, y, w, h = (int(one) for one in box)
     was = _DRAWER_SIZE.get("box")
-    whole = h if _DRAWER_SIZE.get("mode") == "full" or not was else int(was[3])
+    sized = _DRAWER_SIZE.get("mode") == "full" if sized is None else sized
+    whole = h if not was or (sized and h >= DRAWER_WHOLE_LEAST) else int(was[3])
     _DRAWER_SIZE["box"] = (x, y, w, whole)
     return _DRAWER_SIZE["box"]
 
@@ -1270,7 +1364,7 @@ def _drawer_sized(drawer_titles: set) -> bool:
     except Exception:                                      # pragma: no cover - an older Windows
         dpi = 96
     kept = _DRAWER_SIZE.get("box")
-    whole = int(kept[3]) if kept else rect.bottom - rect.top
+    whole = _drawer_whole(int(kept[3]) if kept else rect.bottom - rect.top, rect.top, drawer)
     _DRAWER_SIZE["box"] = (rect.left, rect.top, rect.right - rect.left, whole)
     top, bottom = _drawer_rows(rect.top, rect.top + whole, dpi)
     if (rect.top, rect.bottom) != (top, bottom):
@@ -1379,7 +1473,8 @@ def drag_edges_titled(titles: set, sides: str, least: Tuple[int, int], let_go: A
     pointer really is, in the screen's own pixels (the page's idea of it goes stale as its window moves, and its pixels
     are scaled); never smaller than `least` (96 dpi). `strips` (side -> handle), `outside` (96 dpi) wide: the strips
     just outside its edges, moved in the same step as it (the user, 2026-11-26: "窗口外侧的细条 ... 慢一拍才跟上。这个好像
-    不行吧"). Let go, `let_go((x, y, width, height))`. Not waited for. False when no such window is shown."""
+    不行吧"). Let go, `let_go((x, y, width, height))` - `let_go(None)` when it was only pressed, neither moved nor
+    sized: nothing to keep. Not waited for. False when no such window is shown."""
     if _no_windows_here() or sys.platform != "win32":
         return False
     import ctypes
@@ -1404,7 +1499,7 @@ def drag_edges_titled(titles: set, sides: str, least: Tuple[int, int], let_go: A
         if not user32.GetCursorPos(ctypes.byref(point)):
             return
         x0, y0 = point.x, point.y
-        last = (left, top, right - left, bottom - top)
+        first = last = (left, top, right - left, bottom - top)
         end = time.monotonic() + EDGE_LONGEST_SECONDS
         try:
             while time.monotonic() < end and user32.GetAsyncKeyState(button) & 0x8000:
@@ -1419,7 +1514,7 @@ def drag_edges_titled(titles: set, sides: str, least: Tuple[int, int], let_go: A
         finally:
             if let_go is not None:
                 try:
-                    let_go(last)
+                    let_go(last if last != first else None)
                 except Exception:
                     log.warning("a window's new size could not be kept", exc_info=True)
     threading.Thread(target=follow, name="window-edges", daemon=True).start()

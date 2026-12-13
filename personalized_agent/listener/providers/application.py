@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 #: more stretch. What the system says nothing of - a browser's tab, a title - and the user being
 #: away are still looked at every `listener_poll_interval_seconds`.
 SETTLE_SECONDS = 0.25
+#: The user away (platform_layer/power.py), the window in front looked at this many times less often.
+AWAY_TIMES = 5
 
 
 class ApplicationProvider(ListenerProvider):
@@ -88,8 +90,12 @@ class ApplicationProvider(ListenerProvider):
         self._close_current()
 
     def _loop(self) -> None:
+        from ...platform_layer import power
         while not self._stop.is_set():
             interval = float(self.config.get("listener_poll_interval_seconds", 2.0))
+            # AWAY, LOOKED AT LESS OFTEN; ON BATTERY TOO (the user, 2026-12-11: "电脑上也要考虑耗电问题"): what comes to the front
+            # is told at once all the same (`_watch_front`); a title or the user's return, within AWAY_TIMES the interval.
+            interval = power.every(int(interval * 1000), int(interval * 1000), int(interval * 1000 * AWAY_TIMES)) / 1000.0
             try:
                 self._poll()
             except Exception as exc:  # a permission failure must not kill the listener

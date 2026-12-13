@@ -18,8 +18,13 @@ one shown then. Called off, nothing of its turn is kept.
 EVERY ANSWER WITH THE TIME IT TOOK (the user, 2026-11-22: "每个回答都显示总用时"), from the message
 sent to the answer whole: "took_seconds".
 
-A message written while the full agent is at work is taken up by the quick voice at once as ever;
-its full turn waits, and all that waited are taken up together.
+SEVERAL MESSAGES ONE AFTER ANOTHER (agent/chat_queue.py; the user, 2026-12-11: "类似claude cli的queue机制，先回上面的" -
+"模型自动识别应该是从3句开始（结合1-2-3的内容）进行回复，然后弄完了再弄4"): a message sent while what was said above it is not
+answered yet waits for it, and a small call of its own (`_goes_on`), beside the quick voice's, says whether it goes on with
+the conversation just above it. One that does, nothing of that one's answer shown or done yet: its turn is begun again with
+both - and the quick voice's answer to one waits for that word on what was sent after it, at most JUDGE_WAIT_SECONDS. With one still
+waiting: answered together. Else - its matter already being answered - right after it; a matter of its own, after all of
+them, the quick voice's own answer to it too.
 
 THE QUICK VOICE FIRST WHEN THE FULL AGENT'S CACHE IS COLD (the user, 2026-11-29: "可以的" - "离上一轮大模型回答不到 5 分钟
 （缓存还热）：照旧并行 ... 超过 5 分钟：先等快模型"): begun at once, the full agent's turn reads its conversation from the cache
@@ -43,7 +48,8 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..common.events.models import new_id
-from ..common.languages import in_display, in_reply
+from ..common.languages import in_display, in_english, in_reply
+from . import chat_queue
 from .core.turn_control import TurnCancelled, TurnControl
 from ..models import answers
 from ..models.base import ModelRequest
@@ -314,8 +320,12 @@ class TwoSpeed:
         #: The chat's picture's check waited for once (`_cleared`).
         self._check_lock = threading.Lock()
         self._turns: Dict[str, Dict[str, Any]] = {}
-        self._waiting: Dict[str, List[Dict[str, Any]]] = {}
+        #: Each conversation's messages not answered yet, in order (chat_queue `filled`) - the one at work among them.
+        self._open: Dict[str, List[Dict[str, Any]]] = {}
+        self._sent = 0                                  # each message's number, in the order they were sent
         self._working: set = set()
+        #: First sent, first kept (the route takes a message's place as it arrives).
+        self.places = chat_queue.Places()
         #: When the full agent's last turn of each conversation began (time.time) - whether its cache is warm (`_warm`).
         self._full_at: Dict[str, float] = {}
         #: Each conversation at work: the turns it answers now - each tool told to them (`tool_step`).
@@ -478,19 +488,23 @@ class TwoSpeed:
              visual: bool = False, quick: bool = True, offered: Optional[Dict[str, Any]] = None,
              about: Optional[Dict[str, Any]] = None, about_said: str = "", stop_key: str = "",
              origin: str = "user",
-             direct: Optional[Callable[[str], Dict[str, Any]]] = None) -> Dict[str, Any]:
+             direct: Optional[Callable[[str], Dict[str, Any]]] = None,
+             place: Optional[int] = None) -> Dict[str, Any]:
         """The message taken up by both at once (the user, 2026-11-22: "快慢两个同时开始"), returned once it is known
         which answers: the quick voice's - "answer", "message_id", "took_seconds", and "turn" "" (the full agent
         called off) - or the full agent's: "answer" "" and "turn", whose state says it as it comes ("started" when it
         began). "conversation_id" either way. Raises ValueError for a file no longer there. `front`: what is in front
         of the user (agent/front_screen.py), for both to read. `visual`: from the side panel, which draws a picture
         the full agent may add (VISUAL_NOTE). `quick` False (the side panel's Slow, the user, 2026-11-16: "chat要支持
-        quick和slow mode"): no quick reply - the full agent answers, and only it."""
+        quick和slow mode"): no quick reply - the full agent answers, and only it. SENT WHILE SOMETHING ABOVE IT WAITS FOR
+        ITS ANSWER: returned at once, "queued" - its turn's state says when it is taken up, or into which it went
+        ("merged" here too, for one whose quick voice was out then). `place`: `places.take()`, its place among those sent."""
         began = time.monotonic()
         attachments = [str(one) for one in attachments or []]
         mentions = [str(one) for one in mentions or []]
         described = self._described(attachments)
         conversation_id = self.conversations.ensure(conversation_id)
+        self.places.wait(place)
         earlier = self.conversations.messages(conversation_id, limit=None)[-RECENT_MESSAGES:]
         # (a work's hand-over, a screen card approved later: not the user's words - origin "work_handover" /
         # "screen_approved", NOT_THE_USERS; drawn grey in the side panel, never learned from as theirs)
@@ -501,8 +515,12 @@ class TwoSpeed:
         # beside it, to both voices.
         if about:
             metadata["about"] = dict(about)
+        screen, notes = front, about_said or ""
         if about_said:
             front = about_said + front
+        with self._lock:
+            if self._open.get(conversation_id):
+                metadata["queued"] = True              # not answered should the app close (`resume_unanswered`)
         user = self.conversations.add_message(conversation_id, "user", text, metadata=metadata)
         # OFFERED, NOT SENT (QUICK_SCREEN_NOTE): the picture kept aside - looked at only when asked for.
         offer = {**offered, "message_id": user["id"], "text": text, "looked": False} \
@@ -537,9 +555,10 @@ class TwoSpeed:
         with self._lock:
             withdrawn = self._withdrawn.pop(conversation_id, [])
         if withdrawn:
-            front = WITHDRAWN_NOTE.format("\n".join(f"- {_short(one, 300)}" for one in withdrawn)) + front
-        stoppable = {"turn": turn, "key": str(stop_key or ""), "control": control, "conversation_id": conversation_id,
-                     "message_id": user["id"], "text": text, "offer": offer, "stopped": False, "begun": False}
+            taken_back = WITHDRAWN_NOTE.format("\n".join(f"- {_short(one, 300)}" for one in withdrawn))
+            front, notes = taken_back + front, taken_back + notes
+        stoppable = {"turn": turn, "key": str(stop_key or ""), "conversation_id": conversation_id,
+                     "message_id": user["id"], "stopped": False}
         with self._lock:
             self._stoppable[turn] = stoppable
             if stoppable["key"]:
@@ -551,8 +570,25 @@ class TwoSpeed:
                "front": front + (VISUAL_NOTE if visual else "") + held + (FULL_SCREEN_NOTE if offer is not None else ""),
                "seen": seen, "offer": offer,
                # ANSWERED BY ITSELF, NOT THE FULL AGENT (app.py `_screen_done_directly`): a screen card approved later,
-               # done by the screen worker from its brief - taken alone; merged with others, the agent answers all.
-               "direct": direct}
+               # done by the screen worker from its brief - a turn by itself.
+               "direct": direct,
+               "key": stoppable["key"], "said": [(user["id"], text)], "notes": notes, "screen": screen,
+               "origin": metadata["origin"], "at": user["created_at"], "files": described, "about": dict(about or {})}
+        stoppable["job"] = job
+        job["quick_heard"] = not alone                  # (not asked: there is no word of it to wait for)
+        above = self._enter(conversation_id, job)
+        self.places.done(place)
+        if above:
+            # WHAT IS ABOVE IT FIRST: the page is answered now; meanwhile, side by side, whether it goes on with that, and
+            # the quick voice's own answer to it.
+            threading.Thread(target=self._judge, name="chat-goes-on", daemon=True, args=(conversation_id, job)).start()
+            if alone:
+                threading.Thread(target=self._queued_quick, name="chat-quick-queued", daemon=True,
+                                 args=(conversation_id, job, text, earlier, described, front, seen, offer)).start()
+            return {"conversation_id": conversation_id, "answer": "", "layer": "", "message_id": "", "turn": turn,
+                    "queued": True, "started": time.time()}
+        if metadata.get("queued"):                     # what was above it answered meanwhile
+            self._taken_up([user["id"]])
         # BOTH AT ONCE while its cache is warm: the full agent begins now, beside the quick voice - nothing of it shown
         # till it is the answer. Cold (2026-11-29): after the quick voice, only if it says it must.
         first = not alone or self._warm(conversation_id)
@@ -561,38 +597,23 @@ class TwoSpeed:
         answered = {"conversation_id": conversation_id, "answer": "", "layer": "", "message_id": "", "turn": turn,
                     "started": time.time() - (time.monotonic() - began)}
         if alone:
-            said = {"reply": "", "run": True}
-            try:
-                if offer is not None:
-                    said = self._quick(text, earlier, described, front + QUICK_SCREEN_NOTE, seen)
-                    if said.get("look"):
-                        # THE SCREEN NEEDED: THE FULL AGENT'S (the user, 2026-11-25, on the quick voice asked a second
-                        # time with the picture, stuck for minutes - "可以的"): not asked again - the full agent, going
-                        # beside it, looks at the screen itself (look_at_screen) and answers.
-                        log.info("the quick voice asks to see the screen: the full agent answers (%.1f s in)",
-                                 control.took())
-                        said = {"reply": "", "run": True}
-                else:
-                    said = self._quick(text, earlier, described, front, seen)
-            except Exception:                           # the full agent answers, as when the quick voice fails
-                log.info("the quick voice could not be asked", exc_info=True)
+            said = self._asked_quick(job, text, earlier, described, front, seen, offer)
+            if said["reply"] and not said["run"]:
+                self._heard_below(conversation_id, job)     # what was sent after it may go on with it
             if stoppable["stopped"]:                    # taken back meanwhile (`stop`): nothing of it said or begun
                 answered.update(turn="", stopped=True)
                 return answered
             # THE QUICK VOICE ALONE: its "stop" - and the full agent called off, which it is only while it has done
             # nothing (agent/core/turn_control.py). Else its reply is never shown.
-            if said["reply"] and not said["run"] and control.cancel():
-                if first:
-                    self._called_off(conversation_id, turn)
-                else:
+            if said["reply"] and not said["run"] and self._alone(conversation_id, job):
+                if not first:
                     log.info("the quick voice answered alone: the full agent was never begun (its cache cold)")
-                took = control.took()
-                self.agent.speaks_whole(said["reply"])
-                kept = self.conversations.add_message(
-                    conversation_id, "assistant", said["reply"],
-                    metadata={"layer": "fast", "full_agent": "stop", "origin": "user", "took_seconds": took})
-                answered.update(answer=said["reply"], layer="fast", message_id=kept["id"], turn="",
-                                took_seconds=took)
+                kept = self._kept_quick(conversation_id, job, said["reply"])
+                answered.update(answer=said["reply"], layer="fast", message_id=kept["message_id"], turn="",
+                                took_seconds=kept["took_seconds"])
+                self._kick(conversation_id)
+            elif job.get("into") is not None:           # what was sent after it goes with it: answered there, as one
+                answered.update(turn="", merged=True)
             else:
                 if not first:
                     self._begin(conversation_id, job)            # its cache cold: begun now, shown as it comes
@@ -626,47 +647,391 @@ class TwoSpeed:
             except Exception:
                 log.debug("a picture not looked at could not be let go", exc_info=True)
 
-    def _called_off(self, conversation_id: str, turn: str) -> None:
-        """The full agent's turn called off: taken out of those waiting, if it still was; never told to the page."""
+    # -- several, one after another (agent/chat_queue.py) ----------------------------------------------------------
+    def _enter(self, conversation_id: str, job: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The message among those of its conversation not answered yet. Those above it - with any, it waits ("queued")."""
+        chat_queue.filled(job)
         with self._lock:
-            waiting = self._waiting.get(conversation_id) or []
-            self._waiting[conversation_id] = [one for one in waiting if one["turn"] != turn]
-            if turn in self._turns:
-                self._turns[turn] = {"state": "cancelled", "conversation_id": conversation_id, "hidden": True}
-        _chat_done(self.models, turn)                   # the quick voice's answer is out (`_chat_begun`)
+            rows = self._open.setdefault(conversation_id, [])
+            above = list(rows)
+            self._sent += 1
+            job["sent"] = self._sent
+            if above:
+                job["before"] = max((one for one in above if chat_queue.of_the_user(one)), key=lambda one: one["sent"],
+                                    default=None)
+                job["judged"] = threading.Event()       # set once it is known (`_judged`)
+            rows.append(job)
+            if above:
+                self._turns[job["turn"]] = {"state": "running", "text": "", "conversation_id": conversation_id,
+                                            "started": time.time(), "queued": True, "keys": list(job["keys"])}
+        return above
+
+    def queue(self, conversation_id: str) -> List[Dict[str, Any]]:
+        """The user's messages waiting for what is above them, in order - for the page drawn again."""
+        with self._lock:
+            return [{"key": job.get("key") or "", "turn": job["turn"], "id": str((job["ids"] or [""])[0]),
+                     "text": job.get("text") or "", "at": job.get("at") or "", "files": job.get("files") or [],
+                     "about": job.get("about") or {}}
+                    for job in self._open.get(conversation_id) or []
+                    if (self._turns.get(job["turn"]) or {}).get("queued") and chat_queue.of_the_user(job)]
+
+    def _asked_quick(self, job: Dict[str, Any], text: str, earlier: List[Dict[str, Any]],
+                     described: List[Dict[str, Any]], front: str, seen: Optional[List[Dict[str, str]]],
+                     offer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """The quick voice asked - never raises: failing, the full agent answers."""
+        said: Dict[str, Any] = {"reply": "", "run": True}
+        try:
+            said = self._quick(text, earlier, described, front + (QUICK_SCREEN_NOTE if offer is not None else ""), seen)
+            if said.get("look"):
+                # THE SCREEN NEEDED: THE FULL AGENT'S (the user, 2026-11-25, on the quick voice asked a second
+                # time with the picture, stuck for minutes - "可以的"): not asked again - the full agent, going
+                # beside it, looks at the screen itself (look_at_screen) and answers.
+                log.info("the quick voice asks to see the screen: the full agent answers (%.1f s in)",
+                         job["control"].took())
+                said = {**said, "reply": "", "run": True}
+        except Exception:                               # the full agent answers, as when the quick voice fails
+            log.info("the quick voice could not be asked", exc_info=True)
+        return said
+
+    # -- whether it goes on with the conversation above it --------------------------------------------------------
+    #: The quick voice's answer to a message held so long at most for the word on what was sent after it; the word itself
+    #: takes 1.2-1.4 s (measured 2026-12-11, 28 made-up cases: 25 as marked, the rest open to both).
+    JUDGE_WAIT_SECONDS = 3.0
+
+    def _goes_on_request(self, words: str) -> ModelRequest:
+        """The small call: its own instructions, the user's few messages, one word back - thinking as little as the model
+        allows (ModelManager `LEAST_THOUGHT`), with a Claude Code process of its own kept ready (metadata "warm")."""
+        return ModelRequest(messages=[{"role": "user", "content": words}], system=chat_queue.GOES_ON, max_tokens=QUICK_TOKENS,
+                            task="chat_goes_on", language=in_english("the one word you answer with"),
+                            metadata={"warm": "chat_goes_on"})
+
+    def _goes_on(self, talk: Sequence[Any], words: str) -> Optional[bool]:
+        """Whether the message goes on with that conversation; None when it could not be had."""
+        if not str(words or "").strip():
+            return None
+        began = time.monotonic()
+        try:
+            answer = self.models.invoke(self._goes_on_request(chat_queue.goes_on_prompt(talk, words)), role="fast_reply")
+        except Exception:
+            log.info("whether a message goes on with the one above could not be asked", exc_info=True)
+            return None
+        said = chat_queue.goes_on_said(answer.text)
+        log.info("a message sent after %d not answered: goes on with them - %s (%.1f s)", len(talk),
+                 {True: "yes", False: "no", None: "not said"}[said], time.monotonic() - began)
+        return said
+
+    @staticmethod
+    def _before(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The job above it as it stands now: the one it went into; taken back, the one above that (`_lock` held)."""
+        one = job["before"]
+        while one is not None and (one["into"] is not None or one["stopped"]):
+            one = one["into"] if one["into"] is not None else one["before"]
+        return one
+
+    def _judge(self, conversation_id: str, job: Dict[str, Any]) -> None:
+        """One sent while others wait: whether it goes on with the conversation above it - once it is known of the one
+        above which conversation that is."""
+        said: Optional[bool] = None
+        try:
+            if job["before"] is not None and chat_queue.of_the_user(job):
+                job["before"]["judged"].wait(2 * self.JUDGE_WAIT_SECONDS)
+                with self._lock:
+                    before = self._before(job)
+                    rows = self._open.get(conversation_id) or []
+                    talk = list(before["talk"]) if before is not None and any(one is before for one in rows) else []
+                if talk:                                # (else all above it answered by now: as one sent alone)
+                    said = self._goes_on(talk, job["text"])
+        except Exception:                               # pragma: no cover - then nobody's word
+            log.warning("whether a message goes on with the one above could not be judged", exc_info=True)
+        self._judged(conversation_id, job, said)
+
+    def _judged(self, conversation_id: str, job: Dict[str, Any], goes_on: Optional[bool]) -> None:
+        """It is known: the turn above begun again with it, or answered with it or right after it, or a matter of its own."""
+        joined = None
+        with self._lock:
+            try:
+                job["goes_on"] = goes_on
+                before = self._before(job)
+                if goes_on and before is not None:
+                    job["talk"] = chat_queue.talk_with(before, job)
+                rows = self._open.get(conversation_id) or []
+                if goes_on and job["into"] is None and not job["stopped"] and job["phase"] != "running" \
+                        and any(one is job for one in rows) and any(one is before for one in rows):
+                    joined = self._placed(conversation_id, job, before)
+            finally:
+                job["judged"].set()
+            self._settled(rows, job)
+        if joined is not None:
+            self._went_into(conversation_id, *joined)
+        self._kick(conversation_id)
+
+    def _queued_quick(self, conversation_id: str, job: Dict[str, Any], text: str, earlier: List[Dict[str, Any]],
+                      described: List[Dict[str, Any]], front: str, seen: Optional[List[Dict[str, str]]],
+                      offer: Optional[Dict[str, Any]]) -> None:
+        """The quick voice asked of one that waits: its own answer, kept till what is above it is answered."""
+        said = self._asked_quick(job, text, earlier, described, front, seen, offer)
+        reply = said["reply"] if said["reply"] and not said["run"] else ""
+        with self._lock:
+            job["quick_reply"], job["quick_heard"] = reply, True
+            begun = job["phase"] == "running"
+            beside = begun and not job["ready"] and job["into"] is None
+            self._settled(self._open.get(conversation_id) or [], job)
+        if beside:
+            # ITS TURN CAME BEFORE THE QUICK VOICE'S WORD: both at once, as one sent alone.
+            if reply:
+                self._heard_below(conversation_id, job)
+            if job["into"] is not None:                 # what was sent after it went with it
+                return
+            if reply and self._alone(conversation_id, job):
+                self._done_quick(conversation_id, job, reply)
+            else:
+                job["control"].show()
+                self._shown(job["turn"])
+        elif not begun:
+            self._kick(conversation_id)
+
+    def _settled(self, rows: List[Dict[str, Any]], job: Dict[str, Any]) -> None:
+        """WHETHER IT MAY BEGIN, once its turn comes (`_lock` held): it goes with one above - the full agent's; else the
+        quick voice heard, and known to be a matter of its own (or nothing above it left)."""
+        if job["ready"] or job["phase"] == "running" or job["into"] is not None or job["stopped"] \
+                or not any(one is job for one in rows):
+            return
+        if not job["with_above"]:
+            if not job["quick_heard"]:
+                return
+            if not job["judged"].is_set() and any(one["sent"] < job["sent"] for one in rows if one is not job):
+                return
+            # (more was said with it: the full agent's to answer)
+            mates = any(one is not job and one["phase"] != "running" and one["group"] == job["group"] for one in rows)
+            job["own_answer"] = "" if mates else job["quick_reply"]
+            if job["goes_on"] is None and not job["own_answer"]:
+                self._beside(rows, job)
+        job["ready"] = True
+
+    def _heard_below(self, conversation_id: str, job: Dict[str, Any]) -> None:
+        """THE QUICK VOICE'S ANSWER TO IT, HELD WHILE IT IS NOT KNOWN WHETHER WHAT WAS SENT AFTER IT GOES ON WITH IT (the user,
+        2026-12-11, two lines 2.4 s apart, the first answered alone: "为什么他没有把两句合起来看呢") - at most
+        JUDGE_WAIT_SECONDS, and only when there is such a one."""
+        began = time.monotonic()
+        while True:
+            with self._lock:
+                if job["into"] is not None or job["stopped"]:
+                    return
+                waits = None
+                for one in self._open.get(conversation_id) or []:
+                    if one is job or one["judged"].is_set() or one["sent"] < job["sent"]:
+                        continue
+                    before = self._before(one)
+                    if before is not None and (before is job or before["group"] == job["group"]
+                                               or not before["judged"].is_set()):
+                        waits = one
+                        break
+            left = self.JUDGE_WAIT_SECONDS - (time.monotonic() - began)
+            if waits is None:
+                return
+            if left <= 0 or not waits["judged"].wait(left):
+                log.info("the quick voice's answer not held longer for what was sent after it")
+                return
+
+    def _placed(self, conversation_id: str, job: Dict[str, Any], target: Dict[str, Any]) -> Optional[Any]:
+        """WHERE IT STANDS: with the one above it goes on with (`_lock` held). The turn at work begun again with it - (the
+        jobs, the one they became) - else None."""
+        rows = self._open[conversation_id]
+        mates = [one for one in rows if one is job or (one["phase"] != "running" and one["group"] == job["group"])]
+        if any(one is target for one in mates):
+            return None
+        for one in mates:                               # more was said with it: the full agent's to answer
+            one["own_answer"], one["with_above"] = "", True
+        if target["phase"] != "running":                # it waits too: answered together
+            target["own_answer"] = ""
+            for one in mates:
+                one["group"] = target["group"]
+            return None
+        if self._stands_still(target):
+            return self._made_one(conversation_id, [target, *mates], joins=target["joins"] + 1)
+        # ALREADY BEING ANSWERED: right after it, before what else waits.
+        group = f"after {target['turn']}"
+        for one in mates:
+            one["group"] = group
+            rows[:] = [other for other in rows if other is not one]
+        at = next(index for index, one in enumerate(rows) if one is target) + 1
+        while at < len(rows) and rows[at]["group"] == group:
+            at += 1
+        rows[at:at] = mates
+        return None
+
+    @staticmethod
+    def _beside(rows: List[Dict[str, Any]], job: Dict[str, Any]) -> None:
+        """No word on which it goes with: with the one waiting just above it - both the user's."""
+        before: Optional[Dict[str, Any]] = None
+        for one in rows:
+            if one is job:
+                break
+            before = one
+        if before is not None and before["phase"] != "running" and chat_queue.of_the_user(before) \
+                and chat_queue.of_the_user(job):
+            before["own_answer"] = ""
+            job["group"] = before["group"]
+            job["talk"] = chat_queue.talk_with(before, job)
+
+    def _stands_still(self, job: Dict[str, Any]) -> bool:
+        """The turn at work called off to be begun again with more - only while none of its words were shown and it did
+        nothing, and at most MOST_JOINS times (`_lock` held)."""
+        control = job["control"]
+        if not chat_queue.of_the_user(job) or job["joins"] >= chat_queue.MOST_JOINS \
+                or (control.shown and (self._turns.get(job["turn"]) or {}).get("text")):
+            return False
+        control.joined = True                           # its session is told why (live_chat `called_off`)
+        if control.cancel():
+            return True
+        control.joined = False
+        return False
+
+    def _made_one(self, conversation_id: str, jobs: List[Dict[str, Any]], joins: int = 0) -> Any:
+        """These in one, in the place of the first (`_lock` held): (the jobs, the one)."""
+        rows = self._open[conversation_id]
+        jobs = [one for one in rows if any(one is other for other in jobs)]
+        first = next(index for index, one in enumerate(rows) if one is jobs[0])
+        jobs.sort(key=lambda one: str(one.get("at") or ""))
+        one_job = chat_queue.as_one(jobs)
+        one_job.update(at=jobs[0].get("at") or "", joins=max(joins, one_job["joins"]))
+        rows[first] = one_job
+        rows[:] = [one for one in rows if one is one_job or not any(one is other for other in jobs)]
+        for one in jobs:
+            one["into"] = one_job
+            self._turns[one["turn"]] = {"state": "merged", "into": one_job["turn"], "conversation_id": conversation_id}
+        self._turns[one_job["turn"]] = {"state": "running", "text": "", "conversation_id": conversation_id,
+                                        "started": time.time(), "keys": list(one_job["keys"])}
+        return jobs, one_job
+
+    def _went_into(self, conversation_id: str, jobs: List[Dict[str, Any]], one_job: Dict[str, Any]) -> None:
+        """The messages gone into one turn: each one's picture let go of when it was never looked at, the page told."""
+        _chat_begun(self.models, one_job["turn"])
+        self._taken_up([ident for one in jobs if one["phase"] != "running" for ident in one["ids"]], now=True)
+        for one in jobs:
+            if one["turn"] == one_job["turn"]:
+                continue
+            more = self._pictured(one["offer"]) if one["offer"] is not one_job["offer"] else {}
+            with self._lock:
+                if one["turn"] in self._turns:
+                    self._turns[one["turn"]].update(more)
+            _chat_done(self.models, one["turn"])
+            self._told_at.pop(one["turn"], None)
+            self._changed(one["turn"])
+            self._heard_done(one, {"state": "merged", "conversation_id": conversation_id, **more})
+        self._changed(one_job["turn"])
+
+    def _taken_up(self, ids: Sequence[str], now: bool = False) -> None:
+        """No longer waiting, kept with the messages; `now`: and since when - where they stand in the chat drawn again,
+        after the answers given while they waited."""
+        from datetime import datetime, timedelta, timezone
+        more: Dict[str, Any] = {"queued": False}
+        if now:
+            # (Just after the answer before it, which the clock may have at the same moment.)
+            more["taken_at"] = (datetime.now(timezone.utc) + timedelta(milliseconds=1)).isoformat()
+        for ident in ids:
+            try:
+                self.conversations.set_metadata(ident, more)
+            except Exception:
+                log.debug("a message taken up could not be marked so", exc_info=True)
+
+    def _pictured(self, offer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """ITS PICTURE OF THE SCREEN: looked at - kept, as now; never looked at - taken off its line and out of the
+        history (the user, 2026-11-23: "如果agent没用就在历史记录里删掉这个图片")."""
+        if offer is None:
+            return {}
+        if offer.get("looked"):
+            return {"picture": offer.get("shown") or {}, "picture_looked": True}
+        self._unlooked(offer)
+        return {"picture_dropped": True}
+
+    @staticmethod
+    def _heard_done(job: Dict[str, Any], said: Dict[str, Any]) -> None:
+        if callable(job.get("on_done")):
+            try:
+                job["on_done"](said)
+            except Exception:
+                log.debug("nobody heard the full agent", exc_info=True)
+
+    def _alone(self, conversation_id: str, job: Dict[str, Any]) -> bool:
+        """THE QUICK VOICE ANSWERS IT ALONE: the full agent's turn called off, or never begun. Not once it acted, nor when
+        what was sent after it goes with it."""
+        with self._lock:
+            rows = self._open.get(conversation_id) or []
+            if job.get("into") is not None or job["stopped"] \
+                    or any(one is not job and one["group"] == job["group"] for one in rows) or not job["control"].cancel():
+                return False
+            job["over"] = True                          # its x pressed this moment takes nothing back (`stop`)
+            rows[:] = [one for one in rows if one is not job]
+            if job["turn"] in self._turns:              # never told to the page: the answer is what it is told
+                self._turns[job["turn"]] = {"state": "cancelled", "conversation_id": conversation_id, "hidden": True}
+        _chat_done(self.models, job["turn"])            # the quick voice's answer is out (`_chat_begun`)
+        return True
+
+    def _kept_quick(self, conversation_id: str, job: Dict[str, Any], reply: str) -> Dict[str, Any]:
+        """The quick voice's answer, kept as the answer."""
+        took = job["control"].took()
+        self.agent.speaks_whole(reply)
+        kept = self.conversations.add_message(
+            conversation_id, "assistant", reply,
+            metadata={"layer": "fast", "full_agent": "stop", "origin": "user", "took_seconds": took})
+        return {"message_id": kept["id"], "took_seconds": took}
+
+    def _done_quick(self, conversation_id: str, job: Dict[str, Any], reply: str) -> None:
+        """One that waited, answered by the quick voice: its turn's state says so, as the full agent's does."""
+        kept = self._kept_quick(conversation_id, job, reply)
+        done = {"state": "done", "answer": reply, "kind": "more", "nothing": False, "did": {}, "actions": [],
+                "asks": False, "layer": "fast", "conversation_id": conversation_id, "keys": list(job["keys"]), **kept,
+                **self._pictured(job["offer"])}
+        with self._lock:
+            self._turns[job["turn"]] = done
+        self._told_at.pop(job["turn"], None)
+        self._changed(job["turn"])
+        self._heard_done(job, done)
 
     def stop(self, key: str = "", turn: str = "") -> Dict[str, Any]:
         """STOPPED WHILE IT THINKS, AS IF NEVER SAID (the user, 2026-11-29: "每次模型在think的时候，你都可以有一个按钮（比如
         叉叉），可以停止模型的思考（等于没说话）"): the message the page's `key` or its `turn` names - the full agent's turn
         called off, the quick voice's answer not kept, the user's message out of the conversation (and its picture, never
         looked at), and the full agent's session, which heard it, told at its next turn (WITHDRAWN_NOTE). Not once it
-        has done something beyond reading, or its answer is being kept - {"stopped": False, "why"}."""
+        has done something beyond reading, or its answer is being kept - {"stopped": False, "why"}. One still waiting:
+        it alone. Several answered together: all of them - "keys", the page's for each."""
         with self._lock:
             found = self._stoppable.get(str(key or "")) if key else None
             if found is None and turn:
                 found = self._stoppable.get(str(turn))
         if found is None or found["stopped"]:
             return {"stopped": bool(found and found["stopped"]), "why": "" if found else "nothing being answered"}
-        control = found["control"]
-        if not control.cancel():
-            return {"stopped": False, "why": f"it has already begun to act ({control.acted})" if control.acted
-                    else "its answer is already being kept"}
-        found["stopped"] = True
         conversation_id = found["conversation_id"]
-        self._called_off(conversation_id, found["turn"])
-        self._unlooked(found.get("offer"))
+        with self._lock:
+            job = found["job"]
+            while job.get("into") is not None:          # it went into another's turn: that one
+                job = job["into"]
+            control = job["control"]
+            if job["over"] or not control.cancel():
+                return {"stopped": False, "why": f"it has already begun to act ({control.acted})" if control.acted
+                        else "its answer is already being kept"}
+            job["stopped"] = True
+            job["judged"].set()                         # nobody waits for a word on it
+            for one in self._stoppable.values():
+                if one["message_id"] in job["ids"]:
+                    one["stopped"] = True
+            rows = self._open.get(conversation_id) or []
+            rows[:] = [one for one in rows if one is not job]
+            self._turns[job["turn"]] = {"state": "cancelled", "conversation_id": conversation_id, "hidden": True}
+            if job["heard"]:
+                self._withdrawn.setdefault(conversation_id, []).append(str(job["text"] or ""))
+        _chat_done(self.models, job["turn"])
+        self._unlooked(job["offer"])
         withdraw = getattr(self.conversations, "withdraw", None)
-        if callable(withdraw):
+        for ident in job["ids"] if callable(withdraw) else ():
             try:
-                withdraw(found["message_id"])
+                withdraw(ident)
             except Exception:
                 log.warning("a message taken back could not be taken out of the conversation", exc_info=True)
-        if found["begun"]:
-            with self._lock:
-                self._withdrawn.setdefault(conversation_id, []).append(str(found["text"] or ""))
         log.info("a message was taken back while it was being answered (%.1f s in)", control.took())
-        self._changed(found["turn"])
-        return {"stopped": True, "turn": found["turn"], "message_id": found["message_id"]}
+        self._kick(conversation_id)                     # what waited for it
+        return {"stopped": True, "turn": job["turn"], "message_id": found["message_id"], "keys": list(job["keys"])}
 
     def _shown(self, turn: str) -> None:
         """Its answer is the one shown: the page told of it from now on."""
@@ -722,7 +1087,9 @@ class TwoSpeed:
         if not callable(prepare) or not self.on:
             return False
         try:
-            return bool(prepare(self._quick_request([{"role": "user", "content": "(ready)"}]), role="fast_reply"))
+            ready = bool(prepare(self._quick_request([{"role": "user", "content": "(ready)"}]), role="fast_reply"))
+            prepare(self._goes_on_request("(ready)"), role="fast_reply")     # and one for `_goes_on`
+            return ready
         except Exception:
             log.debug("the quick voice's client could not be made ready", exc_info=True)
             return False
@@ -792,23 +1159,26 @@ class TwoSpeed:
         RESUME_HOURS, each once - handed to the full agent as one turn. The turns begun.
         ONLY WHAT WAS SAID BEFORE THE APP CAME BACK (`before`, its start), AND NEVER WHILE A TURN OF IT IS UNDER WAY (the
         user, 2026-11-26: "怎么跳出来2个" - a message sent just after the start, its quick answer not yet kept, was taken
-        for one left unanswered and answered a second time)."""
+        for one left unanswered and answered a second time). THOSE THAT STILL WAITED THEIR TURN too ("queued"), though what
+        was above them was answered after they were sent."""
         from datetime import datetime, timedelta, timezone
         now = now or datetime.now(timezone.utc)
         since = (now - timedelta(hours=self.RESUME_HOURS)).isoformat()
         begun: List[str] = []
         for conversation_id in [one for one in conversation_ids if one]:
             with self._lock:
-                going = conversation_id in self._working or bool(self._waiting.get(conversation_id)) or any(
+                going = conversation_id in self._working or bool(self._open.get(conversation_id)) or any(
                     one.get("conversation_id") == conversation_id and one.get("state") == "running"
                     for one in self._turns.values())
             if going:
                 continue
-            messages = self.conversations.messages(conversation_id, limit=None)[-RECENT_MESSAGES:]
+            messages = self.conversations.messages(conversation_id, limit=None)[-self.RESUME_LOOKED:]
             waiting: List[Dict[str, Any]] = []
+            answered = False
             for one in reversed(messages):
-                if one.get("role") == "assistant":
-                    break
+                answered = answered or one.get("role") == "assistant"
+                if answered and not (one.get("metadata") or {}).get("queued"):
+                    continue
                 origin = (one.get("metadata") or {}).get("origin")
                 if one.get("role") == "user" and origin in ("user", None) and str(one.get("content") or "").strip():
                     waiting.insert(0, one)
@@ -833,9 +1203,13 @@ class TwoSpeed:
                 "conversation": conversation_id})
             with self._lock:
                 self._turns[turn]["conversation_id"] = conversation_id
+            self._taken_up([str(one["id"]) for one in waiting if (one.get("metadata") or {}).get("queued")], now=True)
             self._changed(turn)
             begun.append(turn)
         return begun
+
+    #: How many of a conversation's last messages are looked through for those left unanswered.
+    RESUME_LOOKED = 30
 
     #: The full agent's cache taken to be warm this long after its last turn began (the user, 2026-11-29).
     WARM_SECONDS = 300.0
@@ -857,36 +1231,94 @@ class TwoSpeed:
     def _begin(self, conversation_id: str, job: Dict[str, Any], hidden: bool = False) -> None:
         """The full agent's turn begun - or waiting behind the one at work. `hidden`: not yet known to be the answer
         shown - nothing of it told to the page till it is (`_shown`)."""
-        self._full_at[conversation_id] = time.time()
-        _chat_begun(self.models, job["turn"])           # THE CHAT FIRST: in flight till its answer is out
+        chat_queue.filled(job)
         with self._lock:
-            if job["turn"] in self._stoppable:
-                self._stoppable[job["turn"]]["begun"] = True   # its session hears it: told if it is taken back
-            self._turns[job["turn"]] = {"state": "running", "text": "", "conversation_id": conversation_id,
-                                        "started": time.time(), **({"hidden": True} if hidden else {})}
+            rows = self._open.setdefault(conversation_id, [])
+            if job["into"] is not None or job["stopped"]:
+                return
+            if not any(one is job for one in rows):
+                rows.append(job)
+            if not job["ready"]:
+                self._beside(rows, job)                 # (one with the quick voice's word is `_placed`)
+            job["ready"] = True
+            if not (self._turns.get(job["turn"]) or {}).get("queued"):
+                self._turns[job["turn"]] = {"state": "running", "text": "", "conversation_id": conversation_id,
+                                            "started": time.time(), "keys": list(job["keys"]),
+                                            **({"hidden": True} if hidden else {})}
             while len(self._turns) > MOST_TURNS:
                 self._turns.pop(next(iter(self._turns)))
-            self._waiting.setdefault(conversation_id, []).append(job)
-            if conversation_id in self._working:
+        _chat_begun(self.models, job["turn"])           # THE CHAT FIRST: in flight till its answer is out
+        self._kick(conversation_id)
+
+    def _kick(self, conversation_id: str) -> None:
+        """The full agent set to what waits, if it is not at work in that conversation already."""
+        with self._lock:
+            if conversation_id in self._working or not self._open.get(conversation_id):
                 return
             self._working.add(conversation_id)
         threading.Thread(target=self._work, args=(conversation_id,), name="chat-full-agent",
                          daemon=True).start()
 
+    def _take(self, conversation_id: str) -> Optional[Dict[str, Any]]:
+        """THE NEXT TURN OF A CONVERSATION, its messages as one - the first that waits and those that go with it. One whose
+        quick voice is still out: begun beside it while the cache is warm, else waited for. None: nothing to do now."""
+        warm = self._warm(conversation_id)
+        together = None
+        with self._lock:
+            rows = self._open.get(conversation_id) or []
+            first = next((one for one in rows if one["phase"] != "running"), None)
+            if first is not None:
+                self._settled(rows, first)              # nothing above it now: the quick voice's word is enough
+            if first is None or not (first["ready"] or warm):
+                self._working.discard(conversation_id)
+                return None
+            jobs = [one for one in rows if one["phase"] != "running" and one["group"] == first["group"]]
+            waited = [ident for one in jobs if (self._turns.get(one["turn"]) or {}).get("queued") for ident in one["ids"]]
+            job = first
+            if len(jobs) > 1:
+                together = self._made_one(conversation_id, jobs)
+                job = together[1]
+            job["phase"] = "running"
+            state = self._turns.get(job["turn"])
+            if waited and first["ids"] and first["ids"][0] in waited:
+                # ITS TIME FROM NOW: the wait for what was above it is not its answer's.
+                job["began"] = job["control"].began = time.monotonic()
+                if state is not None:
+                    state.pop("queued", None)
+                    state["started"] = time.time()
+            if state is not None and not job["ready"]:
+                state["hidden"] = True
+                job["control"].shown = False
+        if together is not None:
+            self._went_into(conversation_id, *together)
+        if waited:
+            _chat_begun(self.models, job["turn"])
+            if together is None:
+                self._taken_up(waited, now=True)
+            self._changed(job["turn"])
+        return job
+
     def _work(self, conversation_id: str) -> None:
-        """One turn after another in a conversation; those that waited, as one."""
+        """One turn after another in a conversation, till nothing of it waits."""
         while True:
-            with self._lock:
-                jobs = self._waiting.pop(conversation_id, [])
-                if not jobs:
-                    self._working.discard(conversation_id)
-                    return
+            job = self._take(conversation_id)
+            if job is None:
+                return
             try:
+                if job["own_answer"]:                   # the quick voice's, waiting for what was above it
+                    self._heard_below(conversation_id, job)
+                    if job["control"].settle():
+                        self._done_quick(conversation_id, job, job["own_answer"])
+                    continue
                 with _serving_chat():                   # what the turn itself asks of a model never waits for it
-                    self._full_turn(conversation_id, jobs)
+                    self._full_turn(conversation_id, [job])
+            except Exception:
+                log.warning("a turn of the chat could not be ended", exc_info=True)
             finally:
-                for one in jobs:                        # their answer out (or the turn ended): the rest may start
-                    _chat_done(self.models, one["turn"])
+                with self._lock:
+                    rows = self._open.get(conversation_id) or []
+                    rows[:] = [one for one in rows if one is not job]
+                _chat_done(self.models, job["turn"])    # its answer out (or the turn ended): the rest may start
 
     def _mark(self) -> int:
         """Where the record of the turn's changes stands - nothing to mark since the Monitor's rules, the only ones a
@@ -904,16 +1336,16 @@ class TwoSpeed:
         return did if did["remembered"] else {}
 
     def _full_turn(self, conversation_id: str, jobs: List[Dict[str, Any]]) -> None:
-        # CALLED OFF WHILE IT WAITED: never begun. Taken up together, none of them can be called off from here on
-        # (agent/core/turn_control.py `settle`) - one called off this moment is left out.
+        # CALLED OFF WHILE IT WAITED: never begun.
         jobs = [one for one in jobs if not (one.get("control") is not None and one["control"].cancelled)]
-        if len(jobs) > 1:
-            jobs = [one for one in jobs if one.get("control") is None or one["control"].settle()]
         if not jobs:
             return
         control = jobs[0].get("control") if len(jobs) == 1 else None
+        self._full_at[conversation_id] = time.time()
         with self._lock:                         # the turns its tools are told to (`tool_step`)
             self._doing[conversation_id] = [one["turn"] for one in jobs]
+            for one in jobs:
+                one["heard"] = True              # its session hears it: told if it is taken back
         began = min([float(one["began"]) for one in jobs if one.get("began")] or [time.monotonic()])
         last = jobs[-1]["turn"]
         mark = self._mark()
@@ -997,8 +1429,10 @@ class TwoSpeed:
                          "tools": sorted({str(one.get("tool")) for one in result.get("tool_calls") or []})}
         except TurnCancelled:
             # CALLED OFF: the quick voice answered alone - nothing of this turn kept, nor told.
+            # (Begun again with more, or answered by the quick voice: its state says so already.)
             with self._lock:
-                self._turns[last] = {"state": "cancelled", "conversation_id": conversation_id, "hidden": True}
+                if (self._turns.get(last) or {}).get("state") == "running" and jobs[-1].get("into") is None:
+                    self._turns[last] = {"state": "cancelled", "conversation_id": conversation_id, "hidden": True}
             self._told_at.pop(last, None)
             return
         except Exception as exc:
@@ -1008,15 +1442,7 @@ class TwoSpeed:
         self._offer_now = None
         for one in jobs:
             said = done if one["turn"] == last else {"state": "merged"}
-            # ITS PICTURE OF THE SCREEN: looked at - kept, as now; never looked at - taken off its line and out of the
-            # history (the user, 2026-11-23: "如果agent没用就在历史记录里删掉这个图片").
-            offer = one.get("offer")
-            if offer is not None:
-                if offer.get("looked"):
-                    said = {**said, "picture": offer.get("shown") or {}, "picture_looked": True}
-                else:
-                    self._unlooked(offer)
-                    said = {**said, "picture_dropped": True}
+            said = {**said, **self._pictured(one.get("offer"))}
             # ITS ANSWER WRITTEN, IT IS THE ANSWER (the user, 2026-11-25: an answer written in 17 s never shown -
             # "Thinking... 141s", the quick voice stuck asked again with the picture): a turn whose answer is kept can
             # no longer be called off (TurnControl `cancel`), so it is shown now - the quick voice not waited for.
@@ -1030,15 +1456,11 @@ class TwoSpeed:
                 # Not yet known to be the answer shown (its quick voice still deciding): kept untold till it is.
                 if (self._turns.get(one["turn"]) or {}).get("hidden"):
                     said = {**said, "hidden": True}
-                said = {**said, "conversation_id": conversation_id}
+                said = {**said, "conversation_id": conversation_id, "keys": list(one.get("keys") or [])}
                 self._turns[one["turn"]] = said
             self._told_at.pop(one["turn"], None)
             self._changed(one["turn"])
-            if callable(one["on_done"]):
-                try:
-                    one["on_done"](said)
-                except Exception:
-                    log.debug("nobody heard the full agent", exc_info=True)
+            self._heard_done(one, said)
         if after is not None:
             self._after_answer(after)
 
@@ -1111,8 +1533,9 @@ class TwoSpeed:
 
     def state(self, turn: str) -> Dict[str, Any]:
         """How a full turn stands: "running" with "text" so far and "started" (when it began, in seconds since the
-        epoch, for the seconds the page shows), "done" with "took_seconds", "merged" into a later one, or "cancelled"
-        (the quick voice answered alone). Done: "noting" while its post-answer call works, "noted" - its lines - after."""
+        epoch, for the seconds the page shows) - "queued" with it while it waits for what is above it - "done" with
+        "took_seconds", "merged" into a later one ("into"), or "cancelled" (the quick voice answered alone). "keys": the
+        page's own for each message it answers. Done: "noting" while its post-answer call works, "noted" - its lines - after."""
         with self._lock:
             return dict(self._turns.get(str(turn)) or {"state": "unknown"})
 

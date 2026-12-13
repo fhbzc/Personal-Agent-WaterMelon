@@ -503,6 +503,65 @@ class TheTaskTests(unittest.TestCase):
             "a file, no window seen: gone after 4000", "a program, no window seen: gone after 12000",
             "not opened: gone at once, said why: it could not be opened"])
 
+    def test_what_waits_dragged_taller_or_shorter_and_kept(self) -> None:
+        """The user, 2026-12-12: "waiting for you 这个界面也可以resize" - and its box had stood as its head alone, a scroll
+        bar beside it ("不能expand"): never lower than a few lines."""
+        import json, shutil, subprocess
+        notes = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        css = (ROOT / "personalized_agent" / "api" / "web" / "styles.css").read_text(encoding="utf-8")
+        shown = notes[notes.index("function sideTaskShow("):notes.index("function sideTaskAsksHtml(")]
+        self.assertLess(shown.index('<div class="side-task-asks"></div>'), shown.index('<div class="side-task-asks-grip"'))
+        self.assertLess(shown.index('<div class="side-task-asks-grip"'), shown.index('<div class="side-task-log" role="log">'))
+        self.assertIn("max-height: max(160px, min(50vh, calc(100vh - 230px)));", css)
+        self.assertIn(":has(.side-task-ask-list):not(.folded) + .side-task-asks-grip { display: block; }", css)
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        part = notes[notes.index("const SIDE_TASK_ASKS_HEIGHT"):notes.index("function sideTaskAsksSqueezed")]
+        script = """
+const kept = {}; const localStorage = {getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }};
+const window = {innerHeight: 840}; let down = null;
+const document = {addEventListener: (type, fn) => { if (type === "pointerdown") down = fn; },
+  documentElement: {classList: {contains: (name) => name === "side-drawer-page"}}};
+const sideZoomNow = () => 1;
+const make = (cls, tall) => ({classList: {_: new Set(cls), contains(n) { return this._.has(n); }, add(n) { this._.add(n); },
+  remove(n) { this._.delete(n); }}, style: {}, on: {}, getBoundingClientRect: () => ({height: tall}),
+  addEventListener(t, f) { this.on[t] = f; }, removeEventListener(t) { delete this.on[t]; }, setPointerCapture() {}});
+const cli = make(["side-task-cli"], 660), asks = make(["side-task-asks"], 370), grip = make(["side-task-asks-grip"], 10);
+asks.closest = () => cli; grip.closest = (s) => (s === ".side-task-asks-grip" ? grip : null); grip.previousElementSibling = asks;
+""" + part + """
+const drag = (from, to) => { down({button: 0, target: grip, clientY: from, preventDefault() {}});
+  grip.on.pointermove({clientY: to}); grip.on.pointerup(); };
+drag(500, 300); const up = asks.style.maxHeight, keptUp = kept["side-task-asks-height"];
+drag(300, 3000); const most = asks.style.maxHeight;
+drag(300, -3000); const least = asks.style.maxHeight;
+asks.style.maxHeight = ""; sideTaskAsksHeight(asks); const again = asks.style.maxHeight;
+drag(300, 380); asks.style.maxHeight = ""; sideTaskAsksHeight(asks);
+process.stdout.write(JSON.stringify({up, keptUp, most, least, again, tall: asks.style.maxHeight, moving: grip.classList.contains("moving")}));"""
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = json.loads(done.stdout)
+        self.assertEqual((said["up"], said["keptUp"]), ("170px", "170"), "200 px up from 370")
+        self.assertEqual(said["most"], "550px", "the lines and the prompt kept under it: its column less 110")
+        self.assertEqual(said["least"], "60px", "never under a few lines")
+        # Drawn again as the user left it - no cap by the window's height that a zoomed page reads otherwise (2026-12-12:
+        # "如果我resize了这个card, 好像会自动刷新回原size").
+        self.assertEqual(said["again"], "60px", "kept for the next look and the next task's panel")
+        self.assertEqual(said["tall"], "450px", "made taller, drawn again as tall")
+        self.assertFalse(said["moving"])
+
+    def test_what_waits_and_each_approval_card_can_be_chatted_about(self) -> None:
+        """The user, 2026-12-12: "waiting for you或者各种approval的card, 也有chat about this 按钮，我可以在主界面问"."""
+        notes = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        asks = notes[notes.index("function sideTaskAsksHtml("):notes.index("function sideTaskLook")]
+        self.assertIn('carded(one) ? "" : sideChatAboutHtml({ kind: "task", id: String(said.id || ""),', asks,
+                      "each that waits - a card drawn whole has its own")
+        card = notes[notes.index("function sideActionHtml("):notes.index("function sideCommandsRanHtml(")]
+        self.assertIn('sideChatAboutHtml({ kind: "approval", id: String(one.id || ""),', card)
+        self.assertLess(card.index("data-action-decline"), card.index('kind: "approval"'), "beside Approve and Decline")
+        # Pressed in a drawer's own window, it is the side panel's chat that takes it.
+        self.assertIn("if (SIDE_DRAWER_PAGE) sideApartSay({ chatAbout: about }); else sideChatAbout(about);\n});", notes)
+        self.assertIn("else if (said.chatAbout) sideChatAbout(said.chatAbout);", notes)
+
     def test_its_panel_as_a_cli_its_live_line_and_its_asks_folded(self) -> None:
         """The user, 2026-12-09: "能不能做成一个类似claude cli的显示界面，就是会不断的update当前的具体进度" - "面板顶部，可以
         collapse"."""
@@ -863,6 +922,7 @@ class TheTaskTests(unittest.TestCase):
         state = self.works.state(row)
         self.assertEqual(state["state"], "waiting")
         self.assertEqual(state["asks"], [{"kind": "request", "id": request["id"], "asked_at": request["created_at"],
+                                           "first_at": request["created_at"],
                                           "what": "Publish the page", "request_kind": "publish", "shows": ""}])
         self.assertEqual(self.works.progress(ident)["asks"][0]["id"], request["id"])
         # Said once in its chat, with its link.
@@ -1091,7 +1151,7 @@ class EveryThingHandedOpensItsInstructionsTests(unittest.TestCase):
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         asked = []
-        agent.app.drawer_size_notes_panel = lambda size: asked.append(size) or True
+        agent.app.drawer_size_notes_panel = lambda size, which="": asked.append(size) or True
         route = build_routes(agent.app)[("POST", "/api/notifications/drawer_size")]
         ask = lambda size: route(SimpleNamespace(get=lambda key, default=None: {"size": size}.get(key, default)))
         self.assertEqual(ask("bar"), {"placed": True})
@@ -1104,7 +1164,7 @@ class EveryThingHandedOpensItsInstructionsTests(unittest.TestCase):
         self.assertIn('const SIDE_DRAWER_SIZES = ["full", "bar"];', js)
         self.assertIn('return SIDE_DRAWER_SIZES.includes(kept) ? kept : "full"; }', js, "one left small opens whole")
         self.assertIn('event.target.closest("#side-visual .side-visual-head, .side-handed-head")', js, "every drawer's head")
-        self.assertIn("const size = sideDrawerSizeKept();", js, "opened as tall as it was left, whichever")
+        self.assertIn("const size = sideDrawerSizeKept(which);", js, "opened as tall as it was itself left")
         self.assertNotIn("side-handed-min", js, "no button for it")
         # ITS HEAD ALONE NEVER HELD TALLER (the user, 2026-11-30: "还是这么高呀" - pywebview's own least was 200 x 100)
         import inspect as _inspect
@@ -1152,7 +1212,7 @@ class EveryThingHandedOpensItsInstructionsTests(unittest.TestCase):
             self.assertEqual(app_window._DRAWER_SIZE["small_h"], 333)
         js = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
         self.assertIn('api.post("/api/side/window_drag", { which: "drawer", sides: "s" })', js)
-        self.assertIn('try { localStorage.setItem("side-drawer-size", mode); }', js, "opened as the user left it")
+        self.assertIn('try { localStorage.setItem(`side-drawer-size:${sideDrawerNow}`, mode); }', js, "opened as the user left it")
 
     def test_the_final_review_asks_whether_it_is_correct_first(self) -> None:
         """The user, 2026-11-30: "那个最后的review 不要写check the quality, 就写类似你这样的check if it's correct, and of

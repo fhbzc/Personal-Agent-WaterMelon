@@ -364,12 +364,25 @@ def private_page_open(titles: Optional[List[str]] = None) -> bool:
     except Exception:
         titles = []
     known = _page_titles()
-    said = any(is_private_page_title(one, known) for one in titles)
+    which = next((one for one in titles if is_private_page_title(one, known)), None)
+    said = which is not None
     with _lock:
         if said != _site["said"]:
             log.info("a private web page is %s", "open" if said else "no longer open")
+            if said and _debugger():
+                # WHICH WINDOW (the user, 2026-12-12: "日志里记下是哪个窗口 ... debugger生效"): a Debugger build only.
+                log.info("the private web page's window: %r", str(which)[:200])
         _site.update(at=now, said=said)
     return said
+
+
+def _debugger() -> bool:
+    """Whether this is a Debugger build - what only it logs."""
+    try:
+        from ..build_flags import debugger_available
+        return bool(debugger_available())
+    except Exception:
+        return False
 
 
 def window_not_to_read(application: Any, title: Any, config: Any = None) -> bool:
@@ -515,7 +528,9 @@ def _command_lines() -> List[str]:
 
 
 def _windows_titles() -> List[str]:
-    """The title of every window open on this desktop - minimised ones too (Windows)."""
+    """The title of every window SHOWN on this desktop - not a minimised one, which is in no picture of the screen
+    (Windows). A browser's window is titled by its tab in front only: its other tabs are not counted (the user,
+    2026-12-12: "浏览器打开好几个tab, 只算当前focal的那个")."""
     if os.name != "nt":
         return []
     try:
@@ -525,6 +540,7 @@ def _windows_titles() -> List[str]:
         titles: List[str] = []
         callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsIconic.argtypes = [wintypes.HWND]
         user32.InternalGetWindowText.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
         own = os.getpid()
@@ -536,7 +552,7 @@ def _windows_titles() -> List[str]:
             # waiting): whose it is asked first, this application's passed over, the title read as the system keeps
             # it (InternalGetWindowText), never by asking the window.
             try:
-                if user32.IsWindowVisible(hwnd):
+                if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
                     pid = wintypes.DWORD()
                     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                     if pid.value != own and user32.InternalGetWindowText(hwnd, buffer, TITLE_LONGEST)                             and buffer.value:
@@ -590,10 +606,12 @@ def private_file_open(config: Any = None, titles: Optional[List[str]] = None) ->
             if _open["key"] == key and now - _open["at"] < OPEN_FOR_SECONDS:
                 return _open["said"]
     said: Optional[Path] = None
+    by = ""
     for title in (titles if titles is not None
                   else (_windows_titles() or _platform_titles())):
         said = window_is_private("", title, config)
         if said is not None:
+            by = f"the window {str(title)[:200]!r}"
             break
     if said is None:
         for line in _command_lines():
@@ -602,11 +620,16 @@ def private_file_open(config: Any = None, titles: Optional[List[str]] = None) ->
                 if part and (os.sep in part or "/" in part):
                     said = covering(part, config)
                     if said is not None:
+                        by = f"a program's command line, {part[:200]!r}"
                         break
             if said is not None:
                 break
     if titles is None:
         with _lock:
+            if said != _open["said"] and _debugger():
+                # WHICH WINDOW (the user, 2026-12-12, "debugger生效"): a Debugger build only.
+                log.info("a privacy folder's file is %s%s", "open - by " if said is not None else "no longer open",
+                         by)
             _open.update(key=key, at=now, said=said)
     return said
 
@@ -620,6 +643,14 @@ def why_no_picture(config: Any = None) -> str:
     if private_page_open():
         return NO_PICTURE_PRIVATE_PAGE
     return ""
+
+
+def why_not_read(config: Any = None) -> str:
+    """WHY NOTHING OF THE USER'S MAY BE READ NOW, other than a picture of the screen - "" when it may: private mode
+    only. A privacy folder's file or a private page open stops only what is OF it, and a picture of the whole screen
+    it is in (`why_no_picture`) - the rest is read as ever (the user, 2026-12-12: "你只block对私密网页或者文件的读取，
+    其它都正常"). A window's own reading asks `window_not_to_read` of that window."""
+    return NO_PICTURE_PRIVATE_MODE if chosen_private_mode(config) else ""
 
 
 def withheld(why: str) -> bool:
@@ -644,4 +675,4 @@ __all__ = ["PATHS_SETTING", "MODE_SETTING", "REFUSED", "NO_PICTURE_PRIVATE_MODE"
            "address_in", "address_is_private", "share", "remember_private_page",
            "is_private_page_title", "private_page_of", "private_page_open", "window_not_to_read",
            "private_mode", "recording", "names_private", "window_is_private",
-           "private_file_open", "why_no_picture", "withheld", "forget"]
+           "private_file_open", "why_no_picture", "why_not_read", "withheld", "forget"]

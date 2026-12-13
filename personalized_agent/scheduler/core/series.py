@@ -35,6 +35,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...common.events.models import iso, parse_iso
+from .event_times import EVENT, MARGIN, event_of, kept_of, made, margin_of, read, shown_at
 from .recurrence import step
 
 log = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ SCOPES = (THIS_OCCURRENCE, WHOLE_SERIES)
 #: Fields an override may carry. Anything else belongs to the series: an
 #: occurrence is a time, not a separate task, and letting it diverge further
 #: would make "all events" unable to reach it.
-OVERRIDABLE = ("scheduled_at", "title", "description")
+OVERRIDABLE = ("scheduled_at", "title", "description", EVENT)
 
 
 def parse_block_id(raw: Any) -> Tuple[str, Optional[int]]:
@@ -223,6 +224,106 @@ def this_run(task: Any) -> Any:
                                description=entry.get("description") or task.description, task_payload=payload)
 
 
+def event_now(task: Any) -> Optional[Dict[str, Any]]:
+    """The event of the run now waiting or being told (event_times.py `event_of`) - its own, if that one alone was moved."""
+    entry = override_for(task, int(task.runs or 0)) if task.recurrence else {}
+    return read(entry.get(EVENT)) or event_of(task)
+
+
+#: THE TIMES ALREADY TOLD (the user, 2026-12-11: a weekly meeting was gone from the calendar the minute its reminder
+#: came, ten minutes before it began): each run of a repeating event kept in its metadata as it is told - its time, and
+#: its own title or words if it had them - so the calendar keeps it on its day, as it keeps a one-off. Kept as they
+#: were, not worked out from the rule: a later edit of the time or the repeat does not move what is past, and a run
+#: missed while the application was closed is not said to have been told. The newest so many.
+TOLD = "told"
+TOLD_KEPT = 60
+#: A repeating event in these states still comes: drawn at each of its times to come.
+LIVE = ("pending", "running", "disabled")
+
+
+def told_of(task: Any) -> List[Dict[str, Any]]:
+    """The runs already told, oldest first: {"at", its event's time if it has one (event_times.py), and its own "title" and
+    "description" if it had them}. Of an event that ran before they were kept, its last one, by when it last ran."""
+    kept = (task.metadata or {}).get(TOLD)
+    if isinstance(kept, list):
+        out = [dict(one, at=parse_iso(one.get("at"))) for one in kept if isinstance(one, dict)]
+        return sorted((one for one in out if one["at"] is not None), key=lambda one: one["at"])
+    index, interval = int(task.runs or 0) - 1, interval_of(task)
+    if index < 0 or interval is None or task.last_run_at is None:
+        return []
+    entry = override_for(task, index)
+    moment = parse_iso(entry.get("scheduled_at")) or grid_moment(task, index)
+    if moment is None or entry.get("skipped") or not moment <= task.last_run_at < moment + interval:
+        return []
+    return [_told(task, moment, index, entry)]
+
+
+def with_told(task: Any) -> List[Dict[str, Any]]:
+    """What `TOLD` is once `task`'s waiting run has been told: those before it, and it."""
+    index = int(task.runs or 0)
+    now = _told(task, task.scheduled_at, index, override_for(task, index))
+    return [dict(one, at=iso(one["at"])) for one in [*told_of(task), now]][-TOLD_KEPT:]
+
+
+def _told(task: Any, moment: datetime, index: int, entry: Dict[str, Any]) -> Dict[str, Any]:
+    event = entry.get(EVENT) or kept_of(task, grid_moment(task, index))
+    return {"at": moment, **{key: entry[key] for key in ("title", "description") if entry.get(key)},
+            **({EVENT: event} if event else {})}
+
+
+def told_between(task: Any, start: datetime, end: datetime) -> List[Any]:
+    """The runs told whose time on the calendar - the event's, else the reminder's - is from `start` to `end`, each as the
+    task was at it. One that has ended (completed) stands in its own row at its last time: that one is not given twice."""
+    runs = [_at(task, one["at"], one, status="completed") for one in told_of(task)
+            if not (task.status not in LIVE and one["at"] == task.scheduled_at)]
+    return [one for one in runs if start <= shown_at(one) <= end]
+
+
+def ahead_between(task: Any, start: datetime, end: datetime, limit: int = 400) -> List[Tuple[int, Any, Dict[str, Any]]]:
+    """The runs still to come whose time on the calendar is from `start` to `end`: (index, the task as it is at that run,
+    what was changed of that one alone). One deleted alone is left out."""
+    from .recurrence import occurrences
+    anchor = anchor_of(task)
+    if anchor is None or task.status not in LIVE:
+        return []
+    out, margin = [], margin_of(task.recurrence)       # one moved into the window, or reminded of outside it
+    for index, moment in occurrences(task.recurrence, anchor, 0, start - margin, end + margin, limit=limit):
+        entry = override_for(task, index)
+        if index < int(task.runs or 0) or entry.get("skipped"):
+            continue
+        run = _at(task, parse_iso(entry.get("scheduled_at")) or moment,
+                  dict(entry, **{EVENT: entry.get(EVENT) or kept_of(task, moment)}))
+        if start <= shown_at(run) <= end:
+            out.append((index, run, entry))
+    return out
+
+
+def repeating(store: Any, start: datetime) -> List[Any]:
+    """The repeating events that may have a run from `start` on, to come or told: those that still come, wherever their
+    next run is, and those ended or closed since."""
+    found: Dict[str, Any] = {}
+    for rows in [store.list(status=status, limit=1000) for status in LIVE] + [store.list(start=start - MARGIN, limit=2000)]:
+        for task in rows:
+            if task.recurrence and task.execution_type == "notification":
+                found.setdefault(task.id, task)
+    return list(found.values())
+
+
+def _at(task: Any, moment: datetime, entry: Dict[str, Any], status: str = "") -> Any:
+    """The task as it is at one of its runs: that run's time and its event's, and its own title and words if it has them."""
+    import dataclasses
+    event = read(entry.get(EVENT))
+    metadata = {key: value for key, value in (task.metadata or {}).items() if key != EVENT}
+    if event is not None:
+        metadata[EVENT] = made(event["starts"], event["ends"], event["ends_guess"], event["why"], own=True)
+    payload = dict(task.task_payload or {})
+    if entry.get("description"):
+        payload["message"] = entry["description"]
+    return dataclasses.replace(task, scheduled_at=moment, title=entry.get("title") or task.title, task_payload=payload,
+                               description=entry.get("description") or task.description, status=status or task.status,
+                               metadata=metadata)
+
+
 #: "This and the ones after" - the third choice every calendar offers, beside "this one" and "all".
 FOLLOWING = "following"
 
@@ -230,4 +331,5 @@ FOLLOWING = "following"
 __all__ = ["SERIES_ANCHOR", "OVERRIDES", "THIS_OCCURRENCE", "WHOLE_SERIES", "SCOPES", "FOLLOWING",
            "OVERRIDABLE", "parse_block_id", "interval_of", "anchor_of", "grid_moment",
            "overrides_of", "override_for", "is_skipped", "with_override", "skip",
-           "apply_override", "next_unskipped", "next_on_grid", "this_run"]
+           "apply_override", "next_unskipped", "next_on_grid", "this_run",
+           "EVENT", "event_now", "TOLD", "LIVE", "told_of", "with_told", "told_between", "ahead_between", "repeating"]

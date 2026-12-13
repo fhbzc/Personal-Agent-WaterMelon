@@ -283,7 +283,7 @@ class TheLiveEndpointTests(_LiveBase):
         live = self._get("/api/work/live", {"run": said["run"], "since": 0})
         self.assertEqual(set(live), {"run", "events", "last", "state", "status", "pending",
                                      "requests", "progress", "resumes_from", "contract",
-                                     "calls"})
+                                     "calls", "todos"})
         # The contract in force, in a line, for the session's head.
         self.assertEqual(live["contract"], {"goal": "notes.md says hello", "branch": "main",
                                             "since": "v1", "done": 1, "total": 1,

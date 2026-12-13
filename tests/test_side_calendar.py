@@ -35,6 +35,10 @@ def _day(moment: datetime) -> str:
     return moment.astimezone().date().isoformat()
 
 
+# The page's linkify as these parts need it: a web address made a link (the whole one is notes.js's own).
+LINKIFY = 'const linkify = (s) => s.replace(/https?:[/][/][^ <]+/g, (u) => `<a href="${u}">${u}</a>`);'
+
+
 class TheAgendaRouteTests(unittest.TestCase):
 
     def setUp(self) -> None:
@@ -220,7 +224,7 @@ class TheRailTabTests(unittest.TestCase):
                 {"id": f"task_d{n}", "title": f"Net mend {n}", "time": f"1{n}:00", "status": "pending"} for n in range(5)]}]}
         script = ("const document = {documentElement: {lang: 'en-US'}};"
                   "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
-                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;\n" + part + """
+                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;" + LINKIFY + "\n" + part + """
 const said = %s;
 const grid = sideCalGrid("2026-11");
 const month = sideCalendarHtml(said);
@@ -308,7 +312,7 @@ process.stdout.write(JSON.stringify({grid, month, chosen, december, open, closed
                "recurrence": {"every_seconds": 172800, "count": 5}, "runs": 2}
         script = ("const document = {documentElement: {lang: 'en-US'}};"
                   "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
-                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;\n" + part + """
+                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;" + LINKIFY + "\n" + part + """
 const one = %s;
 const plain = sideCalEventHtml(one, true);
 const paused = sideCalEventHtml({...one, status: "disabled"}, true);

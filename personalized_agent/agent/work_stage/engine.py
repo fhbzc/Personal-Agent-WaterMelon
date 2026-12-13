@@ -108,7 +108,9 @@ class RunEngine:
                 self.work.unwait(unit["id"])
             except Exception:
                 log.debug("a session's run could not be taken out of the queue", exc_info=True)
-            return {"error": f"no room for it now ({said.get('why') or 'waiting'}) - asked again later"}
+            # NO ROOM IS NO NEWS OF THE PROJECT (the user, 2026-12-13): marked, so it is not written into its context.
+            return {"error": f"no room for it now ({said.get('why') or 'waiting'}) - asked again later",
+                    "no_room": True}
         return said
 
     def _unconfined(self, session: Dict[str, Any]) -> bool:
@@ -131,7 +133,7 @@ class RunEngine:
                                stage={"project": str(session["project"]), "title": str(session.get("title") or "")})
         said = self._taken_out_of_the_queue(unit, said)
         if said.get("error"):
-            return {"error": str(said["error"])}
+            return {"error": str(said["error"]), **({"no_room": True} if said.get("no_room") else {})}
         return {"run": str(said.get("run") or ""), "unit": unit["id"], "folder": str(said.get("folder") or "")}
 
     def carry_on(self, session: Dict[str, Any], words: str, urgent: bool) -> Dict[str, Any]:
@@ -145,7 +147,7 @@ class RunEngine:
                                       unconfined=self._unconfined(session))
         said = self._taken_out_of_the_queue(unit, said)
         if said.get("error"):
-            return {"error": str(said["error"])}
+            return {"error": str(said["error"]), **({"no_room": True} if said.get("no_room") else {})}
         return {"run": str(said.get("run") or run_id), "unit": unit["id"]}
 
     def tell(self, run_id: str, words: str) -> bool:

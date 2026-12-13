@@ -391,6 +391,44 @@ class TheDesktopUsesItTests(unittest.TestCase):
             DesktopAgent._side_tab_at_start(desk)
             self.assertEqual(shown, [True], "the panel open already: no tab")
 
+    def test_no_tab_while_the_panel_is_on_its_way_in_at_the_start(self) -> None:
+        """2026-12-11: "现在屏幕右边这个蓝色的按钮" - the panel brought in at the start shows once its host is up; the tab
+        put out meanwhile stayed beside it."""
+        import os
+        import time
+        from types import SimpleNamespace
+
+        from personalized_agent.ui.desktop import DesktopAgent
+        shown, later = [], []
+        desk = SimpleNamespace(_notes_open_now=lambda: False, _notes_on_a_mac=lambda: True,
+                               _side_coming_at=time.monotonic(), NOTES_COMING_SECONDS=15.0, SIDE_TAB_AGAIN_MS=1000,
+                               root=SimpleNamespace(after=lambda ms, then: later.append(then)))
+        with mock.patch.dict(os.environ, {"PA_NO_DIALOGS": ""}), \
+                mock.patch.object(DesktopAgent, "_show_side_tab", lambda self: shown.append(self._side_tab_on)):
+            DesktopAgent._side_tab_at_start(desk)
+            self.assertEqual((shown, len(later)), ([], 1), "on its way in: looked at again")
+            desk._notes_open_now = lambda: True
+            later.pop()()
+            self.assertEqual((shown, later), ([], []), "in: no tab")
+            desk._notes_open_now, desk._side_coming_at = (lambda: False), time.monotonic() - 20
+            DesktopAgent._side_tab_at_start(desk)
+            self.assertEqual(shown, [True], "never came in: its tab after all")
+
+    def test_the_panel_shown_its_tab_beside_it_is_put_away(self) -> None:
+        import inspect
+        from types import SimpleNamespace
+
+        from personalized_agent.ui.desktop import DesktopAgent
+        self.assertIn("DesktopAgent._no_tab_beside_it(self)", inspect.getsource(DesktopAgent._watch_notes))
+        hidden = []
+        with mock.patch.object(DesktopAgent, "_hide_side_tab", lambda self: hidden.append(1)):
+            out = SimpleNamespace(_side_tab_on=True, _tab_for_cover=False)
+            DesktopAgent._no_tab_beside_it(out)
+            self.assertEqual((out._side_tab_on, hidden), (False, [1]))
+            covered = SimpleNamespace(_side_tab_on=True, _tab_for_cover=True)
+            DesktopAgent._no_tab_beside_it(covered)
+            self.assertEqual((covered._side_tab_on, hidden), (True, [1]), "covered by another window: kept")
+
     def test_it_comes_in_by_itself_once_the_application_is_up(self) -> None:
         """2026-12-10: "下次打开的时候的sidebar默认是打开的(expanded)"."""
         import inspect
@@ -1144,6 +1182,42 @@ class TheDrawersOwnWindowTests(unittest.TestCase):
         self.assertTrue(self.aw.drawer_apart_size_titled({"Side"}, {"Drawer"}, "full"))
         self.assertEqual(self.rects[self.DRAWER_H], (350, 220, 850, 920))
 
+    def test_its_head_s_height_is_never_its_height_whole(self) -> None:
+        """The user, 2026-12-11: "work panel经常性变成最小化的size" - its head pressed while it was its head alone: made
+        whole by the press before the same press's hold was let go, and 38 kept as its height whole. Opened whole it was
+        its head, and pressed, its head again."""
+        bar = self.aw.DRAWER_BAR
+        self.aw._DRAWER_SIZE.update(mode="full", box=(300, 200, 500, 700))      # whole already, by the press
+        self.assertEqual(self.aw.drawer_let_go((300, 200, 500, bar)), (300, 200, 500, 700))
+        self.assertEqual(self.aw.drawer_let_go((300, 200, 500, 600), sized=False), (300, 200, 500, 700), "only moved")
+        self.assertEqual(self.aw.drawer_let_go((300, 200, 500, 600), sized=True), (300, 200, 500, 600))
+        # One kept so before this: opened down to the foot of the screen, and whole again by its head.
+        self.aw._DRAWER_SIZE.update(mode="full", box=(300, 200, 500, bar))
+        with mock.patch.object(self.aw, "on_a_screen", return_value=True), \
+                mock.patch.object(self.aw, "_work_area", return_value=(0, 0, 1920, 1040)):
+            self.assertTrue(self.aw.drawer_apart_titled({"Side"}, {"Drawer"}, 600))
+            self.assertEqual(self.rects[self.DRAWER_H], (300, 200, 800, 1040))
+            self.assertTrue(self.aw.drawer_apart_size_titled({"Side"}, {"Drawer"}, "bar"))
+            self.assertEqual(self.rects[self.DRAWER_H], (300, 200, 800, 200 + bar))
+            self.assertTrue(self.aw.drawer_apart_size_titled({"Side"}, {"Drawer"}, "full"))
+        self.assertEqual(self.rects[self.DRAWER_H], (300, 200, 800, 1040))
+
+    def test_a_hold_let_go_unmoved_keeps_nothing(self) -> None:
+        self.rects[self.DRAWER_H] = (300, 200, 800, 900)
+        for pointer, kept in (((10, 10), None), ((40, 10), (330, 200, 500, 700))):
+            keys, places, said = [0x8000, 0], [(10, 10), pointer], []
+            self.fake.user32.GetSystemMetrics.return_value = 0
+            self.fake.user32.GetAsyncKeyState.side_effect = lambda _key: keys.pop(0)
+
+            def where(ref):
+                ref._obj.x, ref._obj.y = places.pop(0)
+                return 1
+            self.fake.user32.GetCursorPos.side_effect = where
+            with mock.patch.object(self.aw.threading, "Thread", side_effect=lambda target, **_more:
+                                   mock.Mock(start=target)):
+                self.assertTrue(self.aw.drag_edges_titled({"Drawer"}, "move", (320, 200), said.append))
+            self.assertEqual(said, [kept])
+
 
 class TheChatNeverMovesTests(unittest.TestCase):
     """The page's side (notes.js sideOpenAside): the drawer's own window asked for FIRST - this page's layout and its
@@ -1230,12 +1304,12 @@ sideOpenAside().then((apart) => process.stdout.write(JSON.stringify({ apart, ste
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         asked = []
-        agent.app.drawer_apart_notes_panel = lambda width, size="full": asked.append(width) or True
+        agent.app.drawer_apart_notes_panel = lambda width, size="full", which="": asked.append(width) or True
         route = build_routes(agent.app)[("POST", "/api/notifications/panel_drawer")]
         ask = lambda body: SimpleNamespace(get=lambda key, default=None: body.get(key, default))   # noqa: E731
         self.assertEqual(route(ask({"width": 600, "apart": True})), {"out": True, "apart": True})
         self.assertEqual(asked, [600])
-        agent.app.drawer_apart_notes_panel = lambda width, size="full": False
+        agent.app.drawer_apart_notes_panel = lambda width, size="full", which="": False
         self.assertEqual(route(ask({"width": 600, "apart": True})), {"out": False, "apart": False})
 
     def test_the_desktop_shows_and_hides_it(self) -> None:

@@ -1017,6 +1017,31 @@ WITHDRAW_ACTION = ("TAKE AWAY A CARD OF YOURS THAT IS NO LONGER NEEDED - one sti
 WITHDRAW_ACTION_SCHEMA = {"type": "object", "properties": {
     "id": {"type": "string", "description": "the card's id (areq_...)"},
     "why": {"type": "string", "description": "why it is no longer needed, in a line"}}, "required": ["id", "why"]}
+#: ONE OF YOUR QUESTIONS NO LONGER NEEDED (app.withdraw_work_question; the user, 2026-12-12).
+WITHDRAW_QUESTION = ("TAKE BACK A QUESTION OF YOURS THE USER NEED NOT ANSWER ANY MORE - one you asked (ask_user) that "
+                     "is still open: what they said since - a new request, a change of plan, the thing done another "
+                     "way - makes its answer needless. Whenever you find one so, take it back at once (id, why - a line "
+                     "the user sees in its place), so it no longer waits for them. Never one whose answer you still "
+                     "need: that one stays; to change its words, ask_user with same_as.")
+WITHDRAW_QUESTION_SCHEMA = {"type": "object", "properties": {
+    "id": {"type": "string", "description": "the question's id (ap_...), as your open questions are given you"},
+    "why": {"type": "string", "description": "why it need not be answered now, in a line"}}, "required": ["id", "why"]}
+#: ITS TO-DO LIST, SHOWN TO THE USER (runner.Run._keep_todos; the user, 2026-12-12: "能不能维持一个状态栏，让我知道他现在在做
+#:什么，还有什么to do" - "好"): for the user's eyes only - kept apart from the run's record, never given back to it.
+UPDATE_TODOS = ("YOUR TO-DO LIST, SHOWN TO THE USER as what you are doing now and what is left - give the whole list "
+                "each time (it replaces the last). Keep it up to date: when you begin; when the user's words bring "
+                "something new (add it at once); when you start one (in_progress - one at a time) and when you finish "
+                "it (completed); one no longer to be done: dropped, with why. Waiting for the user on one: pending, "
+                "with why. A few words each, in the user's language. It is only shown to them - it changes nothing "
+                "of your work and is not a report.")
+UPDATE_TODOS_SCHEMA = {"type": "object", "properties": {
+    "todos": {"type": "array", "items": {"type": "object", "properties": {
+        "text": {"type": "string", "description": "the to-do, in a few words"},
+        "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "dropped"]},
+        "why": {"type": "string", "description": "dropped, or waiting: why, in a line"}},
+        "required": ["text", "status"]}}}, "required": ["todos"]}
+#: At most so many to-dos, so many characters each.
+TODOS_MOST, TODO_CHARS = 30, 200
 REQUEST_ACTION = ("ASK THE USER'S CLICK FOR ONE ACTION - a message sent, an invitation, something deleted or "
                   "published waits for their press in their side panel (signing in with a kept account does not: "
                   "use_account login); nothing you or a page says is their yes. A missing account: use_account "
@@ -1214,6 +1239,8 @@ class WorkTools:
             "use_account": self.use_account,
             "request_action_approval": self.request_action_approval,
             "withdraw_action_request": self.withdraw_action_request,
+            "withdraw_question": self.withdraw_question_now,
+            "update_todos": self.update_todos_now,
             "hand_screen_step_to_chat": self.hand_screen_step_to_chat,
             "report_to_chat": self.report_to_chat_tool,
             "run_with_my_login": self.run_with_my_login,
@@ -1279,6 +1306,10 @@ class WorkTools:
         #: THE QUESTIONS THIS WORK STILL HAS OPEN WITH THE USER (app.work_questions; the user, 2026-11-24): `(also="")` ->
         #: [{id, question, choices, at, status, answer}] - `also` that one whatever it became. None: none known here.
         self.asked_questions: Optional[Callable[..., List[Dict[str, Any]]]] = None
+        #: ONE OF THEM TAKEN BACK (app.withdraw_work_question): `(id, why)` -> {"withdrawn"} or {"error"}. None: none here.
+        self.withdraw_question: Optional[Callable[[str, str], Dict[str, Any]]] = None
+        #: ITS TO-DO LIST KEPT TO BE SHOWN (runner.Run._keep_todos): `([{text, status, why}])`. None: shown nowhere here.
+        self.keep_todos: Optional[Callable[[List[Dict[str, str]]], Any]] = None
         #: COMMANDS RUN AS THE USER (run_with_my_login): the application's runner, the user's rules' config, the folders
         #: never run in - None / [] where none (a debugger's way, a test).
         self.run_as_user: Optional[Callable[[List[List[str]], str], Dict[str, Any]]] = None
@@ -1757,6 +1788,11 @@ class WorkTools:
             # A CARD OF YOURS NO LONGER NEEDED, TAKEN AWAY (the user, 2026-12-01: "给工作一个撤回自己待批卡的工具；它说'这张
             # 不需要了'时，必须真的撤掉" - "这个要的").
             ToolSpec("withdraw_action_request", WITHDRAW_ACTION, WITHDRAW_ACTION_SCHEMA),
+            # A QUESTION OF YOURS NO LONGER NEEDED, TAKEN BACK (the user, 2026-12-12: "在我给了新需求之后，模型为什么不能直接
+            # deactivate这个" - "我觉得这个比较好").
+            ToolSpec("withdraw_question", WITHDRAW_QUESTION, WITHDRAW_QUESTION_SCHEMA),
+            # ITS TO-DO LIST, SHOWN TO THE USER (the user, 2026-12-12: "能不能维持一个状态栏" - "好").
+            ToolSpec("update_todos", UPDATE_TODOS, UPDATE_TODOS_SCHEMA),
             ToolSpec("hand_screen_step_to_chat", HAND_SCREEN_STEP, HAND_SCREEN_STEP_SCHEMA),
             ToolSpec("report_to_chat", REPORT_TO_CHAT, REPORT_TO_CHAT_SCHEMA),
             ToolSpec("run_with_my_login", RUN_WITH_MY_LOGIN, RUN_WITH_MY_LOGIN_SCHEMA),
@@ -2363,6 +2399,43 @@ class WorkTools:
             return {"error": "no such card" if row is None else f"not withdrawn: it is {row['status']}, or not this "
                                                                  "work's own"}
         return {"withdrawn": ident, "said": "taken away from the user's side panel, with your why"}
+
+    def withdraw_question_now(self, args: Dict[str, Any]) -> Any:
+        """A question of this work's still open, taken back by it - with why, shown in its place."""
+        hook = getattr(self, "withdraw_question", None)
+        if hook is None:
+            return {"error": "no questions here"}
+        ident, why = str(args.get("id") or "").strip(), " ".join(str(args.get("why") or "").split())
+        if not ident or not why:
+            return {"error": "give the question's id and why it need not be answered now"}
+        done = hook(ident, why) or {}
+        if done.get("error"):
+            return {"error": f"not taken back: {done['error']}"}
+        return {"withdrawn": ident, "said": "taken back - it no longer waits for the user; your why is shown in its place"}
+
+    def update_todos_now(self, args: Dict[str, Any]) -> Any:
+        """Its to-do list, kept to be shown to the user - the whole of it, as given."""
+        todos = args.get("todos")
+        if not isinstance(todos, list):
+            return {"error": "todos: the whole list - each {text, status}"}
+        kept: List[Dict[str, str]] = []
+        for one in todos[:TODOS_MOST]:
+            if not isinstance(one, dict):
+                continue
+            text = " ".join(str(one.get("text") or "").split())[:TODO_CHARS]
+            status = str(one.get("status") or "pending").strip().lower()
+            if not text:
+                continue
+            item = {"text": text, "status": status if status in ("pending", "in_progress", "completed", "dropped")
+                    else "pending"}
+            why = " ".join(str(one.get("why") or "").split())[:TODO_CHARS]
+            if why:
+                item["why"] = why
+            kept.append(item)
+        hook = getattr(self, "keep_todos", None)
+        if callable(hook):
+            hook(kept)
+        return {"kept": len(kept), "said": "shown to the user"}
 
     def request_action_approval(self, args: Dict[str, Any]) -> Any:
         """ONE ACTION ASKED OF THE USER'S CLICK IN THEIR SIDE PANEL (common/action_requests.py; the user, 2026-11-22):

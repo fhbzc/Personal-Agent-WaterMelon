@@ -287,6 +287,10 @@ class ModelRequest:
     #: Told the reply so far as it is written, where the provider can: all of
     #: the text of the message under way, "" as a new one begins.
     on_text: Optional[Callable[[str], None]] = field(default=None, repr=False, compare=False)
+    #: THE CLIENT'S OWN TOOLS, TOLD AS EACH COMES BACK (the user, 2026-12-12), where the client has tools of its own
+    #: (Claude Code's Edit, Write, Bash ...): {"name", "input", "result"} of each once its result is in - so that a run
+    #: cut off keeps what it did. None: the response alone says them.
+    on_client_call: Optional[Callable[[Dict[str, Any]], None]] = field(default=None, repr=False, compare=False)
     #: ONE LIVE SESSION FOR A CONVERSATION (the user, 2026-11-22: "这些都可以" - models/providers/claude_live.py), for a
     #: provider that keeps one (Claude Code): {"key", "system" (without what changes from turn to turn), "opening" (the
     #: conversation so far, for a session begun now), "opening_pictures", "since" (what was said that the session has not

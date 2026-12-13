@@ -78,7 +78,7 @@ class ThePageTests(unittest.TestCase):
     def test_back_to_notifications_after_twenty_minutes_unused_with_the_panel_out(self) -> None:
         page = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn("SIDE_UNUSED_MS = 20 * 60 * 1000", page)
-        body = page[page.index("async function sideUnusedTick"):page.index("setInterval(sideUnusedTick")]
+        body = page[page.index("async function sideUnusedTick"):page.index("sideEvery(sideUnusedTick")]
         self.assertIn("if (!sideUnusedCounting) return;", body)
         counting = page[page.index("function sideUnusedNow"):page.index("function sideUnusedSettle")]
         self.assertIn("!sidePanelAway()", counting, "only with the panel out")
@@ -105,7 +105,7 @@ class ThePageTests(unittest.TestCase):
         self.assertIn('routes.pop(("POST", "/api/side/unused_trail"), None)', routes)
         self.assertIn("sideAutoTurn()", body, "seen to turn (2026-12-03: 自动切回要加个动画)")
         self.assertIn("side-notes-dropping", (WEB / "styles.css").read_text(encoding="utf-8"))
-        turn = page[page.index("function sideAutoTurn"):page.index("setInterval(sideUnusedTick")]
+        turn = page[page.index("function sideAutoTurn"):page.index("sideEvery(sideUnusedTick")]
         self.assertIn('sideNotesOpen(true, "the chat unused")', turn)
         self.assertIn("side-input", body, "never with words not sent")
 

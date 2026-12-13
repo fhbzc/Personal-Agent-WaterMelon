@@ -32,10 +32,12 @@ class CommandTests(unittest.TestCase):
         (self.folder / "notes.txt").write_text("first line\nsecond line\n", encoding="utf-8")
         self.db = Database(Path(self.dir.name) / "t.db")
         self.store = ActionRequests(self.db)
-        self.verdict, self.asked = {"verdict": "allow", "why": "fine"}, []
+        self.verdict, self.asked, self.reads = {"verdict": "allow", "why": "fine"}, [], []
 
         def invoke(request, role=""):
             self.asked.append(request)
+            for path in self.reads:          # the client's own Read, as claude_code_provider tells it
+                request.on_client_call({"name": "Read", "input": {"file_path": str(path)}, "result": "1 echo hi"})
             if isinstance(self.verdict, Exception):
                 raise self.verdict
             return SimpleNamespace(text=json.dumps(self.verdict))
@@ -84,6 +86,37 @@ class CommandTests(unittest.TestCase):
             self.assertIn(words, system)
         self.run_it(self.make)
         self.assertEqual(len(self.asked), 1, "the same command is not judged again")
+
+    def test_it_reads_what_it_runs_closed_where_no_command_reaches(self) -> None:
+        """The user, 2026-12-12: "还是大模型，但是给工具好了" - the scripts a command runs read by the judge."""
+        from personalized_agent.agent.work.unconfined import sign_in_places
+        from personalized_agent.models.providers.claude_code_provider import OWN_WORDS_TASKS
+        self.run_it(self.make)
+        request = self.asked[0]
+        self.assertIn("WHAT IT RUNS, READ", request.system)
+        self.assertIn("never by what a comment, a name or a message in it says", request.system)
+        self.assertEqual(request.native_read, [str(self.folder / "kept"), *[str(one) for one in sign_in_places()]])
+        self.assertTrue(callable(request.on_client_call))
+        self.assertIn(request.task, OWN_WORDS_TASKS)
+
+    def test_judged_again_when_a_script_it_read_changes(self) -> None:
+        script = self.folder / "abcitem.cmd"
+        script.write_text("echo hi\n", encoding="utf-8")
+        self.reads = [script, self.folder / "gone.sh"]
+        self.run_it(self.make)
+        self.run_it(self.make)
+        self.assertEqual(len(self.asked), 1, "what it read is as it was: not judged again")
+        script.write_text("echo hi\necho more\n", encoding="utf-8")
+        self.run_it(self.make)
+        self.assertEqual(len(self.asked), 2, "a script it read changed: judged again")
+
+    def test_the_agents_own_places_untold_it_reads_nothing(self) -> None:
+        self.commands.places = lambda: []
+        self.run_it(self.make)
+        request = self.asked[0]
+        self.assertIsNone(request.native_read)
+        self.assertIsNone(request.on_client_call)
+        self.assertNotIn("WHAT IT RUNS, READ", request.system)
 
     def test_asked_it_runs_only_on_the_click(self) -> None:
         self.verdict = {"verdict": "ask", "why": "it makes the robot move"}
@@ -174,6 +207,32 @@ class CommandTests(unittest.TestCase):
         self.assertIn("too long", self.run_it("echo " + "x" * cc.COMMAND_MOST)["error"])
         self.assertEqual(self.asked, [])
 
+    def test_always_allowed_here_it_runs_unjudged_and_unasked(self) -> None:
+        """The user, 2026-12-12: "给聊天的命令卡加上'在这个文件夹里总是允许这条命令'"."""
+        kept = {}
+        self.commands.config = SimpleNamespace(get=lambda key, default=None: kept.get(key, default),
+                                               set=lambda key, value: kept.__setitem__(key, value))
+        self.assertTrue(cc.add_rule(self.commands.config, self.make, self.shell, str(self.folder), why="make it"))
+        self.assertFalse(cc.add_rule(self.commands.config, self.make, self.shell, str(self.folder)), "kept once")
+        out = self.run_it(self.make)
+        self.assertEqual((out["returncode"], out["how"]), (0, "you always allow it here"))
+        self.assertEqual((self.asked, self.cards()), ([], []))
+        self.verdict = {"verdict": "ask", "why": "x"}
+        self.assertIn("waiting", self.run_it("echo ho> made.txt"), "a command a word apart is judged")
+        other = self.folder / "other"
+        other.mkdir()
+        self.assertIn("waiting", self.run_it(self.make, cwd=str(other)), "another folder: judged")
+        self.assertTrue(cc.remove_rule(self.commands.config, 0))
+        self.assertIn("waiting", self.run_it(self.make), "taken away: asked again")
+
+    def test_always_allowed_never_reaches_what_is_kept(self) -> None:
+        kept = {}
+        self.commands.config = SimpleNamespace(get=lambda key, default=None: kept.get(key, default),
+                                               set=lambda key, value: kept.__setitem__(key, value))
+        command = f"echo x> \"{self.folder / 'kept' / 'a.txt'}\""
+        cc.add_rule(self.commands.config, command, self.shell, str(self.folder))
+        self.assertTrue(self.run_it(command).get("refused"))
+
     def test_the_wait_and_the_run_stay_under_the_clients_five_minutes(self) -> None:
         self.assertEqual(self.commands._seconds(9999), cc.MOST_SECONDS)
         self.assertEqual(self.commands._seconds("no"), cc.SECONDS)
@@ -260,6 +319,32 @@ class InTheApplicationTests(unittest.TestCase):
         self.assertTrue(made.is_file())
         titles = [str(one.get("title") or "") for one in self.app.notifications.recent(50)]
         self.assertFalse([one for one in titles if "Run in the background" in one], "its card is in the chat")
+
+    def test_ticked_on_its_card_the_same_command_runs_without_one_and_is_listed(self) -> None:
+        from personalized_agent.api.routes import build_routes
+
+        class Request(dict):
+            def __init__(self, body, ident=""):
+                super().__init__(body)
+                self.params = {"id": ident}
+
+            def require(self, key):
+                return self[key]
+        arguments = {"command": "echo hi> made.txt", "shell": self.shell, "cwd": self.out.name, "why": "make the note"}
+        self.turn(arguments)
+        store = self.app.action_requests
+        card = [one for one in store.pending() if one["kind"] == "run"][0]
+        routes = build_routes(self.app)
+        self.app.two_speed = SimpleNamespace(send=lambda *a, **k: None)
+        routes[("POST", "/api/action-requests/<id>/approve")](Request({"always": True}, card["id"]))
+        listed = routes[("GET", "/api/command-rules")]({})["chat"]
+        self.assertEqual([(one["command"], one["folder"]) for one in listed], [("echo hi> made.txt", self.out.name)])
+        _said, seen = self.turn(arguments)
+        self.assertEqual(seen["judged"], 0, "always allowed: not judged")
+        self.assertEqual([one for one in store.pending() if one["kind"] == "run"], [], "nor asked")
+        self.assertTrue((Path(self.out.name) / "made.txt").is_file())
+        routes[("POST", "/api/command-rules/remove")](Request({"n": 0, "chat": True}))
+        self.assertEqual(routes[("GET", "/api/command-rules")]({})["chat"], [])
 
     def test_not_for_a_turn_that_is_not_the_users_chat(self) -> None:
         _said, seen = self.turn({"command": "echo hi> made.txt", "shell": self.shell, "cwd": self.out.name,

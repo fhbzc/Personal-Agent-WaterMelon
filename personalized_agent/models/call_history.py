@@ -118,13 +118,22 @@ class CallHistory:
                 day.mkdir(parents=True, exist_ok=True)
                 with gzip.open(target, "wt", encoding="utf-8") as out:
                     json.dump(record, out, ensure_ascii=False, default=str)
-                if self._pruned_on != now.strftime("%Y-%m-%d"):
-                    self._pruned_on = now.strftime("%Y-%m-%d")
-                    self.prune(now)
+                due = self._pruned_on != now.strftime("%Y-%m-%d")
+                self._pruned_on = now.strftime("%Y-%m-%d")
+            if due:
+                # BESIDE THE CALL, NEVER BEFORE ITS ANSWER (2026-12-11): the thousands of files kept are counted through -
+                # held here, the first answer after a start came 2.8 s late, and every other call waited with it.
+                threading.Thread(target=self._prune_quietly, args=(now,), name="call-history-prune", daemon=True).start()
             return target
         except Exception:
             log.warning("a model call could not be kept for testing", exc_info=True)
             return None
+
+    def _prune_quietly(self, now: datetime) -> None:
+        try:
+            self.prune(now)
+        except Exception:
+            log.warning("the model calls kept for testing could not be gone through", exc_info=True)
 
     def prune(self, now: Optional[datetime] = None) -> List[str]:
         """The days past KEEP_DAYS gone; then, past MOST_BYTES, the oldest days."""

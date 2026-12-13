@@ -374,10 +374,10 @@ class TheSidePanelsBarTests(unittest.TestCase):
         self.assertLess(page.index('id="side-model"'), page.index('id="side-usage"'))
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn('said = await api.get("/api/usage/budget")', notes)
-        self.assertIn("setInterval(() => { if (!document.hidden) sideUsageBar(); }, 60000);", notes)
+        self.assertIn("sideEvery(() => { if (!document.hidden) sideUsageBar(); }, 60000, true);", notes)
         self.assertIn("sideModelAttention(); sideUsageBar(); } });", notes, "again as the panel comes back")
         # Apart: the model's own line never says tokens, the token bar never says sign in.
-        bar = _between(notes, "async function sideUsageBar()", "setInterval(")
+        bar = _between(notes, "async function sideUsageBar()", "sideEvery(")
         self.assertNotIn("sign", bar.lower())
         self.assertIn('"No subscription for the model"', notes)
 

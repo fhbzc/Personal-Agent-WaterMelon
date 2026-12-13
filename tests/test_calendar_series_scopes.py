@@ -29,6 +29,10 @@ from personalized_agent.scheduler.core import series
 WEB = support.ROOT / "personalized_agent" / "api" / "web"
 
 
+# The page's linkify as these parts need it: a web address made a link (the whole one is notes.js's own).
+LINKIFY = 'const linkify = (s) => s.replace(/https?:[/][/][^ <]+/g, (u) => `<a href="${u}">${u}</a>`);'
+
+
 class _Ask:
     def __init__(self, body):
         self.body = body
@@ -172,6 +176,120 @@ class TheBlocksAndScopesTests(_Base):
         self.assertTrue(all(one["status"] == "disabled" for one in self.blocks() if one.get("series") == task.id))
 
 
+class TheTimesAlreadyToldTests(_Base):
+    """The user, 2026-12-11: a weekly meeting was gone from the calendar the minute its reminder came, before it began -
+    and the agent, reading the calendar, took the time as free."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.start = self.now - timedelta(seconds=40)           # its reminder due just now
+
+    def agenda(self):
+        first = (self.now - timedelta(days=30)).astimezone().date()
+        return self.routes[("GET", "/api/calendar/agenda")](_Ask({
+            "from": first.isoformat(), "to": (first + timedelta(days=60)).isoformat()}))
+
+    def mine(self, task):
+        return [one for one in self.blocks() if str(one["id"]).startswith(task.id)]
+
+    def read(self, **asked):
+        return [one for one in self.app.agent.tools.call("calendar_read", asked)["events"]]
+
+    def step(self, task):
+        self.scheduler.store.claim(task)
+        self.scheduler.store.complete(task.id, "told")
+        self.scheduler._repeat_if_due(task, "completed")         # as a tick gives it: read before it was claimed
+        return self.scheduler.store.get(task.id)
+
+    def test_told_it_stays_on_its_day(self) -> None:
+        task = self.weekly()
+        after = self.step(task)
+        self.assertEqual(after.metadata["last_result"], "told", "what else is kept of it stays")
+        first, second = self.mine(task)[:2]
+        self.assertEqual((first["at"], first["status"], first["told"], first["past"]),
+                         (self.start.isoformat(), "completed", True, True))
+        self.assertNotIn("series", first)
+        self.assertEqual((second["id"], second["status"], second["first"]), (f"{task.id}#1", "pending", True))
+        self.assertEqual(len({one["id"] for one in self.mine(task)}), len(self.mine(task)))
+
+    def test_the_agent_reads_every_time_of_it(self) -> None:
+        task = self.weekly()
+        self.step(task)
+        told, *ahead = [one for one in self.read() if one["id"] == task.id]
+        from personalized_agent.common.times import shown
+        self.assertEqual((told["start"], told["state"]), (shown(self.start), "told already"))
+        self.assertEqual([one["start"] for one in ahead],
+                         [shown(self.start + timedelta(days=days)) for days in (7, 14)])
+        self.assertEqual({one["state"] for one in ahead}, {"open"})
+        later = (self.start + timedelta(days=21)).astimezone().date().isoformat()
+        self.assertEqual(len([one for one in self.read(start=later, end=later) if one["id"] == task.id]), 1,
+                         "a day past its next time")
+
+    def test_one_that_comes_often_does_not_fill_the_read(self) -> None:
+        from personalized_agent.scheduler.core import agent_calendar
+        self.scheduler.create_task(ScheduledTask(
+            title="Tide gauge", scheduled_at=self.now + timedelta(minutes=5), task_payload={"notify_user": True},
+            recurrence={"every_seconds": 1800}))
+        dentist = self.scheduler.create_task(ScheduledTask(
+            title="Dentist", scheduled_at=self.now + timedelta(days=9), task_payload={"notify_user": True}))
+        said = self.read()
+        self.assertEqual(len([one for one in said if one["title"] == "Tide gauge"]), agent_calendar.MOST_AHEAD)
+        self.assertIn(dentist.id, [one["id"] for one in said])
+
+    def test_one_told_before_they_were_kept(self) -> None:
+        task = self.weekly()
+        self.scheduler.store.update(task.id, runs=1, scheduled_at=self.start + timedelta(days=7),
+                                    last_run_at=self.start + timedelta(seconds=42))
+        self.assertEqual(self.mine(task)[0]["at"], self.start.isoformat())
+        self.scheduler.store.update(task.id, last_run_at=self.start - timedelta(days=30))
+        self.assertEqual(self.mine(task)[0]["id"], f"{task.id}#1", "not known to have been told: not said")
+
+    def test_the_one_told_before_they_were_kept_stays_after_the_next(self) -> None:
+        self.start -= timedelta(days=7)
+        task = self.weekly()
+        self.scheduler.store.update(task.id, runs=1, scheduled_at=self.start + timedelta(days=7),
+                                    last_run_at=self.start + timedelta(seconds=42))
+        self.step(self.scheduler.store.get(task.id))
+        self.assertEqual([one["at"] for one in self.mine(task) if one.get("told")],
+                         [self.start.isoformat(), (self.start + timedelta(days=7)).isoformat()])
+
+    def test_those_missed_are_not_said_to_have_been_told(self) -> None:
+        self.start -= timedelta(days=22)                         # the application closed for three weeks
+        task = self.weekly()
+        self.step(task)
+        blocks = self.mine(task)
+        self.assertEqual([one["at"] for one in blocks if one.get("told")], [self.start.isoformat()])
+        self.assertTrue(all(one["at"] > self.now.isoformat() for one in blocks if not one.get("told")))
+
+    def test_an_edit_does_not_move_what_is_past(self) -> None:
+        task = self.weekly()
+        self.step(task)
+        self.act(id=f"{task.id}#1", action="edit", scope="all",
+                 at=(self.start + timedelta(days=7, hours=2)).isoformat())
+        told = [one["at"] for one in self.mine(task) if one.get("told")]
+        self.assertEqual(told, [self.start.isoformat()])
+        said = self.act(id=f"{task.id}#1", action="edit", scope="following", title="Net mending, new crew")
+        self.assertNotIn(series.TOLD, self.scheduler.store.get(said["id"]).metadata, "the new one has told none")
+
+    def test_the_last_of_them_is_there_once(self) -> None:
+        self.start -= timedelta(days=7)
+        task = self.weekly(count=2)
+        self.step(task)
+        self.scheduler.store.update(task.id, scheduled_at=self.start + timedelta(days=7))      # told at its time
+        self.step(self.scheduler.store.get(task.id))
+        self.assertEqual(self.scheduler.store.get(task.id).status, "completed")
+        self.assertEqual([one["at"] for one in self.mine(task)],
+                         [self.start.isoformat(), (self.start + timedelta(days=7)).isoformat()])
+        self.assertEqual(len([one for one in self.read(start=self.start.isoformat()) if one["id"] == task.id]), 2)
+
+    def test_one_with_its_own_words_keeps_them(self) -> None:
+        task = self.weekly()
+        self.scheduler.override_occurrence(task.id, 0, {"title": "Net mending, bring gloves"})
+        self.step(self.scheduler.store.get(task.id))
+        self.assertEqual([one["title"] for one in self.mine(task)[:2]], ["Net mending, bring gloves", "Net mending"])
+
+
 class TheThingIsToldTests(_Base):
 
     def test_paused_deleted_and_changed_in_its_log_and_shown_to_the_work_step(self) -> None:
@@ -237,7 +355,7 @@ class ThePageTests(unittest.TestCase):
         once = dict(block, id="task_b", series=None, recurrence={})
         script = ("const document = {documentElement: {lang: 'en-US'}};"
                   "const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
-                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;\n" + part + """
+                  ".replace(/\"/g, '&quot;');const sideWords = (s) => s;const $ = () => null;" + LINKIFY + "\n" + part + """
 const block = %s, once = %s;
 sideCal.sure = "task_a#2";
 const sure = sideCalEventHtml(block, true);
@@ -247,9 +365,11 @@ sideCal.sure = ""; sideCal.editing = "task_a#2"; sideCal.editScope = "this";
 const editThis = sideCalEventHtml(block, true);
 sideCal.editScope = "all";
 const editAll = sideCalEventHtml(block, true);
+sideCal.editing = "";
+const told = sideCalEventHtml(Object.assign({}, once, {told: true, status: "completed"}), true);
 const following = sideCalBase(block, "following"), all = sideCalBase(block, "all");
 const counts = [sideCalRepeatOf(block, following.from).count, sideCalRepeatOf(block, all.from).count];
-process.stdout.write(JSON.stringify({sure, sureOnce, editThis, editAll, following, all, counts}));""" % (
+process.stdout.write(JSON.stringify({sure, sureOnce, editThis, editAll, following, all, counts, told}));""" % (
             json.dumps(block), json.dumps(once)))
         ran = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -263,6 +383,8 @@ process.stdout.write(JSON.stringify({sure, sureOnce, editThis, editAll, followin
         self.assertIn("hidden", this_repeat, "only this one: never how it repeats")
         self.assertNotIn("hidden", re.search(r'<span class="side-cal-repeat"([^>]*)>', out["editAll"]).group(1))
         self.assertIn("Next run", out["editAll"])
+        self.assertIn("Reminded already", out["told"])
+        self.assertNotIn("data-cal-act", out["told"], "a time already told: nothing to edit, pause or delete")
         self.assertEqual(out["counts"], [4, 6], "times left from this one; from the next run")
         self.assertEqual(out["following"]["at"][:10], "2026-12-14")
         self.assertIn('{ id, action, ...(why ? { why } : {}), ...(scope ? { scope } : {}) }', notes)

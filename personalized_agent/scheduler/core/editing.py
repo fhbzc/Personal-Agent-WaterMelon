@@ -12,6 +12,11 @@ make the calendar say something happened that did not - so it is refused,
 and refused as a conflict (409) rather than as a bad request: nothing is
 wrong with what was asked, only with when.
 
+AN EVENT'S OWN TIME IS EDITED APART FROM ITS REMINDER'S (event_times.py; the
+user, 2026-12-11: "会议和提醒时间就分开就行，单独改时间"): `at` is when it reminds,
+`event_starts` and `event_ends` when what it reminds of is. One changed leaves
+the other where it was.
+
 A SERIES IS EDITED WHOLE. A repeating event is one row drawn many times
 (section 52.3); an edit is to that row, so it reaches every occurrence. A
 new title or message is taken out of any single occurrence that had its
@@ -33,7 +38,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import series
+from . import event_times, series
 from .recurrence import RecurrenceError, parse_recurrence
 from ...common.events.models import iso, parse_iso, utcnow
 
@@ -100,6 +105,7 @@ def _moment(value: Any) -> Optional[datetime]:
 
 def plan(task: Any, *, title: Any = _UNSET, message: Any = _UNSET,
          at: Any = _UNSET, repeat: Any = _UNSET,
+         event_starts: Any = event_times.UNSET, event_ends: Any = event_times.UNSET,
          now: Optional[datetime] = None) -> Tuple[Dict[str, Any], List[str]]:
     """The store fields an edit comes to, and which of the user's fields it
     changed. Nothing is written: the caller writes it, or nothing is.
@@ -176,6 +182,9 @@ def plan(task: Any, *, title: Any = _UNSET, message: Any = _UNSET,
             changed.append("repeat")
             moved = True
 
+    if moved and not (task.recurrence or rule) and event_starts is event_times.UNSET \
+            and event_times.too_far(event_times.event_of(task), when):
+        raise EditRefused(event_times.TOO_FAR)
     if moved:
         # A new time or a new repeat is a new grid (see the module's note):
         # the series starts again from its next run, and what was moved or
@@ -199,6 +208,26 @@ def plan(task: Any, *, title: Any = _UNSET, message: Any = _UNSET,
             for index, entry in series.overrides_of(task).items()
             if isinstance(entry, dict)}
         fields["metadata"] = metadata
+
+    if event_starts is not event_times.UNSET or event_ends is not event_times.UNSET:
+        # `task` as it stands now: the event of its next run is what the form showed.
+        stood = event_times.kept_of(task, own=False)
+        try:
+            wanted_event = event_times.edited(event_times.read(stood), event_starts, event_ends)
+        except ValueError as exc:
+            raise EditRefused(str(exc)) from exc
+        if event_times.too_far(event_times.read(wanted_event), when):
+            raise EditRefused(event_times.TOO_FAR)
+        if wanted_event != stood:
+            metadata = dict(fields.get("metadata") or task.metadata or {})
+            metadata[event_times.EVENT] = wanted_event
+            if isinstance(metadata.get(series.OVERRIDES), dict):
+                # The whole series' event moved: one run's own, on the old time, is let go of - as its own title is.
+                metadata[series.OVERRIDES] = {
+                    index: {key: value for key, value in entry.items() if key != event_times.EVENT}
+                    for index, entry in metadata[series.OVERRIDES].items() if isinstance(entry, dict)}
+            fields["metadata"] = metadata
+            changed.append("event time")
 
     if not changed:
         return {}, []

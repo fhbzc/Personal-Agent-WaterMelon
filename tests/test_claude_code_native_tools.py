@@ -195,6 +195,23 @@ class TheCommandTests(unittest.TestCase):
         self.assertIn("--tools=", command(), "none of the client's own when it may use none")
         self.assertNotIn("", command(), "no empty argument")
 
+    def test_the_chats_command_judge_reads_in_its_own_words(self) -> None:
+        """2026-12-12: "还是大模型，但是给工具好了" - the judge reads the scripts a command runs (agent/chat_commands.py),
+        with its own words and the reading tools alone, closed where it is told."""
+        closed = os.path.join(os.path.expanduser("~"), "abcitem-kept")
+        judge = self.provider._command(ModelRequest(messages=[{"role": "user", "content": "go2.cmd route log"}],
+                                                    system="judge it", task="chat_command", native_read=[closed]),
+                                       "opus")
+        self.assertIn("--tools=Read,Glob,Grep", judge)
+        self.assertEqual(judge[judge.index("--system-prompt") + 1].split(chr(10) * 2)[0], "judge it")
+        self.assertNotIn("--append-system-prompt", judge)
+        self.assertIn(cc.read_rule(closed), judge)
+        self.assertEqual(judge[judge.index("--allowedTools") + 1:judge.index("--allowedTools") + 4],
+                         ["Read", "Glob", "Grep"])
+        lean = self.provider._command(ModelRequest(messages=[{"role": "user", "content": "x"}], system="judge it",
+                                                   task="chat_command"), "opus")
+        self.assertIn("--tools=", lean, "told nowhere it may not read: it reads nothing, lean as before")
+
     def test_lean_with_the_agents_own_tools_only_for_the_kinds_measured(self) -> None:
         """2026-11-24: "你测试一下2，是不是不影响质量，只减少token消耗" - the chat's learning while quiet, its tools all the
         agent's over its server, answered as well without the client's own instructions and tools; work, the chat

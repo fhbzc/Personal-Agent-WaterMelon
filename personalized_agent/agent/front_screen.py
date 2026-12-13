@@ -58,16 +58,18 @@ def front_now(db: Any, config: Any, most: int = MOST_TEXT) -> Dict[str, str]:
     whole reading, at most `most` characters of it."""
     if db is None or not config.get("listener_enabled", True):
         return {}
-    # NOTHING OF THE SCREEN in private mode, or while a file in a privacy folder is open (the
-    # user, 2026-11-12: "整个chat不会输出屏幕内容").
-    from ..common.privacy_folders import why_no_picture
-    if why_no_picture(config):
+    # NOTHING OF THE SCREEN in private mode (the user, 2026-11-12: "整个chat不会输出屏幕内容"); a privacy folder's file or
+    # a private page stops only its own window (the user, 2026-12-12: "你只block对私密网页或者文件的读取，其它都正常").
+    from ..common.privacy_folders import why_not_read, window_not_to_read
+    if why_not_read(config):
         return {}
     window = next((one for one in _rows(db, "application.focused", 40)
                    if one["data"].get("pid") != os.getpid() and not _ours(one["data"])), None)
     if window is None:
         return {}
     title = str(window["data"].get("window_title") or "")
+    if window_not_to_read(window["application"] or "", title, config):
+        return {}
     said = {"application": str(window["application"] or ""), "title": title}
     # ITS PROGRAM, to find the window again (agent/two_speed.py look_at_screen: its elements, 2026-11-29) - never said.
     if window["data"].get("pid"):

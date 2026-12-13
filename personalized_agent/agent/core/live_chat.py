@@ -50,6 +50,10 @@ NEW = "\n[THE NEW MESSAGE:]\n"
 SINCE = "[SAID IN THIS CONVERSATION THAT YOU HAVE NOT BEEN GIVEN - before the new message, in order:\n{lines}\n]\n"
 STOPPED = ("[YOUR ANSWER TO THE LAST MESSAGE WAS STOPPED before it was shown - the user never saw it; they were "
            "answered by the quick reply below, and nothing you did then was kept.]\n")
+#: Its turn called off for what the user added to it (agent/chat_queue.py).
+STOPPED_JOINED = ("[YOUR ANSWER TO THE LAST MESSAGE WAS STOPPED before it was shown, and nothing you did then was kept: the "
+                  "user wrote more that goes with it. What they said is given again below with what they added - answer "
+                  "all of it as one.]\n")
 NOTES_NOW = "[YOUR MEMORY AND NOTES, AS THEY ARE NOW - in place of what you were given before:{more}\n]\n"
 
 
@@ -57,7 +61,7 @@ class _State:
     def __init__(self) -> None:
         self.given: set = set()          # the store's messages the process has heard
         self.more = None                 # the notes it was last given
-        self.stopped = False             # its last turn was called off
+        self.stopped: Any = False        # its last turn was called off ("joined": to be begun again with more)
         self.pending = False             # a message written to it, its answer not yet kept
         self.session: Dict[str, Any] = {}   # the client's record of its session - to resume it by
 
@@ -70,7 +74,7 @@ class _State:
         state = cls()
         state.given = {str(one) for one in said.get("given") or []}
         state.more = said.get("more")
-        state.stopped = bool(said.get("stopped"))
+        state.stopped = "joined" if said.get("stopped") == "joined" else bool(said.get("stopped"))
         state.session = dict(said.get("session") or {})
         return state
 
@@ -168,7 +172,7 @@ class LiveChat:
             stopped, notes_changed = state.stopped, (more or "") != (state.more or "")
         since = ""
         if stopped:
-            since += STOPPED
+            since += STOPPED_JOINED if stopped == "joined" else STOPPED
         if unseen:
             since += SINCE.format(lines="\n".join(
                 f"{'User' if one.get('role') == 'user' else 'You'} ({local_time(one.get('created_at'))}): "
@@ -209,12 +213,14 @@ class LiveChat:
                 state.pending = False
             self._keep(conversation_id)
 
-    def called_off(self, conversation_id: str) -> None:
+    def called_off(self, conversation_id: str, joined: bool = False) -> None:
         """Its turn was called off: when the process had the message (it may have answered it, unseen), it is told so
-        with the next one."""
+        with the next one - `joined`: called off for what the user added, both given again."""
         state = self._state(conversation_id)
         with self._lock:
-            state.stopped, state.pending = state.stopped or state.pending, False
+            if state.pending:
+                state.stopped = state.stopped or ("joined" if joined else True)
+            state.pending = False
         self._keep(conversation_id)
 
     def forget(self, conversation_id: Optional[str] = None) -> None:

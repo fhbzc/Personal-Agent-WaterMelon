@@ -27,6 +27,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from ...scheduler.core import event_times
+from ...scheduler.core.series import event_now
+
 log = logging.getLogger(__name__)
 
 #: WHAT A NOTIFICATION IS FOR - the work step names one; the notification model is told it.
@@ -45,7 +48,9 @@ MOST_EACH = 6
 #: An event with no end is over this long after it starts.
 EVENT_HOURS = 2.0
 #: The timing a thing keeps: when an event starts and ends, where, its link, how it repeats, as written, whose clock.
-TIMING_KEYS = ("starts", "ends", "place", "link", "repeat", "as_written")
+#: An end its source did not write is the work step's guess, kept apart from a known one, with what it rests on (the user,
+#: 2026-12-11: "让model选类似会议的时间长度进行判断").
+TIMING_KEYS = ("starts", "ends", "ends_guess", "ends_why", "place", "link", "repeat", "as_written")
 SOURCE = "a thing's notification at its time"
 #: AN OLD REMINDER TO BE PUT TO ITS THING (migrations/m0012_old_reminders_to_things.py): its metadata's mark; how many
 #: are given to the work step at once; how often one is given before it is left as it was.
@@ -75,7 +80,10 @@ def _moment(value: Any) -> Optional[datetime]:
 
 def timing_given(said: Any, before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """A THING'S TIMING FROM WHAT THE WORK STEP WROTE, kept over what it had: a time as a due is (`due_given` - a place's
-    clock turned into its moment, in UTC; a date alone as it is); its place, link and words as they were."""
+    clock turned into its moment, in UTC; a date alone as it is); its place, link and words as they were. A start moved
+    alone takes its end along, its length kept. AN END GUESSED ("ends_guess", "ends_why") is kept only where none is
+    known, and goes when one is."""
+    from ...scheduler.core.event_times import GUESS_MOST, moment_of
     from ...scheduler.core.given import due_given
     out = dict(before or {})
     if not isinstance(said, dict):
@@ -83,6 +91,19 @@ def timing_given(said: Any, before: Optional[Dict[str, Any]] = None) -> Dict[str
     for key in ("starts", "ends"):
         if said.get(key):
             out[key] = due_given(said[key])[0]
+    was, starts = moment_of((before or {}).get("starts")), moment_of(out.get("starts"))
+    if was is not None and starts is not None and starts != was:
+        for key in ("ends", "ends_guess"):
+            kept = moment_of(out.get(key))
+            if kept is not None and not said.get(key):
+                out[key] = (kept + (starts - was)).isoformat()
+    if out.get("ends"):
+        out.pop("ends_guess", None)
+        out.pop("ends_why", None)
+    elif said.get("ends_guess"):
+        guess = moment_of(due_given(said["ends_guess"])[0])
+        if guess is not None and starts is not None and starts < guess <= starts + GUESS_MOST:
+            out["ends_guess"], out["ends_why"] = guess.isoformat(), _clip(said.get("ends_why"), 300)
     for key, most in (("place", 300), ("link", 600), ("as_written", 160)):
         if said.get(key) is not None:
             out[key] = _clip(said.get(key), most)
@@ -216,6 +237,7 @@ class ThingNotices:
                 return {"ok": False, "title": title, "why": f"its repeat could not be read: {exc}"}
         timing = thing.get("timing") if isinstance(thing.get("timing"), dict) else {}
         details = {key: timing[key] for key in ("place", "link") if timing.get(key)}
+        event = event_times.from_timing(timing, when, recurrence) if purpose == "event_start" else {}
         task = self.scheduler.create_task(ScheduledTask(
             title=title, description=message, scheduled_at=when, execution_type="notification",
             task_payload={"message": message, "notify_user": purpose != QUIET,
@@ -225,7 +247,8 @@ class ThingNotices:
                       "notification_type": "explore" if purpose == QUIET else
                       "reminder" if purpose in ("before_due", "along_the_way") else "notice",
                       **({"event": "explore"} if purpose == QUIET else {}),
-                      **({"details": details} if details else {}), "time": note},
+                      **({"details": details} if details else {}), "time": note,
+                      **({event_times.EVENT: event} if event else {})},
             timezone_name=str(note.get("zone") or "UTC"), created_by=BY_AGENT, reason=why, recurrence=recurrence))
         self._log(thing["id"], f"A notification set for {when.astimezone():%Y-%m-%d %H:%M} "
                                f"({PURPOSES[purpose]}): {title}", notification=task.id, purpose=purpose)
@@ -257,6 +280,13 @@ class ThingNotices:
         if purpose in PURPOSES:
             metadata["purpose"] = purpose
             payload["notify_user"] = purpose != QUIET
+        if metadata.get("purpose") != "event_start":
+            metadata.pop(event_times.EVENT, None)
+        elif "moved" in fields or not metadata.get(event_times.EVENT):
+            event = event_times.from_timing((other if "moved" in fields else thing).get("timing"),
+                                            fields.get("scheduled_at") or task.scheduled_at, task.recurrence)
+            if event:
+                metadata[event_times.EVENT] = event
         why = _clip(one.get("why"), 600)
         metadata["updates"] = [*list(metadata.get("updates") or [])[-19:],
                                {"by": "the work step", "at": self.clock().isoformat(), "why": why,
@@ -270,6 +300,54 @@ class ThingNotices:
         self._log(thing["id"], f"A notification changed: {fields.get('title') or task.title}"
                   + (f" - {why}" if why else ""), notification=task.id)
         return {"ok": True, "id": task.id, "changed": sorted(fields)}
+
+    def timed(self, before: Any, thing: Dict[str, Any]) -> int:
+        """ITS EVENT'S TIME CHANGED (the thing as it was, and is): put on its notifications that tell its start, beside
+        their own time - the reminders stay where they are, the work step moves those itself. Not changed for one - as it
+        was, or a weekly one's start said for the next week: it is not touched, so what the user set on it in the calendar
+        stands. How many."""
+        was, now = ((one or {}).get("timing") if isinstance((one or {}).get("timing"), dict) else {}
+                    for one in (before, thing))
+        done = 0
+        for task in self.of(thing["id"]):
+            if (task.metadata or {}).get("purpose") != "event_start":
+                continue
+            metadata = {key: value for key, value in (task.metadata or {}).items() if key != event_times.EVENT}
+            event = event_times.from_timing(now, task.scheduled_at, task.recurrence)
+            if event == event_times.from_timing(was, task.scheduled_at, task.recurrence):
+                continue
+            if event:
+                metadata[event_times.EVENT] = event
+            if metadata != task.metadata:
+                self.scheduler.update_task(task.id, metadata=metadata)
+                done += 1
+        return done
+
+    def edited(self, task: Any) -> bool:
+        """THE USER MOVED AN EVENT IN THE CALENDAR: its thing's time follows, or the work step would set the old one
+        again; its end too, known now or taken away; and the event of its other reminders. False when it is of no
+        thing."""
+        metadata = getattr(task, "metadata", None) or {}
+        thing = self.things.get(str(metadata["thing"])) if metadata.get("thing") else None
+        event = event_times.event_of(task)
+        if thing is None or event is None or metadata.get("purpose") != "event_start":
+            return False
+        timing = {key: value for key, value in (thing.get("timing") or {}).items()
+                  if key not in ("starts", "ends", "ends_guess", "ends_why", "as_written")}
+        timing["starts"] = event["starts"].astimezone(timezone.utc).isoformat()
+        if event["ends"] is not None:
+            timing["ends_guess" if event["ends_guess"] else "ends"] = event["ends"].astimezone(timezone.utc).isoformat()
+            if event["ends_guess"] and event["why"]:
+                timing["ends_why"] = event["why"]
+        self.things.update(thing["id"], by="the user, in the calendar", timing=timing)
+        for other in self.of(thing["id"]):
+            meta = other.metadata or {}
+            if other.id == task.id or meta.get("purpose") != "event_start" or other.recurrence != task.recurrence:
+                continue
+            found = event_times.from_timing(timing, other.scheduled_at, other.recurrence)
+            if found:
+                self.scheduler.update_task(other.id, metadata=dict(meta, **{event_times.EVENT: found}))
+        return True
 
     def close(self, task: Any, why: str) -> None:
         """One of its notifications closed - kept on the calendar with why, never told."""
@@ -294,7 +372,10 @@ class ThingNotices:
         now = now or self.clock()
         purpose = str((task.metadata or {}).get("purpose") or "before_due")
         timing = thing.get("timing") if isinstance(thing.get("timing"), dict) else {}
-        point_name, point = ("its event's start", _moment(timing.get("starts"))) if purpose == "event_start" \
+        # Its own event's, where it has one: a weekly thing's `starts` may still say a week gone by.
+        event = event_now(task) if purpose == "event_start" else None
+        point_name, point = ("its event's start", event["starts"] if event else _moment(timing.get("starts"))) \
+            if purpose == "event_start" \
             else ("its deadline", _moment(thing.get("due")))
         if point is None:
             point_name, point = (("its deadline", _moment(thing.get("due"))) if timing.get("starts") is None
@@ -396,6 +477,10 @@ class ThingNotices:
                                                        "event_start" if old_type == "notice" else "before_due")
         metadata.update({"created_by": MADE_BY, "created_by_before": "heartbeat", "thing": thing["id"],
                          "purpose": purpose, "arranged": {"at": self.clock().isoformat(), "why": _clip(why, 300)}})
+        event = event_times.from_timing(thing.get("timing"), task.scheduled_at, task.recurrence) \
+            if purpose == "event_start" else {}
+        if event:
+            metadata[event_times.EVENT] = event
         payload = dict(task.task_payload or {}, notify_user=purpose != QUIET)
         self.scheduler.update_task(task.id, metadata=metadata, task_payload=payload)
         self._log(thing["id"], f"An old reminder put to it ({PURPOSES[purpose]}): {task.title}", notification=task.id)
@@ -428,6 +513,9 @@ class ThingNotices:
                 continue
             starts = _moment(timing.get("starts"))
             ends = _moment(timing.get("ends")) or (starts + timedelta(hours=EVENT_HOURS) if starts else None)
+            guess = _moment(timing.get("ends_guess"))
+            if not timing.get("ends") and ends is not None and guess is not None:
+                ends = max(ends, guess)                   # a guess never has it judged sooner, only later
             if ends is None or ends > now or timing.get("over_told") == timing.get("starts"):
                 continue
             # Once for this time: a time moved later is judged again when it too has passed.

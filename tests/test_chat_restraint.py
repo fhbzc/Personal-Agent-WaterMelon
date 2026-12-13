@@ -645,24 +645,36 @@ class _Ask:
 
 class ThePictureShownAtOnceTests(unittest.TestCase):
 
-    def test_told_to_the_page_before_the_turn_is_asked(self) -> None:
-        """The user, 2026-11-25: the screenshot came seconds after the line - it waited for the quick voice."""
+    def test_not_shown_as_it_is_sent_only_why_none_went(self) -> None:
+        """The user, 2026-12-12: "截屏的图只有要用到才显示，不然不显示" - "发出时不显示截图，只在 agent 看了以后才补上":
+        nothing of the picture told to the page as the line goes, nor in the send's answer before it is looked at; why
+        none went (no picture) is said at once, before the turn is asked (2026-11-25: it came seconds late)."""
         from support import TemporaryAgent
         from personalized_agent.api.routes import build_routes
         fixture = TemporaryAgent()
         self.addCleanup(fixture.cleanup)
         app = fixture.app
         order = []
+        told_now = {"how": "sent", "why": "", "picture": b"made-up png"}
 
         def front(told):
-            told.update(how="sent", why="", picture=b"made-up png")
+            told.update(told_now)
             return "", [{"media_type": "image/png", "data": "AAAA"}]
         app.front_for_chat = front
-        told = app.side_events.tell
-        app.side_events.tell = lambda kind, **data: (order.append(kind), told(kind, **data))[1]
+        tell = app.side_events.tell
+        app.side_events.tell = lambda kind, **data: (order.append(kind), tell(kind, **data))[1]
+        route = build_routes(app)[("POST", "/api/chat/turn")]
         with mock.patch.object(app.two_speed, "send", side_effect=lambda *a, **k: order.append("send") or {}):
-            build_routes(app)[("POST", "/api/chat/turn")](_Ask({"message": "What is on my screen?", "panel": "side"}))
+            said = route(_Ask({"message": "What is on my screen?", "panel": "side"}))
+        self.assertNotIn("sent_picture", order)
+        self.assertEqual(said.get("picture"), {}, "not looked at yet: no picture")
+        order.clear()
+        told_now.clear()
+        told_now["withheld"] = "a private web page is open"
+        with mock.patch.object(app.two_speed, "send", side_effect=lambda *a, **k: order.append("send") or {}):
+            said = route(_Ask({"message": "And now?", "panel": "side"}))
         self.assertLess(order.index("sent_picture"), order.index("send"))
+        self.assertEqual(said.get("picture"), {"withheld": "a private web page is open"})
 
     def test_kept_when_looked_at_taken_off_and_out_when_not(self) -> None:
         from personalized_agent.agent.two_speed import TwoSpeed
@@ -703,8 +715,7 @@ class ThePictureShownAtOnceTests(unittest.TestCase):
         self.assertTrue((folder / f"{old['id']}.jpg").exists(), "old messages unchanged")
         self.assertIn("picture", app.conversations.message(old["id"])["metadata"])
         routes = (ROOT / "api" / "routes.py").read_text(encoding="utf-8")
-        self.assertIn('"picture": said.get("picture") or ({} if said.get("picture_dropped") else shown)', routes,
-                      "shown at once")
+        self.assertNotIn('else shown)}', routes, "no longer shown at once (2026-12-12)")
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn("if (state.picture_dropped && mine) sideShotDropped(mine);", notes)
         # AND THE QUICK VOICE ALONE, ITS ANSWER THE SEND'S OWN (the user, 2026-11-26: "这里应该没有读图？没有的画图片不应该继续

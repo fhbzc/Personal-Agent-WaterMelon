@@ -352,6 +352,10 @@ class Scheduler:
         """
         if not task.recurrence:
             return status
+        # THE RUN JUST TOLD IS KEPT, so the calendar still has it on its day (series.TOLD).
+        fresh = self.store.get(task.id)
+        if fresh is not None:
+            self.store.update(task.id, metadata={**(fresh.metadata or {}), series.TOLD: series.with_told(task)})
         runs = task.runs + 1
         if series.SERIES_ANCHOR in (task.metadata or {}):
             # ONE OCCURRENCE DELETED, MOVED OR RETITLED: the next run is the series' grid's, not a step from the last
@@ -461,7 +465,7 @@ class Scheduler:
         if rule.get("count") is not None:
             rule["count"] = max(1, int(rule["count"]) - index)
         metadata = {key: value for key, value in (task.metadata or {}).items()
-                    if key not in (series.SERIES_ANCHOR, series.OVERRIDES, editing.EDITED)}
+                    if key not in (series.SERIES_ANCHOR, series.OVERRIDES, series.TOLD, editing.EDITED)}
         later = {str(int(key) - index): entry for key, entry in series.overrides_of(task).items()
                  if str(key).isdigit() and int(key) >= index}
         if later:

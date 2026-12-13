@@ -424,6 +424,8 @@ TASK_MODULE = {
     # Whether a command the chat runs in the background needs the user's click (agent/chat_commands.py, 2026-12-10).
     "chat_command": "manual_chat",
     "chat_fast": "manual_chat",
+    # Whether a message goes on with the one above it, not answered yet (agent/chat_queue.py, 2026-12-11).
+    "chat_goes_on": "manual_chat",
     "chat_followup": "manual_chat",
     "chat_history_summary": "manual_chat",
     # The agent judging when to tell what it holds (agent/information_queue.py) - no longer deciding: retired, its own
@@ -766,7 +768,7 @@ def tiers_of(key: str) -> List[str]:
 #: EACH FEATURE'S OWN LINE UNDER ITS CLASS (the user, 2026-12-03: "包括之前新加的一些功能，也要加token使用记录"): a call's
 #: task said as the feature it is for; one not named here said by its task's own words (`feature_name`).
 FEATURES = {
-    "agent_instruction": "Answers in the chat", "chat_fast": "Quick answers", "chat_followup": "Follow-ups",
+    "agent_instruction": "Answers in the chat", "chat_fast": "Quick answers", "chat_goes_on": "Which messages go together", "chat_followup": "Follow-ups",
     "screen_steps": "Work on your screen", "chat_command": "Commands checked before they run", "chat_after_answer": "What you said, kept where it belongs",
     "chat_digest": "The chat's digest", "chat_summary_point": "The conversation's summary",
     "chat_history_summary": "The conversation's summary", "chat_picture_summary": "Pictures in the chat",

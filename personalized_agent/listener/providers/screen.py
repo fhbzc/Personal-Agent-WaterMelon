@@ -386,8 +386,10 @@ class ScreenProvider(ListenerProvider):
         self._typing = self._recent_keyboard_input()
         picture = None
         image_of = getattr(self.platform.activity, 'front_window_image', None)
-        from ...common.privacy_folders import why_no_picture
-        if callable(image_of) and not why_no_picture(self.config):
+        # THE WINDOW IN FRONT ALONE: not in private mode, nor of a private window itself (2026-12-12).
+        from ...common.privacy_folders import why_not_read, window_not_to_read
+        if callable(image_of) and not why_not_read(self.config) and not window_not_to_read(
+                self._front_application or "", self._front_title or "", self.config):
             try:
                 picture = fast_reading.fingerprint(image_of())
             except Exception:

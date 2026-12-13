@@ -175,7 +175,7 @@ class FrontScreenTests(unittest.TestCase):
         self.assertEqual(told, {"withheld": NO_PICTURE_PRIVATE_MODE})
         # Private mode itself: not even its window's elements read.
         told = {}
-        with mock.patch("personalized_agent.common.privacy_folders.why_no_picture", lambda config=None: "private"):
+        with mock.patch("personalized_agent.common.privacy_folders.why_not_read", lambda config=None: "private"):
             DesktopAgent._front_for_chat(desk, told)
         self.assertNotIn("elements", told)
 

@@ -2469,7 +2469,9 @@ itself when they answer; until then, do what does not need it):
 {questions}
 Do NOT ask any of these again. To word one better, in another language or
 with other choices: ask_user with same_as its id - that question and its card
-are changed, nothing new pops up for the user."""
+are changed, nothing new pops up for the user. One whose answer is no longer
+needed - what the user said since (a new request, a change of plan) settles it
+or makes it moot: withdraw_question its id at once, with why."""
 
 
 def asked_open_text(tools: Any) -> str:
@@ -3097,6 +3099,223 @@ def _tool_in_full(name: str, arguments: Any, result: Any) -> str:
     return "\n".join(lines)
 
 
+#: A TOOL'S LINE AS A CLAUDE CLI SHOWS IT (the user, 2026-12-12: "能不能用类似claude cli显示的工作步骤。类似当前具体是什么
+#: command, 是哪个部分的代码等等" - "做第一步和第二部"): the tool by the CLI's own name, what it ran or touched, what came of
+#: it in a few lines - an edit as the lines it took out and put in. The agent's own tools by what they are like; the
+#: client's own (Claude Code's Bash, Read, Edit ...) by their names, as it shows them.
+CLI_NAMES = {"run_command": "Bash", "run_outside": "Bash", "run_with_my_login": "Bash", "run_python": "Python",
+             "read_file": "Read", "write_file": "Write", "edit_file": "Update", "edit_notebook": "NotebookEdit",
+             "delete_file": "Delete", "list_dir": "List", "find_files": "Search", "find_in_files": "Search",
+             "web_search": "Web Search", "fetch_url": "Fetch", "download": "Download"}
+CLI_CLIENT_NAMES = {"Edit": "Update", "MultiEdit": "Update", "Glob": "Search", "Grep": "Search",
+                    "WebFetch": "Fetch", "WebSearch": "Web Search", "TodoWrite": "Update Todos"}
+#: What a line shows at most: the output's first lines, an edit's lines, each line's characters, what it ran.
+CLI_OUT_LINES, CLI_DIFF_LINES, CLI_LINE_CHARS, CLI_TARGET_CHARS = 4, 24, 200, 300
+#: OPENED, THE WHOLE OF IT AS THE CLI SHOWS IT (the user, 2026-12-12: "点击之后显示的内容也太难看了"): every line of an
+#: edit, of what was written, of what a command printed - up to so many - and the command whole.
+CLI_WHOLE = {"out": 200, "diff": 400, "chars": 1000, "target": 4000}
+CLI_SHORT = {"out": CLI_OUT_LINES, "diff": CLI_DIFF_LINES, "chars": CLI_LINE_CHARS, "target": CLI_TARGET_CHARS}
+
+
+def _cli_lines(text: Any, most: int = CLI_OUT_LINES, chars: int = CLI_LINE_CHARS) -> Tuple[List[str], int]:
+    """A text's first lines that say something, each cut - and how many more there were."""
+    rows = [one.rstrip()[:chars] for one in str(text or "").splitlines() if one.strip()]
+    return rows[:most], max(0, len(rows) - most)
+
+
+def _cli_diff(pairs: List[Tuple[Any, Any]], most: int = CLI_DIFF_LINES,
+              chars: int = CLI_LINE_CHARS) -> List[List[str]]:
+    """Edits as the CLI shows them: each one's old lines taken out ("-"), its new lines put in ("+")."""
+    out: List[List[str]] = []
+    for old, new in pairs:
+        for sign, text in (("-", old), ("+", new)):
+            for one in str(text or "").splitlines() or ([""] if text else []):
+                if len(out) >= most:
+                    return out + [["…", "more lines"]]
+                out.append([sign, one.rstrip()[:chars]])
+    return out
+
+
+def _cli_target(*parts: Any, whole: bool = False) -> str:
+    """What it ran or touched, on one line: a command's first line, "…" when there is more. `whole`: all its lines."""
+    text = " ".join(str(one) for one in parts if str(one or "").strip())
+    lines = [one for one in text.splitlines() if one.strip()]
+    if whole:
+        joined = "\n".join(one.rstrip() for one in lines)
+        return joined if len(joined) <= CLI_WHOLE["target"] else joined[:CLI_WHOLE["target"] - 1] + "…"
+    shown = (lines[0] + (" …" if len(lines) > 1 else "")) if lines else ""
+    return _clip(shown.strip(), CLI_TARGET_CHARS)
+
+
+def _cli_said(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _cli_view(name: str, arguments: Any, result: Any, client: bool = False, whole: bool = False) -> Dict[str, Any]:
+    """{"name", "target", "out": [lines], "more": n, "diff": [[sign, line]], "ok"} - a tool call as a Claude CLI
+    shows it. `client`: one of the client's own (its result its text as it came back). `whole`: as it shows opened -
+    every line (`CLI_WHOLE`), what was read or written among them; the short one carries it as "whole"."""
+    lim =CLI_WHOLE if whole else CLI_SHORT
+    args = arguments if isinstance(arguments, dict) else {}
+    out: List[str] = []
+    more, diff, ok = 0, [], True
+
+    def lines(text: Any, most: int = 0) -> Tuple[List[str], int]:
+        return _cli_lines(text, most or lim["out"], lim["chars"])
+
+    def changed(pairs: List[Tuple[Any, Any]]) -> List[List[str]]:
+        return _cli_diff(pairs, lim["diff"], lim["chars"])
+
+    def target(*parts: Any) -> str:
+        return _cli_target(*parts, whole=whole)
+
+    def written(content: str) -> List[List[str]]:
+        return changed([("", content if whole else "\n".join(content.splitlines()[:10]))])
+    if client:
+        shown = CLI_CLIENT_NAMES.get(name, name)
+        text = str(result or "")
+        ok = not text.startswith("(refused)")
+        if name == "Bash":
+            aim = target(args.get("command"))
+            out, more = lines(text)
+            out = out or ["(no output)"]
+        elif name == "Read":
+            span = ""
+            if args.get("offset") or args.get("limit"):
+                first = int(args.get("offset") or 1)
+                span = f" lines {first}-{first + int(args.get('limit') or 0) - 1}" if args.get("limit") else f" from line {first}"
+            aim = target(args.get("file_path"), span)
+            if not ok:
+                out = lines(text)[0]
+            else:
+                out = [f"Read {len(text.splitlines())} lines"]
+                if whole:
+                    shown_lines, more = lines(text)
+                    out += shown_lines
+        elif name == "Write":
+            aim = target(args.get("file_path"))
+            content = str(args.get("content") or "")
+            out = [f"Wrote {len(content.splitlines())} lines"]
+            diff = written(content)
+        elif name in ("Edit", "MultiEdit"):
+            aim = target(args.get("file_path"))
+            edits = args.get("edits") if isinstance(args.get("edits"), list) else [args]
+            pairs = [(one.get("old_string"), one.get("new_string")) for one in edits if isinstance(one, dict)]
+            diff = changed(pairs)
+            out = [f"{len(pairs)} edit{'s' if len(pairs) != 1 else ''}"] if ok else lines(text)[0]
+        elif name in ("Glob", "Grep"):
+            aim = target(f"pattern: \"{args.get('pattern') or ''}\"",
+                         f"path: \"{args['path']}\"" if args.get("path") else "")
+            found = [one for one in text.splitlines() if one.strip()]
+            out = [f"Found {len(found)} line{'s' if len(found) != 1 else ''}"] + lines(text, lim["out"] - 1)[0]
+            more = max(0, len(found) - (lim["out"] - 1))
+        elif name == "TodoWrite":
+            aim = ""
+            todos = [one for one in args.get("todos") or [] if isinstance(one, dict)]
+            most = lim["out"] if whole else 8
+            out = [("☒ " if one.get("status") == "completed" else "☐ ") + _clip(one.get("content"), lim["chars"])
+                   for one in todos][:most]
+            more = max(0, len(todos) - most)
+        else:
+            aim = target(args.get("url") or args.get("query") or next(iter(args.values()), "") if args else "")
+            out, more = lines(text)
+        return {"name": shown, "target": aim, "out": out, "more": more, "diff": diff, "ok": ok}
+    shown = CLI_NAMES.get(name, name)
+    said = result if isinstance(result, dict) else {}
+    outcome, ok = _short_result(name, result)
+    if name in ("run_command", "run_outside", "run_with_my_login"):
+        aim = target(args.get("command") or args.get("commands"))
+    elif name == "run_python":
+        aim = target(args.get("code")) if whole else _short_args(name, args)
+    elif name in ("find_files", "find_in_files"):
+        aim = target(f"pattern: \"{args.get('pattern') or ''}\"",
+                     f"path: \"{args['root']}\"" if args.get("root") else "")
+    elif name in CLI_NAMES:
+        aim = target(args.get(_KEY_ARGUMENT.get(name, "path")) or args.get("path") or "")
+    else:
+        aim = "" if whole else _short_args(name, args)
+    if said.get("error"):
+        out = [outcome] + (lines(said.get("message") or said.get("output"))[0] if whole else [])
+    elif name in ("run_command", "run_outside", "run_with_my_login", "run_python") and not said.get("job"):
+        printed, more = lines(said.get("stdout") or said.get("output"))
+        if whole and said.get("stderr"):
+            err, more_err = lines(said.get("stderr"))
+            printed, more = printed + err, more + more_err
+        code = said.get("returncode", said.get("exit_code"))
+        out = ([f"exit {code}"] if code not in (0, None) else []) + (printed or ["(no output)"])
+        ok = code in (0, None)
+    elif name == "read_file":
+        text = str(said.get("text") or "")
+        out = [f"Read {len(text.splitlines())} lines"]
+        if whole:
+            shown_lines, more = lines(text)
+            out += shown_lines
+    elif name == "write_file":
+        content = str(args.get("content") or "")
+        out = [f"{'Appended' if args.get('append') else 'Wrote'} {len(content.splitlines())} lines"]
+        diff = written(content)
+    elif name == "edit_file":
+        edits = [one for one in args.get("edits") or [] if isinstance(one, dict)]
+        diff = changed([(one.get("old_text"), one.get("new_text")) for one in edits])
+        out = [outcome]
+    elif whole and name not in CLI_NAMES:
+        # ANY OTHER TOOL OPENED: what it was given, each on its own line, and what came back
+        for key, value in args.items():
+            out += [f"{key}: {one}" if n == 0 else f"  {one}"
+                    for n, one in enumerate(_cli_said(value).splitlines() or [""])]
+        back = said if said else {"result": result}
+        out.append("→")
+        for key, value in back.items():
+            out += [f"{key}: {one}" if n == 0 else f"  {one}"
+                    for n, one in enumerate(_cli_said(value).splitlines() or [""])]
+        out = [one[:lim["chars"]] for one in out]
+        more = max(0, len(out) - lim["out"])
+        out = out[:lim["out"]]
+    else:
+        out = [outcome]
+    return {"name": shown, "target": aim, "out": out, "more": more, "diff": diff, "ok": ok}
+
+
+def _cli(name: str, arguments: Any, result: Any, client: bool = False) -> Dict[str, Any]:
+    """The line as the CLI shows it, with "whole": the same opened."""
+    view = _cli_view(name, arguments, result, client)
+    try:
+        view["whole"] = _cli_view(name, arguments, result, client, whole=True)
+    except Exception:
+        log.debug("a tool's whole line could not be made", exc_info=True)
+    return view
+
+
+#: ITS TO-DO LIST FOR THE USER (`Run._keep_todos`): what the user handed it meanwhile, at most so many kept.
+TODOS_TOLD_MOST = 20
+
+
+def _told_gist(words: str) -> str:
+    """What was handed to a run meanwhile, in a line: its first line that says something, its heading left out
+    ("THE USER ASKED IN THE CHAT:")."""
+    for line in str(words or "").splitlines():
+        line = line.strip()
+        heading = re.match(r"^[A-Z][A-Z' -]{2,}:\s*(.*)$", line)
+        if heading:
+            line = heading.group(1).strip()
+        if line:
+            return _clip(line, 160)
+    return ""
+
+
+def todos_view(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """ITS TO-DO LIST AS THE USER SEES IT: its own, as it gave it last, and what was handed to it since - none yet on
+    its list - each on it till its next. None: neither."""
+    live = plan.get("todos_live") if isinstance(plan.get("todos_live"), dict) else {}
+    since = str(live.get("at") or "")
+    told = [one for one in plan.get("todos_told") or []
+            if isinstance(one, dict) and one.get("text") and str(one.get("at") or "") > since]
+    items = [one for one in live.get("items") or [] if isinstance(one, dict)]
+    if not items and not told:
+        return None
+    return {"items": items, "at": since, "told": told}
+
+
 def _gist(text: str) -> str:
     """An answer in a line: the field of its JSON that says most, or its
     first words."""
@@ -3151,6 +3370,8 @@ def _note_as_event(entry: Dict[str, Any], whole: bool = False
     if what == "branch instruction":
         return ("run", "start", f"The instruction given to the agent, from here: {_clip(said('text'), 300)}",
                 {"words": said("text")})
+    if what == "told while it went":
+        return ("run", "note", f"You said, while it worked: {_clip(said('text'), 300)}", {"words": said("text")})
     if what == "references chosen":
         given = said("given") or {}
         paths = [path for mine in given.values() for path in mine]
@@ -3380,6 +3601,60 @@ def handed_so_far(items: List[Dict[str, Any]]) -> str:
             "EXACTLY ITS TITLE above: it replaces that card. A new card only for something truly new.")
 
 
+#: A RUN CUT OFF BY A RESTART, TOLD AGAIN WHAT ITS STRETCH WAS GIVEN (the user, 2026-12-12: "为什么重启后的继续没带上我的
+#: 要求" - a request of the user's came in, the run worked on it six minutes, the application restarted; carried on with
+#: "carry on" alone, it went back to its own notes and asked its old question again): the words that began the stretch
+#: cut off, word for word - the same words it had, nothing new.
+RESTART_GIVEN = ("\n\nWHAT YOU WERE GIVEN WHEN THE STRETCH THAT WAS CUT OFF BEGAN, word for word - it is not done as far "
+                 "as the record shows: go on with it (what you finished of it is in your folder):\n{given}")
+RESTART_GIVEN_CHARS = 8000
+#: How the words for a run cut off by a restart begin (work_stage/sessions.py, work/chat_work.py RESUME_WORDS).
+RESTART_START = "The application restarted while you were working"
+
+
+#: And what the user said of it while it went (Run.heard_meanwhile) - maybe never given: it is given with the next
+#: tool of the agent's, and a run using only the client's own tools calls none.
+RESTART_TOLD = "\n\nWHAT THE USER SAID OF IT WHILE YOU WORKED, word for word, in order:\n{told}"
+
+
+def cut_off_given(row: Optional[Dict[str, Any]]) -> str:
+    """THE WORDS THAT BEGAN THE STRETCH A RESTART CUT OFF (RESTART_GIVEN): its last instruction - not those that only
+    said to carry on after a restart - and what the user said while it went, with no stretch ended between; "" when
+    there is none of them."""
+    log_ = [one for one in ((row or {}).get("log") or []) if isinstance(one, dict)]
+    given, told = "", []
+    for one in reversed(log_):
+        what = one.get("what")
+        if what == "ended" and str(one.get("status") or "") not in CUT_OFF:
+            break
+        text = str(one.get("text") or "").strip()
+        if what == "told while it went" and text:
+            told.insert(0, text)
+        elif what in ("branch instruction", "instruction") and text and not text.startswith(RESTART_START):
+            given = text
+            break
+    return (given[:RESTART_GIVEN_CHARS] + (RESTART_TOLD.format(told="\n\n".join(told)) if told else "")).strip()
+
+
+def restart_words(base: str, row: Optional[Dict[str, Any]]) -> str:
+    """The words for a run cut off by a restart: `base`, and what its stretch was given (RESTART_GIVEN)."""
+    given = cut_off_given(row)
+    return base + RESTART_GIVEN.format(given=given[:RESTART_GIVEN_CHARS]) if given else base
+
+
+#: THE CLIENT'S OWN TOOLS IN THE RUN'S RECORD (`_client_call`): the argument that says what each was used on.
+_CLIENT_KEYS = ("file_path", "notebook_path", "command", "path", "pattern", "url")
+CLIENT_ARGUMENT_CHARS = 300
+
+
+def _client_args(arguments: Any) -> str:
+    arguments = arguments if isinstance(arguments, dict) else {}
+    for key in _CLIENT_KEYS:
+        if arguments.get(key):
+            return _clip(arguments[key], 90)
+    return _clip(next(iter(arguments.values()), "") if arguments else "", 90)
+
+
 def _cut_off_steps(row: Dict[str, Any]) -> Dict[str, Any]:
     """THE LAST STEPS A RUN CUT OFF TOOK, FROM ITS OWN RECORD (the user, 2026-11-30: it goes on in place - `MIDWAY`):
     its tool calls since its stretch began, each with what came of it - for the round it goes on with."""
@@ -3390,6 +3665,11 @@ def _cut_off_steps(row: Dict[str, Any]) -> Dict[str, Any]:
             start = n + 1
     did = []
     for one in log_[start:]:
+        # The client's own tools too (`_client_call`): Claude Code's Edit, Write, Bash ...
+        if one.get("what") == "client tool":
+            did.append(f"{one.get('tool')}({_client_args(one.get('arguments'))}) -> "
+                       f"{_clip(one.get('result') or 'no answer seen', 120)}")
+            continue
         if one.get("what") != "tool":
             continue
         name = str(one.get("tool") or "")
@@ -4829,6 +5109,9 @@ class WorkRuns:
         telling = getattr(run, "tell_words", None)              # a run in a process of its own (child.py)
         if callable(telling):
             return bool(telling(words))
+        heard = getattr(run, "heard_meanwhile", None)
+        if callable(heard):
+            return bool(heard(words))
         tools = getattr(run, "tools", None)
         if tools is None:
             return False
@@ -4936,7 +5219,7 @@ class WorkRuns:
         in_force = self.contract_in_force(row, index, latest) if row.get("folder") else None
         return {"run": run_id, "events": events[-SESSION_BATCH:],
                 "last": max([since, *[int(one["seq"]) for one in events]]),
-                "calls": calls_after(plan, calls),
+                "calls": calls_after(plan, calls), "todos": todos_view(plan),
                 "state": state, "status": row["status"], "pending": [], "requests":
                 _requests_in_brief(plan),
                 "progress": {"stage": plan.get("phase", ""), "phase": plan.get("phase", ""),
@@ -6029,6 +6312,14 @@ class Run:
         self.tools.asked_questions = ((lambda also="", _run=self.id, _unit=str(self.unit.get("id") or ""):
                                        listing(_run, _unit, also=also))
                                       if callable(listing) else None)
+        # ONE OF THEM TAKEN BACK BY IT, NO LONGER NEEDED (app.withdraw_work_question; the user, 2026-12-12: "我觉得这个
+        # 比较好") - only its own, as listed above.
+        taking = getattr(owner, "withdraw_work_question", None) if local and not self.debug else None
+        self.tools.withdraw_question = ((lambda ident, why, _run=self.id, _unit=str(self.unit.get("id") or ""):
+                                         taking(_run, _unit, ident, why))
+                                        if callable(taking) else None)
+        # ITS TO-DO LIST, SHOWN TO THE USER (the user, 2026-12-12: "能不能维持一个状态栏" - "好")
+        self.tools.keep_todos = self._keep_todos
         self.tools.run_id = self.id
         # A WORK SESSION'S RUN (agent/work_stage/, item 2b): the reviewer before each outside step, set_waiting, the
         # design loop.
@@ -6485,7 +6776,70 @@ class Run:
         self._count_cards()
         self.owner.save(self)
 
+    def heard_meanwhile(self, words: str) -> bool:
+        """WHAT THE USER SAID OF THIS WORK WHILE IT GOES (WorkRuns.tell, child.py): given with the next tool of the
+        agent's - and kept in its record at once (the user, 2026-12-12: "为什么重启后的继续没带上我的要求"), so that a
+        restart before it is given does not lose it (cut_off_given). Whether it was taken."""
+        words = str(words or "")[:6000]
+        tools = getattr(self, "tools", None)
+        if tools is None or not words.strip():
+            return False
+        with tools._log_lock:
+            tools.incoming.append(words)
+        try:
+            # ON ITS TO-DO LIST FOR THE USER TILL ITS OWN LIST IS GIVEN AFTER IT (`todos_view`) - never given to it
+            told = list(self.plan.get("todos_told") or [])[-(TODOS_TOLD_MOST - 1):]
+            self.plan["todos_told"] = told + [{"at": _now(), "text": _told_gist(words)}]
+        except Exception:
+            log.debug("words told to a run could not be put on its to-do list", exc_info=True)
+        try:
+            self._note("told while it went", text=words)
+        except Exception:
+            log.debug("words told to a run could not be kept", exc_info=True)
+        return True
+
+    def _keep_todos(self, items: List[Dict[str, str]]) -> None:
+        """ITS TO-DO LIST, AS IT GAVE IT LAST (tools.update_todos_now; the user, 2026-12-12: "能不能维持一个状态栏，让我知道他
+        现在在做什么，还有什么to do" - "好"): kept apart, for the user's eyes (`todos_view`) - never in its record or
+        anything given back to it."""
+        self.plan["todos_live"] = {"at": _now(), "items": list(items)}
+        try:
+            self.owner.save(self)
+        except Exception:
+            log.debug("a run's to-do list could not be saved", exc_info=True)
+
+    def _client_call(self, one: Dict[str, Any]) -> None:
+        """THE CLIENT'S OWN TOOL - Claude Code's Edit, Write, Bash ..., without the sandbox - KEPT IN THE RUN'S RECORD AS
+        IT COMES BACK (the user, 2026-12-12: a run cut off by a restart was told its last steps and none were there -
+        it had edited a file six minutes with these, said only by the call's response, which never came): for
+        `_cut_off_steps`. Not a tool of the agent's: not counted as one."""
+        given = one.get("input") if isinstance(one.get("input"), dict) else {}
+        name = str(one.get("name") or "")
+        self.log.append({"at": _now(), "what": "client tool", "tool": name,
+                         "arguments": {str(key): _clip(value, CLIENT_ARGUMENT_CHARS) for key, value in given.items()},
+                         "result": _clip(one.get("result"), 600)})
+        # AND A LINE IN ITS PANEL, AS THE CLI SHOWS IT (the user, 2026-12-12: "做第一步和第二部") - its output with its
+        # lines (`output`), else the one line kept of it.
+        try:
+            output = one.get("output") if one.get("output") is not None else one.get("result")
+            refused = str(one.get("result") or "").startswith("(refused)")
+            view = _cli(name, given, ("(refused) " if refused and not str(output).startswith("(refused)") else "")
+                             + str(output or ""), client=True)
+            outcome = (view["out"] or [""])[0]
+            self._event("worker", "tool", f"{view['name']}({_clip(view['target'], 90)}) → {_clip(outcome, 110)}",
+                        tool=name, ok=view["ok"], client=True, cli=view,
+                        full=_tool_in_full(name, given, {"output": str(output or "")}))
+        except Exception:
+            log.debug("a client's own call could not be shown", exc_info=True)
+        try:
+            self.owner.save(self)
+        except Exception:
+            log.debug("a client's own call could not be kept", exc_info=True)
+
     def _tool_used(self, name: str, said: Dict[str, Any], who: str = "worker") -> None:
+        if name == "update_todos":
+            # ITS TO-DO LIST (`_keep_todos`): shown to the user alone - not in its record, not counted, no line
+            return
         if who == "worker":
             self._worker_tools += 1
             if _moved_by(name, said):
@@ -6507,6 +6861,7 @@ class Run:
             self._event(who, "tool", f"{name}({args}) → {outcome}", tool=name,
                         args=args, result=outcome, ok=ok,
                         full=_tool_in_full(name, said.get("arguments"), said.get("result")),
+                        cli=_cli(name, said.get("arguments"), said.get("result")),
                         **({"timing": timing} if timing else {}))
         # THE QUICK WAY'S MONITOR: told of each tool that writes or runs.
         if who == "worker" and self.monitor is not None:
@@ -6858,7 +7213,7 @@ class Run:
         # Minutes to a tenth: the answer stays the same between looks a few
         # seconds apart, and so is not sent again (the server's ETag).
         return {"run": self.id, "events": events[-SESSION_BATCH:], "last": last,
-                "calls": calls_after(plan, calls),
+                "calls": calls_after(plan, calls), "todos": todos_view(plan),
                 "state": self.live_state(), "status": self.status,
                 "pending": pending, "requests": _requests_in_brief(plan),
                 "progress": {"spec": self.spec(),
@@ -8187,6 +8542,7 @@ class Run:
                 # Without the sandbox: the work agent's calls, and its helpers'.
                 unconfined=self._unconfined_for(tools) if specs else None,
                 cancelled=lambda: self.stop_now, on_usage=self._usage_so_far,
+                on_client_call=self._client_call if specs else None,
                 # A WORK SESSION'S RUN: the work agent's turns in one live Claude Code process (live_turns.py).
                 live=self._live_request(who, messages, system) if specs else None))
             self._turn(who, response, spent)

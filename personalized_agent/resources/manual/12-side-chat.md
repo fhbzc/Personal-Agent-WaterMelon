@@ -27,9 +27,18 @@ While it works, the line shows "Thinking…", the seconds so far, and what it is
 
 You can turn the quick answer off in Settings ("Quick reply in Chat"); then every message waits for the full agent.
 
+## Sending several messages in a row
+
+You need not wait for an answer before you send more. What you send while the agent is still answering shows at the end of the chat as sent, dimmed and marked **Queued**, till its turn comes; its **×** ("Take it back") takes it back.
+
+- **It belongs with what the agent is answering** ("and in English, please"): while nothing of the answer is shown yet and the agent has done nothing, it starts again with both and answers them together. Otherwise it answers what you added right after.
+- **It is about something else**: it waits, and is answered after what is above it.
+
+The agent judges which by your own words: whether what you just wrote goes on with the messages just above it that belong together. It takes a second or so, and when it cannot tell, it takes them together. A file sent without words goes with the message waiting just before it.
+
 ## Stopping a reply
 
-While a line says "Thinking…", it has a small **×** ("Stop - as if not said"). Press it and your message and its reply are taken back, as if never said. If the agent has already done something, it cannot be stopped - you are told why.
+While a line says "Thinking…", it has a small **×** ("Stop - as if not said"). Press it and your message and its reply are taken back, as if never said - every message it is answering, when it answers several together. If the agent has already done something, it cannot be stopped - you are told why.
 
 ## In the answers
 

@@ -248,6 +248,27 @@ class TheTiersByCodeTests(_Base):
         tiers = {Path(one["where"]).name: one["tier"] for one in self.library.entries()}
         self.assertEqual(tiers, {"lantern_report.docx": "user", "script_then_saved.docx": "edited"})
 
+    def test_an_agents_commit_under_the_files_old_name(self) -> None:
+        # FOLLOWED THROUGH ITS RENAMES (the user, 2026-12-13): blame gives the lines to a commit made under the old
+        # name - that commit an agent's, they are the agent's.
+        import subprocess
+        from personalized_agent.learning import authorship
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(self.project), "-c", "user.name=Lighthouse Keeper",
+                            "-c", "user.email=keeper@example.invalid", "-c", "commit.gpgsign=false", *args],
+                           check=True, capture_output=True)
+        git("init", "-q")
+        text = "\n".join(f"Line {n} of the tide notes, as the agent wrote them." for n in range(12)) + "\n"
+        (self.project / "tide_notes_draft.md").write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "Tide notes\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        git("mv", "tide_notes_draft.md", "tide_notes.md")
+        git("commit", "-q", "-m", "Renamed")
+        path = self.project / "tide_notes.md"
+        lines = text.splitlines()
+        self.assertEqual(set(authorship.line_authors(path, lines, [])), {"agent"})
+
 
 class TheTagsTests(_Base):
 
@@ -337,6 +358,28 @@ class TheRecheckTests(_Base):
         self.assertEqual(len(self.library.entries()), 1)
         self.db.execute("DELETE FROM society_messages WHERE id = 'sm1'")
         self.assertEqual(self.library.recheck()["dropped"], 1)
+
+    def test_a_place_kept_twice_is_kept_once(self) -> None:
+        # ONCE A PLACE (the user, 2026-12-13): the one added first stays, the later is taken out.
+        self.write("grant_progress_report.md")
+        self.library.update()
+        index = self.library._read()
+        first = next(iter(index["entries"].values()))
+        index["entries"]["ex_again"] = dict(first, id="ex_again", added_at="2099-01-01T00:00:00+00:00")
+        self.library._write(index)
+        self.assertEqual(len(self.library.entries()), 2)
+        with self.assertLogs("personalized_agent.learning.examples", "WARNING"):
+            said = self.library.recheck()
+        self.assertEqual(said["dropped"], 1)
+        self.assertEqual([one["id"] for one in self.library.entries()], [first["id"]])
+
+    def test_a_place_kept_already_is_not_added_again(self) -> None:
+        self.write("grant_progress_report.md")
+        self.library.update()
+        first = self.library.entries()[0]
+        with self.assertLogs("personalized_agent.learning.examples", "WARNING"):
+            self.library._add([dict(first, id="ex_again")])
+        self.assertEqual([one["id"] for one in self.library.entries()], [first["id"]])
 
     def test_a_file_an_agent_has_taken_over_is_dropped(self) -> None:
         path = self.write("grant_progress_report.md")

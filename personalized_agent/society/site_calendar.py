@@ -561,11 +561,15 @@ class SiteCalendar:
         if scheduler is None or start is None:
             return []
         try:
-            tasks = scheduler.store.list(start=start - timedelta(hours=2),
-                                         end=(end or start) + timedelta(hours=2), limit=40)
+            # A repeating event at each of its times, not at its next alone (the user, 2026-12-11).
+            from ..scheduler.core.event_times import shown_at
+            from ..scheduler.core.agent_calendar import event_view, events_between
+            tasks = events_between(scheduler.store, start - timedelta(hours=2),
+                                   (end or start) + timedelta(hours=2))
         except Exception:
             return []
-        return [{"title": task.title, "at": _local(task.scheduled_at), "status": task.status}
+        return [{"title": task.title, "at": _local(shown_at(task)), "status": task.status,
+                 **({"ends": event_view(task)["end"]} if event_view(task).get("end") else {})}
                 for task in tasks if task.status not in ("cancelled", "disabled")]
 
     def _handed(self, event: Dict[str, Any]) -> Dict[str, Any]:

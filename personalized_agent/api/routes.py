@@ -47,6 +47,8 @@ SIDE_NOTES_MOST = 20
 
 #: What a place in a path ("<id>") may be: an id's letters, nothing that reaches another path.
 PATH_PLACE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+# A web address in an event's words - up to a space, a quote, a bracket or a full-width stop or comma.
+WEB_ADDRESS = re.compile(r"https?://[^\s<>\"'()\[\]，。；）]+")
 
 
 def find_route(routes: Dict[Tuple[str, str], Callable[[Any], Any]], method: str,
@@ -1178,6 +1180,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             asks = done.get("asks") or {}
             for argv in asks.get("commands") or []:
                 add_rule(app.config, argv, str(asks.get("folder") or ""), why=str(done.get("what") or ""))
+        # A CHAT COMMAND ALWAYS ALLOWED HERE (agent/chat_commands.py; the user, 2026-12-12): ticked on its card - this exact
+        # command, in its shell and its folder, runs without a card from now on.
+        if approve and done.get("kind") == "run" and request.get("always"):
+            from ..agent.chat_commands import add_rule as add_chat_rule
+            asks = done.get("asks") or {}
+            add_chat_rule(app.config, str(asks.get("shows") or ""), str(asks.get("shell") or ""),
+                          str(asks.get("cwd") or ""), why=str(done.get("why") or ""))
         hook = getattr(app, "action_request_answered", None)
         if callable(hook):
             try:
@@ -1213,20 +1222,28 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("GET", "/api/command-rules")
     def command_rules_list(_request: Any) -> Any:
         """THE COMMANDS THE USER ALWAYS ALLOWS (common/local_commands.py) - each exact command and its folder."""
+        from ..agent import chat_commands
         from ..common.local_commands import rules, shown
         return {"rules": [{"n": n, "command": shown(one["argv"]), "folder": one.get("folder", ""),
                            "why": one.get("why", ""), "added_at": one.get("added_at", "")}
-                          for n, one in enumerate(rules(app.config))]}
+                          for n, one in enumerate(rules(app.config))],
+                # the chat's, ticked on their cards: run without a card
+                "chat": [{"n": n, "command": one["command"], "shell": one.get("shell", ""),
+                          "folder": one.get("folder", ""), "why": one.get("why", ""),
+                          "added_at": one.get("added_at", "")}
+                         for n, one in enumerate(chat_commands.rules(app.config))]}
 
     @route("POST", "/api/command-rules/remove")
     def command_rules_remove(request: Any) -> Any:
         """One taken away - asked by its click again from now on."""
+        from ..agent import chat_commands
         from ..common.local_commands import remove_rule
         try:
             n = int(request.require("n"))
         except (TypeError, ValueError):
             raise ApiError("which one?", 400)
-        if not remove_rule(app.config, n):
+        chat = bool(request.get("chat"))
+        if not (chat_commands.remove_rule if chat else remove_rule)(app.config, n):
             raise ApiError("no such rule", 404)
         return {"removed": True}
 
@@ -2317,7 +2334,10 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         """
         from ..scheduler.core.editing import EditRefused
 
-        asked = {key: request.body[key] for key in ("title", "message", "at")
+        # "event_starts" and "event_ends": when what it reminds of is (scheduler/core/event_times.py) - "at" is the
+        # reminder's, and neither moves the other.
+        from ..scheduler.core import event_times
+        asked = {key: request.body[key] for key in ("title", "message", "at", "event_starts", "event_ends")
                  if key in request.body}
         if "repeat" in request.body:
             asked["repeat"] = request.body["repeat"]
@@ -2338,15 +2358,29 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 if moment is None:
                     raise ApiError("at must be an ISO-8601 time")
                 wanted["scheduled_at"] = moment.isoformat()
+            if "event_starts" in asked or "event_ends" in asked:
+                from ..scheduler.core import series
+                stood = series.override_for(before, int(index)).get(event_times.EVENT) \
+                    or event_times.kept_of(before, series.grid_moment(before, int(index)))
+                try:
+                    event = event_times.edited(event_times.read(stood), asked.get("event_starts", event_times.UNSET),
+                                               asked.get("event_ends", event_times.UNSET))
+                except ValueError as exc:
+                    raise ApiError(str(exc))
+                reminds = parse_iso(str(wanted.get("scheduled_at") or "")) or series.grid_moment(before, int(index))
+                if event_times.too_far(event_times.read(event), reminds):
+                    raise ApiError(event_times.TOO_FAR)
+                wanted[event_times.EVENT] = dict(event, own=True)
             if not wanted:
                 return {**before.to_dict(), "changed": []}
             after = app.scheduler.override_occurrence(task_id, index, wanted)
             if after is None:
                 raise ApiError("task not found", 404)
-            changed = sorted({"scheduled_at": "at", "description": "message"}.get(key, key) for key in wanted)
+            changed = sorted({"scheduled_at": "at", "description": "message", event_times.EVENT: "event time"}.get(key, key)
+                             for key in wanted)
             app.calendar_nature.record("edit", before, said=said, after=after)
             _told_its_thing(before, f"changed its notification on {_block_day(before, index)} only ("
-                            + ", ".join(changed) + ")", said)
+                            + ", ".join(changed) + ")" + _event_now(wanted.get(event_times.EVENT)), said)
             return {**after.to_dict(), "changed": changed, "scope": THIS_OCCURRENCE}
         split_from = ""
         if scope == FOLLOWING:
@@ -2366,7 +2400,15 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if changed:
             app.calendar_nature.record("edit", before, said=said, after=after)
             _told_its_thing(after, "changed its notification" + (f" from {split_from} on" if split_from else "")
-                            + " (" + ", ".join(changed) + ")", said)
+                            + " (" + ", ".join(changed) + ")"
+                            + (_event_now((after.metadata or {}).get(event_times.EVENT))
+                               if "event time" in changed else ""), said)
+            # ITS THING'S TIME FOLLOWS - not when only the later ones moved: the thing's is its next.
+            if "event time" in changed and not split_from:
+                try:
+                    app.thing_notices.edited(after)
+                except Exception:
+                    log.warning("an event's time the user set could not be kept on its thing", exc_info=True)
         return {**after.to_dict(), "changed": changed, **({"scope": FOLLOWING} if scope == FOLLOWING else {})}
 
     @route("POST", "/api/tasks/action")
@@ -2461,6 +2503,15 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         moment = moment or (task.scheduled_at if task is not None else None)
         return moment.astimezone().strftime("%a %d %b %H:%M") if moment is not None else "its time"
 
+    def _event_now(kept: Any) -> str:
+        """An event's time as the user set it, for its thing's log."""
+        from ..scheduler.core import event_times
+        event = event_times.read(kept)
+        if event is None:
+            return ""
+        until = f" to {event['ends'].astimezone():%Y-%m-%d %H:%M}" if event["ends"] and not event["ends_guess"] else ""
+        return f" - the event is now {event['starts'].astimezone():%Y-%m-%d %H:%M}{until}"
+
     def _told_its_thing(task: Any, did: str, said: str = "") -> None:
         """WHAT THE USER DID TO A THING'S NOTIFICATION, IN THAT THING'S LOG (the user, 2026-12-03: "你停掉或删掉一条提醒时，
         在那件事的记录里写一笔 ... 用户关掉的提醒不要再加回来，除非情况变了" - "就行"): the work step reads it as it keeps
@@ -2485,61 +2536,67 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     # what it is, why, who added it, its project if it names one, and how it was closed.
     CALENDAR_BACK_DAYS, CALENDAR_AHEAD_DAYS = 7, 14
 
-    #: Repeating events in these states are drawn as each of their occurrences; others (closed) as their one row.
-    BLOCKS_DRAWN = ("pending", "running", "disabled")
-
     def _calendar_blocks(task: Any, start: Any, end: Any, now: Any) -> List[Dict[str, Any]]:
         """ONE REPEATING EVENT AS EACH OF ITS OCCURRENCES between `start` and `end` (UTC): the event's own fields,
         each at its time, with what was changed of that one alone laid over (its own time, title or words); one
-        deleted alone left out, those already run not drawn. Each block's id is "<event>#<index>" - what the side
+        deleted alone left out. Each block's id is "<event>#<index>" - what the side
         calendar acts on, "only this one" knowing which - with `series` (the event), `index` and `series_at` (its
-        next run, what "all of them" edits from)."""
+        next run, what "all of them" edits from).
+        THOSE ALREADY TOLD STAY (the user, 2026-12-11: the weekly meeting gone from today once its reminder had come, ten
+        minutes before it began): as a one-off does, "Reminded already" - `told`, with nothing to edit or delete."""
         from ..scheduler.core import series
-        from ..scheduler.core.recurrence import occurrences
-        from datetime import timedelta
 
-        anchor = series.anchor_of(task)
-        if anchor is None:
-            return []
         base = _calendar_event(task, now)
-        margin = timedelta(days=2)                     # one moved into the window from just outside it
-        out = []
-        for index, moment in occurrences(task.recurrence, anchor, 0, start - margin, end + margin, limit=400):
-            if index < int(task.runs or 0):
-                continue                              # already run
-            override = series.override_for(task, index)
-            if override.get("skipped"):
-                continue                              # deleted, this one alone
-            moment = parse_iso(override.get("scheduled_at")) or moment
-            if moment < start or moment > end:
-                continue
-            local = moment.astimezone()
-            one = dict(base, id=f"{task.id}#{index}", series=task.id, index=index,
+        out = [dict(_calendar_event(one, now), id=f"{task.id}#told-{one.scheduled_at.isoformat()}", told=True)
+               for one in series.told_between(task, start, end)]
+        for index, at_it, override in series.ahead_between(task, start, end):
+            one = dict(_calendar_event(at_it, now), id=f"{task.id}#{index}", series=task.id, index=index,
                        series_title=base.get("title", ""), series_message=base.get("message", ""),
-                       series_at=task.scheduled_at.isoformat(), at=moment.isoformat(),
-                       day=local.date().isoformat(), time=local.strftime("%H:%M"), past=moment < now,
-                       first=index == int(task.runs or 0))
-            if override.get("title"):
-                one["title"] = str(override["title"])[:200]
-            if override.get("description"):
-                one["message"] = one["description"] = str(override["description"])[:4000]
+                       series_at=task.scheduled_at.isoformat(), series_starts=base.get("starts", ""),
+                       series_ends=base.get("ends", ""), first=index == int(task.runs or 0))
             if override:
                 one["own"] = True                     # changed, this one alone
             out.append(one)
+        return out
+
+    def _one_an_event(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """AN EVENT REMINDED OF MORE THAN ONCE IS ON ITS DAY ONCE (the user, 2026-12-11: the times of the event and of its
+        reminders apart): those of one thing with one start - the one to remind next shown, the rest in its `others`. A
+        closed one stands by itself."""
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
+        for number, one in enumerate(events):
+            alike = one.get("starts") and one.get("thing") and not isinstance(one.get("closed"), dict)
+            groups.setdefault((one["thing"], one["starts"]) if alike else number, []).append(one)
+        out = []
+        for group in groups.values():
+            group.sort(key=lambda one: (str(one.get("status")) not in ("pending", "running"), bool(one.get("told")),
+                                        parse_iso(one["at"])))
+            first = group[0]
+            if len(group) > 1:
+                first = dict(first, others=group[1:],
+                             remind=", ".join(one["remind"] for one in sorted(group, key=lambda one: parse_iso(one["at"]))))
+            out.append(first)
         return out
 
     def _calendar_event(task: Any, now: Any) -> Dict[str, Any]:
         from ..common.reason import NOT_RECORDED, USER_ADDED
         from ..scheduler.core import agent_calendar
 
+        from ..scheduler.core import event_times
+
         out = agent_calendar.event_view(task)
+        # ITS OWN TIME AND ITS REMINDER'S (scheduler/core/event_times.py; the user, 2026-12-11: "会议和提醒时间就分开就行"):
+        # it stands at its event's start; `at` stays the reminder's, `remind` as it reads.
+        event = event_times.event_of(task)
+        stands = event["starts"] if event else task.scheduled_at
+        over = (event["ends"] or event["starts"]) if event else task.scheduled_at
         metadata = task.metadata if isinstance(task.metadata, dict) else {}
         context = metadata.get("context") if isinstance(metadata.get("context"), dict) else {}
-        local = task.scheduled_at.astimezone()
         why = str(task.reason or metadata.get("rationale") or "").strip()
         out.update({
-            "status": str(task.status or ""), "at": task.scheduled_at.isoformat(), "day": local.date().isoformat(),
-            "time": local.strftime("%H:%M"), "past": task.scheduled_at < now,
+            "status": str(task.status or ""), "at": task.scheduled_at.isoformat(),
+            "stands": stands.isoformat(), "day": stands.astimezone().date().isoformat(),
+            "time": stands.astimezone().strftime("%H:%M"), "past": over < now,
             "description": str((task.task_payload or {}).get("message") or task.description or "")[:2000],
             "why": "" if why == USER_ADDED or why.startswith(NOT_RECORDED[:18]) else why[:1000],
             "by": str(task.created_by or ""),
@@ -2547,6 +2604,28 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             "project": str(metadata.get("project_title") or context.get("project_title")
                            or metadata.get("project") or "")[:200]})
         out.pop("what", None)
+        out.pop("reminds_at", None)
+        # ITS LINK, PRESSED TO GO IN (the user, 2026-12-11: "有url, 也是要显示超链接可以直接进去的那种"): the one its
+        # notice was given (details.link), else the first web address in its words.
+        details = metadata.get("details") if isinstance(metadata.get("details"), dict) else {}
+        link = str(details.get("link") or "").strip()
+        if not WEB_ADDRESS.fullmatch(link):
+            found = WEB_ADDRESS.search(out["description"])
+            link = found.group(0).rstrip(".,;:!?") if found else ""
+        if link:
+            out["link"] = link[:1000]
+        if event:
+            day = stands.astimezone().date()
+
+            def reads(moment: Any) -> str:
+                """Its hour; its day too when that is another than the event's."""
+                here = moment.astimezone()
+                return here.strftime("%H:%M" if here.date() == day else "%m-%d %H:%M")
+
+            out.update({"thing": str(metadata.get("thing") or ""), "starts": stands.isoformat(), "ends": event["ends"].isoformat() if event["ends"] else "",
+                        "ends_guess": event["ends_guess"], "ends_why": event["why"],
+                        "time_to": reads(event["ends"]) if event["ends"] else "", "remind": reads(task.scheduled_at)})
+            out.pop("end", None)
         # WHAT ITS EDIT STARTS FROM (the user, 2026-12-03: "侧边栏的日历也要能edit" - the Calendar tab's card gone): its whole
         # message, and how it repeats as the scheduler keeps it - every_seconds, count or until, and the runs made.
         rule = dict(task.recurrence) if isinstance(task.recurrence, dict) else {}
@@ -2564,6 +2643,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("GET", "/api/calendar/agenda")
     def calendar_agenda(_request: Any) -> Any:
         from datetime import date as day_of, datetime, time as clock, timedelta, timezone
+        from ..scheduler.core import event_times, series
 
         now = datetime.now(timezone.utc)
         today = now.astimezone().date()
@@ -2583,26 +2663,23 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             asked = (first, last)
             start = datetime.combine(first, clock.min).astimezone()
             end = datetime.combine(last, clock.max).astimezone()
-        rows = app.scheduler.store.list(start=start.astimezone(timezone.utc), end=end.astimezone(timezone.utc),
-                                        limit=1000 if asked else 500)
+        # By the events' own times: one whose reminder is outside the window is looked for too (MARGIN).
+        rows = app.scheduler.store.list(start=start.astimezone(timezone.utc) - event_times.MARGIN,
+                                        end=end.astimezone(timezone.utc) + event_times.MARGIN, limit=5000)
         by_day: Dict[str, List[Dict[str, Any]]] = {}
         for task in rows:
-            if task.execution_type == "notification" and not (task.recurrence and task.status in BLOCKS_DRAWN):
+            if task.execution_type == "notification" and not (task.recurrence and task.status in series.LIVE) \
+                    and start <= event_times.shown_at(task) <= end:
                 one = _calendar_event(task, now)
                 by_day.setdefault(one["day"], []).append(one)
         # A REPEATING EVENT, EVERY TIME IT COMES (the user, 2026-12-03: "能不能用google calender的organize方法，重复
         # 事件相当于很多都写，然后删的时候可以选是什么"): each of its occurrences in the window drawn on its own day
         # (`_calendar_blocks`), not only the next.
-        seen = set()
-        for status in BLOCKS_DRAWN:
-            for task in app.scheduler.store.list(status=status, limit=1000):
-                if task.id in seen or task.execution_type != "notification" or not task.recurrence:
-                    continue
-                seen.add(task.id)
-                for one in _calendar_blocks(task, start.astimezone(timezone.utc), end.astimezone(timezone.utc), now):
-                    by_day.setdefault(one["day"], []).append(one)
-        for events in by_day.values():
-            events.sort(key=lambda one: str(one.get("at") or ""))
+        for task in series.repeating(app.scheduler.store, start.astimezone(timezone.utc)):
+            for one in _calendar_blocks(task, start.astimezone(timezone.utc), end.astimezone(timezone.utc), now):
+                by_day.setdefault(one["day"], []).append(one)
+        for day, events in by_day.items():
+            by_day[day] = _one_an_event(sorted(events, key=lambda one: parse_iso(one["stands"])))
         here = today.isoformat()
         days = [{"day": day, "events": events} for day, events in sorted(by_day.items())]
         if asked:
@@ -2637,6 +2714,18 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             raise ApiError("a message needs words or a file")
         # THE USER IS TALKING (app `_chat_seconds`: the delivery holds what is not urgent meanwhile - 2026-11-23).
         app.side_last_said = time.monotonic()
+        # ITS PLACE AMONG THOSE SENT (agent/chat_queue.py `Places`): the screen is read for each before it is kept, and
+        # one sent just after it is never kept before it.
+        places = getattr(app.two_speed, "places", None) if request.get("panel") == "side" else None
+        place = places.take() if places is not None else None
+        try:
+            return _chat_turn(request, message, attachments, mentions, place)
+        finally:
+            if places is not None:
+                places.done(place)
+
+    def _chat_turn(request: Any, message: str, attachments: List[str], mentions: List[str],
+                   place: Any) -> Any:
         # A STOP SAID WHILE AN ANSWER COUNTS DOWN (agent/work/waiting_items.py; the user, 2026-11-24: "user喊停就停止"):
         # stopped in code first - then their turn.
         held = getattr(app, "ongoing_items", None)
@@ -2680,12 +2769,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 # the picture kept aside for the quick reply and the full agent to look at if they choose; shown with
                 # the message only once looked at (the turn tells the panel).
                 shown = _side_picture(told)
-                # TOLD AT ONCE, NOT WITH THE ANSWER (the user, 2026-11-25: the screenshot came seconds after the line):
-                # the page shows it on the line now - the turn's reply waits for the quick voice.
+                # NOT SHOWN AS IT IS SENT - ONLY ONCE THE AGENT LOOKED AT IT (the user, 2026-12-12: "截屏的图只有要用到
+                # 才显示，不然不显示" - "发出时不显示截图，只在 agent 看了以后才补上"): the turn tells the page then
+                # (two_speed `_looked`). Only why none went (withheld, no picture) is said with the line at once.
                 side_now = getattr(app, "side_events", None)
-                if shown and side_now is not None:
+                if shown.get("withheld") and side_now is not None:
                     try:
-                        side_now.tell("sent_picture", picture=shown)
+                        side_now.tell("sent_picture", picture=shown, key=str(request.get("stop_key") or ""))
                     except Exception:
                         log.debug("the picture sent could not be told at once", exc_info=True)
                 said = app.two_speed.send(message, conversation, attachments, mentions, front=front,
@@ -2697,13 +2787,13 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                                                    # its window's elements, given first (2026-11-29)
                                                    "elements": told.get("elements")} if seen else None,
                                           about=about, about_said=about_said,
-                                          stop_key=str(request.get("stop_key") or ""))
+                                          stop_key=str(request.get("stop_key") or ""), place=place)
                 if about is not None:
                     from ..agent.chat_about import after as _about_after
                     _about_after(app, about, message)
-                # SHOWN WITH THE LINE AT ONCE (the user, 2026-11-23: "你每次先发出的时候带着screenshot") - taken off by the
-                # page once the turn says it was never looked at ("picture_dropped").
-                return {**said, "picture": said.get("picture") or ({} if said.get("picture_dropped") else shown)}
+                # THE PICTURE ONLY IF LOOKED AT ALREADY (2026-12-12, above); why none went, as it is.
+                return {**said, "picture": said.get("picture")
+                        or ({"withheld": shown["withheld"]} if shown.get("withheld") else {})}
             if app.two_speed.on:
                 return app.two_speed.send(message, request.get("conversation_id"), attachments,
                                           mentions, front=front, seen=seen)
@@ -5707,6 +5797,19 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             done = False
         return {"followed": done}
 
+    @route("POST", "/api/side/drawer_front")
+    def side_drawer_front(request: Any) -> Any:
+        """A TASK'S BUTTON PRESSED WHILE ITS DRAWER STANDS OPEN (ui/desktop.py drawer_front; the user, 2026-12-12): its
+        window brought to the front when another is over it. {"in_sight", "brought", "why"}; in_sight None: nothing
+        here can tell - the press does as before."""
+        front = getattr(app, "drawer_front", None)
+        try:
+            said = front() if callable(front) else None
+        except Exception:
+            log.info("whether the drawer's window can be seen could not be told", exc_info=True)
+            said = None
+        return said if isinstance(said, dict) else {"in_sight": None, "brought": False, "why": "cannot be told here"}
+
     @route("POST", "/api/side/project_pop_move")
     def side_project_pop_move(request: Any) -> Any:
         """THE PROJECT'S WINDOW MOVED BY ITS HEAD, SIZED BY ITS EDGES (api/web/project_pop.js): {"x", "y"} - and "w",
@@ -6061,6 +6164,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
             unread = None
         return {"conversation_id": ident, "messages": shown, "from": oldest, "earlier": earlier,
                 **({"unread": unread} if unread is not None else {}),
+                # WHAT WAITS FOR ITS TURN (agent/two_speed.py `queue`): over the box, not in the chat yet
+                **({"queue": app.two_speed.queue(ident)} if not before and not around else {}),
                 # THE OTHER VIEW'S CONVERSATION, known at once - its history drawn only when it is shown
                 "notes_conversation_id": ident if notes_view else app.notes_conversation(),
                 "followups": app.conversations.followups([one["id"] for one in said])}
@@ -6426,7 +6531,8 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
         if request.get("apart"):
             apart = getattr(app, "drawer_apart_notes_panel", None)
             try:
-                out = bool(apart(width, str(request.get("size") or "full"))) if callable(apart) else False
+                out = bool(apart(width, str(request.get("size") or "full"), str(request.get("which") or "")[:40])) \
+                    if callable(apart) else False
             except Exception:
                 out = False
             # WHICH DRAWER, AND WHAT OPENED IT, in the log (2026-11-25: a black drawer at the panel's left while the user
@@ -6447,14 +6553,15 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
     @route("POST", "/api/notifications/drawer_size")
     def notifications_drawer_size(request: Any) -> Any:
         """THE DRAWER'S WINDOW AS TALL AS ASKED - "full", "small" or "bar" (the instructions panel's collapse and size
-        buttons; the user, 2026-11-30). {"placed": whether its window was} - False where it is no window of its own (the
+        buttons; the user, 2026-11-30) - "which": the drawer now in it, taken to its own place and size when it is another
+        than before (the user, 2026-12-11: "每个打开的大小和位置都是单独保存的"). {"placed": whether its window was} - False where it is no window of its own (the
         page lays itself out alone)."""
         size = str(request.get("size") or "")
         if size not in ("full", "small", "bar"):
             raise ApiError("size is full, small or bar")
         sized = getattr(app, "drawer_size_notes_panel", None)
         try:
-            return {"placed": bool(sized(size)) if callable(sized) else False}
+            return {"placed": bool(sized(size, str(request.get("which") or "")[:40])) if callable(sized) else False}
         except Exception:
             return {"placed": False}
 

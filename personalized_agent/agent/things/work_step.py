@@ -35,6 +35,7 @@ from ..states import lookups as _lookups
 from ..states.items import ITEM_KINDS
 from ..states.people_cards import item_line
 from . import dates_found as _dates
+from . import event_lengths as _event_lengths
 from .store import ACTIVE, CLASSES, ENDED, STATUSES, Things, now_iso
 from ...common.times import shown as time_shown
 from ...common.step_notes import OWN_EDITS_RULE, own_edits
@@ -46,6 +47,15 @@ log = logging.getLogger(__name__)
 WORDS_EACH, WORDS_MOST = 3, 12
 
 TASK = "work_step"
+#: AN END ITS SOURCE DID NOT WRITE, JUDGED FROM EVENTS LIKE IT (the user, 2026-12-11: "如果没有结束时间，能不能让model选类似
+#: 会议的时间长度进行判断"; "为什么不...让模型可以自己根据关键词搜索" - in this session, no call of its own).
+ENDS_RULE = (
+    "AN EVENT'S END ITS SOURCE DID NOT WRITE is never given as \"ends\". When you set or move the start of an event with "
+    "no known end, look for past events like it with past_events (a few words of what it is, its name or who it is with; "
+    "two or three searches at most), judge which are really like it and how long those lasted - a range in their words "
+    "may be when to arrive or a choice of times, not a length - and give \"ends_guess\", a time as \"starts\" is, with "
+    "\"ends_why\": one line in the user's language, which events it rests on, or that none like it was found and it is "
+    "the usual length. Never write that end in a message as known.\n")
 #: A session: at most these.
 MOST_TURNS, MOST_LOOKS, MOST_INPUT_TOKENS, MOST_RESULT, MAX_OUT = 16, 50, 200_000, 8_000, 8_000
 
@@ -79,7 +89,9 @@ LOG_SHOWN = 3
 ASK_KINDS = ("start", "review", "info", "decide")
 #: HOW A THING WOKEN FOR AN UNANSWERED QUESTION IS KNOWN (agent/approvals.py `_no_answer_woken`): its woken_why begins so.
 NO_ANSWER = "No answer to its question"
-from .notices import EVENT_OVER  # noqa: E402 - a thing woken because its event's time has passed
+from .notices import EVENT_OVER, TIMING_KEYS  # noqa: E402 - a thing woken because its event's time has passed
+#: Of a thing's timing, those that are times.
+_CLOCKED = ("starts", "ends", "ends_guess")
 
 SYSTEM = """You are the agent's WORK STEP. After each look at the user's screen you are given what is NEW: the \
 ITEMS just read from it - a promise of the user's, a request to them, a wait on someone, a deadline, a decision, \
@@ -169,10 +181,12 @@ SYSTEM += ("\n\nAn `instruction` is what the thing needs done and delivered - it
 SYSTEM += ("\n\nTIMES AND NOTIFICATIONS ARE YOURS. Every notification the agent sets is a thing's: you set, change and "
            "cancel them as you keep the thing, by the work step's md. In \"things\", an entry may also give:\n"
            "\"timing\": {\"starts\": {\"at_local\": \"YYYY-MM-DD HH:MM\", \"zone\": \"user\"}, \"ends\": the same, "
+           "\"ends_guess\": the same, \"ends_why\": \"\", "
            "\"place\": \"\", \"link\": \"\", \"repeat\": \"\", \"as_written\": \"the time as its source wrote it\"} - "
            "for an event the user will attend (a meeting, a call, a visit, a talk): kept on the thing as information; "
            "only what is given changes. An event is an ordinary thing; once its end (or its start and two hours) has "
            "passed, it is woken once (\"" + EVENT_OVER + "...\"): say whether it is done or what is still left.\n"
+           + ENDS_RULE +
            "\"notify\": {\"add\": [{\"at_local\": \"YYYY-MM-DD HH:MM\", \"zone\": \"user\", \"purpose\": "
            "\"before_due | event_start | along_the_way | should_be_done | may_interest\", \"title\": \"a few words\", "
            "\"message\": \"what to tell them - with the place, the link, what to bring\", \"why\": \"the facts it rests "
@@ -488,8 +502,8 @@ class WorkStep:
         timing = thing.get("timing") if isinstance(thing.get("timing"), dict) else {}
         if timing:
             head += "\n    its timing: " + " · ".join(
-                f"{key} {time_shown(timing[key]) if key in ('starts', 'ends') else _text(timing[key], 200)}"
-                for key in ("starts", "ends", "place", "link", "repeat", "as_written") if timing.get(key))
+                f"{key} {time_shown(timing[key]) if key in _CLOCKED else _text(timing[key], 200)}"
+                for key in TIMING_KEYS if timing.get(key))
         if self.notices is not None:
             try:
                 coming = self.notices.lines_of(thing["id"])
@@ -527,12 +541,17 @@ class WorkStep:
         # 应该收拢search".)
         own = [ToolSpec("read_thing", "A thing whole: its record, its items, and its whole log - every step of it.",
                         schema({"id": s_}, ["id"]))]
+        store = getattr(getattr(self.notices, "scheduler", None), "store", None)
+        if store is not None:
+            own.append(ToolSpec("past_events", _event_lengths.WORDS, schema({"words": s_}, ["words"])))
         lookups = (_lookups.Lookups(self.items, self.cards, self.calendar, names=_lookups.READING)
                    if self.items is not None and self.cards is not None else None)
 
         def run(name: str, args: Dict[str, Any]) -> Any:
             if lookups is not None and lookups.handles(name):
                 return lookups.run(name, args)
+            if name == "past_events" and store is not None:
+                return _event_lengths.find(store, self.things, str(args.get("words") or ""))
             if name == "read_thing":
                 thing = self.things.get(str(args.get("id") or "").strip())
                 if thing is None:
@@ -827,6 +846,11 @@ class WorkStep:
                         {"thing": thing["id"], **{key: value for key, value in got.items() if value}})
                 except Exception:
                     log.warning("a thing's notifications could not be set", exc_info=True)
+            if self.notices is not None and "timing" in fields:
+                try:
+                    self.notices.timed(thing, self.things.get(thing["id"]) or thing)
+                except Exception:
+                    log.warning("an event's new time could not be put on its notifications", exc_info=True)
             if thing["id"] in unanswered:
                 self._unanswered_said(thing, fields, asked_again, one)
         # THE OLD REMINDERS, EACH PUT TO ITS THING OR CLOSED; one not answered for, given again next time.
@@ -927,7 +951,9 @@ class WorkStep:
         rows = []
         for thing in self.things.active(ACTIVE):
             todo = self.board.todo_of(thing)
-            info = {"title": thing["title"], "one_line": thing["title"],
+            # NO ONE-LINE OF ITS OWN (the user, 2026-12-13): a thing has none - its title filled in for it made the
+            # session's "THE PROJECT" line say the title twice.
+            info = {"title": thing["title"], "one_line": "",
                     "status": {"state": thing["status"], "text": thing.get("why") or ""}, "folders": [],
                     "resources": [], "notes": ""}
             record["projects"][thing["id"]] = info

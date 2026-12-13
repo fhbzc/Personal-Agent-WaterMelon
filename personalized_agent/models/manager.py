@@ -446,6 +446,9 @@ class ModelManager:
     #: day: Haiku at low effort missed merges and "done"s the main model found, at medium matched it almost exactly, at
     #: no more cost). The chat's quick reply too, the same as every other (the user, 2026-11-24: "不用except, 都是一样的").
     SMALL_DEFAULT_EFFORT = "medium"
+    #: One word back, at once, while the user waits: the least thinking whatever was chosen (the user, 2026-12-11 - whether a
+    #: message goes on with the one above it, agent/chat_queue.py).
+    LEAST_THOUGHT = frozenset({"chat_goes_on"})
 
     def small_default_effort(self, provider_id: str, model_id: str, task: Any = "") -> str:
         """A small model's effort when the user chose none: medium where the model takes it, for every call."""
@@ -1019,7 +1022,8 @@ class ModelManager:
         # where there is no small model it runs on the large one, and it must
         # still be quick.
         if resolved.role == "fast_reply":
-            effort = (self.small_effort_for(resolved.provider_id, resolved.model_id)
+            effort = (self.lowest_effort(resolved.provider_id, resolved.model_id) if request.task in self.LEAST_THOUGHT else ""
+                      ) or (self.small_effort_for(resolved.provider_id, resolved.model_id)
                       or self.small_default_effort(resolved.provider_id, resolved.model_id, request.task) or effort)
         if effort and effort != "default" and request.reasoning_effort is None:
             request = replace(request, reasoning_effort=effort)

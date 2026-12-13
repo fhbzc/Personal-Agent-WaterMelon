@@ -35,6 +35,8 @@ class TurnControl:
         #: The first tool that acts it called - "" while it has only read.
         self.acted = ""
         self.settled = False
+        #: Called off to be begun again with what the user added (agent/two_speed.py `_stands_still`).
+        self.joined = False
         self.shown = bool(shown)
         self._held: Optional[str] = None
         #: Told the words held, once shown (agent_core `_reason` sets it).

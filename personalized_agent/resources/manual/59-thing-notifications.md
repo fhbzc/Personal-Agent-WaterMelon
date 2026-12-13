@@ -10,7 +10,7 @@ settings: []
 
 Every notification the agent sets is a **thing's** (see "Things"), and the work step sets, changes, moves and cancels it as it looks after that thing. No thing, no notification. Reminders you set yourself, or asked for in the chat, work as before.
 
-A thing keeps its **time** as information - when an event starts and ends, where, its link, how it repeats - and its notifications are entries on the calendar, each with a purpose:
+A thing keeps its **time** as information - when an event starts and ends (an end its source does not give is estimated from past events like it, and said to be an estimate), where, its link, how it repeats - and its notifications are entries on the calendar, each with a purpose:
 
 - **before its deadline**;
 - **as its event starts**;

@@ -165,9 +165,12 @@ class WorkSessions:
                                             self.carry_words(project, order), bool(order.get("urgent")))
                 if not said.get("error") and said.get("run"):
                     session["by_chat"] = self.stretch_from_chat(session, order.get("items") or [])
+                    # ITS RESTARTS COUNTED AGAIN FROM NONE (the user, 2026-12-12: "按照第一条改" - the go2 session, carried
+                    # on after three restarts over the day, was not carried on after the fourth, its new stretch
+                    # never cut off before): RESUME_MOST holds for one stretch cut off again and again, not for all.
                     session.update(state=WORKING, run=str(said["run"]), todos=ids, items=order.get("items") or [],
                                    urgent=bool(order.get("urgent")), rank=order.get("rank"), last_used=now.isoformat(),
-                                   queued=[])
+                                   queued=[], resumed=0)
                     session.setdefault("runs", []).append(str(said["run"]))
                     self._save(session)
                     self._log(project, f"The work session carried on with {len(ids)} to-do(s): "
@@ -183,7 +186,16 @@ class WorkSessions:
     def _resume(self, session: Dict[str, Any], now: datetime) -> bool:
         """A RUN CUT OFF BY A RESTART, CARRIED ON (RESUME_WORDS): True when it was, or when it waits for room."""
         project = session["project"]
-        said = self.engine.carry_on(dict(session), RESUME_WORDS, bool(session.get("urgent")))
+        # TOLD AGAIN WHAT THE STRETCH CUT OFF WAS GIVEN (the user, 2026-12-12: "为什么重启后的继续没带上我的要求").
+        words = RESUME_WORDS
+        try:
+            from ..work.runner import restart_words
+            run = getattr(getattr(self.engine, "work", None), "run", None)
+            if callable(run):
+                words = restart_words(RESUME_WORDS, run(str(session.get("run") or "")))
+        except Exception:
+            log.debug("what a cut-off run was given could not be read", exc_info=True)
+        said = self.engine.carry_on(dict(session), words, bool(session.get("urgent")))
         if said.get("run") and not said.get("error"):
             session.update(run=str(said["run"]), resumed=int(session.get("resumed") or 0) + 1,
                            last_used=now.isoformat())
@@ -222,8 +234,13 @@ class WorkSessions:
         said = self.engine.begin(dict(before, project=project, title=title, read_also=order.get("read_also") or []),
                                  self.opening(project, order), bool(order.get("urgent")))
         if said.get("error") or not said.get("run"):
-            self._log(project, "A work session could not begin: " + _clip(said.get("error") or "no run", 300),
-                      data={"todos": ids})
+            if said.get("no_room"):
+                # ONLY THE APP'S LOG (the user, 2026-12-13): the scheduler asks again about once a minute, and each
+                # line had filled the project's context - half of the latest entries sessions were given.
+                log.info("a work session for %s could not begin: %s", project, said.get("error"))
+            else:
+                self._log(project, "A work session could not begin: " + _clip(said.get("error") or "no run", 300),
+                          data={"todos": ids})
             return {"error": str(said.get("error") or "no run began")}
         session = {"project": project, "title": title, "state": WORKING, "run": str(said["run"]),
                    "runs": [str(said["run"])], "unit": str(said.get("unit") or before.get("unit") or ""),

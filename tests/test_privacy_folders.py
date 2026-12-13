@@ -384,6 +384,53 @@ class APrivateWebPageTests(_Folders):
                 self.assertIn(mark, (root / name).read_text("utf-8"), name)
 
 
+class OnlyWhatIsOfItTests(_Folders):
+    """2026-12-12: "你只block对私密网页或者文件的读取，其它都正常": a private page open stops a picture of the whole
+    screen (it is in it) and what is of it - not the rest; private mode alone stops everything. "日志里记下是哪个窗口
+    ... debugger生效": which window, said by a Debugger build only."""
+
+    TITLE = "[Private] Inbox - Agents Society - Google Chrome"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.titles: List[str] = []
+        privacy_folders.site_titles = lambda: list(self.titles)
+        self.addCleanup(setattr, privacy_folders, "site_titles", lambda: [])
+        self.addCleanup(privacy_folders.forget)
+        privacy_folders._site.update(at=0.0, said=False)
+
+    def test_the_rest_is_read_as_ever_private_mode_stops_all(self) -> None:
+        self.titles.append(self.TITLE)
+        self.assertEqual(privacy_folders.why_no_picture(self.config), privacy_folders.NO_PICTURE_PRIVATE_PAGE)
+        self.assertEqual(privacy_folders.why_not_read(self.config), "", "what is not a picture: read as ever")
+        self.config.set("listener_private_mode", True)
+        self.assertEqual(privacy_folders.why_not_read(self.config), privacy_folders.NO_PICTURE_PRIVATE_MODE)
+
+    def test_the_messages_are_searched_while_a_private_page_is_open(self) -> None:
+        from personalized_agent.agent.core.messages_tools import search_messages
+        self.titles.append(self.TITLE)
+        said = search_messages(object(), {}, self.config)
+        self.assertNotIn("not now", str(said.get("error")), "past the gate: only asked to say what")
+        self.config.set("listener_private_mode", True)
+        self.assertIn("not now", str(search_messages(object(), {}, self.config).get("error")))
+
+    def test_which_window_is_said_by_a_debugger_build_only(self) -> None:
+        self.titles.append(self.TITLE)
+        with mock.patch.object(privacy_folders, "_debugger", return_value=False), \
+                self.assertLogs("personalized_agent.common.privacy_folders", "INFO") as heard:
+            privacy_folders.private_page_open()
+        self.assertFalse([one for one in heard.output if "window:" in one])
+        self.titles.clear()
+        privacy_folders._site.update(at=0.0)
+        privacy_folders.private_page_open()
+        self.titles.append(self.TITLE)
+        privacy_folders._site.update(at=0.0)
+        with mock.patch.object(privacy_folders, "_debugger", return_value=True), \
+                self.assertLogs("personalized_agent.common.privacy_folders", "INFO") as heard:
+            privacy_folders.private_page_open()
+        self.assertTrue([one for one in heard.output if "window:" in one and "Agents Society" in one])
+
+
 class NoPictureAtAllTests(_Folders):
 
     def test_why_none_is_taken(self) -> None:
@@ -457,8 +504,11 @@ class NoPictureAtAllTests(_Folders):
                                return_value=["garden-notes.md - Notepad",
                                              "harbour-plan.md - Notepad"]), \
                 mock.patch.object(privacy_folders, "_command_lines", return_value=[]):
-            self.assertFalse(provider._allowed("notepad.exe", "garden-notes.md", 1))
-            self.assertFalse(provider._allowed("notepad.exe", "garden-notes.md", 1))
+            # The window in front is pictured alone: another showing a privacy folder's file leaves it pictured (the
+            # user, 2026-12-12: "你只block对私密网页或者文件的读取，其它都正常") - the private one itself never.
+            self.assertTrue(provider._allowed("notepad.exe", "garden-notes.md", 1))
+            self.assertFalse(provider._allowed("notepad.exe", "harbour-plan.md - Notepad", 1))
+            self.assertFalse(provider._allowed("notepad.exe", "harbour-plan.md - Notepad", 1))
         self.assertEqual(filtered.counts().get("privacy_folder"), 1, "said once a window")
 
     def test_the_chat_is_told_nothing_of_the_screen(self) -> None:

@@ -27439,7 +27439,7 @@ document.addEventListener("click", async (event) => {
   // A COMMAND ALWAYS ALLOWED, TAKEN AWAY (common/local_commands.py): asked by its click again from now on.
   const rule = event.target.closest && event.target.closest("[data-command-rule]");
   if (rule) {
-    try { await api.post("/api/command-rules/remove", { n: Number(rule.dataset.commandRule) }); }
+    try { await api.post("/api/command-rules/remove", { n: Number(rule.dataset.commandRule), chat: rule.dataset.commandRuleChat === "1" }); }
     catch (err) { toast(err.message, "error"); }
     renderAccounts();
   }
@@ -27455,9 +27455,18 @@ async function accountsRulesHtml() {
         <span class="muted">${escapeHtml(one.folder)}${one.why ? ` · ${escapeHtml(one.why)}` : ""}</span></div>
       <div class="accounts-set"><button type="button" class="small secondary" data-command-rule="${escapeHtml(String(one.n))}">${escapeHtml("Take away")}</button></div>
     </div>`).join("");
+  // THE CHAT'S, TICKED ON THEIR CARDS (agent/chat_commands.py; the user, 2026-12-12): run in the background without a card
+  const chat = (said.chat || []).map((one) => `<div class="accounts-row">
+      <div class="accounts-what"><code>${escapeHtml(one.command)}</code>
+        <span class="muted">${escapeHtml(one.folder)}${one.shell ? ` · ${escapeHtml(one.shell)}` : ""}${one.why ? ` · ${escapeHtml(one.why)}` : ""}</span></div>
+      <div class="accounts-set"><button type="button" class="small secondary" data-command-rule="${escapeHtml(String(one.n))}" data-command-rule-chat="1">${escapeHtml("Take away")}</button></div>
+    </div>`).join("");
   return `<h4>${escapeHtml("Commands you always allow")}</h4>
     <p class="muted">${escapeHtml("Run as you, with your own sign-ins on this computer, without asking - each exact command in its folder. Anything else is asked on a card.")}</p>
-    ${rows || `<p class="muted">${escapeHtml("None - each is asked on its card.")}</p>`}`;
+    ${rows || `<p class="muted">${escapeHtml("None - each is asked on its card.")}</p>`}
+    ${chat ? `<h4>${escapeHtml("Chat commands you always allow")}</h4>
+    <p class="muted">${escapeHtml("Run by the chat in the background without a card - each exact command in its folder, as ticked on its card.")}</p>
+    ${chat}` : ""}`;
 }
 document.addEventListener("change", async (event) => {
   const box = event.target.closest && event.target.closest("[data-account-action]");

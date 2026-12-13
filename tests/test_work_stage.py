@@ -464,6 +464,22 @@ class SessionTests(_Stage):
         self.sessions()._save(session)
         self.assertEqual([one["status"] for one in self.sessions().look()], ["interrupted"])
 
+    def test_its_restarts_counted_again_for_each_new_stretch(self) -> None:
+        """The user, 2026-12-12: "按照第一条改" - three restarts over the day, then a new request: its fourth restart, the
+        new stretch's first, carried on too."""
+        self.sessions().open("proj_h", "Harbour", self.order("td-1"))
+        session = self.sessions().get("proj_h")
+        session["resumed"] = sess.RESUME_MOST
+        self.sessions()._save(session)
+        self.engine.end("run_1")
+        self.sessions().look()
+        self.sessions().open("proj_h", "Harbour", self.order("td-2"))
+        self.assertEqual(self.sessions().get("proj_h")["resumed"], 0, "a new stretch")
+        self.engine.runs["run_1"] = {"going": False, "status": "interrupted", "tokens_in": 2000}
+        self.assertEqual(self.sessions().look(), [], "carried on, not reported")
+        self.assertEqual(self.engine.carried[-1]["words"], sess.RESUME_WORDS)
+        self.assertEqual(self.sessions().get("proj_h")["resumed"], 1)
+
     def test_a_session_working_keeps_new_todos_for_when_its_run_ends(self) -> None:
         self.sessions().open("proj_h", "Harbour", self.order("td-1"))
         self.assertEqual(self.sessions().open("proj_h", "Harbour", self.order("td-2")), {"queued": 1})
@@ -520,6 +536,53 @@ class SessionTests(_Stage):
         sources = [(one["source"], one["what"][:30]) for one in self.pictures.context("proj_h")["recent"]]
         self.assertTrue(any(source == "work" and what.startswith("A work session began") for source, what in sources))
         self.assertTrue(any(source == "work" and what.startswith("The work session's run") for source, what in sources))
+
+    def test_no_room_is_no_news_of_the_project(self) -> None:
+        # The user, 2026-12-13: the scheduler asks again about once a minute, and each "could not begin: no room" had
+        # filled the project's context - not written now, and those kept before are passed over.
+        self.engine.begin = lambda session, instruction, urgent: {"error": "no room for it now (busy) - asked again "
+                                                                           "later", "no_room": True}
+        self.assertIn("error", self.sessions().open("proj_h", "Harbour", self.order("td-1")))
+        self.assertFalse(any("could not begin" in one["what"] for one in self.pictures.context("proj_h")["recent"]))
+        self.engine.begin = lambda session, instruction, urgent: {"error": "the folder could not be made"}
+        self.sessions().open("proj_h", "Harbour", self.order("td-1"))
+        self.assertTrue(any("could not begin: the folder" in one["what"]
+                            for one in self.pictures.context("proj_h")["recent"]), "another failure: still told")
+        for _ in range(3):
+            self.pictures.append("proj_h", "work", "A work session could not begin: no room for it now (busy)")
+        self.pictures.append("proj_h", "work", "The harbour note was drafted")
+        context = self.stage._context_text("proj_h")
+        self.assertIn("The harbour note was drafted", context)
+        self.assertNotIn("no room", context)
+
+
+class NothingSaidTwiceTests(unittest.TestCase):
+    """The user, 2026-12-13: a thing is both its project and its one to-do - the opening's THE PROJECT line has its
+    title and id, so its to-do says only its deadline and what to do; where and size only when they say something."""
+
+    ITEM = {"todo": "th_abcitem", "text": "The harbour note for the port office", "where": "th_abcitem", "size": "",
+            "deadline": {"kind": "estimate", "date": "2026-12-01", "source": "", "reason": ""}, "by": "model",
+            "instruction": "Draft the harbour note from the tide readings."}
+
+    def test_the_one_to_do_that_is_the_project(self) -> None:
+        text = WorkStage._items_text({"items": [dict(self.ITEM)]}, "th_abcitem")
+        self.assertEqual(text, "deadline estimate 2026-12-01\nto do: Draft the harbour note from the tide readings.")
+
+    def test_else_each_to_do_with_its_title_and_only_what_says_something(self) -> None:
+        other = dict(self.ITEM, todo="th_newitem", text="The pier survey", where="/projects/pier", size="two pages",
+                     instruction="")
+        text = WorkStage._items_text({"items": [dict(self.ITEM), other]}, "th_abcitem")
+        self.assertIn("1. to-do th_abcitem: The harbour note for the port office (deadline estimate 2026-12-01)", text)
+        self.assertIn("2. to-do th_newitem: The pier survey (where: /projects/pier; deadline estimate 2026-12-01; "
+                      "size: two pages)", text)
+        self.assertNotIn("size: unknown", text)
+        carried = WorkStage._items_text({"items": [dict(self.ITEM)]})
+        self.assertIn("to-do th_abcitem: The harbour note for the port office", carried, "carried on: its title kept")
+
+    def test_a_things_project_line_says_its_title_once(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "personalized_agent" / "agent" / "things"
+                  / "work_step.py").read_text(encoding="utf-8")
+        self.assertNotIn('"one_line": thing["title"]', source)
 
 
 class SmallAndReportsTests(_Stage):
@@ -762,7 +825,9 @@ class TheEngineTests(unittest.TestCase):
 
     def test_no_room_is_taken_out_of_the_queue_and_no_second_piece_of_work_made(self) -> None:
         self.answer = {"waiting": True, "why": "the computer is busy"}
-        self.assertIn("no room", self.engine.begin({"project": "proj_h", "title": "Harbour"}, "Do it", False)["error"])
+        said = self.engine.begin({"project": "proj_h", "title": "Harbour"}, "Do it", False)
+        self.assertIn("no room", said["error"])
+        self.assertTrue(said.get("no_room"), "marked, so no line of it goes into the project's context")
         self.assertEqual(self.unwaited, ["work_1"])
         self.engine.begin({"project": "proj_h", "title": "Harbour"}, "Do it", False)
         self.assertEqual(len(self.made), 1, "its piece of work kept for it")

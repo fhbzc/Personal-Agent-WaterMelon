@@ -151,6 +151,9 @@ WORK_QUESTION = "work_question"
 ANSWERED = frozenset(("approved", "declined", "done_already"))
 #: A work's question ended because its thing was done or closed (`end_with_thing`; the user, 2026-12-08).
 WITH_ITS_THING = "with_its_thing"
+#: A WORK'S QUESTION TAKEN BACK BY ITS OWN WORK (`withdraw_question`; the user, 2026-12-12: an answer no longer needed
+#: once they had said more in the chat, "我觉得这个比较好"): never an answer of the user's.
+WITHDRAWN = "withdrawn"
 #: A WORK PAUSED FOR ITS QUESTION, IN THE APPROVALS PANEL AS "WAITING FOR YOU" (agent/work/runner.py WAITING_ANSWER; the
 #: user, 2026-11-24: "在等我回答的工作要放到approval panel里（变成waiting for you)"): its question stays there - never let go
 #: of as unconfirmed - until answered, skipped, or its run is no longer paused (carried on, deleted). Its state, as said.
@@ -545,7 +548,7 @@ class Approvals:
             out.append({"id": str(row["id"]), "question": str(payload.get("question") or row["title"] or "")[:2000],
                         "choices": [str(one) for one in payload.get("choices") or [] if str(one).strip()][:4],
                         "why": str(payload.get("why") or row["why"] or "")[:300], "at": str(row["at"] or ""),
-                        "status": str(row["status"] or ""), "answer": str(payload.get("answer") or "")[:600]})
+                        "updated_at": str(payload.get("updated_at") or ""), "status": str(row["status"] or ""), "answer": str(payload.get("answer") or "")[:600]})
         return out
 
     # -- a work paused for its question: "Waiting for you" in the approvals panel (the user, 2026-11-24) ------------------
@@ -674,8 +677,9 @@ class Approvals:
         earlier = [str(one) for one in payload.get("earlier_words") or []]
         if str(payload.get("question") or "") and str(payload.get("question")) != question:
             earlier.append(str(payload["question"]))
+        # WHEN IT WAS SAID LAST (the user, 2026-12-12: "这个卡也要写最近一次更新或者提出是什么时候")
         payload.update(question=question, group=group_of(row), asked_again=int(payload.get("asked_again") or 0) + 1,
-                       earlier_words=earlier[-5:])
+                       earlier_words=earlier[-5:], updated_at=_now())
         if why:
             payload["why"] = why
         if choices:
@@ -832,7 +836,8 @@ class Approvals:
                          "Done by your agent.",
         "done_already": "It was marked as done already, at {0}.",
         "past": "Its time passed, so it was let go of, at {0}.",
-        WITH_ITS_THING: "Its matter was finished or closed at {0} - nothing to answer now."}
+        WITH_ITS_THING: "Its matter was finished or closed at {0} - nothing to answer now.",
+        WITHDRAWN: "Its work took it back at {0} - nothing to answer now."}
 
     def _settled(self, source: str, ident: str) -> str:
         """How a thing no longer waiting was settled - "" when it is not known."""
@@ -1282,6 +1287,28 @@ class Approvals:
             ended.append(str(row["id"]))
         self._cards_follow(ended)
         return ended
+
+    def withdraw_question(self, ident: str, why: str, run: str = "", unit: str = "") -> Dict[str, Any]:
+        """A WORK'S OWN QUESTION, STILL OPEN, TAKEN BACK BY IT (the user, 2026-12-12: "这个还没回答的旧问题，在我给了新需求
+        之后，模型为什么不能直接deactivate这个" - "我觉得这个比较好"): only its own - asked by this run or another of its work
+        (`run_questions`' rule) - settled WITHDRAWN with its why kept, its cards following at once; never the user's answer,
+        and nothing told back to the work. {"withdrawn", "question", "thing"} or {"error"}."""
+        ident, why = str(ident or "").strip(), " ".join(str(why or "").split())[:300]
+        row = self.db.query_one("SELECT * FROM approvals_held WHERE id = ? AND kind = ?", (ident, WORK_QUESTION))
+        if row is None:
+            return {"error": "no such question"}
+        payload = _payload(row)
+        mine = (run and str(payload.get("run") or "") == str(run)) or (unit and str(payload.get("unit") or "") == str(unit))
+        if not mine or payload.get("work_stage"):
+            return {"error": "not one of this work's own questions"}
+        if row["status"] != "open":
+            return {"error": f"not open: {self._settled('held', ident) or row['status']}"}
+        payload["withdrawn"] = {"why": why, "by": "its work", "run": str(run or "")}
+        self.db.execute("UPDATE approvals_held SET status = ?, decided_at = ?, payload = ? WHERE id = ? AND status = 'open'",
+                        (WITHDRAWN, _now(), json.dumps(payload, ensure_ascii=False, default=str)[:20000], ident))
+        self._cards_follow([ident])
+        return {"withdrawn": ident, "question": str(payload.get("question") or row["title"] or ""),
+                "thing": str(payload.get("thing") or "") or self._thing_asked_of(payload)}
 
     def _thing_going(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The thing a question is of, while it is still going on - else None."""

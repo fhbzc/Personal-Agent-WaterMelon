@@ -24,6 +24,7 @@ agent wrote that file, in the same conversation.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -31,6 +32,8 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Set
 
 from . import records
+
+log = logging.getLogger(__name__)
 
 #: A commit made with an agent, by what it says of itself.
 AGENT_COMMIT = re.compile(
@@ -46,13 +49,20 @@ def _same(path_a: str, path_b: str) -> bool:
 
 
 def _git(args: Sequence[str], timeout: int = 30) -> str:
+    # EVERY FAILURE IN THE APP'S LOG (the user, 2026-12-13): one update of 2026-11-29 read nothing from git for files
+    # in a repository, and counted them the user's - with nothing kept to say why. Its command, its code, its words.
     try:
         done = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout,
                               encoding="utf-8", errors="replace",
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("git could not be run (%s): %s", " ".join(map(str, args))[:300], exc)
         return ""
-    return done.stdout if done.returncode == 0 else ""
+    if done.returncode != 0:
+        log.info("git said no (%s): code %s, %s", " ".join(map(str, args))[:300], done.returncode,
+                 " ".join(str(done.stderr or "").split())[:300])
+        return ""
+    return done.stdout
 
 
 def _blame(path: Path) -> Optional[List[str]]:
@@ -75,7 +85,9 @@ def _blame(path: Path) -> Optional[List[str]]:
 
 
 def _agent_commits(path: Path) -> Set[str]:
-    said = _git(["git", "-C", str(path.parent), "log", "--format=%H%x1f%B%x1e", "--",
+    # FOLLOWED THROUGH ITS RENAMES (the user, 2026-12-13), as `git blame` follows them: a line blame gives to a commit
+    # made under the file's old name was the user's, that commit an agent's not being found.
+    said = _git(["git", "-C", str(path.parent), "log", "--follow", "--format=%H%x1f%B%x1e", "--",
                  path.name])
     out = set()
     for one in said.split("\x1e"):

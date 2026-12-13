@@ -98,6 +98,29 @@ class AQuestionWholeTests(unittest.TestCase):
         self.assertIn("Run the boat's check: 1. Copy the folder", folded.split("</summary>")[0])
         self.assertIn(short.split("<ol start")[0], folded.split("</summary>")[1], "the whole, laid out, a press away")
 
+    def test_copy_says_so_at_each_press(self) -> None:
+        """The user, 2026-12-12: "这个指令的copy, 点一次之后变成√，后面再copy就不会变了"."""
+        notes = (ROOT / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        start = notes.index('  const at = event.target.closest("[data-side-copy]");')
+        body = notes[start:notes.index("});", start)]
+        script = ("let handler; const timers = []; let copied = [];"
+                  "const setTimeout = (fn) => { timers.push(fn); return timers.length; }, clearTimeout = () => {};"
+                  "const navigator = {clipboard: {writeText: async (w) => { copied.push(w); }}}; const sideWords = (t) => t;"
+                  "const SIDE_COPIED_MS = 1500;"
+                  "const button = {textContent: 'Copy', dataset: {sideCopy: 'go2 route log'}};"
+                  "const press = async function (event) {" + body + "};"
+                  "(async () => { const event = {target: {closest: () => button}}; const seen = [];"
+                  " await press(event); seen.push(button.textContent); timers.shift()(); seen.push(button.textContent);"
+                  " await press(event); seen.push(button.textContent); timers.shift()(); seen.push(button.textContent);"
+                  " console.log(JSON.stringify({seen, copied})); })();")
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = json.loads(done.stdout)
+        self.assertEqual(said["seen"], ["✓", "Copy", "✓", "Copy"], "a tick at each press, its word back after")
+        self.assertEqual(said["copied"], ["go2 route log"] * 2)
+
     def test_waiting_for_a_click_or_for_an_answer_said_apart(self) -> None:
         notes = (ROOT / "api" / "web" / "notes.js").read_text(encoding="utf-8")
         self.assertIn('{ approval: "Waiting for your approval", answer: "Waiting for your answer" }', notes)

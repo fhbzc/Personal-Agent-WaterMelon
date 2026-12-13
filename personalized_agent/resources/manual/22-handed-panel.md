@@ -38,7 +38,7 @@ It opens to the left of the side panel.
 
 - **←** goes back to where you opened it from (the Work panel, for example).
 - **✕** closes it.
-- Press its header to change its size: collapsed, small, or whole. The size you leave is kept for every panel that opens beside the side panel.
+- Press its header to collapse it, and again to make it whole; hold the header to move it, drag its edges to size it. It keeps its own place and size, apart from the other panels'.
 - Esc closes it too.
 
 ## Example

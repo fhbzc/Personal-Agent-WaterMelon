@@ -242,11 +242,12 @@ class ScreenshotProvider(ListenerProvider):
             return False
         if not bool(self.config.get("listener_enabled", True)):
             return False
-        # NO PICTURE AT ALL - not one painted over - in private mode or while a file in a
-        # privacy folder is open (the user, 2026-11-12), said in the Record log once a window.
-        from ...common.privacy_folders import private_mode, why_no_picture
-        why = why_no_picture(self.config)
-        if why:
+        # NO PICTURE AT ALL - not one painted over - in private mode (the user, 2026-11-12), nor of a
+        # window showing a privacy folder's file or a private page; one open elsewhere leaves the window
+        # in front pictured - this picture is of it alone (the user, 2026-12-12: "你只block对私密网页或者
+        # 文件的读取，其它都正常"). Said in the Record log once a window.
+        from ...common.privacy_folders import private_mode, why_not_read, window_not_to_read
+        if why_not_read(self.config) or window_not_to_read(application, title, self.config):
             if (application, title) != getattr(self, "_held_for_privacy", None):
                 self._held_for_privacy = (application, title)
                 from ..core.filtered import note

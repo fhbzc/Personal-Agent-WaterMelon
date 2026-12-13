@@ -98,12 +98,22 @@ const chatNavigation = window.createChatNavigation?.({ api, onOpen: showConversa
 /* A conversation drawn again as it was left: every message - each reply
    with its id, so it can still be asked about - and the follow-ups already
    asked, back in the margin beside the words they were about. */
+let chatSending = 0;
+const chatAnswering = new Set();          // the turns whose answer is still to come (chatAnswer)
+let chatOpening = null;                   // a new chat's first message on its way: its conversation's id, when it is made
+const chatQueue = new Map();              // its key -> {line, turn} (chatQueuedLine)
+const chatQueueBox = document.createElement("div");
+chatQueueBox.className = "chat-queue";
+
 function showConversation(conversation) {
   conversationId = conversation.conversation_id || null;
   // A citation card the main page has open (app.js), closed with it.
   if (typeof window.closeCitation === "function") window.closeCitation();
   hideFollowUpPick();
   $("#chat-log").replaceChildren();
+  chatAnswering.clear();                           // (an answer still to come in the other one: drawn there no more)
+  chatQueueBox.replaceChildren();                  // (none waits here: another conversation is not opened meanwhile)
+  chatQueue.clear();
   $("#chat-meta").textContent = "";
   $("#chat-input").value = "";
   chatInputFit();
@@ -119,7 +129,14 @@ function showConversation(conversation) {
     asked.get(one.message_id).push(one);
   }
   let quick = null;
-  for (const message of conversation.messages || []) {
+  // ONE THAT WAITED ITS TURN, WHERE IT WAS TAKEN UP (agent/two_speed.py "taken_at"): after the answers given meanwhile.
+  const placed = (one) => String((one.metadata || {}).taken_at || one.created_at || "");
+  const order = (conversation.messages || []).map((one, at) => ({ one, at }));
+  if (order.some(({ one }) => (one.metadata || {}).taken_at)) {
+    order.sort((a, b) => (placed(a.one) && placed(b.one) && placed(a.one) !== placed(b.one)
+      ? (placed(a.one) < placed(b.one) ? -1 : 1) : a.at - b.at));
+  }
+  for (const { one: message } of order) {
     const reply = message.role === "assistant";
     const meta = message.metadata || {};
     if (meta.layer === "slow") {
@@ -624,6 +641,10 @@ function chatShown(result, progress, thinking) {
 /* THE FULL AGENT'S ANSWER AS THE ANSWER ITSELF: thinking, with its seconds and its steps, till it is whole - then
    drawn as any answer, what it did under it. Taken up with a later message, nothing is drawn here. */
 async function chatAnswer(turn, progress, thinking) {
+  chatAnswering.add(turn);                 // being answered: what is sent meanwhile waits its turn (chatBusy)
+  try { await chatAnswerDrawn(turn, progress, thinking); } finally { chatAnswering.delete(turn); chatBusy(); }
+}
+async function chatAnswerDrawn(turn, progress, thinking) {
   let state = { state: "running" };
   while (state.state === "running") {
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -682,17 +703,90 @@ async function chatFollow(quick, turn) {
   }
 }
 
-/* One message at a time. A second send while the first is answered would
-   race it to the conversation, and the answers would arrive in whichever
-   order they finished. */
-let chatSending = false;
+/* SEVERAL MESSAGES, ONE AFTER ANOTHER (the user, 2026-12-11: "chat也支持这种机制" - as the side panel, agent/chat_queue.py):
+   the box never held. One sent while another is being answered is shown at the log's end as sent, dimmed, "Queued", with
+   its x - till its turn comes (or it goes with the one above it: answered together). */
+/* Always the log's last: what is drawn while they wait comes above them. */
+new MutationObserver(() => {
+  const log = $("#chat-log");
+  if (chatQueueBox.parentNode !== log || log.lastElementChild !== chatQueueBox) log.appendChild(chatQueueBox);
+}).observe($("#chat-log"), { childList: true });
+$("#chat-log").appendChild(chatQueueBox);
+
+function chatBusy() {
+  chatNavigation?.setBusy(chatSending > 0 || chatQueue.size > 0);   // no other conversation opened meanwhile
+  return chatSending > 0 || chatQueue.size > 0 || chatAnswering.size > 0;
+}
+function chatQueuedLine(text, files, key) {
+  const line = document.createElement("div");
+  line.classList.add("msg", "user", "chat-queued");
+  line.dataset.key = key;
+  // (no spaces between its parts: a line of the chat keeps them as written - white-space: pre-wrap)
+  line.innerHTML = '<button type="button" class="chat-queued-off" title="Take it back" aria-label="Take it back">×</button>'
+    + '<div class="chat-queued-words"></div><div class="chat-queued-mark">Queued</div>';
+  line.querySelector(".chat-queued-words").textContent = text;
+  drawAttached(line.querySelector(".chat-queued-words"), files);
+  chatQueueBox.appendChild(line);
+  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  return line;
+}
+/* Taken up: these, in the order they were sent, out of the queue and into the log as sent lines. */
+function chatQueueOut(keys) {
+  [...chatQueue.keys()].filter((key) => keys.includes(key)).forEach((key) => {
+    const { line, text, files } = chatQueue.get(key);
+    chatQueue.delete(key);
+    line.remove();
+    drawAttached(appendMessage("user", text), files);     // a sent line as any
+  });
+  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  chatBusy();
+}
+function chatTakenBack(keys) {
+  keys.forEach((key) => { chatQueue.get(key)?.line.remove(); chatQueue.delete(key); });
+  chatBusy();
+}
+/* One that waits: its turn asked after till it is taken up - then answered as any (chatAnswer). */
+async function chatQueuedWait(key, turn) {
+  let held = 0;
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (!chatQueue.has(key)) return;                 // taken back, or taken up with a later one
+    let state;
+    try {
+      state = await fetch(`/api/chat/turn?id=${encodeURIComponent(turn)}`,
+                          { headers: { Accept: "application/json" } }).then((r) => r.json());
+    } catch (_err) { continue; }
+    if (state.state === "running" && state.queued) continue;
+    if (state.state === "cancelled") { chatTakenBack([key]); return; }
+    // WHAT IS ABOVE IT DRAWN FIRST: taken up once that was answered - its answer asked after on its own (chatAnswer).
+    if (chatAnswering.size && held < 20) { held += 1; continue; }
+    if (state.state === "merged" || state.state === "unknown") { chatQueueOut([key]); return; }   // the later one answers
+    chatQueueOut([...(state.keys || []), key]);
+    chatAnswer(turn, progressPanel($("#chat-log")), chatThinking());
+    return;
+  }
+}
+chatQueueBox.addEventListener("click", async (event) => {
+  const button = event.target.closest(".chat-queued-off");
+  const line = button && button.closest(".chat-queued");
+  if (!line) return;
+  const key = line.dataset.key;
+  button.disabled = true;
+  let said = null;
+  try { said = await api.post("/api/chat/stop", { key, turn: chatQueue.get(key)?.turn || "" }); }
+  catch (err) { said = { stopped: false, why: err.message }; }
+  button.disabled = false;
+  if (said && said.stopped) chatTakenBack(said.keys || [key]);
+  else if (chatQueue.has(key)) toast(`It could not be stopped: ${(said && said.why) || ""}`, "error");
+});
+
 $("#chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $("#chat-input");
   const text = input.value.trim();
   if (chatAttached.some((one) => one.uploading)) return;   // still on their way
   const sent = chatAttached.splice(0);
-  if ((!text && !sent.length) || chatSending) {
+  if (!text && !sent.length) {
     chatAttached.push(...sent);
     return;
   }
@@ -701,31 +795,52 @@ $("#chat-form").addEventListener("submit", async (event) => {
   const mentioned = chatMentions.splice(0).filter((one) => text.includes(`@${one.name}`))
     .map((one) => one.id);
   for (const one of sent) chatFiles.set(one.id, one);
-  chatSending = true;
-  chatNavigation?.setBusy(true);
-  $("#chat-form button[type=submit]").disabled = true;
-  drawAttached(appendMessage("user", text), sent);
+  const key = `stop_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const waits = chatBusy();                              // what is above it first
+  let thinking = null, progress = null;
+  if (waits) {
+    chatQueue.set(key, { line: chatQueuedLine(text, sent, key), turn: "", text, files: sent });
+  } else {
+    drawAttached(appendMessage("user", text), sent);
+    thinking = chatThinking();
+    progress = progressPanel($("#chat-log"));
+  }
   input.value = "";
-  const thinking = chatThinking();
-  const progress = progressPanel($("#chat-log"));
+  chatSending += 1;
+  chatBusy();
+  let opened = null;
   try {
     if (chatNavigation) conversationId = await chatNavigation.prepareConversation();
+    // IN THE SAME CONVERSATION AS THE ONE ABOVE IT: a new chat's, made by its first message - waited for.
+    if (!conversationId && chatOpening) conversationId = await chatOpening;
+    if (!conversationId) chatOpening = new Promise((resolve) => { opened = resolve; });
     const result = await api.post("/api/chat/turn", { message: text, conversation_id: conversationId,
-      attachments: sent.map((one) => one.id), mentions: mentioned });
+      attachments: sent.map((one) => one.id), mentions: mentioned, stop_key: key });
+    conversationId = result.conversation_id || conversationId;
+    if (opened) { opened(conversationId); opened = null; chatOpening = null; }
+    if (result.stopped) { chatTakenBack([key]); progress?.finish(); thinking?.stop(); return; }
+    if (chatQueue.has(key)) {
+      chatQueue.get(key).turn = result.turn || "";
+      if (result.queued) { chatQueuedWait(key, result.turn); return; }
+      chatQueueOut([key]);                                   // nothing above it any more: answered at once
+      thinking = chatThinking();
+      progress = progressPanel($("#chat-log"));
+    }
+    if (result.merged) { progress.finish(); thinking.stop(); return; }   // what was sent after it answers both
     chatShown(result, progress, thinking);
   } catch (err) {
-    progress.finish();
-    thinking.stop();
+    progress?.finish();
+    thinking?.stop();
+    if (chatQueue.has(key)) chatQueueOut([key]);
     appendMessage("assistant", `Error: ${err.message}`);
     $("#chat-meta").textContent = "";
   } finally {
-    chatSending = false;
-    chatNavigation?.setBusy(false);
-    $("#chat-form button[type=submit]").disabled = false;
+    if (opened) { opened(null); chatOpening = null; }
+    chatSending -= 1;
+    chatBusy();
   }
   input.focus();
 });
-
 
 /* A LINK IN A REPLY (a classmate's, 2026-11-05: `[words](address)` as it was written): as a model
    writes one, or an address alone, opened in a tab of its own. Web pages only; what ends a

@@ -171,6 +171,15 @@ pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
 .msg { padding: 9px 12px; border-radius: 12px; max-width: 78%; white-space: pre-wrap; }
 .msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
 .msg.assistant { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
+/* WAITING THEIR TURN, AT THE LOG'S END (chat.js chatQueuedLine; the user, 2026-12-11): sent, dimmed, a x at the corner. */
+.chat-queue { display: flex; flex-direction: column; gap: 10px; }
+.chat-queue:empty { display: none; }
+.msg.user.chat-queued { position: relative; opacity: .45; padding-right: 32px; }
+.msg.user.chat-queued:hover, .msg.user.chat-queued:focus-within { opacity: .7; }
+.chat-queued-mark { font-size: 11px; text-align: right; color: rgba(255, 255, 255, 0.8); margin-top: 2px; }
+.chat-queued-off { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; min-height: 0; padding: 0;
+  border: 0; border-radius: 50%; background: none; color: rgba(255, 255, 255, 0.9); cursor: pointer; font-size: 15px;
+  line-height: 1; }
 #chat-form { display: flex; gap: 8px; margin-top: 10px; align-items: flex-end; }
 /* SHIFT+ENTER A NEW LINE (the user, 2026-11-20: "现在的chat框, shift + enter 要能够换行"): a box of lines, as tall as
    what is written in it - up to a third of the window, then scrolled. */
@@ -4956,7 +4965,8 @@ button.side-context-project.open .side-context-caret { transform: rotate(90deg);
    alone (notes.js sideDrawerPageBoot). */
 .side-drawer-edge.side-drawer-edge-e { left: auto; right: 0; }
 .side-drawer-edge.side-drawer-edge-s { top: auto; right: 0; width: auto; height: 6px; cursor: ns-resize; }
-body.side-drawer-bar .side-drawer-edge.side-drawer-edge-s { display: none; }
+.side-drawer-edge.side-drawer-edge-n { bottom: auto; right: 0; width: auto; height: 5px; cursor: ns-resize; }
+body.side-drawer-bar .side-drawer-edge.side-drawer-edge-s, body.side-drawer-bar .side-drawer-edge.side-drawer-edge-n { display: none; }
 /* Its head held moves it (notes.js): a hand on it, the cross only while it is moved (the user, 2026-12-09: "header只有在拖动
    的时候才会是十字，不然是手形"). */
 html.side-drawer-page #side-visual .side-visual-head, html.side-drawer-page .side-handed-head { cursor: pointer; }
@@ -5152,9 +5162,32 @@ body.side-drawer-moving, body.side-drawer-moving * { cursor: move !important; }
 .side-note { cursor: pointer; }
 .side-note.answered { cursor: default; }
 .side-note.targeted { box-shadow: 0 0 0 2px color-mix(in srgb, var(--note-ink) 55%, transparent); }
+/* WAITING THEIR TURN, AT THE CHAT'S END (notes.js sideQueueDraw; the user, 2026-12-11: "像claude cli一样，是显示发出去了，只是
+   在queue(比如暗色)。 然后queue的可以叉掉"): each as a line of the user's, dimmed, a x at its corner. */
+.side-queue { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 4px 8px; }
+body.notes-solo .side-queue { padding-left: 40px; }
+.side-queue[hidden] { display: none; }
+/* (the same bubble as a sent line's, .side-msg.you - only dimmed) */
+.side-queue-one { position: relative; justify-self: end; max-width: 78%; padding: 8px 30px 6px 12px;
+  border-radius: 12px; line-height: 1.45; font-size: 14px; background: var(--side-you-bg); color: #fff; opacity: .45; }
+.side-queue-one:hover, .side-queue-one:focus-within { opacity: .7; }
+.side-queue-words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.side-queue-about, .side-queue-files { font-size: 12px; color: rgba(255, 255, 255, 0.82); margin-bottom: 2px;
+  overflow-wrap: anywhere; }
+.side-queue-files { margin: 2px 0 0; }
+.side-queue-mark { font-size: 11px; color: rgba(255, 255, 255, 0.78); text-align: right; margin-top: 2px; }
+.side-queue-off { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0;
+  border-radius: 50%; background: none; color: rgba(255, 255, 255, 0.85); cursor: pointer; font-size: 15px; line-height: 1; }
+.side-queue-off:hover, .side-queue-off:focus-visible { color: var(--danger-fill, #c62f27);
+  background: color-mix(in srgb, var(--danger-fill, #c62f27) 12%, transparent); }
 .side-replying { flex: 1 0 100%; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .side-replying[hidden] { display: none; }
 .side-replying-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+/* ITS × ALWAYS IN SIGHT (the user, 2026-12-12: "这个chat about this 我选了之后就没办法关掉reference了"): a long title
+   would not shrink below its whole width (a flex item's least is its content) and pushed the × out of the panel. */
+.side-replying { min-width: 0; }
+.side-replying-title { min-width: 0; }
+.side-replying > #side-replying-off { flex: none; }
 /* DRAGGED BY ITS LEFT EDGE (2026-11-16: "那个side bar 要允许我鼠标拖动size"). */
 /* TAKEN WHERE IT IS SEEN (the user, 2026-11-20: "正常我是以为鼠标放到线上就会有，但是其实现在是放到线上左边一点的位置才有"): it was
    8 px of a page zoomed out (--side-zoom) - a few pixels on the screen, thinner than the line one aims at. Now 12 px on the
@@ -5811,6 +5844,9 @@ body.side-controlling .side-action-screen .side-action-buttons, body.side-screen
 .side-msg.agent[data-time]:not(.side-note):not(.working)::after { min-height: 22px; line-height: 22px; padding-right: 30px; }
 .side-msg.agent[data-time]:not(.side-note):not(.working) > .side-collect { position: absolute; right: 10px; bottom: 8px;
   margin: 0; }
+/* CHAT ABOUT THIS ON EACH ANSWER (notes.js sideAboutAdd; the user, 2026-12-13: "message下面有一个横档"): a bar across
+   the foot of the message, over its time and bookmark - as a card's. */
+.side-msg > .side-msg-about { display: block; width: 100%; margin: 10px 0 0; }
 /* A heads-up - what the user may have missed (heartbeat/monitor/heads_up.py): its own ink, over 4.5:1 both ways. */
 .side-note.ink-headsup, .side-told.ink-headsup { --note-ink: #b4440e; }
 @media (prefers-color-scheme: dark) { .side-note.ink-headsup, .side-told.ink-headsup { --note-ink: #ff9a5c; } }
@@ -6081,8 +6117,18 @@ html.side-drawer-page #side-drawer-task .side-task { flex: 1 1 auto; min-height:
    as it is, half the window at most) */
 html.side-drawer-page #side-drawer-task .side-task-asks { flex: 0 0 auto; max-height: 50vh; overflow-y: auto; }
 @supports (max-height: min(1px, 2px)) {     /* a low window: room kept under it for the live line and the prompt */
-  html.side-drawer-page #side-drawer-task .side-task-asks { max-height: min(50vh, calc(100vh - 230px)); }
+  /* (never lower than a card's first lines - the user, 2026-12-12: "waiting for you的卡，不能expand" - it stood as its head
+     alone with a scroll bar beside it: in a low or zoomed page 100vh - 230px comes to almost nothing) */
+  html.side-drawer-page #side-drawer-task .side-task-asks { max-height: max(160px, min(50vh, calc(100vh - 230px))); }
 }
+/* ITS LINE, DRAGGED UP OR DOWN (notes.js SIDE_TASK_ASKS_HEIGHT; the user, 2026-12-12: "waiting for you 这个界面也可以resize"):
+   under what waits, in a task's own window, while it is open. */
+.side-task-asks-grip { display: none; flex: none; position: relative; height: 10px; margin: -8px 0 0; cursor: ns-resize;
+  touch-action: none; }
+.side-task-asks-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 44px; height: 4px; margin-left: -22px;
+  border-radius: 2px; background: var(--line); }
+.side-task-asks-grip:hover::after, .side-task-asks-grip.moving::after { background: var(--accent); }
+html.side-drawer-page #side-drawer-task .side-task-asks:has(.side-task-ask-list):not(.folded) + .side-task-asks-grip { display: block; }
 .side-task-body { display: grid; grid-template-columns: minmax(96px, 26%) minmax(0, 1fr); gap: 10px; min-height: 0; }
 /* (the rest of the window, its lines giving way first: the live line and the prompt always in it) */
 html.side-drawer-page #side-drawer-task .side-task-body { flex: 1 1 0; grid-template-rows: minmax(0, 1fr); }
@@ -6093,6 +6139,18 @@ html.side-drawer-page #side-drawer-task .side-task-log { flex: 1 1 auto; min-hei
 /* Its live line: a turning mark in the running colour, what it does now, for how long and how to stop it. */
 .side-task-now { font-size: 12px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .side-task-now.side-task-live { color: var(--ink); }
+/* ITS TO-DO LIST (notes.js sideTaskTodosDraw): under what it does now, as the CLI shows its to-dos; a long one scrolls. */
+.side-task-todos { flex: none; max-height: 11em; overflow-y: auto; font-size: 12px; line-height: 1.45; }
+.side-task-todos:empty { display: none; }
+.side-todos-head { font-size: 11.5px; }
+.side-task-ask-when { font-size: 11.5px; margin-left: 6px; }
+.side-todos { list-style: none; margin: 0; padding: 0 0 0 1.2em; }
+.side-todo { display: block; }
+.side-todo-mark { display: inline-block; width: 1.4em; }
+.side-todo-in_progress .side-todo-text { font-weight: 600; color: var(--ink); }
+.side-todo-completed, .side-todo-dropped { color: var(--muted); }
+.side-todo-completed .side-todo-text, .side-todo-dropped .side-todo-text { text-decoration: line-through; }
+.side-todo-told .side-todo-text { color: var(--ink); }
 .side-task-spin { display: inline-block; width: 1.1em; text-align: center; color: var(--task-running, var(--accent)); }
 .side-task-for { margin-left: 4px; }
 /* The prompt: ">" and one line that grows as it is typed into. */
@@ -6571,17 +6629,24 @@ body.side-stacked .side-handed.in-column { height: auto; max-height: 48vh; }
 .side-cal-none { margin: 0; color: var(--muted); font-size: 12px; }
 .side-cal-event { border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent); border-radius: 8px; min-width: 0; }
 .side-cal-event.opened { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-.side-cal-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline;
+.side-cal-head { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline;
   width: 100%; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px;
   text-align: left; cursor: pointer; border-radius: 8px; }
 .side-cal-head:hover, .side-cal-head:focus-visible { background: color-mix(in srgb, var(--ink) 6%, transparent); }
-.side-cal-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.side-cal-time { grid-row: 1 / span 2; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.side-cal-until { display: block; font-size: 11.5px; }
+.side-cal-details .side-cal-details { padding-left: 10px; }
 .side-cal-title { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .side-cal-state { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .side-cal-state[data-state="failed"] { color: var(--err); }
 .side-cal-sub { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 12px;
   min-width: 0; overflow-wrap: anywhere; }
 .side-cal-project { color: var(--accent); }
+/* An event's link under its title (notes.js sideCalLinkHtml), lined up with the title. */
+.side-cal-link { display: block; margin: -4px 8px 4px 70px; font-size: 12px; color: var(--accent); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.side-cal-link:hover, .side-cal-link:focus-visible { text-decoration: underline; }
+@media (max-width: 360px) { .side-cal-link { margin-left: 10px; } }
 .side-cal-event.past:not(.closed) .side-cal-title { color: var(--muted); }
 .side-cal-event.closed .side-cal-title { text-decoration: line-through; color: var(--muted); }
 .side-cal-details { display: grid; gap: 4px; padding: 0 10px 8px 60px; font-size: 12.5px; min-width: 0; }
@@ -6821,6 +6886,30 @@ html.side-drawer-page #side-visual, #side-visual { scrollbar-gutter: stable; }
 .side-action-more > summary { cursor: pointer; color: var(--muted); }
 .side-task-row-more:not(.open) .side-task-text::after { content: " ▸"; color: var(--muted); }
 .side-task-row-stage .side-task-text { font-weight: 600; color: var(--ink); }
+/* A TOOL AS THE CLI SHOWS IT (notes.js sideTaskCliHtml; the user, 2026-12-12: "能不能用类似claude cli显示的工作步骤"): its
+   dot, its name, what it ran in a monospace of its own; under it, hooked, its output's first lines, an edit's lines red
+   and green - each line cut to the panel's width; opened, the whole of it. */
+.side-task-row-cli .side-task-text { white-space: normal; }
+.side-task-row-cli.side-task-row-more:not(.open) .side-task-text::after { content: none; }
+.side-task-row-cli.side-task-row-more:not(.open) .side-cli-head::after { content: " ▸"; color: var(--muted); }
+/* Opened: every line whole, wrapped at the panel's edge; a long command on as many lines as it has. */
+.side-task-row-cli.open .side-cli-head, .side-task-row-cli.open .side-cli-line, .side-task-row-cli.open .side-cli-diff {
+  white-space: pre-wrap; overflow-wrap: anywhere; text-overflow: clip; }
+.side-task-row-cli.open .side-cli-line, .side-task-row-cli.open .side-cli-diff { padding-left: 1.9em; text-indent: -1.9em; }
+.side-task-row-cli.open .side-cli-head { padding-left: 1.2em; text-indent: -1.2em; }
+.side-task-row-cli.open .side-cli-hook, .side-task-row-cli.open .side-cli-sign, .side-task-row-cli.open .side-cli-dot { text-indent: 0; }
+.side-cli-head { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-cli-dot { color: var(--ok, #2f9e44); }
+.side-cli-dot.bad { color: var(--danger, #e5484d); }
+.side-cli-name { font-weight: 600; color: var(--ink); }
+.side-cli-target, .side-cli-body { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 11.5px; }
+.side-cli-body { display: block; color: var(--muted); }
+.side-cli-line, .side-cli-diff { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.side-cli-hook { display: inline-block; width: 1.6em; padding-left: 0.3em; opacity: 0.7; }
+.side-cli-more { font-style: italic; }
+.side-cli-sign { display: inline-block; width: 1.6em; padding-left: 0.3em; }
+.side-cli-add { color: var(--ok, #2f9e44); background: color-mix(in srgb, var(--ok, #2f9e44) 12%, transparent); }
+.side-cli-del { color: var(--danger, #e5484d); background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent); }
 /* ITS x AT THE FOOT OF A TASK'S BUTTON (the user, 2026-11-29: "这个侧边的下边部分有一个叉叉"): one piece with the button -
    the button's lower corner its own, a line between - closing its progress, the work going on. */
 .side-task-item { display: flex; flex-direction: column; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.2)); }
@@ -7809,3 +7898,8 @@ html.side-drawer-page #side-visual, #side-visual { scrollbar-gutter: stable; }
 .find-bar button:hover { background: var(--bg); color: var(--ink); }
 ::highlight(pa-find) { background: rgba(255, 196, 0, 0.45); color: inherit; }
 ::highlight(pa-find-now) { background: #ff8a00; color: #000; }
+
+/* PUT AWAY, NOTHING MOVES (notes.js sideSleep; the user, 2026-12-11: "电脑上也要考虑耗电问题"): the side panel put away or the
+   drawer's own window shut, its browser still takes itself for seen - each endless animation (a turning mark, a beating
+   dot) paused till it is shown again, so nothing is drawn for no one. */
+html.side-asleep *, html.side-asleep *::before, html.side-asleep *::after { animation-play-state: paused !important; }

@@ -203,14 +203,29 @@ class EdgesOnBothSidesOfTheLineTests(unittest.TestCase):
             self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "e"))
             self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "move"))
             self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "se"))
+            # Its upper edge too (the user, 2026-12-12: "这些progress panel 什么的，上界也是允许resize的").
+            self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "n"))
             self.assertFalse(DesktopAgent.window_drag(desk, "drawer", "x"))
             app_window._DRAWER_SIZE["mode"] = "bar"
             self.assertFalse(DesktopAgent.window_drag(desk, "drawer", "s"), "its head alone: no taller by its edges")
+            self.assertFalse(DesktopAgent.window_drag(desk, "drawer", "n"))
             self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "e"), "but wider")
         self.assertEqual(followed, [("pop", "move"), ("pop", "se"), ("drawer", "w"), ("drawer", "e"), ("drawer", "move"),
-                                    ("drawer", "se"), ("drawer", "e")])
+                                    ("drawer", "se"), ("drawer", "n"), ("drawer", "e")])
+        notes = (support.ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        css = (support.ROOT / "personalized_agent" / "api" / "web" / "styles.css").read_text(encoding="utf-8")
+        boot = notes[notes.index("function sideDrawerPageBoot("):notes.index("// SHOWN WITH NOTHING IN IT")]
+        self.assertIn('api.post("/api/side/window_drag", { which: "drawer", sides: "n" })', boot, "the page's upper edge")
+        self.assertIn(".side-drawer-edge.side-drawer-edge-n { bottom: auto; right: 0; width: auto; height: 5px; cursor: ns-resize; }", css)
+        self.assertIn("body.side-drawer-bar .side-drawer-edge.side-drawer-edge-n { display: none; }", css)
         self.assertEqual(settings[DesktopAgent.DRAWER_WIDTH], 600, "its width kept at 96 dpi")
         self.assertEqual(settings[DesktopAgent.DRAWER_AT], [100, 0, 900, 1200], "where it was left, as tall as it was whole")
+        self.assertFalse(app_window._DRAWER_SIZE["dragging"])
+        # Its head only pressed (2026-12-11): nothing kept, and no longer held.
+        settings.clear()
+        with mock.patch.object(app_window, "drag_edges_titled", lambda *a, **k: a[3](None) or True):
+            self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "move"))
+        self.assertEqual(settings, {})
         self.assertFalse(app_window._DRAWER_SIZE["dragging"])
 
     def test_the_strips_move_in_the_same_step_as_the_window(self) -> None:
@@ -227,6 +242,96 @@ class EdgesOnBothSidesOfTheLineTests(unittest.TestCase):
         desktop = (support.ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
         self.assertIn("DesktopAgent._strips_now(self)                 # its edges' strips beside it at once", desktop)
         self.assertIn("DesktopAgent._strips_now(self)                 # its edge's strip beside it at once", desktop)
+
+    def test_each_drawer_s_place_and_size_its_own(self) -> None:
+        """The user, 2026-12-11: "要注意work, calender这些panel, 每个打开的大小和位置都是单独保存的" - one window for them all, the
+        place of each kept apart. No window is opened here."""
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+        from personalized_agent.platform_layer import app_window
+        from personalized_agent.ui.desktop import DesktopAgent
+        if sys.platform != "win32":
+            self.skipTest("its own window only on Windows")
+        before = dict(app_window._DRAWER_SIZE)
+        self.addCleanup(lambda: app_window._DRAWER_SIZE.update(before))
+        app_window._DRAWER_SIZE.update(mode="full", box=None, which="", dragging=False)
+        settings = {DesktopAgent.DRAWER_AT: [10, 20, 600, 700]}        # from before each had its own
+        desk = SimpleNamespace(
+            _notes_on_a_mac=lambda: False, _notes_titles=lambda: {"panel"}, DRAWER_TITLE="drawer", queue=mock.Mock(),
+            DRAWER_LEAST=DesktopAgent.DRAWER_LEAST, DRAWER_WIDTH=DesktopAgent.DRAWER_WIDTH,
+            DRAWER_AT=DesktopAgent.DRAWER_AT, DRAWER_SMALL_HEIGHT=DesktopAgent.DRAWER_SMALL_HEIGHT,
+            config=SimpleNamespace(get=lambda key, default=None: settings.get(key, default),
+                                   set=lambda key, value, internal=False: settings.__setitem__(key, value)))
+        on, stood, pulled = [False], [], []
+
+        def place(_titles, _drawer, _width):
+            on[0] = True
+            stood.append((app_window._DRAWER_SIZE["which"], app_window._DRAWER_SIZE["mode"],
+                          app_window._DRAWER_SIZE["box"]))
+            return True
+
+        def drag(to):
+            pulled[:] = [to]
+            self.assertTrue(DesktopAgent.window_drag(desk, "drawer", "se"))
+        with mock.patch.object(app_window, "_windows_page", lambda titles, hidden=False: 9 if hidden or on[0] else None), \
+                mock.patch.object(app_window, "drawer_apart_titled", place), \
+                mock.patch.object(app_window, "drawer_apart_size_titled", return_value=True) as sized, \
+                mock.patch.object(app_window, "dpi_titled", lambda titles: 96), \
+                mock.patch.object(app_window, "drag_edges_titled", lambda t, s, least, let_go, **_more:
+                                  let_go(pulled[0]) or True):
+            DesktopAgent.drawer_apart_notes_panel(desk, 600, "full", "ongoing")
+            self.assertEqual(stood[-1], ("ongoing", "full", (10, 20, 600, 700)), "where they all stood, at first")
+            drag((100, 100, 900, 800))
+            # What was handed over, opened from a card of it: there too, till it is moved itself.
+            DesktopAgent.drawer_size_notes_panel(desk, "full", "handed")
+            self.assertEqual(stood[-1], ("handed", "full", (100, 100, 900, 800)))
+            drag((200, 50, 1000, 900))
+            # Another drawer in the window shown: its own place, its head alone as it was itself left.
+            DesktopAgent.drawer_size_notes_panel(desk, "bar", "calendar")
+            self.assertEqual(stood[-1], ("calendar", "bar", (10, 20, 600, 700)))
+            app_window._DRAWER_SIZE["mode"] = "full"
+            drag((300, 300, 500, 400))
+            DesktopAgent.drawer_size_notes_panel(desk, "full", "ongoing")
+            self.assertEqual(stood[-1], ("ongoing", "full", (100, 100, 900, 800)), "untouched by the others'")
+            # Its head pressed, the same drawer in it: sized where it stands, not taken anywhere.
+            places = len(stood)
+            DesktopAgent.drawer_size_notes_panel(desk, "bar", "ongoing")
+            self.assertEqual(len(stood), places)
+            sized.assert_called_once()
+            on[0] = False
+            DesktopAgent.drawer_size_notes_panel(desk, "full", "handed")
+            self.assertEqual(len(stood), places, "its window hidden: not shown by its page alone")
+            DesktopAgent.drawer_apart_notes_panel(desk, 600, "full", "handed")
+            self.assertEqual(stood[-1], ("handed", "full", (200, 50, 1000, 900)))
+        self.assertEqual(settings[DesktopAgent.DRAWER_PLACES], {
+            "ongoing": [100, 100, 900, 800], "handed": [200, 50, 1000, 900], "calendar": [300, 300, 500, 400]})
+        self.assertEqual(settings[DesktopAgent.DRAWER_AT], [10, 20, 600, 700])
+
+    def test_each_drawer_s_head_alone_or_whole_its_own_in_the_page(self) -> None:
+        import json
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        notes = (WEB / "notes.js").read_text(encoding="utf-8")
+        part = notes[notes.index("const SIDE_DRAWER_SIZES = "):notes.index("/* ITS HEAD HELD AND MOVED")]
+        script = """
+const kept = new Map(), posts = [];
+const localStorage = { getItem: (k) => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, v) };
+const list = { toggle() {} };
+const document = { body: { classList: list }, querySelector: () => null, querySelectorAll: () => [] };
+const $ = () => null, sideWords = (s) => s, SIDE_DRAWER_PAGE = true;
+const api = { post: async (path, body) => { posts.push(body); } };
+let sideDrawerNow = "ongoing";
+""" + part + """
+const open = (which) => { sideDrawerNow = which; sideDrawerSizeSet(sideDrawerSizeKept(), false); };
+open("ongoing"); open("ongoing"); sideDrawerSizeNext(); open("calendar"); open("ongoing");
+process.stdout.write(JSON.stringify(posts));"""
+        ran = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual([(one["which"], one["size"]) for one in json.loads(ran.stdout)],
+                         [("ongoing", "full"), ("ongoing", "bar"), ("calendar", "full"), ("ongoing", "bar")])
 
     def test_the_drawer_opens_as_wide_as_it_was_left(self) -> None:
         import sys

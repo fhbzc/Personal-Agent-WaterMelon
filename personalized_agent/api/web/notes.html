@@ -48,6 +48,9 @@
 <form id="side-compose" class="side-compose" autocomplete="off">
   <!-- ONE CHAT (the user, 2026-12-06: "你把notification和instruction panel取消，就留一个chat"): no views to choose - the
        notifications pulled down from the panel's head (notes.js sideNotesOpen), what is typed said in the chat. -->
+  <!-- SENT WHILE WHAT IS ABOVE IT IS NOT ANSWERED YET (notes.js sideQueueDraw): each waiting its turn, dimmed, with its x -
+       moved to the chat's end, under its last line. -->
+  <div id="side-queue" class="side-queue" hidden></div>
   <!-- QUICK REPLIES to the one that waits (notes.js sideQuickDraw): its answers, a press away. -->
   <div id="side-quick" class="side-quick" hidden></div>
   <div id="side-replying" class="side-replying" hidden><span>Replying to:</span>

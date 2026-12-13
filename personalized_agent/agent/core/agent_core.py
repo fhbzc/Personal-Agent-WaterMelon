@@ -574,7 +574,7 @@ class AgentCore:
                     raise TurnCancelled("the turn was called off")
             except TurnCancelled:
                 if getattr(self, "live_chat", None) is not None:
-                    self.live_chat.called_off(conversation_id)
+                    self.live_chat.called_off(conversation_id, joined=bool(getattr(control, "joined", False)))
                 raise
             if after_quick:
                 plain = str(result["answer"]).strip()

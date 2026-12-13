@@ -80,6 +80,35 @@ const SIDE_DRAWER_PAGE = (() => {
   try { return new URLSearchParams(location.search).has("drawer"); } catch (_err) { return false; }
 })();
 const NOTES_SOLO = !SIDE_DRAWER_PAGE;
+
+/* PUT AWAY, THE PAGE ASLEEP (the user, 2026-12-11: "电脑上也要考虑耗电问题" - "页面看不见时停掉网页定时器"): the side panel put
+   away to its tab, or the drawer's own window shut, the desktop only hides the window - its browser still takes itself for
+   seen (2026-11-27), so `document.hidden` never stopped anything: what looks every few seconds went on all day, and its
+   animations were drawn for no one. What looks again and again is made by sideEvery; asleep (sideSleep), each is stopped
+   and every animation paused; awake, each starts again - those marked `now` at once, so what is shown is fresh. */
+var SIDE_SLEEPERS = [];
+var sideAsleep = false;
+function sideEvery(work, ms, now) {
+  const one = { work, ms, now: Boolean(now), id: null };
+  SIDE_SLEEPERS.push(one);
+  if (!sideAsleep) one.id = setInterval(work, ms);
+  return one;
+}
+function sideSleep(asleep) {
+  asleep = Boolean(asleep);
+  if (asleep === sideAsleep) return;
+  sideAsleep = asleep;
+  document.documentElement.classList.toggle("side-asleep", asleep);
+  if (typeof sideTrail === "function") sideTrail(asleep ? "asleep: put away" : "awake: shown again");
+  if (!asleep && typeof sideAlive !== "undefined") sideAlive.last = performance.now();   // not "late" for having slept
+  for (const one of SIDE_SLEEPERS) {
+    clearInterval(one.id);
+    one.id = null;
+    if (asleep) continue;
+    one.id = setInterval(one.work, one.ms);
+    if (one.now) { try { one.work(); } catch (_err) { /* at its next turn */ } }
+  }
+}
 const notesState = { sections: [], open: new Set(), leaving: new Set(), q: "", drawn: "", writing: "" };
 
 /* WHEN, IN THE USER'S OWN TIME, THE DATE WRITTEN OUT (the user, 2026-11-16: "你标的时间要用用户的时间，写清楚日期"): this
@@ -940,11 +969,12 @@ function sideHandedCameFrom() {
    加"): "full" - as tall as it was sized whole (floating since 2026-12-09; at first the panel's height); "bar" - its head
    alone; its head where it is, at the top. No "small" between them any more (the user, 2026-12-10: "本来应该点一下就在最小化/
    展开切换，现在好像有一下是没反应的"): floating, the whole one is as tall as they drag it - the small one, dragged as tall, made
-   a press that changed nothing; one left small opens whole. Its window sized so (/api/notifications/drawer_size) where it is a window of its own, laid out so here where it is not; one
-   size for them all, as it was left. */
+   a press that changed nothing; one left small opens whole. Its window sized so (/api/notifications/drawer_size) where it is a window of its own, laid out so here where it is not; each
+   as it was itself left (the user, 2026-12-11: "每个打开的大小和位置都是单独保存的" - one for them all before), its place and its
+   size the desktop's to keep (ui/desktop.py `_drawer_turned`). */
 const SIDE_DRAWER_SIZES = ["full", "bar"];                   // a press on its head: the other one
-function sideDrawerSizeKept() {
-  try { const kept = localStorage.getItem("side-drawer-size"); return SIDE_DRAWER_SIZES.includes(kept) ? kept : "full"; }
+function sideDrawerSizeKept(which = sideDrawerNow) {
+  try { const kept = localStorage.getItem(`side-drawer-size:${which}`); return SIDE_DRAWER_SIZES.includes(kept) ? kept : "full"; }
   catch (_err) { return "full"; }
 }
 let sideDrawerSizeAsked = "";
@@ -955,11 +985,12 @@ function sideDrawerSizeSet(mode, keep = true) {
   document.querySelectorAll("#side-visual .side-visual-head, .side-handed-head").forEach((head) => {
     head.title = sideWords("Press its head: collapsed, or whole again");
   });
-  if (keep) { try { localStorage.setItem("side-drawer-size", mode); } catch (_err) { /* this time only */ } }
+  if (keep) { try { localStorage.setItem(`side-drawer-size:${sideDrawerNow}`, mode); } catch (_err) { /* this time only */ } }
   document.body.classList.toggle("side-drawer-bar", mode === "bar");       // its lower edge put away (sideDrawerPageBoot)
-  if (SIDE_DRAWER_PAGE && sideDrawerSizeAsked !== mode) {     // a window of its own: the window as tall
-    sideDrawerSizeAsked = mode;
-    api.post("/api/notifications/drawer_size", { size: mode }).catch(() => {});
+  const asked = `${sideDrawerNow}|${mode}`;
+  if (SIDE_DRAWER_PAGE && sideDrawerNow && sideDrawerSizeAsked !== asked) {     // a window of its own: the window as tall
+    sideDrawerSizeAsked = asked;
+    api.post("/api/notifications/drawer_size", { size: mode, which: sideDrawerNow }).catch(() => {});
   }
 }
 function sideDrawerSizeNext() {
@@ -1304,7 +1335,9 @@ const SIDE_ACTIVITY_NEEDS = { done: "Done - its result for you", answer: "Waitin
   replied: "You replied - the agent takes it from here",
   closed: "Closed", answered: "Answered", accepted: "Taken by you",
   // A QUESTION ENDED WITHOUT THE USER'S ANSWER, SAID AS IT ENDED (chat_work.QUESTION_ENDED; the user, 2026-12-03: "可以的").
-  unanswered: "No answer - not asked again", declined: "You said no", expired: "Its time passed" };
+  unanswered: "No answer - not asked again", declined: "You said no", expired: "Its time passed",
+  // TAKEN BACK BY ITS OWN WORK, NO ANSWER NEEDED (approvals.WITHDRAWN; the user, 2026-12-12: "我觉得这个比较好").
+  withdrawn: "Taken back by its work - no answer needed" };
 /* EACH CARD THAT WAITS FOR THE USER, ITS BUTTONS (chat_work.actions_of; the user, 2026-11-26: "这些waiting for you, 我应该都
    有选项让我怎么操作吧"): what the server says it may do - an answer's choices and words, looks good / what to change, Resume,
    not needed. Pressed: carried out there (POST /api/work/activity/act), the card moved on and kept with the choice. */
@@ -1470,7 +1503,8 @@ function sideWorkStateOf(one) {
   // ON WHOM, AS THE WORK SAID IT (the user, 2026-11-30: "agent可以说是waiting for 谁" - "按这个改"): on the user - Waiting for you
   if (one.waiting) return one.waiting_on && one.waiting_on.on === "you" ? "waiting" : "others";
   if (one.activity) return { answer: "waiting", review: "waiting", resume: "waiting", yours: "waiting", stopped: "stopped", others: "others",
-    running: "running", replied: "running", closed: "closed", unanswered: "closed", declined: "closed", expired: "closed" }[one.needs] || "finished";
+    running: "running", replied: "running", closed: "closed", unanswered: "closed", declined: "closed", expired: "closed",
+    withdrawn: "closed" }[one.needs] || "finished";
   if (one.one_click) return one.state === "waiting" ? "waiting" : "finished";
   return { waiting: "waiting", done: "finished", stopped: "stopped" }[one.state] || "running";
 }
@@ -2022,7 +2056,19 @@ async function sideTaskOpen(id) {
   id = String(id || "");
   if (!id) return;
   const column = $("#side-visual");
-  const shut = !SIDE_DRAWER_PAGE && sideDrawerNow === "task" && sideTask.id === id && (sideApart.on || (column && !column.hidden));
+  let shut = !SIDE_DRAWER_PAGE && sideDrawerNow === "task" && sideTask.id === id && (sideApart.on || (column && !column.hidden));
+  // NOT WHEN ITS WINDOW IS OUT OF SIGHT (the user, 2026-12-12: "为什么很多时候我点了work progress panel, 他没有直接弹出来，
+  // 而是我要再点击一下" - behind another program's window, the press shut it): the desktop asked first - under another,
+  // brought to the front; not shown at all, opened again; seen, shut as before.
+  if (shut && sideApart.on) {
+    let said = null;
+    try { said = await api.post("/api/side/drawer_front", {}); } catch (_err) { said = null; }
+    if (said && said.in_sight === false) {
+      sideTrail(`a task's button pressed: its window out of sight (${said.why || ""}) - ${said.brought ? "brought to the front" : "opened again"}`, { id });
+      if (said.brought) return;
+      shut = false;
+    }
+  }
   sideTrail(`a task's button pressed: ${shut ? "shut it" : "open it"}`, { id });
   if (shut) {
     sideHideView();
@@ -2085,9 +2131,12 @@ function sideTaskShow(id) {
         </aside>
         <div class="side-task-cli">
           <div class="side-task-asks"></div>
+          <div class="side-task-asks-grip" role="separator" aria-orientation="horizontal"
+            title="${escapeHtml(sideWords("Drag to make it taller or shorter"))}"></div>
           <div class="side-task-log" role="log"></div>
           <div class="side-task-end"></div>
           <div class="chat-message side-task-now" aria-live="polite"></div>
+          <div class="side-task-todos"></div>
           <form class="side-task-say" data-task-say="${ident}" autocomplete="off">
             <span class="side-task-prompt" aria-hidden="true">&gt;</span>
             <textarea rows="1" placeholder="${escapeHtml(sideWords("Reply, or tell it more - Enter sends"))}"></textarea>
@@ -2134,7 +2183,7 @@ function sideTaskAsksHtml(said) {
     const carded = (one) => one.kind === "request" && sideActions.pending.some((row) => row.id === one.id);
     return `<button type="button" class="side-task-asks-head" aria-expanded="true">${escapeHtml(sideWords("Waiting for you"))} · ${asks.length}</button>
       <ol class="side-task-ask-list">${asks.map((one, n) => `<li class="side-task-ask" data-kind="${escapeHtml(String(one.kind || ""))}"><span
-      class="side-task-ask-no">${n + 1} / ${asks.length}</span>${carded(one) || one.kind === "run_request" ? ""
+      class="side-task-ask-no">${n + 1} / ${asks.length}</span>${sideTaskAskWhenHtml(one)}${carded(one) || one.kind === "run_request" ? ""
       : one.kind === "question" ? `<div class="chat-message side-handed-md">${sideMdHtml(one.what)}</div>`
       : `<span class="chat-message side-task-ask-what">${escapeHtml(one.what || "")}</span>${one.shows ? sideShowsHtml(one.shows) : ""}`}${
       // A CLICK ASKED: ITS WHOLE CARD HERE, its details and its buttons - in no Approvals beside it (the user,
@@ -2151,7 +2200,11 @@ function sideTaskAsksHtml(said) {
                 data-text="${escapeHtml(String(choice))}"><span class="chat-message">${escapeHtml(String(choice))}</span></button>`).join("")}
               <button type="button" class="small secondary" data-task-answer="${escapeHtml(one.key)}" data-skip="1">${escapeHtml(sideWords("Not needed"))}</button></span>
               <span class="muted side-task-or-type">${escapeHtml(sideWords("Or type your answer below."))}</span>`
-          : `<button type="button" class="small" data-task-chat="${escapeHtml(String(said.id))}">${escapeHtml(sideWords("Answer in the chat"))}</button>`}</li>`).join("")}</ol>`;
+          : `<button type="button" class="small" data-task-chat="${escapeHtml(String(said.id))}">${escapeHtml(sideWords("Answer in the chat"))}</button>`}${
+      // CHAT ABOUT THIS (the user, 2026-12-12: "waiting for you或者各种approval的card, 也有chat about this 按钮，我可以在
+      // 主界面问"): talked of in the side panel's chat, the work and what it waits for given with it (agent/chat_about.py).
+      carded(one) ? "" : sideChatAboutHtml({ kind: "task", id: String(said.id || ""),
+        title: (one.kind === "question" ? sideMdPlain(one.what || "") : String(one.title || one.what || "")).slice(0, 160) })}</li>`).join("")}</ol>`;
   }
   // WAITING, AS ITS WORK SAID: each part a short line, the user's first (sideWaitPartsHtml; 2026-12-01)
   if ((said.state === "waiting" && said.waiting_on && !asks.length) || (said.state === "others" && said.waiting_on)) {
@@ -2226,6 +2279,7 @@ async function sideTaskLookOnce(id) {
     const asksHtml = sideTaskAsksHtml(said);
     if (asks && asks.dataset.drawn !== asksHtml) { sideRedrawKeepingOpen(asks, asksHtml); asks.dataset.drawn = asksHtml; }
     sideTaskAsksFold(asks);
+    sideTaskAsksSqueezed(asks);
     // OPEN THE INSTRUCTIONS - ONE BUTTON, ALWAYS THERE ONCE IT HANDED SOMETHING, WHATEVER ITS STATE (the user, 2026-11-30:
     // "有deliverable之后就一直有open the instructions ... 一直是用的一个"): in its own place under its state; what it
     // opens follows what was handed last (the run's, read again each look).
@@ -2236,6 +2290,7 @@ async function sideTaskLookOnce(id) {
     sideTaskLines(box, said.lines || [], String(said.run || ""));
     sideTaskSaid(box, said.said_here || []);
     sideTaskResDraw(box, said);
+    sideTaskTodosDraw(box, said.todos);
     sideTaskNowDraw(box, said);
     sideTask.last = Math.max(sideTask.last, Number(said.last) || 0);
     const log = box.querySelector(".side-task-log");
@@ -2396,8 +2451,10 @@ function sideTaskNowDraw(box, said) {
   }
   const began = Date.parse(String(said.began || "")) || Date.now();
   const from = sideTask.turnFrom || began;
+  // WHAT IT IS ON, BY ITS OWN LIST (runner.todos_view): the one it said it is doing, else its newest step
+  const on = ((said.todos || {}).items || []).find((one) => one && one.status === "in_progress");
   const doing = said.queued ? sideWords("Your new word waits to be taken up: {0}").replace("{0}", String(said.queued))
-    : String((said.state === "starting" ? said.step : "") || sideTask.nowLine || sideWords("Working"));
+    : String((said.state === "starting" ? said.step : "") || (on ? on.text : "") || sideTask.nowLine || sideWords("Working"));
   now.innerHTML = `<span class="side-task-spin" aria-hidden="true"></span> <span class="side-task-doing"></span>
     <span class="side-task-for muted"></span>`;
   now.querySelector(".side-task-doing").textContent = doing;
@@ -2409,6 +2466,53 @@ function sideTaskNowDraw(box, said) {
   };
   tick();
   sideTask.ticking = setInterval(tick, 1000);
+}
+/* WHEN IT WAS ASKED, AND SAID AGAIN LAST (the user, 2026-12-12: "这个卡也要写最近一次更新或者提出是什么时候"): beside its
+   number - its day and its time, always ("你的时间要显示日期和几点"). */
+function sideTaskAskWhen(at) {
+  const when = new Date(String(at || ""));
+  if (Number.isNaN(when.getTime())) return "";
+  const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${when.getMonth() + 1}-${String(when.getDate()).padStart(2, "0")} ${time}`;
+}
+function sideTaskAskWhenHtml(one) {
+  // a click asked again keeps its first time apart (`first_at`); its newest is `asked_at`
+  const first = one.first_at || one.asked_at;
+  const asked = sideTaskAskWhen(first);
+  const updated = sideTaskAskWhen(one.updated_at || (one.first_at && one.asked_at !== one.first_at ? one.asked_at : ""));
+  if (!asked && !updated) return "";
+  const parts = [asked ? sideWords("asked {0}").replace("{0}", asked) : "",
+    updated && updated !== asked ? sideWords("updated {0}").replace("{0}", updated) : ""].filter(Boolean);
+  return ` <span class="side-task-ask-when muted">${escapeHtml(parts.join(" · "))}</span>`;
+}
+/* ITS TO-DO LIST, AS ITS STATUS (runner.todos_view; the user, 2026-12-12: "能不能维持一个状态栏，让我知道他现在在做什么，
+   还有什么to do" - "好"): under what it does now, as a Claude CLI shows its to-dos - ☒ done, ◐ doing, ☐ left, struck out
+   what it dropped (why beside it); what the user handed it since its list was given, on it as new till its next. */
+const SIDE_TODO_MARK = { completed: "☒", in_progress: "◐", pending: "☐", dropped: "☒" };
+function sideTaskTodosHtml(todos) {
+  const items = (todos && Array.isArray(todos.items)) ? todos.items : [];
+  const told = (todos && Array.isArray(todos.told)) ? todos.told : [];
+  if (!items.length && !told.length) return "";
+  const rows = items.map((one) => {
+    const status = String(one.status || "pending");
+    return `<li class="side-todo side-todo-${escapeHtml(status)}"><span class="side-todo-mark">${SIDE_TODO_MARK[status] || "☐"}</span><span class="side-todo-text">${
+      escapeHtml(String(one.text || ""))}</span>${one.why ? ` <span class="side-todo-why muted">- ${escapeHtml(String(one.why))}</span>` : ""}</li>`;
+  });
+  told.forEach((one) => {
+    const time = sideTaskAskWhen(one.at);                  // its day and its time, as the cards' (the user, 2026-12-12)
+    rows.push(`<li class="side-todo side-todo-told"><span class="side-todo-mark">☐</span><span class="side-todo-text">${
+      escapeHtml(String(one.text || ""))}</span> <span class="side-todo-why muted">- ${escapeHtml(sideWords("handed to it at {0}, not on its list yet").replace("{0}", time))}</span></li>`);
+  });
+  const left = items.filter((one) => one.status === "pending" || one.status === "in_progress").length + told.length;
+  return `<div class="side-todos-head muted">${escapeHtml(sideWords("To do"))} · ${escapeHtml(sideWords("{0} left").replace("{0}", String(left)))}</div><ul class="side-todos">${rows.join("")}</ul>`;
+}
+function sideTaskTodosDraw(box, todos) {
+  const at = box.querySelector(".side-task-todos");
+  if (!at) return;
+  const html = sideTaskTodosHtml(todos);
+  if (at.dataset.drawn === html) return;
+  at.innerHTML = html;
+  at.dataset.drawn = html;
 }
 /* ITS RESOURCES (the user, 2026-12-09): each link the user dropped in - a folder, a file, a page - opened at a press, taken
    out by its ×; its work directory fixed last, there once its work has a folder. */
@@ -2793,8 +2897,76 @@ document.addEventListener("keydown", (event) => {
 });
 /* WHAT WAITS FOR THE USER, FOLDED AT A PRESS ON ITS HEAD (the user, 2026-12-09: "面板顶部，可以collapse"), kept so while its
    panel is open. */
+/* SQUEEZED TO ITS HEAD, SAID (the user, 2026-12-12: "waiting for you的卡，不能expand" - open, but as tall as its head,
+   a scroll bar beside it; not seen again here with the page's own rules): how tall the window, the page's zoom, the box
+   and what it holds, once a while it stands so - the trail only (a build with the Debugger). */
+/* WHAT WAITS, AS TALL AS THE USER DRAGS IT (the user, 2026-12-12: "waiting for you 这个界面也可以resize"): the line under
+   it pulled up or down; how tall kept for every task's panel (this viewer's own), at most as tall as what it holds -
+   never so tall that the lines, the live line and the prompt under it are pushed out, never under a few lines. */
+const SIDE_TASK_ASKS_HEIGHT = "side-task-asks-height";
+const SIDE_TASK_ASKS_LEAST = 60, SIDE_TASK_ASKS_ROOM = 110;
+function sideTaskAsksKept() {
+  let kept = 0;
+  try { kept = Number(localStorage.getItem(SIDE_TASK_ASKS_HEIGHT)) || 0; } catch (_err) { kept = 0; }
+  return kept >= SIDE_TASK_ASKS_LEAST ? kept : 0;
+}
+/* How tall it may be dragged: its column less the room for the lines, the live line and the prompt - in the page's own
+   pixels (zoomed, as the page is). */
+function sideTaskAsksMost(asks) {
+  const z = sideZoomNow();
+  const cli = asks.closest(".side-task-cli");
+  return Math.max(SIDE_TASK_ASKS_LEAST,
+    (cli ? cli.getBoundingClientRect().height / z : window.innerHeight / z) - SIDE_TASK_ASKS_ROOM);
+}
+function sideTaskAsksHeight(asks) {
+  if (!asks || !document.documentElement.classList.contains("side-drawer-page")) return;
+  // AS THE USER LEFT IT, DRAWN AGAIN (the user, 2026-12-12: "如果我resize了这个card, 好像会自动刷新回原size" - a cap by the
+  // window's height in CSS, which a zoomed page reads otherwise, took it back at the next look): the same bound as the drag.
+  const kept = sideTaskAsksKept();
+  asks.style.maxHeight = kept ? `${Math.round(Math.min(kept, sideTaskAsksMost(asks)))}px` : "";
+}
+document.addEventListener("pointerdown", (event) => {
+  const grip = event.button === 0 && event.target.closest && event.target.closest(".side-task-asks-grip");
+  const asks = grip && grip.previousElementSibling;
+  if (!asks || !asks.classList.contains("side-task-asks")) return;
+  event.preventDefault();
+  const z = sideZoomNow();
+  const from = { y: event.clientY, tall: asks.getBoundingClientRect().height / z };
+  const most = sideTaskAsksMost(asks);
+  let tall = Math.round(from.tall);
+  grip.classList.add("moving");
+  try { grip.setPointerCapture(event.pointerId); } catch (_err) { /* let go meanwhile */ }
+  const move = (moved) => {
+    tall = Math.round(Math.max(SIDE_TASK_ASKS_LEAST, Math.min(most, from.tall + (moved.clientY - from.y) / z)));
+    asks.style.maxHeight = `${tall}px`;
+  };
+  const end = () => {
+    grip.classList.remove("moving");
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", end);
+    grip.removeEventListener("pointercancel", end);
+    try { localStorage.setItem(SIDE_TASK_ASKS_HEIGHT, String(tall)); } catch (_err) { /* kept for now only */ }
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+});
+function sideTaskAsksSqueezed(asks) {
+  if (!asks || sideTask.asksFolded || sideTaskAsksKept() || !asks.querySelector(".side-task-ask-list")) return;
+  requestAnimationFrame(() => {
+    const shown = asks.clientHeight, whole = asks.scrollHeight;
+    if (!shown || shown >= 120 || whole <= shown + 4) return;
+    if (Date.now() - (sideTask.squeezedSaidAt || 0) < 60000) return;
+    sideTask.squeezedSaidAt = Date.now();
+    const cli = asks.closest(".side-task-cli");
+    sideTrail("the task's waiting box squeezed", { window: [innerWidth, innerHeight], zoom: sideZoomNow(),
+      box: shown, holds: whole, max: getComputedStyle(asks).maxHeight, column: cli ? cli.clientHeight : null,
+      page: document.documentElement.className });
+  });
+}
 function sideTaskAsksFold(asks) {
   if (!asks) return;
+  sideTaskAsksHeight(asks);
   asks.classList.toggle("folded", Boolean(sideTask.asksFolded));
   asks.querySelector(".side-task-asks-head")?.setAttribute("aria-expanded", String(!sideTask.asksFolded));
 }
@@ -2826,6 +2998,15 @@ function sideTaskLines(box, lines, run = "") {
     row.querySelector(".side-task-time").textContent = time;
     row.querySelector(".side-task-who").textContent = sideWords(who);
     row.querySelector(".side-task-text").textContent = String(line.text || "");
+    // A TOOL AS THE CLI SHOWS IT (runner._cli_view; the user, 2026-12-12: "能不能用类似claude cli显示的工作步骤" - "做第一
+    // 步和第二部"): its name and what it ran, under it what came of it and the lines an edit changed.
+    if (line.cli && typeof line.cli === "object") {
+      row._cliHtml = sideTaskCliHtml(line.cli);
+      // OPENED, THE WHOLE OF IT IN THE SAME LOOK (the user, 2026-12-12: "点击之后显示的内容也太难看了")
+      if (line.cli.whole && typeof line.cli.whole === "object") row._cliWholeHtml = sideTaskCliHtml(line.cli.whole);
+      row.classList.add("side-task-row-cli");
+      row.querySelector(".side-task-text").innerHTML = row._cliHtml;
+    }
     // ITS WHOLE, SHOWN OPENED - the instruction given to the agent among them (the user, 2026-11-30)
     if (line.full) { row.dataset.full = String(line.full); row.dataset.short = String(line.text || ""); row.classList.add("side-task-row-more"); }
     sideTaskPlace(log, row, at.getTime());
@@ -2844,8 +3025,29 @@ document.addEventListener("click", (event) => {
   if (!row) return;
   row.classList.toggle("open");
   const text = row.querySelector(".side-task-text");
-  if (text && row.dataset.full) text.textContent = row.classList.contains("open") ? row.dataset.full : row.dataset.short;
+  if (!text || !row.dataset.full) return;
+  if (row.classList.contains("open")) {
+    if (row._cliWholeHtml) text.innerHTML = row._cliWholeHtml;
+    else text.textContent = row.dataset.full;
+  } else if (row._cliHtml) text.innerHTML = row._cliHtml;
+  else text.textContent = row.dataset.short;
 });
+/* ONE TOOL'S LINE, AS A CLAUDE CLI SHOWS IT: "⏺ Bash(the command)", and hooked under it "⎿" its output's first lines (how
+   many more), an edit's lines taken out and put in - each word escaped. */
+function sideTaskCliHtml(cli) {
+  const out = Array.isArray(cli.out) ? cli.out : [];
+  const diff = Array.isArray(cli.diff) ? cli.diff : [];
+  const head = `<span class="side-cli-head"><span class="side-cli-dot${cli.ok === false ? " bad" : ""}">⏺</span> <span class="side-cli-name">${
+    escapeHtml(String(cli.name || ""))}</span>${cli.target ? `(<span class="side-cli-target">${escapeHtml(String(cli.target))}</span>)` : ""}</span>`;
+  const lines = out.map((one, n) => `<span class="side-cli-line"><span class="side-cli-hook">${n ? "" : "⎿"}</span>${escapeHtml(String(one))}</span>`);
+  if (Number(cli.more) > 0) lines.push(`<span class="side-cli-line side-cli-more"><span class="side-cli-hook"></span>… +${escapeHtml(String(cli.more))} ${escapeHtml(sideWords("lines"))}</span>`);
+  const changed = diff.map((one) => {
+    const sign = String((one || [])[0] || "");
+    const kind = sign === "+" ? "add" : sign === "-" ? "del" : "more";
+    return `<span class="side-cli-diff side-cli-${kind}"><span class="side-cli-sign">${escapeHtml(sign)}</span>${escapeHtml(String((one || [])[1] || ""))}</span>`;
+  });
+  return head + (lines.length || changed.length ? `<span class="side-cli-body">${lines.join("")}${changed.join("")}</span>` : "");
+}
 document.addEventListener("click", async (event) => {
   const at = event.target.closest && event.target.closest("[data-task-open]");
   if (at) { sideTaskOpen(at.dataset.taskOpen); return; }
@@ -3177,25 +3379,46 @@ function sideCalEventHtml(one, opened) {
   const who = [one.people, one.where].filter(Boolean).join(" · ");
   const id = escapeHtml(String(one.id || ""));
   const line = (label, words) => (words ? `<p class="side-cal-line"><span class="side-cal-label">${escapeHtml(sideWords(label))}</span>
-    <span class="chat-message">${escapeHtml(String(words))}</span></p>` : "");
+    <span class="chat-message">${linkify(escapeHtml(String(words)))}</span></p>` : "");
+  // ITS OWN TIME, ITS REMINDER'S BESIDE IT (the user, 2026-12-11: "会议和提醒时间就分开就行"): an end the agent worked out
+  // from events like it is said to be a guess, what it rests on under its details. Reminded of more than once, it is
+  // here once: its other reminders among its details, each with its own buttons.
+  const others = Array.isArray(one.others) ? one.others : [];
+  const until = one.time_to ? (one.ends_guess ? sideWords(`–about ${one.time_to}`) : `–${one.time_to}`) : "";
+  const reminds = one.starts ? sideWords(`Reminder at ${one.remind || ""}`) : "";
   const details = opened ? `<div class="side-cal-details">
       ${line("What it is:", one.description || sideWords("No detail was written for this task, so there is nothing here saying what it will do."))}
       ${line("Why:", one.why)}
       <p class="side-cal-line side-cal-by"><span>${escapeHtml(sideWords(SIDE_CAL_BY[one.by] || "Added by the agent"))}</span>${
         one.by_words ? ` <span class="chat-message muted">(${escapeHtml(String(one.by_words))})</span>` : ""}</p>
       ${line("Ends:", one.end)}
+      ${one.ends_guess ? line("End estimated:", one.ends_why || sideWords("its source does not say when it ends")) : ""}
       ${line("Repeats:", one.repeats)}
       ${closed ? line("Why closed:", closed.why) : ""}
       ${closed ? line("Closed by:", [closed.by, closed.at].filter(Boolean).join(", ")) : ""}
-      ${sideCalButtonsHtml(one, closed, id)}</div>` : "";
+      ${sideCalButtonsHtml(one, closed, id)}
+      ${others.length ? `<p class="side-cal-line side-cal-label">${escapeHtml(sideWords("Its other reminders"))}</p>
+        ${others.map((other) => sideCalEventHtml(sideCal.byId.get(String(other.id)) || other, sideCal.opened.has(other.id))).join("")}` : ""}</div>` : "";
   return `<div class="side-cal-event${closed ? " closed" : ""}${one.past ? " past" : ""}${opened ? " opened" : ""}" data-cal-event="${id}">
     <button type="button" class="side-cal-head" data-cal-toggle="${id}" aria-expanded="${opened ? "true" : "false"}">
-      <span class="side-cal-time">${escapeHtml(String(one.time || ""))}</span>
+      <span class="side-cal-time">${escapeHtml(String((one.nested ? one.remind : one.time) || ""))}${
+        until && !one.nested ? `<span class="side-cal-until">${escapeHtml(until)}</span>` : ""}</span>
       <span class="side-cal-title chat-message">${escapeHtml(String(one.title || ""))}</span>
       ${state ? `<span class="side-cal-state" data-state="${escapeHtml(closed ? "closed" : String(one.status || ""))}">${escapeHtml(sideWords(state))}</span>` : ""}
-      ${one.project || who ? `<span class="side-cal-sub">${one.project ? `<span class="side-cal-project chat-message">${escapeHtml(String(one.project))}</span>` : ""}${
+      ${one.project || who || (reminds && !one.nested) ? `<span class="side-cal-sub">${
+        reminds && !one.nested ? `<span class="side-cal-reminds">${escapeHtml(reminds)}</span>` : ""}${one.project ? `<span class="side-cal-project chat-message">${escapeHtml(String(one.project))}</span>` : ""}${
         who ? `<span class="chat-message">${escapeHtml(who)}</span>` : ""}</span>` : ""}
-    </button>${details}</div>`;
+    </button>${sideCalLinkHtml(one)}${details}</div>`;
+}
+/* ITS LINK, PRESSED TO GO IN (the user, 2026-12-11: "有url, 也是要显示超链接可以直接进去的那种"): a meeting's address
+   (api/routes.py `_calendar_event` "link") under its title, shut or open - outside the head's button, so a press on
+   it opens the page and does not open the event. Shown as its address without "https://". */
+function sideCalLinkHtml(one) {
+  const url = String(one.link || "");
+  if (!/^https?:\/\//i.test(url)) return "";
+  let words = url.replace(/^https?:\/\//i, "");
+  try { const at = new URL(url); words = `${at.host}${at.pathname === "/" ? "" : at.pathname}`; } catch (_err) { /* as written */ }
+  return `<a class="side-cal-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(words)}</a>`;
 }
 /* AN EVENT EDITED, PAUSED OR DELETED HERE (the user, 2026-12-03: "侧边栏的日历也要能edit" - the Calendar tab and its card
    gone): what the card did, under the event's details - Edit (its title, message, time and repeat, and why, for the
@@ -3217,6 +3440,7 @@ function sideCalScopeHtml(one, chosen, legend) {
 }
 function sideCalButtonsHtml(one, closed, id) {
   const words = (text) => escapeHtml(sideWords(text));
+  if (one.told) return "";       // a time of a repeating event already told: past, the event is acted on at those to come
   if (closed) {
     return `<div class="side-cal-buttons"><button type="button" class="small secondary" data-cal-reopen="${id}">${
       words("Open again")}</button></div>`;
@@ -3281,11 +3505,24 @@ function sideCalBase(one, scope) {
   const local = (at) => (at ? sideCalLocalInput(new Date(at)) : "");
   if (!one.series || scope === "this") {
     return { title: String(one.title || ""), message: String(one.message || ""), at: local(one.at),
-      from: Number(one.runs || 0), repeat: !one.series };
+      starts: local(one.starts), ends: local(one.ends), from: Number(one.runs || 0), repeat: !one.series };
   }
   return { title: String(one.series_title || one.title || ""), message: String(one.series_message || one.message || ""),
     at: local(scope === "following" ? one.at : (one.series_at || one.at)),
+    starts: local(scope === "following" ? one.starts : (one.series_starts || one.starts)),
+    ends: local(scope === "following" ? one.ends : (one.series_starts ? one.series_ends : one.ends)),
     from: scope === "following" ? Number(one.index || 0) : Number(one.runs || 0), repeat: true };
+}
+/* How long before its event the reminder comes, as the form says it under the two times - neither moves the other. */
+function sideCalGap(at, starts) {
+  const minutes = Math.round((new Date(starts) - new Date(at)) / 60000);
+  if (!Number.isFinite(minutes)) return "";
+  if (minutes === 0) return sideWords("Reminds you as it starts");
+  if (minutes < 0) return sideWords("The reminder comes after it starts");
+  const days = Math.floor(minutes / 1440), hours = Math.floor((minutes % 1440) / 60), left = minutes % 60;
+  const said = [[days, "day"], [hours, "hour"], [left, "min"]].filter(([n]) => n)
+    .map(([n, unit]) => sideWords(`${n} ${unit}${n > 1 && unit !== "min" ? "s" : ""}`)).join(" ");
+  return sideWords(`Reminds you ${said} before it starts`);
 }
 function sideCalEditHtml(one) {
   const words = (text) => escapeHtml(sideWords(text));
@@ -3294,12 +3531,21 @@ function sideCalEditHtml(one) {
   const repeat = sideCalRepeatOf(one, base.from);
   const zone = (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || "";
   const option = (value, label, chosen) => `<option value="${value}"${value === chosen ? " selected" : ""}>${words(label)}</option>`;
-  return `<form class="side-cal-edit" data-cal-form="${escapeHtml(String(one.id))}" data-at="${base.at}" data-scope="${scope}">
+  const when = `<span class="muted">(${words("your time")}${zone ? `, ${escapeHtml(zone)}` : ""})</span>`;
+  return `<form class="side-cal-edit" data-cal-form="${escapeHtml(String(one.id))}" data-at="${base.at}" data-scope="${scope}"
+    data-starts="${base.starts || ""}" data-ends="${base.ends || ""}">
     ${sideCalScopeHtml(one, scope, "Change which?")}
     <label>${words("Title")} <input name="title" maxlength="200" value="${escapeHtml(base.title)}"></label>
     <label>${words("Message")} <textarea name="message" rows="3" maxlength="4000">${escapeHtml(base.message)}</textarea></label>
-    <label>${words(scope === "all" ? "Next run" : "When")} <span class="muted">(${words("your time")}${zone ? `, ${escapeHtml(zone)}` : ""})</span>
-      <input type="datetime-local" name="at" value="${base.at}"></label>
+    ${base.starts ? `<label>${words("Starts")} ${when}
+      <input type="datetime-local" name="starts" value="${base.starts}" required></label>
+    <label>${words(one.ends_guess ? "Ends (estimated)" : "Ends")}
+      <input type="datetime-local" name="ends" value="${base.ends || ""}"></label>
+    <label>${words("Remind me at")}
+      <input type="datetime-local" name="at" value="${base.at}" required></label>
+    <p class="side-cal-note side-cal-gap" aria-live="polite">${escapeHtml(sideCalGap(base.at, base.starts))}</p>`
+    : `<label>${words(scope === "all" ? "Next run" : "When")} ${when}
+      <input type="datetime-local" name="at" value="${base.at}"></label>`}
     <span class="side-cal-repeat"${base.repeat ? "" : " hidden"}>
     <label>${words("Repeats")} <select name="repeat">${option("none", "Does not repeat", repeat.kind)}${option("every", "Every", repeat.kind)}</select></label>
     <span class="side-cal-every side-cal-row"${repeat.kind === "every" ? "" : " hidden"}>
@@ -3444,7 +3690,10 @@ async function sideCalendarList() {
   sideCal.said = said;
   sideCal.byId = new Map();
   [...(said.days || []), ...(said.earlier || [])].forEach((group) =>
-    (group.events || []).forEach((one) => sideCal.byId.set(String(one.id), one)));
+    (group.events || []).forEach((one) => {
+      sideCal.byId.set(String(one.id), one);
+      (one.others || []).forEach((other) => sideCal.byId.set(String(other.id), { ...other, nested: true }));
+    }));
   box.innerHTML = sideCalendarHtml(said);
 }
 /* While it is the one open: read again (a reminder told, an event closed). */
@@ -3528,6 +3777,8 @@ document.addEventListener("change", (event) => {
     return;
   }
   const field = (name) => form.querySelector(`[name=${name}]`);
+  const gap = form.querySelector(".side-cal-gap");
+  if (gap) { gap.textContent = sideCalGap(field("at").value, field("starts").value); delete form.dataset.late; }
   form.querySelector(".side-cal-every").hidden = field("repeat").value !== "every";
   field("until").hidden = field("end").value !== "on";
   field("count").hidden = field("end").value !== "after";
@@ -3550,6 +3801,18 @@ document.addEventListener("submit", async (event) => {
   if (title !== base.title.trim()) body.title = title;
   if (message !== base.message.trim()) body.message = message;
   if (field("at").value && field("at").value !== form.dataset.at) body.at = sideCalIso(new Date(field("at").value));
+  if (field("starts")) {
+    // ITS OWN TIME AND ITS REMINDER'S, each sent only if it was changed: neither moves the other. Its start moved and its
+    // end not: the end goes along with it (scheduler/core/event_times.py `edited`).
+    const starts = field("starts").value, ends = field("ends").value;
+    if (starts !== form.dataset.starts) body.event_starts = sideCalIso(new Date(starts));
+    if (ends !== form.dataset.ends) body.event_ends = ends ? sideCalIso(new Date(ends)) : "";
+    if ((body.at || body.event_starts) && new Date(field("at").value) > new Date(starts) && !form.dataset.late) {
+      form.dataset.late = "1";                      // said once, before it is saved; Save pressed again keeps it so
+      sideCalSaid("The reminder comes after the event starts - press Save again to keep it so", "error");
+      return;
+    }
+  }
   if (base.repeat) {
     const repeat = sideCalRepeatValue(form);
     if (JSON.stringify(repeat) !== form.dataset.repeat) body.repeat = repeat;
@@ -3728,9 +3991,16 @@ document.addEventListener("submit", async (event) => {
 document.addEventListener("click", async (event) => {
   const at = event.target.closest("[data-side-copy]");
   if (!at) return;
-  try { await navigator.clipboard.writeText(at.dataset.sideCopy); at.textContent = "✓"; }
-  catch (_err) { /* the page may not be allowed to - the words are there to select */ }
+  // ✓ FOR A MOMENT, EACH PRESS (the user, 2026-12-12: "copy, 点一次之后变成√，后面再copy就不会变了"): its word back after,
+  // so a press again shows it again.
+  if (!at.dataset.copyLabel) at.dataset.copyLabel = at.textContent;
+  try { await navigator.clipboard.writeText(at.dataset.sideCopy); }
+  catch (_err) { return; }                     /* the page may not be allowed to - the words are there to select */
+  at.textContent = "✓";
+  clearTimeout(at.copiedTimer);
+  at.copiedTimer = setTimeout(() => { at.textContent = at.dataset.copyLabel || sideWords("Copy"); }, SIDE_COPIED_MS);
 });
+const SIDE_COPIED_MS = 1500;
 
 /* THE REPORT, EVERY EVENT OF IT IN THE CHAT (the user, 2026-11-19: "这个report, 我觉得是不是应该在chat里就显示所有need
    your look, done, yours to do 的东西是什么，不需要去panel里找（panel里只有要看细节才算）。你display的时候想想怎么展示好"):
@@ -4099,6 +4369,8 @@ function renderNotes(force = false) {
       </div></div>
       <div class="notes-scroll"></div>`;
     page.querySelector(".notes-scroll").appendChild(SIDE_LOG);
+    // THOSE WAITING THEIR TURN, AT THE CHAT'S END (sideQueueDraw): under its last line, scrolled with it.
+    if ($("#side-queue")) page.querySelector(".notes-scroll").appendChild($("#side-queue"));
     if (SIDE_NOTES_LOG) $("#side-notes-body").appendChild(SIDE_NOTES_LOG);
     sideNotesDropStart();
     const scroller = page.querySelector(".notes-scroll");
@@ -4379,12 +4651,14 @@ if (SIDE_LOG) {
 }
 const SIDE_KEPT = "side.conversation";
 const SIDE_SHOWN = 30;
-const sideChat = { id: "", used: false, sending: false, turns: new Map(), target: "", replyTo: null, about: null,
+const sideChat = { id: "", used: false, sending: 0, turns: new Map(), target: "", replyTo: null, about: null,
   oldest: "", earlier: false, loadingEarlier: false,
   // A message being drawn again in its placeholder's place (sideRedraw).
   redrawAt: null,
   // The turns this page began, and those told while a message was being sent (sideSend looks at them after).
-  own: new Set(), later: new Set() };
+  own: new Set(), later: new Set(),
+  // Sent while what is above them is not answered yet, each by its key (sideQueueDraw); every line's picture by its key.
+  queue: new Map(), byKey: new Map() };
 
 /* WHERE THE KEYS GO WHEN THE PANEL COMES IN: the chat's box - or, while the Play view is open, the world (the user,
    2026-11-18: "还是刚刚的问题，一开始不能移动" - the panel slid in gave its box the keys over the open world, and the arrows
@@ -4535,7 +4809,7 @@ function sideChatAboutHtml(about, label = "Chat about this") {
     escapeHtml(sideWords(label))}</button>`;
 }
 function sideChatAbout(about) {
-  sideChat.about = about && (about.note || about.id || about.key || about.ref || about.event) ? about : null;
+  sideChat.about = about && (about.note || about.id || about.key || about.ref || about.event || about.message) ? about : null;
   if (sideChat.about) sideChat.replyTo = null;
   // TALKED OF IN THE CHAT, WHATEVER IT IS (the user, 2026-12-06: "统一在 Chat 回复"): a notification's card too.
   const chip = $("#side-replying");
@@ -4558,11 +4832,19 @@ document.addEventListener("click", (event) => {
   const line = button.closest(".side-msg:not(.side-thread-msg)") || button.closest(".side-msg");
   if (line && ["card", "report_item"].includes(about.kind || "card") && !about.note && line.dataset.note) about.note = line.dataset.note;
   if (!about.kind) about.kind = "card";
+  // ONE OF THE CHAT'S OWN ANSWERS (sideAboutAdd): its id and its first line, as the line has them now.
+  if (about.kind === "message" && line) {
+    about.message = about.message || line.dataset.message || "";
+    if (!about.title) {
+      about.title = (String(line._said || line.textContent || "").split("\n").map((one) => one.trim()).find(Boolean) || "").slice(0, 160);
+    }
+  }
   if (!about.title && line) {
     const head = line.querySelector(".side-note-title, .side-context-title, .notes-text");
     about.title = head ? head.textContent.trim().slice(0, 160) : "";
   }
-  sideChatAbout(about);
+  // IN A DRAWER'S OWN WINDOW, THE PANEL'S CHAT (the user, 2026-12-12: "我可以在主界面问"): told to the side panel's page.
+  if (SIDE_DRAWER_PAGE) sideApartSay({ chatAbout: about }); else sideChatAbout(about);
 });
 /* Over a message said about a card: which card. */
 function sideAboutLabel(line, about) {
@@ -4781,6 +5063,7 @@ function sideWrite(line, words, kind = "", fresh = true) {
   if (line.dataset.who === "agent" && kind !== "failed" && !line.classList.contains("side-note")) {
     line._said = told;
     sideCollectAdd(line);
+    sideAboutAdd(line);
   }
   line._view = view;
   // THE AGENT'S PICTURE IN THE CHAT ITSELF (the user, 2026-11-22: "现在模型的图片就直接在chat里输出"): drawn under its words;
@@ -4993,7 +5276,7 @@ function sideGrip() {
   // events tell ("ongoing"), and now and then besides.
   sideTaskTabs();
   sideTasksLoad();
-  setInterval(() => { if (!document.hidden) sideTasksLoad(); }, SIDE_TASKS_LOOK_MS);
+  sideEvery(() => { if (!document.hidden) sideTasksLoad(); }, SIDE_TASKS_LOOK_MS, true);
   let start = null, told = 0, waiting = null;
   const width = (event) => {
     const total = start.total + (start.x - event.screenX);
@@ -5048,6 +5331,7 @@ function sidePeeking(peeking) {
     sideApartSay({ close: true, by: "the panel put away to its tab (sidePeeking)" });
     document.querySelectorAll(".side-rail button, .side-task-tab").forEach((one) => one.setAttribute("aria-pressed", "false"));
   }
+  if (!SIDE_DRAWER_PAGE) sideSleep(peeking);
   const tab = $("#notes-close");
   if (!tab) return;
   if (typeof sideUnusedSettle === "function") sideUnusedSettle();   // the time out counted, before it is put away
@@ -5197,7 +5481,7 @@ function sideAliveWatch() {
   });
   sidePaintPing("loaded");
   sideAlive.last = performance.now();
-  setInterval(() => {
+  sideEvery(() => {
     const now = performance.now();
     const late = Math.round(now - sideAlive.last - SIDE_ALIVE_EVERY);
     sideAlive.last = now;
@@ -5259,7 +5543,7 @@ async function sideApartOpen(which, width, extra) {
   // Which, and what opened it - for the log (2026-11-25: a black drawer seen while typing).
   const by = String((new Error().stack || "").split(/\n/).slice(2, 5).map((one) => one.trim().split(" ")[1] || "").join(" < "));
   // AS TALL AS IT WAS LEFT, from the start - never full and then smaller (sideDrawerSizeSet)
-  const size = sideDrawerSizeKept();
+  const size = sideDrawerSizeKept(which);
   try { said = await api.post("/api/notifications/panel_drawer", { width, apart: true, which, by, size }); } catch (_err) { said = null; }
   // ITS WINDOW STILL BEING MADE - a start just now (the user, 2026-11-30: the panel widened instead, and made smaller
   // there the rest stood black): waited for, a little, and asked again - never the panel widened meanwhile.
@@ -5350,8 +5634,19 @@ function sideDrawerPageBoot() {
     api.post("/api/side/window_drag", { which: "drawer", sides: "s" }).catch(() => {});
   });
   document.body.appendChild(lower);
+  // ITS UPPER EDGE TOO (the user, 2026-12-12: "这些progress panel 什么的，上界也是允许resize的"): its top pulled up or down,
+  // its bottom left where it is - the desktop follows the pointer and keeps where it stands, as for the lower edge.
+  const upper = document.createElement("div");
+  upper.className = "side-drawer-edge side-drawer-edge-n";
+  upper.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    api.post("/api/side/window_drag", { which: "drawer", sides: "n" }).catch(() => {});
+  });
+  document.body.appendChild(upper);
   // SHOWN WITH NOTHING IN IT (2026-11-24, "可以"): it asks the panel again; still nothing, it hides itself.
   document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) sideDrawerLookAwhile("seen");
     if (document.hidden || sideDrawerSelfHidden || !sideDrawerPageEmpty()) return;
     sideApartSay({ hello: true });
     setTimeout(() => { if (!document.hidden && sideDrawerPageEmpty()) sideHideView(); }, SIDE_DRAWER_EMPTY_WAIT);
@@ -5364,31 +5659,58 @@ function sideDrawerPageBoot() {
   // browser still says "visible" - it took itself for shown and empty, hid itself and told the log every 3 s, all day):
   // looked at again once it is opened, or once the screen shows its window again (asked now and then meanwhile), and only
   // while the screen shows its window.
+  // NOT ALL DAY (the user, 2026-12-11: "电脑上也要考虑耗电问题"; how it stands "放到debugger里"): looked at every
+  // SIDE_DRAWER_EMPTY_WAIT for SIDE_DRAWER_LOOKS looks once something may have left it shown and empty - loaded, opened,
+  // emptied, seen again, found empty (sideDrawerLookAwhile) - and every SIDE_DRAWER_QUIET_MS besides, which also asks,
+  // once it hid itself, whether its window is shown again. In a Debugger build, all the time as before, how it stands
+  // said to the trail.
   let emptyLooks = 0;
   let quietLooks = 0;
   let stood = "";
-  setInterval(async () => {
+  const look = async (quiet) => {
     // HOW IT STANDS, told each time it changes - which drawer, its column, anything in it (the trail).
-    const now = sideTrailState();
-    const standing = `${now.now}|${now.column}|${now.filled}|${now.seen}|${now.selfHidden}`;
-    if (standing !== stood) { stood = standing; sideTrail("the drawer page stands so"); }
+    if (SIDE_TRAIL_ON === true) {
+      const now = sideTrailState();
+      const standing = `${now.now}|${now.column}|${now.filled}|${now.seen}|${now.selfHidden}`;
+      if (standing !== stood) { stood = standing; sideTrail("the drawer page stands so"); }
+    }
     if (document.visibilityState !== "visible" || !sideDrawerPageEmpty()) { emptyLooks = 0; return; }
     if (sideDrawerSelfHidden) {
-      quietLooks += 1;
-      if (quietLooks % SIDE_DRAWER_HIDDEN_ASK_EVERY) return;
+      if (!quiet) {
+        quietLooks += 1;
+        if (quietLooks % SIDE_DRAWER_HIDDEN_ASK_EVERY) return;
+      }
       if (!(await sideDrawerWindowShown())) return;
       sideDrawerSelfHidden = false;                 // shown again, by whatever showed it: looked at as before
     }
     if (!(await sideDrawerWindowShown())) { emptyLooks = 0; return; }
     emptyLooks += 1;
     sideTrail(`shown and empty, look ${emptyLooks}`);
-    if (emptyLooks === 1) { sideApartSay({ hello: true }); return; }
+    if (emptyLooks === 1) { sideApartSay({ hello: true }); sideDrawerLookAwhile("found empty"); return; }
     emptyLooks = 0;
     api.post("/api/side/drawer_empty", { which: sideDrawerNow || "none",
       told: `standing shown and empty; ${sideDrawerEmptiedSaid()}` }).catch(() => {});
     sideHideView();
-  }, SIDE_DRAWER_EMPTY_WAIT);
+  };
+  let left = 0;
+  let every = null;
+  sideDrawerLookAwhile = (why) => {
+    left = SIDE_DRAWER_LOOKS;
+    if (every) return;
+    sideTrail(`looked at a while: ${why}`);
+    every = setInterval(async () => {
+      if (SIDE_TRAIL_ON !== true) left -= 1;
+      if (left < 0) { clearInterval(every); every = null; return; }
+      await look(false);
+    }, SIDE_DRAWER_EMPTY_WAIT);
+  };
+  sideDrawerLookAwhile("loaded");
+  setInterval(() => { if (!every) look(true); }, SIDE_DRAWER_QUIET_MS);
 }
+/* Looked at a while (sideDrawerPageBoot sets it; nothing on the panel's own page). */
+var sideDrawerLookAwhile = () => {};
+/* So many looks, once something may have left the drawer shown and empty; and once in so long besides (ms). */
+const SIDE_DRAWER_LOOKS = 8, SIDE_DRAWER_QUIET_MS = 60000;
 /* How long the drawer's own window may stand shown and empty before it hides itself. */
 const SIDE_DRAWER_EMPTY_WAIT = 1500;
 /* It hid itself: not looked at again till it is opened (sideDrawerPageOpen). */
@@ -5423,6 +5745,8 @@ let sideOngoingOpening = null;
 function sideDrawerPageOpen(which, said) {
   sideTrail(`the drawer page opens: ${which}`, { said });
   sideDrawerSelfHidden = false;                     // opened: looked at again
+  sideSleep(false);
+  sideDrawerLookAwhile("opened");
   if (which === "actions") which = "ongoing";       // the approvals are a category of the Work drawer (2026-11-26)
   if (!SIDE_DRAWERS[which]) { if (sideDrawerPageEmpty()) sideHideView(); return; }   // nothing it knows: not shown empty
   sideDrawerPageWatchEmpty(which, said);
@@ -5459,6 +5783,8 @@ function sideDrawerPageShut(by) {
   const column = $("#side-visual");
   if (column) column.hidden = true;
   sideDrawerNow = "";
+  sideSleep(true);
+  sideDrawerLookAwhile("emptied");                  // its window left out empty, it is caught
 }
 /* WHAT EMPTIED IT LAST, AND WHEN (the user, 2026-11-26: "你居然这么久了都还没加日志吗"): told to the log with an empty drawer
    shut, so what left it empty is read there, not guessed. */
@@ -5561,7 +5887,7 @@ function sidePick(which) {
   if (!column) return;
   column.querySelectorAll("[data-drawer]").forEach((one) => { one.hidden = one.dataset.drawer !== which; });
   column.dataset.now = which;                     // the instructions bring their own head (sideHandedPane)
-  sideDrawerSizeSet(sideDrawerSizeKept(), false);   // as tall as it was left, whichever (2026-11-30)
+  sideDrawerSizeSet(sideDrawerSizeKept(), false);   // as tall as it was left, each its own (2026-12-11)
   const title = $("#side-drawer-title");
   if (title) title.textContent = SIDE_DRAWERS[which] || "";
   // ITS "?" (instruction.js; the user, 2026-12-03): the manual's section of this drawer - described, and talked of.
@@ -5941,7 +6267,9 @@ function sideActionHtml(one) {
     <div class="side-action-buttons">${pressed
       ? `<span class="side-action-said">${escapeHtml(pressed === "approved" ? (one.kind === "command" ? "Approved - running them now" : sideRunsOne(one) ? "Approved - running it now" : sideWords("Approved - good once")) : "Declined")}</span>`
       : `<button type="button" class="small" data-action-approve="${escapeHtml(one.id)}">${escapeHtml(one.kind === "command" || sideRunsOne(one) ? "Approve and run" : "Approve")}</button>
-        <button type="button" class="small secondary" data-action-decline="${escapeHtml(one.id)}">${escapeHtml("Decline")}</button>`}</div>
+        <button type="button" class="small secondary" data-action-decline="${escapeHtml(one.id)}">${escapeHtml("Decline")}</button>
+        ${sideChatAboutHtml({ kind: "approval", id: String(one.id || ""),
+          title: String((one.asks || {}).overview || one.what || "").slice(0, 160) })}`}</div>
   </div>`;
 }
 /* COMMANDS RUN AS YOU (common/local_commands.py; the user, 2026-11-29: "新审批'用你的登录替你执行' ... 可以的"; "允许用户把这个
@@ -6018,6 +6346,7 @@ function sideScreenAsksDraw() {
       <p class="chat-message">${escapeHtml(one.why || "")}</p>
       ${sideRunHtml(one)}
       <p class="muted side-screen-ask-note">${escapeHtml(sideWords("It runs in the background, once - your mouse and keyboard stay yours."))}</p>
+      <label class="side-commands-always"><input type="checkbox" data-run-always="${escapeHtml(one.id)}"> <span>${escapeHtml(sideWords("Always allow this exact command in this folder"))}</span></label>
       <div class="side-action-buttons"><button type="button" class="small" data-screen-approve="${escapeHtml(one.id)}">${escapeHtml(sideWords("Approve and run"))}</button>
         <button type="button" class="small secondary" data-screen-decline="${escapeHtml(one.id)}">${escapeHtml(sideWords("Decline"))}</button></div>` : `<p class="side-screen-ask-head">${escapeHtml(sideWords("Use your screen?"))}</p>
       <p class="chat-message">${escapeHtml(one.why || one.what || "")}</p>
@@ -6038,10 +6367,13 @@ document.addEventListener("click", async (event) => {
   card.querySelectorAll("button").forEach((one) => { one.disabled = true; });
   try {
     if (approve && !run) document.body.classList.add("side-screen-held");    // held at once: one screen approval at a time
-    await api.post(`/api/action-requests/${encodeURIComponent(id)}/${approve ? "approve" : "decline"}`, {});
+    // ALWAYS ALLOW IT HERE (agent/chat_commands.py; the user, 2026-12-12): ticked on a command's card, sent with the press
+    const always = approve && run && Boolean(card.querySelector("[data-run-always]")?.checked);
+    await api.post(`/api/action-requests/${encodeURIComponent(id)}/${approve ? "approve" : "decline"}`, always ? { always } : {});
     card.dataset.pressed = "1";
     card.querySelector(".side-action-buttons").innerHTML = `<span class="side-action-said">${escapeHtml(sideWords(approve
       ? (run ? "Approved - running it now" : "Approved - let go of the mouse and keyboard") : "Declined"))}</span>`;
+    card.querySelector(".side-commands-always")?.remove();
     setTimeout(() => card.remove(), approve ? 6000 : 3000);
     sideActionsLoad();
   } catch (err) {
@@ -6243,6 +6575,17 @@ function sideCollectHash(text) {
   let hash = 5381;
   for (const one of String(text || "")) hash = ((hash * 33) ^ one.codePointAt(0)) >>> 0;
   return hash.toString(36);
+}
+/* CHAT ABOUT THIS UNDER EACH OF THE CHAT'S OWN ANSWERS (the user, 2026-12-13: "每个chat都可以refer (chat about this), 会给
+   chat的内容，时间等做为context"): beside its bookmark; its id taken when pressed - the answer's words, its time and what it
+   answered given to the chat with what is said next (agent/chat_about.py "message"). Not in a card's own thread.
+   A BAR ACROSS THE FOOT OF THE MESSAGE, ITS WORDS ON IT (the user, 2026-12-13: "message下面有一个横档，按钮写chat about
+   this" - as a card's): over its time and bookmark. */
+function sideAboutAdd(line) {
+  if (!line || line.closest(".side-thread")) return;
+  line.querySelector(":scope > .side-msg-about")?.remove();
+  line.insertAdjacentHTML("beforeend", `<button type="button" class="small secondary side-chat-about side-msg-about"
+    data-chat-about="${escapeHtml(JSON.stringify({ kind: "message" }))}">${escapeHtml(sideWords("Chat about this"))}</button>`);
 }
 /* What a press keeps of a line: a card's own parts, or a reply's words - its first line its title, its first link. */
 function sideCollectItem(line) {
@@ -6605,6 +6948,7 @@ async function sideHideView() {
   // IN ITS OWN WINDOW (sideApartOpen, 2026-11-24): that window hidden, emptied first - from it, the panel told.
   if (SIDE_DRAWER_PAGE) {
     sideDrawerSelfHidden = true;                    // not looked at again till it is opened
+    sideSleep(true);
     sideApartSay({ closed: true });
     api.post("/api/notifications/panel_drawer", { out: false }).catch(() => {});
     return;
@@ -6973,7 +7317,7 @@ function sideReadSweep() {
   else { SIDE_READ.present = false; SIDE_READ.idleAt = 0; }
   if (ids.length || notes.length) sideReadSay(ids, notes);
 }
-setInterval(sideReadSweep, SIDE_READ_TICK_MS);
+sideEvery(sideReadSweep, SIDE_READ_TICK_MS, true);
 /* THE CHAT JUMPING DOWN BY ITSELF, HOWEVER IT WAS DONE (sideToEnd or not) - a Debugger build's trail only (2026-12-04: the
    whole chat to its end the moment a message's blue goes): down far, with no wheel, key or press of the user's just before. */
 const SIDE_JUMP = { top: null, handAt: 0 };
@@ -7059,7 +7403,7 @@ function sideAutoTurn() {
   drop.classList.add("side-notes-dropping");
   setTimeout(() => drop.classList.remove("side-notes-dropping"), 1200);
 }
-setInterval(sideUnusedTick, SIDE_UNUSED_TICK_MS);
+sideEvery(sideUnusedTick, SIDE_UNUSED_TICK_MS);
 
 /* PRESSED, READ - however it stands. */
 document.addEventListener("pointerdown", (event) => {
@@ -7094,6 +7438,7 @@ async function sideLoad() {
   try { said = await api.get("/api/side/conversation"); } catch (_err) { return; }
   sideChat.id = said.conversation_id || "";
   sideChat.notesId = said.notes_conversation_id || sideChat.notesId || "";
+  sideQueueRead(said.queue || []);                 // those still waiting: dimmed at the chat's end, not lines yet
   sideChat.loadingPast = true;
   // THE CHAT'S OWN LINES, whichever view is shown (the user, 2026-12-03: "为什么chat刚打开是这样的，没有历史消息" - the
   // panel left on Notifications, the chat's history was drawn as that view's and hidden in the chat).
@@ -7154,10 +7499,13 @@ function sideShowPast(said) {
     // never their own blue (the user, 2026-11-30: "是不是用暗色gray, 说收到XX什么的，就一个message就行").
     if (["work_handover", "screen_approved", "command_approved"].includes(meta.origin)) { sideAppLine(one); continue; }
     if (!(one.role === "user" || one.role === "assistant") || !String(one.content || "").trim()) continue;
+    if (meta.queued && [...sideChat.queue.values()].some((held) => held.id === one.id)) continue;   // over the box
     sideChat.used = true;
-    // From before: their pictures a press away, none opened by themselves.
-    const line = sideSay(one.role === "user" ? "you" : "agent", one.content, "", false, one.created_at, false);
+    // From before: their pictures a press away, none opened by themselves. One that waited its turn stands where it was
+    // taken up, after the answers given meanwhile - with the time it was sent.
+    const line = sideSay(one.role === "user" ? "you" : "agent", one.content, "", false, meta.taken_at || one.created_at, false);
     if (!line) continue;
+    if (meta.taken_at) line.dataset.time = notesAt(one.created_at);
     line.dataset.id = one.id;
     line._json = one;
     line._followups = asked.get(one.id) || [];
@@ -7681,8 +8029,104 @@ function sidePastNote(one) {
   return line;
 }
 
+/* SENT WHILE WHAT IS ABOVE IT IS NOT ANSWERED YET, IT WAITS ITS TURN (agent/chat_queue.py; the user, 2026-12-11:
+   "类似claude cli的queue机制，先回上面的"): over the box, marked so, with a x that takes it back - and into the chat when it is
+   taken up: with what it goes with, or after the answer above it. The box is never held meanwhile. */
+function sideChatBusy() {
+  return sideChat.sending > 0 || sideChat.queue.size > 0
+    || [...sideChat.turns.values()].some((line) => line && line.isConnected && !sideInThread(line)
+      && line.dataset.view !== "notes");
+}
+function sideQueueDraw() {
+  const box = $("#side-queue");
+  if (!box) return;
+  box.hidden = !sideChat.queue.size;
+  const mark = sideWords("Queued"), off = sideWords("Take it back");
+  // SENT, DIMMED TILL ITS TURN COMES (the user, 2026-12-11: "像claude cli一样，是显示发出去了，只是在queue(比如暗色)。 然后queue
+  // 的可以叉掉"): each as its line in the chat will be, its words whole, and its x.
+  box.innerHTML = [...sideChat.queue.values()].map((one) => {
+    const files = (one.files || []).map((file) => file.name || "").filter(Boolean).join(", ");
+    return `<div class="side-queue-one" data-key="${escapeHtml(one.key)}">
+    <button type="button" class="side-queue-off" title="${escapeHtml(off)}" aria-label="${escapeHtml(off)}">×</button>
+    ${one.about ? `<div class="side-queue-about">${escapeHtml(one.about.title || "")}</div>` : ""}
+    <div class="side-queue-words chat-message">${escapeHtml(one.text.trim())}</div>
+    ${files ? `<div class="side-queue-files">${escapeHtml(files)}</div>` : ""}
+    <div class="side-queue-mark">${escapeHtml(mark)}</div></div>`;
+  }).join("");
+}
+/* Those waiting as the page is drawn again (GET /api/side/conversation "queue"). */
+function sideQueueRead(rows) {
+  rows.forEach((one) => {
+    const key = one.key || one.turn;
+    if (sideChat.queue.has(key)) return;
+    sideChat.queue.set(key, { key, turn: one.turn, id: one.id, text: String(one.text || ""), at: one.at, files: one.files || [],
+      about: one.about && Object.keys(one.about).length ? one.about : null });
+  });
+  sideQueueDraw();
+}
+async function sideQueueBack(key) {
+  const one = sideChat.queue.get(key);
+  if (!one) return;
+  let said = null;
+  try { said = await api.post("/api/chat/stop", { key, turn: one.turn || "" }); }
+  catch (err) { said = { stopped: false, why: err.message }; }
+  if (!said || !said.stopped) {
+    if (sideChat.queue.has(key)) toast(`${sideWords("It could not be stopped")}: ${(said && said.why) || ""}`, "error");
+    return;
+  }
+  one.stopped = true;
+  sideTakenBack(said.keys || [key]);
+}
+/* Taken back, as if never said: each of these messages' line, or its place over the box. */
+function sideTakenBack(keys) {
+  keys.forEach((key) => {
+    const one = sideChat.byKey.get(key);
+    if (one && one.mine) one.mine.remove();
+    if (one) one.stopped = true;
+    sideChat.byKey.delete(key);
+    sideChat.queue.delete(key);
+  });
+  sideQueueDraw();
+}
+document.addEventListener("click", (event) => {
+  const button = event.target.closest && event.target.closest(".side-queue-off");
+  const row = button && button.closest(".side-queue-one");
+  if (row) { event.preventDefault(); button.disabled = true; sideQueueBack(row.dataset.key).finally(() => { button.disabled = false; }); }
+});
+/* Its line in the chat, with what went with it. The latest SIDE_KEYS_MOST known by their keys. */
+const SIDE_KEYS_MOST = 40;
+function sideSentLine(one) {
+  one.mine = sideSay("you", one.text || " ");
+  if (one.at) one.mine.dataset.time = notesAt(one.at);
+  if (one.about) sideAboutLabel(one.mine, one.about);
+  sideFilesShown(one.mine, one.files);
+  if (one.picture) sideShot(one.mine, one.picture);
+  sideChat.byKey.set(one.key, one);
+  if (sideChat.byKey.size > SIDE_KEYS_MOST) sideChat.byKey.delete(sideChat.byKey.keys().next().value);
+  return one.mine;
+}
+/* Under it, the line that thinks. */
+function sideSentThinks(one, since) {
+  one.line = sideSay("agent", "Thinking…", "working");
+  // ITS X (sideStopMark): known by a key of its own till its turn is known.
+  one.line.dataset.stopKey = one.key;
+  one.line._mine = one.mine;
+  sideThinking(one.line, since);
+  return one.line;
+}
+/* TAKEN UP: these out of those waiting and into the chat, in their order - the last with the line that thinks. */
+function sideQueueOut(ones, since) {
+  const last = ones[ones.length - 1];
+  sideLineView = "chat";
+  try {
+    ones.forEach((one) => { sideChat.queue.delete(one.key); sideSentLine(one); });
+    if (since !== null) sideSentThinks(last, since);
+  } finally { sideLineView = ""; }
+  sideQueueDraw();
+  return last.line;
+}
+
 async function sideSend(text) {
-  if (sideChat.sending) return;
   const files = sideFilesSent();
   // WHAT THE SMALL SCREEN HOLDS, DRAWN ON, goes with it (side-board.js) - not with a reply to one that waits.
   let board = { ids: [], shown: [], words: "" };
@@ -7704,10 +8148,7 @@ ${board.words}` : board.words;
     notesAnswer(id, action, { text });
     return;
   }
-  sideChat.sending = true;
   sideChat.used = true;
-  const button = $("#side-send");
-  if (button) button.disabled = true;
   // WHAT THE USER MARKED ON THE PICTURE goes with what they say (side-visual.js) - shown with it, so what
   // the agent is told is what they see; the marks then cleared.
   const marked = typeof sideMarksSaid === "function" ? sideMarksSaid() : "";
@@ -7715,29 +8156,49 @@ ${board.words}` : board.words;
     text = text ? `${text}\n\n${marked}` : marked;
     sideMarksClear();
   }
-  const mine = sideSay("you", text || " ");
   // ABOUT A CARD (Chat about this): sent with it, shown over the message, the reference let go.
   const about = sideChat.about;
-  if (about) { sideAboutLabel(mine, about); sideChatAbout(null); }
-  sideChat.pictureFor = mine;                             // its picture shown as soon as it is taken ("sent_picture")
-  sideFilesShown(mine, files.shown);
-  const waiting = sideSay("agent", "Thinking…", "working");
-  // ITS X (sideStopMark): known by a key of its own till its turn is known.
+  if (about) sideChatAbout(null);
   const stopKey = `stop_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  waiting.dataset.stopKey = stopKey;
-  waiting._mine = mine;
-  sideThinking(waiting);
+  const inNotes = (sideLineView || SIDE_VIEW) === "notes";
+  const one = { key: stopKey, turn: "", id: "", text: text || " ", at: new Date().toISOString(), files: files.shown, about };
+  let mine = null, waiting = null;
+  if (!inNotes && sideChatBusy()) {                       // what is above it first
+    sideChat.queue.set(stopKey, one);
+    sideChat.byKey.set(stopKey, one);
+    sideQueueDraw();
+    sideToEnd();
+  } else {
+    mine = sideSentLine(one);                             // why no picture went said at once ("sent_picture")
+    waiting = sideSentThinks(one);
+  }
+  sideChat.sending += 1;
   try {
     // From the side panel: the window in front and its picture go with it; Quick or Slow as chosen; the full
     // agent may add a picture (agent/two_speed.py VISUAL_NOTE).
     // SAID IN THE VIEW SHOWN (the user, 2026-11-30: "当前焦点是哪个就在那里聊").
-    const inNotes = mine.dataset.view === "notes";
     const said = await api.post("/api/chat/turn", { message: text,
       conversation_id: (inNotes ? sideChat.notesId : sideChat.id) || null,
       panel: "side", attachments: files.ids, stop_key: stopKey, ...(about ? { about } : {}) });
     if (said.conversation_id && !inNotes) sideChat.id = said.conversation_id;
     // TAKEN BACK MEANWHILE (its X): nothing of it shown.
-    if (said.stopped || waiting.dataset.stopped) { if (mine.isConnected) mine.remove(); waiting.remove(); return; }
+    if (said.stopped || one.stopped || (waiting && waiting.dataset.stopped)) {
+      if (waiting) waiting.remove();
+      sideTakenBack([stopKey]);
+      return;
+    }
+    if (said.picture && (said.picture.url || said.picture.how || said.picture.withheld)) one.picture = said.picture;
+    one.turn = said.turn || "";
+    if (sideChat.queue.has(stopKey)) {
+      if (said.queued) {                                  // it waits: its turn says when it is taken up (sideQueueTurn)
+        sideTurn(said.turn);
+        if (typeof EventSource === "undefined") sideAskAgain(said.turn);
+        return;
+      }
+      sideQueueOut([one]);                                // nothing above it any more: answered at once
+    }
+    mine = one.mine; waiting = one.line;
+    if (said.merged) { waiting.remove(); return; }        // what was sent after it goes with it: answered there, as one
     sideShot(mine, said.picture || {});
     // THE QUICK VOICE ANSWERED ALONE, NEVER LOOKING (the user, 2026-11-26: "这里应该没有读图？没有的画图片不应该继续显示在
     // 记录里"): the picture shown as it was taken ("sent_picture") taken off - and not put back by one told late.
@@ -7764,10 +8225,11 @@ ${board.words}` : board.words;
       waiting.remove();
     }
   } catch (err) {
-    sideWrite(waiting, err.message, "failed");
+    if (sideChat.queue.has(stopKey)) sideQueueOut([one]);
+    sideWrite(one.line, err.message, "failed");
   } finally {
-    sideChat.sending = false;
-    if (button) button.disabled = false;
+    sideChat.sending -= 1;
+    if (sideChat.sending) return;
     // Turns of this chat told while it was being sent: each looked at now, unless it was this one.
     const later = [...sideChat.later];
     sideChat.later.clear();
@@ -7838,6 +8300,7 @@ async function sideStopPressed(line) {
   }
   line.dataset.stopped = "1";
   if (line.dataset.turn) { sideChat.turns.delete(line.dataset.turn); sideChat.own.delete(line.dataset.turn); }
+  sideTakenBack(said.keys || []);                  // several answered together: each of them
   const mine = line._mine;
   if (mine && mine.isConnected) mine.remove();
   line.remove();
@@ -7863,10 +8326,37 @@ function sideTook(line, seconds) {
   after.after(took);
 }
 
+/* ONE THAT WAITED, ITS TURN MOVED: still waiting - nothing; taken up - it and those taken up with it into the chat, in the
+   order they were sent, the line that thinks under the last. Gone into a later one: that one's line thinks for both. */
+function sideQueueTurn(held, state) {
+  if (state.state === "running" && state.queued) return null;
+  if (state.state === "cancelled") { sideTakenBack([held.key]); return null; }
+  if (state.picture_dropped) held.picture = null;
+  if (state.state === "merged" || state.state === "unknown") { sideQueueOut([held], null); return null; }
+  const together = (state.keys || []).map((key) => sideChat.queue.get(key)).filter(Boolean);
+  if (!together.includes(held)) together.push(held);
+  const line = sideQueueOut(together, state.started ? state.started * 1000 : Date.now());
+  line.dataset.turn = held.turn;
+  sideStopMark(line);
+  sideChat.own.add(held.turn);
+  sideChat.turns.set(held.turn, line);
+  sideChat.mine = sideChat.mine || new Map();
+  sideChat.mine.set(held.turn, held.mine);
+  return line;
+}
+
 /* A full turn told to have moved: how it stands, read once. */
 async function sideTurn(turn) {
   let line = sideChat.turns.get(turn);
   let state;
+  const waits = () => [...sideChat.queue.values()].find((one) => one.turn === turn);
+  if (!line && waits()) {
+    try { state = await api.get(`/api/chat/turn?id=${encodeURIComponent(turn)}`); } catch (_err) { return; }
+    const held = waits();
+    if (!held) return;                             // taken up meanwhile
+    line = sideQueueTurn(held, state);
+    if (!line) return;
+  }
   if (!line) {
     if (sideChat.own.has(turn)) return;            // this page's own, drawn already
     // Told while a message is being sent: its own, it may be - looked at once the send is answered (sideSend).
@@ -8134,12 +8624,13 @@ function notesListen() {
     sideSend(String(said.text || "").trim() || "Look at what I marked on the screen.");
   });
   // THE INSTRUCTIONS OF WHAT WAS HANDED OVER, HERE AS A PAGE (ui/desktop.py _show_handed_note; the user, 2026-11-22).
-  // THE PICTURE WITH THE LINE AS SOON AS IT IS TAKEN (the user, 2026-11-25: the screenshot came seconds after the line -
-  // it waited for the quick voice's answer): told apart, before the turn's answer.
+  // WHY NO PICTURE WENT, WITH THE LINE AT ONCE (2026-11-25: it came seconds after the line). The picture itself is told
+  // only once the agent looked at it (the user, 2026-12-12: "发出时不显示截图，只在 agent 看了以后才补上" - api/routes.py).
   line.addEventListener("sent_picture", (event) => {
     let said = {};
     try { said = JSON.parse(event.data); } catch (_err) { said = {}; }
-    if (sideChat.pictureFor && said.picture) sideShot(sideChat.pictureFor, said.picture);
+    const one = sideChat.byKey.get(said.key || "");
+    if (one && said.picture) { one.picture = said.picture; if (one.mine) sideShot(one.mine, said.picture); }
   });
   line.addEventListener("handed", (event) => {
     let said = {};
@@ -8207,7 +8698,11 @@ function notesListen() {
     try { const said = JSON.parse(event.data); sideNoted(said.message, said.lines || []); } catch (_err) { /* kept */ }
   });
   // Back after the line dropped: whatever turn was waiting, read again - and whether the agent has the screen.
-  line.addEventListener("hello", () => { sideChat.turns.forEach((_line, turn) => sideTurn(turn)); sideAskControl(); });
+  line.addEventListener("hello", () => {
+    sideChat.turns.forEach((_line, turn) => sideTurn(turn));
+    [...sideChat.queue.values()].forEach((one) => { if (one.turn) sideTurn(one.turn); });
+    sideAskControl();
+  });
   return line;
 }
 
@@ -8421,7 +8916,7 @@ async function sideUsageBar() {
   line.title = shown.lists.join("\n");
   line.hidden = false;
 }
-setInterval(() => { if (!document.hidden) sideUsageBar(); }, 60000);
+sideEvery(() => { if (!document.hidden) sideUsageBar(); }, 60000, true);
 document.addEventListener("click", async (event) => {
   const button = event.target.closest && event.target.closest("[data-model-signin]");
   if (!button) return;
@@ -9195,7 +9690,7 @@ if (NOTES_SOLO) {
   $("#side-compose")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = box.value.trim();
-    if ((!text && !sideFiles.length) || sideChat.sending) return;
+    if (!text && !sideFiles.length) return;
     box.value = "";
     fit();
     sideSend(text);
@@ -9241,7 +9736,7 @@ if (NOTES_SOLO) {
   document.addEventListener("mouseup", () => setTimeout(sideAskPick, 0));
   // WHAT IS IN FRONT, kept up while the panel is seen.
   sideFront();
-  setInterval(sideFront, SIDE_FRONT_MS);
+  sideEvery(sideFront, SIDE_FRONT_MS, true);
   // TOUCHED: the desktop leaves a panel a notification opened where it is once the user has used it.
   let touchedAt = 0;
   const touched = () => {
@@ -9280,7 +9775,7 @@ if (NOTES_SOLO) {
   notesListen();
   // THE ACHIEVEMENTS MET WHILE NO PANEL LISTENED (as the application started): popped once it is up (achievements.js).
   if (typeof achievementsPopups === "function") setTimeout(achievementsPopups, 4000);
-  setInterval(() => { if (!document.hidden) { loadNotes(); sideActionsLoad(); } }, NOTES_LOOK_MS);
+  sideEvery(() => { if (!document.hidden) { loadNotes(); sideActionsLoad(); } }, NOTES_LOOK_MS, true);
   window.addEventListener("focus", () => { loadNotes(); sideActionsLoad(); });
   // THE KEYS IN THE BOX WHEN THE PANEL COMES TO THE FRONT (the user, 2026-11-17: "第一次按钮expand, 焦点会在search上"): its
   // host gives the page the keys as its window is activated, and with nothing chosen yet they went to the first

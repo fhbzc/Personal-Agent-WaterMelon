@@ -35,5 +35,52 @@ class TheLoupeTests(unittest.TestCase):
         self.assertIn("_pressed_through(self.loupe)", source)
 
 
+class TheKeysGivenBackTests(unittest.TestCase):
+    """The user, 2026-12-12: a screenshot taken in a side drawer, and the keys went to the terminal behind it - given back to
+    the window that had them before. Windows' own calls stood in for: no real window is looked at or moved."""
+
+    def user32(self, pid=4242, shown=True, refused=False):
+        import ctypes
+        asked = []
+
+        class _User32:
+            def IsWindow(self, h): return h in (11, 12)
+            def IsWindowVisible(self, h): return shown
+            def IsIconic(self, h): return False
+
+            def GetWindowThreadProcessId(self, h, out):
+                ctypes.cast(out, ctypes.POINTER(ctypes.c_ulong)).contents.value = pid
+                return 1
+
+            def SetForegroundWindow(self, h):
+                asked.append(h.value)
+                return 0 if refused else 1
+        return _User32(), asked
+
+    def given(self, handle, **how):
+        from unittest import mock
+        user32, asked = self.user32(**how)
+        with mock.patch.object(snip.ctypes, "windll", create=True, new=type("W", (), {"user32": user32})()):
+            return snip._give_back(handle), asked
+
+    def test_the_window_in_front_before_has_them_again(self) -> None:
+        self.assertEqual(self.given(11), ("given back", [11]))
+
+    def test_not_for_none_one_gone_one_hidden_or_its_own(self) -> None:
+        import os
+        self.assertEqual(self.given(0), ("none was in front", []))
+        self.assertEqual(self.given(99), ("gone or put away meanwhile", []))
+        self.assertEqual(self.given(11, shown=False), ("gone or put away meanwhile", []))
+        self.assertEqual(self.given(11, pid=os.getpid()), ("it was this helper's own", []))
+        self.assertEqual(self.given(12, refused=True), ("Windows refused", [12]))
+
+    def test_asked_before_its_windows_are_hidden(self) -> None:
+        import inspect
+        run, finish = inspect.getsource(snip._Layers.run), inspect.getsource(snip._Layers.finish)
+        self.assertLess(run.index("self.was_in_front = _in_front_now()"), run.index("self.mask.after(1, self.to_the_front"))
+        self.assertLess(finish.index("_give_back("), finish.index("one.withdraw()"),
+                        "while the shot's window still has the keys - Windows lets only the one in front give them")
+
+
 if __name__ == "__main__":
     unittest.main()

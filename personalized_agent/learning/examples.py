@@ -327,7 +327,10 @@ class ExampleLibrary:
         try:
             text = self.path.read_text(encoding="utf-8")
             said = json.loads(text)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            # SAID IN THE APP'S LOG (the user, 2026-12-13): an index there and not read is taken as empty - every
+            # place it keeps then looks new (as 11 did, kept twice, on 2026-11-29).
+            log.warning("the example library's index is there but could not be read: %s", exc)
             text, said = "{}", {}
         said = said if isinstance(said, dict) else {}
         for key in ("entries", "removed", "pointed", "set_aside", "gone"):
@@ -510,6 +513,26 @@ class ExampleLibrary:
                 self.snapshot_path(str(one["id"])).unlink()
             except OSError:
                 pass
+
+    def _once_a_place(self, index: Dict[str, Any]) -> int:
+        """ONE ENTRY A PLACE (the user, 2026-12-13): an entry whose place another entry, added before it, keeps - out of
+        the index, nothing else with it (its place is kept by the other; a copy no entry names is cleaned as any is).
+        How many went."""
+        first: Dict[str, str] = {}
+        twice: List[str] = []
+        for ident, one in sorted(index["entries"].items(), key=lambda item: str(item[1].get("added_at") or "")):
+            key = str(one.get("key") or "")
+            if not key:
+                continue
+            if key in first:
+                twice.append(ident)
+                log.warning("the example library kept %s twice (%s and %s): the later taken out",
+                            _clip(str(one.get("where") or key), 300), first[key], ident)
+            else:
+                first[key] = ident
+        for ident in twice:
+            index["entries"].pop(ident, None)
+        return len(twice)
 
     def _drop_in(self, index: Dict[str, Any], ident: str, why: str) -> Optional[Dict[str, Any]]:
         """GONE -> DROPPED (the user, 2026-11-24: "如果下次找的时候发现找不到了就删掉这个example"): out of the index, its
@@ -834,9 +857,17 @@ class ExampleLibrary:
             return
         with self._lock:
             index = self._read()
+            kept = {str(entry.get("key") or "") for entry in index["entries"].values()}
             for one in made:
                 if one["key"] in index["removed"]:
                     continue                          # removed by the user meanwhile
+                if one["key"] in kept:
+                    # ONCE A PLACE (the user, 2026-12-13): one update of 2026-11-29 took 11 files kept already
+                    # as new - not again, and said in the app's log, so the next time shows how.
+                    log.warning("the example library was given again a place it keeps (%s): not added twice",
+                                _clip(str(one.get("where") or one["key"]), 300))
+                    continue
+                kept.add(one["key"])
                 index["entries"][one["id"]] = one
                 index["pointed"].pop(one["key"], None)
                 index["gone"].pop(one["key"], None)   # there again
@@ -941,6 +972,7 @@ class ExampleLibrary:
                     whys[ident] = "its file is gone, no copy of it kept, and it was not found by its hash"
         with self._lock:
             index = self._read()
+            said["dropped"] += self._once_a_place(index)
             for ident, now_is in changed.items():
                 if ident not in index["entries"]:
                     continue                          # removed by the user meanwhile

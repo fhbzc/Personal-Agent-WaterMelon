@@ -23,8 +23,9 @@ from typing import Any, Callable, Deque
 
 log = logging.getLogger(__name__)
 
-#: How often Tk's thread does what was kept.
-EVERY_MS = 2000
+#: How often Tk's thread does what was kept - besides each time it is woken for its queue (desktop.py `_drain_now`);
+#: seldom, so it is not woken for nothing (the user, 2026-12-11: "电脑上也要考虑耗电问题").
+EVERY_MS = 10000
 
 _LATER: Deque[Callable[[], None]] = collections.deque()
 _INSTALLED = [False]

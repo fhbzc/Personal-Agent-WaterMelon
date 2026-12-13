@@ -48,4 +48,4 @@ Sometimes a line appears under the head: a permission your Mac is missing, no mo
 
 Near the top of the left edge is a row of buttons: **Draw on screen**, **Collections**, **Work**, **Calendar**, and **Main panel** (opens the main window at its Overview; the daily report is its **Report** tab). Each of the others opens a panel to the left of the chat. Press the button again, its ×, or Esc to close it.
 
-Press a panel's header to change its size: collapsed to its header, small, then whole again. The size you leave it at is kept for all of them.
+Press a panel's header to collapse it to its header, and again to make it whole. Hold the header to move the panel; drag its edges to size it. Each panel - Work, Calendar, Collections and the others - keeps its own place and size, and opens as you left that one.

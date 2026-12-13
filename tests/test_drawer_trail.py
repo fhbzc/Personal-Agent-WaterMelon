@@ -171,7 +171,7 @@ class TheWindowIsWatchedTests(unittest.TestCase):
 
     def test_the_windows_own_paths_tell_the_log(self) -> None:
         source = (support.ROOT / "personalized_agent" / "platform_layer" / "app_window.py").read_text(encoding="utf-8")
-        for said in ('log.info("drawer window: shown (%s before), %s px at x=%s, y=%s, %s - by %s"',
+        for said in ('log.info("drawer window: shown (%s before), %s x %s px at x=%s, y=%s, %s (whole: %s high) - by %s"',
                      'log.info("drawer window: hidden - by %s", _callers())',
                      'log.info("drawer window: hidden with the panel (%s) - by %s"'):
             self.assertIn(said, source)

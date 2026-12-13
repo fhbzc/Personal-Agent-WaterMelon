@@ -38,6 +38,18 @@ class ACardChattedAboutTests(unittest.TestCase):
         self.assertIn('"The green one"', said)
         self.assertIn("waiting_for_user", said)
 
+    def test_an_approval_card_is_said_and_left_to_the_user_s_press(self) -> None:
+        # The user, 2026-12-12: "各种approval的card, 也有chat about this 按钮，我可以在主界面问".
+        one = self.app.action_requests.request("send", "Send the ferry timetable to the harbour office", "They asked for it",
+                                               "Sends it once", site="mail.example.org", project_title="Ferry timetable")
+        said, about = chat_about.said_about(self.app, {"kind": "approval", "id": one["id"], "title": "Send the timetable"})
+        self.assertEqual((about["kind"], about["id"]), ("approval", one["id"]))
+        for words in ("Send the ferry timetable to the harbour office", "They asked for it", "Sends it once",
+                      "mail.example.org", "Ferry timetable", "never by you"):
+            self.assertIn(words, said)
+        self.assertEqual(chat_about.said_about(self.app, {"kind": "approval", "id": "nope", "title": "gone"})[0].count("gone"), 1,
+                         "one no longer there: its title only")
+
     def test_nothing_for_what_is_no_card(self) -> None:
         self.assertEqual(chat_about.said_about(self.app, None), ("", None))
         self.assertEqual(chat_about.said_about(self.app, {"kind": "nonsense"}), ("", None))
@@ -68,6 +80,47 @@ class ACardChattedAboutTests(unittest.TestCase):
         said = self.app.agent.tools.call("work_card_act", {"id": "wa_none", "action": "nonsense"})
         self.assertIn("error", said)
 
+
+
+class AnAnswerChattedAboutTests(unittest.TestCase):
+    """The user, 2026-12-13: "每个chat都可以refer (chat about this), 会给chat的内容，时间等做为context": one of the chat's
+    own answers - its words, when it was said, and what the user had said that it answered."""
+
+    def setUp(self) -> None:
+        self.agent = TemporaryAgent()
+        self.addCleanup(self.agent.cleanup)
+        self.app = self.agent.app
+
+    def test_its_words_its_time_and_what_it_answered(self) -> None:
+        store = self.app.conversations
+        conversation = store.ensure(None)
+        store.add_message(conversation, "user", "Can Pip walk on the sore paw tonight?")
+        answer = store.add_message(conversation, "assistant", "Keep Pip resting tonight; if the paw swells, see the vet.")
+        store.add_message(conversation, "user", "Thanks.")
+        said, about = chat_about.said_about(self.app, {"kind": "message", "message": answer["id"],
+                                                       "title": "Keep Pip resting tonight"})
+        self.assertEqual(about["kind"], "message")
+        self.assertIn(chat_about.MESSAGE_HEAD, said)
+        self.assertNotIn(chat_about.HOW, said, "nothing of a card's buttons")
+        self.assertIn("if the paw swells, see the vet", said)
+        self.assertIn("Can Pip walk on the sore paw tonight?", said, "what it answered")
+        self.assertNotIn("Thanks.", said, "not what came after")
+        self.assertRegex(said, r'"said_at": "\d{4}-\d{2}-\d{2} \d{2}:\d{2}"')
+
+    def test_a_message_of_the_users_or_none_gives_only_its_title(self) -> None:
+        store = self.app.conversations
+        conversation = store.ensure(None)
+        mine = store.add_message(conversation, "user", "Hello there")
+        said, about = chat_about.said_about(self.app, {"kind": "message", "message": mine["id"], "title": "Hello there"})
+        self.assertNotIn("your_answer", said)
+        self.assertIn("Hello there", said)
+
+    def test_the_page_puts_the_mark_beside_each_answer(self) -> None:
+        from pathlib import Path
+        notes = (Path(chat_about.__file__).resolve().parents[1] / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        self.assertIn("sideAboutAdd(line);", notes)
+        self.assertIn("about.message = about.message || line.dataset.message", notes)
+        self.assertIn("about.event || about.message", notes)
 
 if __name__ == "__main__":
     unittest.main()

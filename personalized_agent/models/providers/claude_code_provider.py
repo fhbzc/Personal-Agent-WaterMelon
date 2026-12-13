@@ -345,6 +345,9 @@ BUILTIN_WEB_NOTE = (
 NATIVE_READ = ("Read", "Glob", "Grep")
 #: The most characters the places denied to it may take on the command line.
 READ_RULES_CHARS = 16_000
+#: What is kept of each of its own tools' output, its lines as they came (`_Stream._client_results`): a work's panel
+#: shows its first lines, and the whole of this opened.
+CLIENT_OUTPUT_CHARS = 4000
 
 NATIVE_READ_NOTE = (
     "READ FILES WITH YOUR OWN TOOLS TOO: Read opens a file directly - a PDF page by "
@@ -375,7 +378,9 @@ NATIVE_READ_NOTE = (
 #: "换成只用 app 自己的 ... 好的"): Claude Code's instructions are for writing code; of its own tools it is let use
 #: reading (NATIVE_READ) and the web (BUILTIN_WEB) - the only ones any call has ever used - the rest were sent each
 #: time and refused when called. The user's own settings, plugins and hooks still load ("要不你继续加载吧").
-OWN_WORDS_TASKS = frozenset({"agent_instruction"})
+#: THE CHAT'S COMMAND JUDGE (agent/chat_commands.py; the user, 2026-12-12: "还是大模型，但是给工具好了"): reading the
+#: scripts a command runs, with its own words and only the reading tools - not Claude Code's instructions for coding.
+OWN_WORDS_TASKS = frozenset({"agent_instruction", "chat_command"})
 
 LEAN_WITH_ITS_TOOLS = frozenset({"chat_digest", "lessons_general", "lessons_notifications", "work_step",
                                  "work_monitor",
@@ -1874,9 +1879,17 @@ class _Stream:
             if one is None:
                 continue
             content = part.get("content")
-            text = content if isinstance(content, str) else " ".join(
+            text = content if isinstance(content, str) else "\n".join(
                 str(piece.get("text") or "") for piece in content or [] if isinstance(piece, dict))
             one["result"] = ("(refused) " if part.get("is_error") else "") + " ".join(str(text).split())[:600]
+            # ITS LINES AS THEY CAME (the user, 2026-12-12: the work's panel shows it as the CLI does) - its start.
+            one["output"] = ("(refused) " if part.get("is_error") else "") + str(text)[:CLIENT_OUTPUT_CHARS]
+            told = getattr(self.request, "on_client_call", None)
+            if callable(told):
+                try:
+                    told(dict(one))
+                except Exception:            # pragma: no cover - the caller's record
+                    log.debug("could not tell a client's own call", exc_info=True)
 
     def client_calls(self) -> List[Dict[str, Any]]:
         """THE CLIENT'S OWN CALLS, IN ORDER: [{name, input, result}] - for the agent's record of what it did."""

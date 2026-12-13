@@ -259,7 +259,9 @@ def _words(app: Any, template: str, *values: Any) -> str:
 #: found done, its time passed - each said as it is. Any other end: closed.
 QUESTION_ENDED = {"approved": "answered", "unconfirmed": "unanswered", "declined": "declined",
                   "done_already": "done", "done_by_agent": "done", "past": "expired", "failed": "stopped",
-                  "with_its_thing": "closed"}
+                  "with_its_thing": "closed",
+                  # TAKEN BACK BY ITS OWN WORK (approvals.WITHDRAWN; the user, 2026-12-12: "我觉得这个比较好")
+                  "withdrawn": "withdrawn"}
 
 
 class ChatWork:
@@ -849,6 +851,7 @@ class ChatWork:
                     # (when it was asked - again, the same card: a new wait, said and heard anew)
                     asked_at = ([*list((one.get("asks") or {}).get("asked_again") or [])] or [one.get("created_at")])[-1]
                     asks.append({"kind": "request", "id": one["id"], "asked_at": str(asked_at or ""),
+                                 "first_at": str(one.get("created_at") or ""),
                                  "what": str(one.get("what") or ""),
                                  "request_kind": str(one.get("kind") or ""),
                                  "shows": str((one.get("asks") or {}).get("shows") or "")})
@@ -860,7 +863,9 @@ class ChatWork:
                     # ITS ANSWERS IN ITS PANEL (the user, 2026-11-29: "聊天派出的任务：问题只在它的进度面板里显示").
                     asks.append({"kind": "question", "id": one["id"], "what": str(one.get("question") or ""),
                                  "why": str(one.get("why") or ""), "choices": list(one.get("choices") or []),
-                                 "key": f"held:{one['id']}"})
+                                 "key": f"held:{one['id']}",
+                                 # when it was asked, and said again last (the user, 2026-12-12)
+                                 "asked_at": str(one.get("at") or ""), "updated_at": str(one.get("updated_at") or "")})
         except Exception:
             log.debug("a task's questions could not be read", exc_info=True)
         # WHAT ITS RUN ITSELF HOLDS FOR THE USER (the user, 2026-12-09: "work ask me to approve, 但是没有改状态"): a command
@@ -1748,8 +1753,12 @@ class ChatWork:
                               "text": _clip(one.get("text"), PROGRESS_CHARS),
                               "stage": bool(one.get("kind") == "milestone" and detail.get("stage")),
                               # ITS WHOLE, for the line opened - the instruction given to the agent among them
-                              **({"full": str(detail["full"])[:PROGRESS_FULL]} if detail.get("full") else {})})
+                              **({"full": str(detail["full"])[:PROGRESS_FULL]} if detail.get("full") else {}),
+                              # A TOOL AS THE CLI SHOWS IT (runner._cli_view; the user, 2026-12-12: "做第一步和第二部")
+                              **({"cli": detail["cli"]} if isinstance(detail.get("cli"), dict) else {})})
             out["lines"] = lines
+            # ITS TO-DO LIST, SHOWN AS ITS STATUS (runner.todos_view; the user, 2026-12-12: "能不能维持一个状态栏")
+            out["todos"] = live.get("todos") if isinstance(live.get("todos"), dict) else None
             out["last"] = max([int(since or 0), int(live.get("last") or 0), *[one["seq"] for one in lines]])
         return out
 
@@ -2202,7 +2211,10 @@ class ChatWork:
             return False
         plan = run.get("plan") or {}
         try:
-            said = self.app.work.continue_run(run_id, unit, instruction=RESUME_WORDS, packages="auto", sound=False,
+            # TOLD AGAIN WHAT THE STRETCH CUT OFF WAS GIVEN (the user, 2026-12-12: "为什么重启后的继续没带上我的要求").
+            from .runner import restart_words
+            said = self.app.work.continue_run(run_id, unit, instruction=restart_words(RESUME_WORDS, run),
+                                              packages="auto", sound=False,
                                               call_task=str(plan.get("call_task") or ""))
         except Exception as exc:
             said = {"error": str(exc)}

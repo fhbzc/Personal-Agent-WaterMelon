@@ -70,7 +70,7 @@ PACE_FROM = 0.2
 KEEP_FLOOR = 0.05
 SUMS_FOR = 60                        # the app's own use read again after this many seconds
 
-FOREGROUND = {"agent_instruction", "instruction_chat", "instruction_screen", "screen_steps", "chat_command", "chat_fast", "chat_followup", "chat_history_summary", "work_run", "work_draft",
+FOREGROUND = {"agent_instruction", "instruction_chat", "instruction_screen", "screen_steps", "chat_command", "chat_fast", "chat_goes_on", "chat_followup", "chat_history_summary", "work_run", "work_draft",
               "work_society_send", "event_thread", "diagnostic", "model_check", "agent_follow_up"}
 IMPORTANT = {"agenda_triage", "check a deadline's thing is done already", "check a reminder is still so",
              "heartbeat_notify", "heartbeat_trigger", "trigger", "approvals_done", "agent_check", "agent_follow_up_plan",

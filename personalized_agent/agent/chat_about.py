@@ -17,6 +17,8 @@ The kinds a reference may be - each the ids its card has, and what the page knew
   waiting      a question in the Waiting for you drawer: `key` (held:...)
   thing        a thing of the user's: `id` (th_...)
   task         a work asked in the chat, from its word there ("... is waiting for you", "... is done"): `id` (cw_...)
+  message      one of the agent's answers in the chat itself: `message` (its id) - its words, when it was said, and what
+               it answered (the user, 2026-12-13: "每个chat都可以refer (chat about this), 会给chat的内容，时间等做为context")
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
-KINDS = ("card", "report_item", "report_ask", "activity", "ongoing", "waiting", "thing", "task")
+KINDS = ("card", "report_item", "report_ask", "activity", "ongoing", "waiting", "thing", "task", "approval", "message")
 #: The ids a reference may carry, each kept as text.
 IDS = ("note", "message", "key", "id", "ref", "event", "issue", "section")
 MOST_WORDS = 2500
@@ -158,6 +160,55 @@ def _task(app: Any, ident: str) -> Dict[str, Any]:
     return {key: value for key, value in out.items() if value not in ("", None, [], {})}
 
 
+def _approval(app: Any, ident: str) -> Dict[str, Any]:
+    """A CARD ASKING FOR THE USER'S CLICK (common/action_requests.py; the user, 2026-12-12: "各种approval的card, 也有chat
+    about this 按钮，我可以在主界面问"): what it asks, what approving does, why, where and with which account, how it
+    stands - to be talked of. Approved or declined only by the user's own press on it, never by the chat."""
+    store = getattr(app, "action_requests", None)
+    one = store.get(ident) if store is not None and ident else None
+    if not one:
+        return {}
+    asks = one.get("asks") if isinstance(one.get("asks"), dict) else {}
+    keep = {"approval_card": one.get("id"), "what_it_asks": _clip(asks.get("overview") or one.get("what"), 1200),
+            "its_kind": one.get("kind"), "if_approved": _clip(one.get("does"), 600), "why": _clip(one.get("why"), 600),
+            "site": one.get("site"), "account": one.get("account"), "its_state": one.get("status"),
+            "for_the_work": one.get("project_title") or one.get("project"), "the_work_run": one.get("run"),
+            "approved_only_by": "the user's own press on its Approve button - never by you"}
+    return {key: value for key, value in keep.items() if value not in ("", None)}
+
+
+#: What "Chat about this" on one of the chat's own answers says (a message, not a card: nothing of it to press).
+MESSAGE_HEAD = ("THE USER PRESSED \"CHAT ABOUT THIS\" ON ONE OF YOUR EARLIER ANSWERS IN THIS CHAT - what they say now is "
+                "about IT (\"this\", \"it\" mean that answer):")
+MESSAGE_HOW = "Take what they say as said of that answer, when it was said; look further only when this is not enough."
+
+
+def _local(at: Any) -> str:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(at)).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return str(at or "")
+
+
+def _message(app: Any, ident: str) -> Dict[str, Any]:
+    """ONE OF THE CHAT'S OWN ANSWERS: its words, when it was said (the user's time), and the user's message it answered."""
+    store = getattr(app, "conversations", None)
+    one = store.message(ident) if store is not None and ident else None
+    if not one or one.get("role") != "assistant":
+        return {}
+    out: Dict[str, Any] = {"your_answer": _clip(one.get("content")), "said_at": _local(one.get("created_at"))}
+    # BEFORE IT - by its time, and in the same instant by the order written (a clock's tick holds several).
+    before = app.db.query_one(
+        "SELECT content, created_at FROM messages WHERE conversation_id = ? AND role = 'user' AND (created_at < ? "
+        "OR (created_at = ? AND rowid < (SELECT rowid FROM messages WHERE id = ?))) "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (one.get("conversation_id"), one.get("created_at"), one.get("created_at"), ident))
+    if before and str(before["content"] or "").strip():
+        out["what_it_answered"] = {"the_user_said": _clip(before["content"], 800), "at": _local(before["created_at"])}
+    return out
+
+
 def _ongoing(app: Any, ref: str) -> Dict[str, Any]:
     items = getattr(app, "ongoing_items", None)
     one = items.one(ref) if items is not None and ref else None
@@ -191,6 +242,10 @@ def said_about(app: Any, raw: Any) -> Tuple[str, Optional[Dict[str, str]]]:
             found = _thing(app, about.get("id", ""))
         elif kind == "task":
             found = _task(app, about.get("id", ""))
+        elif kind == "approval":
+            found = _approval(app, about.get("id", ""))
+        elif kind == "message":
+            found = _message(app, about.get("message", ""))
     except Exception:
         log.info("the card chatted about could not be read whole", exc_info=True)
     if kind == "report_item":
@@ -207,6 +262,8 @@ def said_about(app: Any, raw: Any) -> Tuple[str, Optional[Dict[str, str]]]:
         found["title"] = about["title"]
     found = {key: value for key, value in found.items() if value not in ("", None, [], {})}
     words = json.dumps(found, ensure_ascii=False, default=str, indent=1)
+    if kind == "message":
+        return f"\n\n{MESSAGE_HEAD}\n{words}\n{MESSAGE_HOW}\n", about
     return f"\n\n{HEAD}\n{words}\n{HOW}\n", about
 
 

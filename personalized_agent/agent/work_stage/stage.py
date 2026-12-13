@@ -66,6 +66,8 @@ DECIDED_WOKEN = "The user answered what its work asked"
 APPROVAL_CHOICES = ("Approve it", "Decline it")
 #: Of a project's context given to a session begun again.
 CONTEXT_RECENT = 12
+#: How a session that could not begin for want of room was written into a project's context, before 2026-12-13.
+NO_ROOM_LINE = "A work session could not begin: no room"
 
 HOW_YOU_WORK = """HOW YOU WORK HERE (the user, 2026-11-22):
 - YOUR FOLDER is {folder}: what you make goes in its deliverables/ folder, what shows it is right in evidence/. The \
@@ -1324,13 +1326,28 @@ class WorkStage:
 
     # -- what a session is given -------------------------------------------------------------------------------
     @staticmethod
-    def _items_text(order: Dict[str, Any]) -> str:
-        lines = []
-        for n, item in enumerate(order.get("items") or [], 1):
+    def _items_text(order: Dict[str, Any], project: str = "") -> str:
+        """THE TO-DOS, as a session reads them. NOTHING SAID TWICE (the user, 2026-12-13): `project` given (the opening,
+        whose THE PROJECT line has its title and id) and the one to-do is the project itself - a thing is both - only
+        its deadline and what to do; else each to-do, its where only when not its own id, its size only when known."""
+        items = order.get("items") or []
+
+        def when(item: Dict[str, Any]) -> str:
             deadline = item.get("deadline") or {}
-            when = (f"; deadline {deadline.get('kind')} {deadline.get('date')}" if _has_deadline(item) else "")
-            lines.append(f"  {n}. to-do {item['todo']}: {item.get('text')} (where: {item.get('where') or '-'}{when}; "
-                         f"size: {item.get('size') or 'unknown'})")
+            return f"deadline {deadline.get('kind')} {deadline.get('date')}" if _has_deadline(item) else ""
+
+        if project and len(items) == 1 and str(items[0].get("todo") or "") == project:
+            item = items[0]
+            lines = [one for one in [when(item)] if one]
+            lines.append(f"to do: {item.get('instruction') or item.get('text')}")
+            return "\n".join(lines)
+        lines = []
+        for n, item in enumerate(items, 1):
+            where = str(item.get("where") or "")
+            size = str(item.get("size") or "")
+            said = [one for one in [f"where: {where}" if where and where not in ("-", str(item["todo"])) else "",
+                                    when(item), f"size: {size}" if size and size != "unknown" else ""] if one]
+            lines.append(f"  {n}. to-do {item['todo']}: {item.get('text')}" + (f" ({'; '.join(said)})" if said else ""))
             if item.get("instruction"):
                 lines.append(f"     to do: {item['instruction']}")
         return "\n".join(lines)
@@ -1351,13 +1368,21 @@ class WorkStage:
         return ("THE PEOPLE IN IT - who they are, what else is open with them (person_card, person_history for "
                 "more):\n" + said) if said else ""
 
+    @staticmethod
+    def _one_is_the_project(order: Dict[str, Any], project: str) -> bool:
+        items = order.get("items") or []
+        return len(items) == 1 and str(items[0].get("todo") or "") == project
+
     def _context_text(self, project: str) -> str:
         try:
             from ...heartbeat.pictures.store import entry_text
             view = self.pictures.context(project)
         except Exception:
             return ""
-        recent = "\n".join(entry_text(one) for one in (view.get("recent") or [])[-CONTEXT_RECENT:])
+        # A SESSION THAT COULD NOT BEGIN FOR WANT OF ROOM IS NO NEWS (the user, 2026-12-13): those kept before are passed
+        # over - no longer written (sessions.py).
+        kept = [one for one in view.get("recent") or [] if not str(one.get("what") or "").startswith(NO_ROOM_LINE)]
+        recent = "\n".join(entry_text(one) for one in kept[-CONTEXT_RECENT:])
         return "\n".join(filter(None, [
             ("ITS HISTORY SO FAR (the rolling summary):\n" + view["summary"]) if view.get("summary") else "",
             ("ITS LATEST ENTRIES:\n" + recent) if recent else ""]))
@@ -1387,7 +1412,8 @@ class WorkStage:
                  f"THE PROJECT: “{order.get('title') or project}” ({project})"
                  + (f" - {info['one_line']}" if info.get("one_line") else ""),
                  f"WHERE IT STANDS: {status.get('state', '')} - {status.get('text', '')}" if status else "",
-                 "WHAT TO DO NOW - the work scheduler's choice, the most urgent first:\n" + self._items_text(order),
+                 ("WHAT TO DO NOW:\n" + self._items_text(order, project)) if self._one_is_the_project(order, project)
+                 else "WHAT TO DO NOW - the work scheduler's choice, the most urgent first:\n" + self._items_text(order),
                  ("THE PROJECT'S CONTEXT:\n" + self._context_text(project)) if self._context_text(project) else "",
                  (f"WHERE THIS PROJECT'S WORK STOOD WHEN ITS SESSION LAST CLOSED ({before.get('closed_why')}):\n"
                   + str(before.get("last_state"))) if before.get("last_state") else "",

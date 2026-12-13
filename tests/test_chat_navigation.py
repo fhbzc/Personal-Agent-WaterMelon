@@ -322,9 +322,11 @@ CHECKS = r"""
       assert(!new URLSearchParams(location.search).has('project'), 'no project in the address');
       find('#chat-input').value = 'A new question';
       find('#chat-form').dispatchEvent(new Event('submit',{cancelable:true}));
-      report.lockedWhileSending = find('#chat-form button[type=submit]').disabled;
+      // The box and Send never held (the user, 2026-12-11: several messages queued); the conversations are, meanwhile.
+      report.lockedWhileSending = !find('#chat-form button[type=submit]').disabled
+        && find('#chat-sidebar').getAttribute('aria-busy') === 'true';
       await wait(120);
-      report.unlockedAfter = !find('#chat-form button[type=submit]').disabled;
+      report.unlockedAfter = find('#chat-sidebar').getAttribute('aria-busy') === 'false';
       assert(!__posts.some(p=>p[0]==='/api/conversations'), 'no conversation made in a project');
       assert(__posts.some(p=>p[0]==='/api/chat/turn' && !p[1].conversation_id), 'a new chat');
       assert(Boolean(find('.msg.assistant[data-message="a_new"]')), 'a new reply keeps its id');
@@ -463,8 +465,8 @@ class ChatNavigationUiTests(unittest.TestCase):
                     report = self._run(filename, mobile)
                     self.assertNotIn("error", report, report)
                     self.assertTrue(report["ok"])
-                    self.assertTrue(report["lockedWhileSending"], "Send was not locked")
-                    self.assertTrue(report["unlockedAfter"], "Send stayed locked")
+                    self.assertTrue(report["lockedWhileSending"], "Send held, or the conversations not held while sending")
+                    self.assertTrue(report["unlockedAfter"], "the conversations stayed held")
                     # The whole interface also draws its other tabs from the
                     # same stub, and the calendar's has no dates to draw;
                     # nothing else may fail.

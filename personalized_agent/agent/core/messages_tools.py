@@ -360,8 +360,10 @@ def project_texts(pictures: Any) -> Callable[[], List[Dict[str, Any]]]:
 # -- the tool --------------------------------------------------------------------------------------------------
 def search_messages(db: Any, args: Dict[str, Any], config: Any = None,
                     projects: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
-    from ...common.privacy_folders import why_no_picture
-    held = why_no_picture(config)
+    # ONLY PRIVATE MODE STOPS IT: a private page or a privacy folder's file open elsewhere stops only what is of it -
+    # never kept, its chats and addresses left out below (the user, 2026-12-12: "你只block对私密网页或者文件的读取，其它都正常").
+    from ...common.privacy_folders import why_not_read
+    held = why_not_read(config)
     if held:
         return {"error": f"not now - {held}: the user's messages are not read while it lasts"}
     args = args or {}

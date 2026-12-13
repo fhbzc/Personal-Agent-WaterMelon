@@ -1231,6 +1231,7 @@ class AgentApplication:
         self.approvals.on_closed_together = self._questions_closed_together
         # WHAT A RUN STILL HAS OPEN WITH THE USER, shown to it (agent/work/runner.py) - it says same_as itself.
         self.work.work_questions = self.work_questions
+        self.work.withdraw_work_question = self.withdraw_work_question
         # WHAT THE AGENT DOES IN A REPORT EVENT'S THREAD, REVIEWED BEFORE IT IS DONE (the user,
         # 2026-11-12: "auto-review").
         self.agent.tool_gate = self._event_tool_gate
@@ -2614,8 +2615,10 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         """THE USER'S SCREEN NOW, for the information queue's judge (agent/information_queue.py): "text" - the window
         in front, its words (read off pictures too); "picture" - a picture of the screen and its words. Never in private
         mode or with a private folder open."""
-        from .common.privacy_folders import why_no_picture
-        held = why_no_picture(self.config)
+        # PRIVATE MODE STOPS IT; a private page or a privacy folder's file only its own window and the picture of the
+        # whole screen (front_now, FrontPictures) - the user, 2026-12-12: "你只block对私密网页或者文件的读取，其它都正常".
+        from .common.privacy_folders import why_not_read
+        held = why_not_read(self.config)
         if held:
             return {"error": f"not now: {held}"}
         from .agent.front_screen import MOST_TEXT, front_now
@@ -3638,6 +3641,36 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         `run_questions`) - for it to say `same_as` itself, or wait for the answer."""
         listing = getattr(getattr(self, "approvals", None), "run_questions", None)
         return listing(run_id, unit, also=also) if callable(listing) else []
+
+    def withdraw_work_question(self, run_id: str, unit: str, ident: str, why: str) -> Dict[str, Any]:
+        """A WORK'S OWN QUESTION TAKEN BACK BY IT (agent/approvals.py `withdraw_question`; the user, 2026-12-12: "我觉得这个
+        比较好"): settled with its why; its card not yet told dropped, those told marked so, their buttons gone; a line in
+        its thing's history - "work 撤回：原因"."""
+        approvals = getattr(self, "approvals", None)
+        if approvals is None:
+            return {"error": "no questions here"}
+        out = approvals.withdraw_question(ident, why, run=run_id, unit=unit)
+        if out.get("error"):
+            return out
+        why = " ".join(str(why or "").split())[:300]
+        from .agent.approvals import display_words
+        try:
+            drop = getattr(getattr(self, "notify_model", None), "drop_waiting", None)
+            if callable(drop):
+                drop(ident)
+            said = display_words("Its work took it back: {0}", self.config, why)
+            self._fold_cards(self._question_cards(ident), {"ended": {"status": "withdrawn", "said": said}})
+        except Exception:
+            log.info("the cards of a question its work took back could not follow it", exc_info=True)
+        thing, stage = str(out.get("thing") or ""), getattr(self, "work_stage", None)
+        noted = getattr(stage, "_log", None)
+        if thing and callable(noted):
+            question = " ".join(str(out.get("question") or "").split())
+            noted(thing, f"Its work took back what it asked - no answer needed now: "
+                         f"{question[:200]}{'…' if len(question) > 200 else ''} - why: {why}",
+                  source="work", data={"run": str(run_id or ""), "question": ident})
+        log.info("a work's question taken back by it: %s (%s)", ident, why)
+        return {"withdrawn": ident}
 
     def _question_cards(self, ident: str) -> List[Dict[str, Any]]:
         """The cards told about one held question, still open: its own (by its key) and those linked to it."""

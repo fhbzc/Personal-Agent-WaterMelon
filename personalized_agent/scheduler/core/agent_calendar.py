@@ -16,8 +16,12 @@ the work sessions and the small batch (agent/work/tools.py):
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from . import event_times
+
+#: Of one repeating event, at most so many of its times in one read: of those told the newest, of those to come the next.
+MOST_OF_ONE, MOST_AHEAD = 20, 15
 #: How an event is closed.
 CLOSE_HOW = ("cancelled", "done", "no longer so")
 #: Read when no range is given: from a day back to so many days ahead; at most so many events.
@@ -31,7 +35,8 @@ RULE = ("THE USER'S CALENDAR HERE IS THE TRUTH: read it (calendar_read) to find 
 
 READ_WORDS = ("THE USER'S OWN CALENDAR - this application's, the one their reminders come from: the truth for their "
               "time. The events in a time range (local times, YYYY-MM-DD or YYYY-MM-DD HH:MM; none: from yesterday to "
-              "two weeks ahead), each with its id, title, start and end, where, people, and whether it is open or "
+              "two weeks ahead), each with its id, title, start and end (one said to be a guess is not known), when "
+              "it reminds them if that is another time, where, people, and whether it is open or "
               "closed (and why). Read it to find free times before proposing one.")
 ADD_WORDS = ("A NEW EVENT ON THE USER'S OWN CALENDAR - what was agreed: a meeting settled, a time they set. The same "
              "calendar their reminders come from; it only notifies. Title and description written for the user. "
@@ -108,9 +113,15 @@ def event_view(task: Any) -> Dict[str, Any]:
     """ONE EVENT AS THE AGENT IS GIVEN IT."""
     metadata = task.metadata if isinstance(task.metadata, dict) else {}
     details = metadata.get("details") if isinstance(metadata.get("details"), dict) else {}
+    # ITS OWN TIME, ITS REMINDER'S BESIDE IT (event_times.py; the user, 2026-12-11) - an end guessed said to be.
+    event = event_times.event_of(task)
+    end = _local(event["ends"]) if event and event["ends"] else ""
+    if end and event["ends_guess"]:
+        end += " - a guess, not known" + (f": {_clip(event['why'], 200)}" if event["why"] else "")
     out: Dict[str, Any] = {
-        "id": task.id, "title": _clip(task.title, 200), "start": _local(task.scheduled_at),
-        "end": _clip(details.get("ends") or details.get("end") or details.get("ends_at") or "", 40),
+        "id": task.id, "title": _clip(task.title, 200), "start": _local(event_times.shown_at(task)),
+        "end": end or _clip(details.get("ends") or details.get("end") or details.get("ends_at") or "", 40),
+        "reminds_at": _local(task.scheduled_at) if event else "",
         "where": _clip(details.get("place") or details.get("location") or details.get("where") or "", 200),
         "people": _clip(details.get("people") or details.get("with") or "", 300),
         "state": state_of(task), "notifies": bool((task.task_payload or {}).get("notify_user", True)),
@@ -126,6 +137,22 @@ def event_view(task: Any) -> Dict[str, Any]:
     return {key: value for key, value in out.items() if value not in ("", None)}
 
 
+def events_between(store: Any, start: datetime, end: datetime, limit: int = 5000) -> List[Any]:
+    """THE EVENTS FROM `start` TO `end`, A REPEATING ONE AT EACH OF ITS TIMES (the user, 2026-12-11: today's weekly meeting
+    was not there for the agent once its reminder had come - the row says its next run only - and the time read as free):
+    each a task as it is at that time, oldest first; one already told stays, "told already". By the events' own times
+    (event_times.py): a reminder of the evening before is found with its event's day."""
+    from . import series
+    out = [task for task in store.list(start=start - event_times.MARGIN, end=end + event_times.MARGIN, limit=limit)
+           if not (task.recurrence and task.execution_type == "notification" and task.status in series.LIVE)
+           and start <= event_times.shown_at(task) <= end]
+    for task in series.repeating(store, start):
+        ahead = [one for _index, one, _entry in series.ahead_between(task, start, end)][:MOST_AHEAD]
+        told = series.told_between(task, start, end)
+        out.extend([*told[-(MOST_OF_ONE - len(ahead)):], *ahead])
+    return sorted(out, key=event_times.shown_at)
+
+
 def read(scheduler: Any, args: Optional[Dict[str, Any]] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
     """calendar_read: {"from", "to", "events": [...], "rule"} - the events in the range, oldest first."""
     args = args if isinstance(args, dict) else {}
@@ -138,7 +165,7 @@ def read(scheduler: Any, args: Optional[Dict[str, Any]] = None, now: Optional[da
     if end < start:
         return {"error": "the end is before the start"}
     try:
-        rows = store.list(start=start, end=end, limit=500)
+        rows = events_between(store, start, end)
     except Exception as exc:
         return {"error": f"the calendar could not be read ({type(exc).__name__})"}
     closed_too = args.get("closed") is not False
@@ -204,4 +231,4 @@ def close(scheduler: Any, args: Dict[str, Any], by: str) -> Dict[str, Any]:
 
 
 __all__ = ["CLOSE_HOW", "RULE", "READ_WORDS", "ADD_WORDS", "CLOSE_WORDS", "READ_SCHEMA", "ADD_SCHEMA", "CLOSE_SCHEMA",
-           "read", "add", "close", "event_view", "state_of"]
+           "read", "add", "close", "event_view", "events_between", "state_of"]

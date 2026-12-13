@@ -314,6 +314,14 @@ class DesktopAgent:
         # procedure, where a Tkinter call aborts Python (2026-11-17, ui/tk_finalizers.py).
         from . import tk_finalizers
         tk_finalizers.install(self.root)
+        # WOKEN WHEN THERE IS SOMETHING FOR IT (ui/wake.py; the user, 2026-12-11: "电脑上也要考虑耗电问题"): what is put in its
+        # queue wakes Tk's thread at once - no longer looked for every 150 ms - and so does Windows' word that one of the
+        # side panel's windows moved (`_windows_changed`).
+        from .wake import Waker, WakingQueue
+        self._waker = Waker(self.root)
+        self.queue = WakingQueue(self.queue, self._waker)
+        self._waker.on("queue", lambda: DesktopAgent._drain_now(self))
+        self._waker.on("windows", lambda: DesktopAgent._windows_changed(self))
         self.root.title(self.app.avatar_name())
         self.root.withdraw()
         if sys.platform == "darwin":
@@ -343,9 +351,10 @@ class DesktopAgent:
         # A rail's drawer out to its left or shut (2026-11-24: "弹在sidebar左边").
         self.app.drawer_notes_panel = lambda width, wait=False: DesktopAgent.drawer_notes_panel(self, width, wait)
         # ... in a window of its own, so nothing flashes (2026-11-24: "能不能有不闪的方法").
-        self.app.drawer_apart_notes_panel = lambda width, size="full": DesktopAgent.drawer_apart_notes_panel(
-            self, width, size)
-        self.app.drawer_size_notes_panel = lambda size: DesktopAgent.drawer_size_notes_panel(self, size)
+        self.app.drawer_apart_notes_panel = lambda width, size="full", which="": \
+            DesktopAgent.drawer_apart_notes_panel(self, width, size, which)
+        self.app.drawer_size_notes_panel = lambda size, which="": DesktopAgent.drawer_size_notes_panel(
+            self, size, which)
         # ITS OWN WINDOW STILL BEING MADE (a start just now): the page waits for it - never the panel widened meanwhile
         self.app.drawer_being_made = lambda: bool(getattr(self, "_drawer_asked", False))
         # WHETHER THE DRAWER'S OWN WINDOW IS SHOWN, AS WINDOWS SAYS (the user, 2026-11-27: hidden by SW_HIDE, its page was
@@ -360,6 +369,8 @@ class DesktopAgent:
         # Its windows sized by their edges, or moved, following the real pointer (2026-11-26: "这个work panel也要可以鼠标
         # resize" - "包括你刚刚那个project detail panel也要有").
         self.app.window_drag = lambda which, sides: DesktopAgent.window_drag(self, which, sides)
+        # A task's button pressed while its drawer stands open: brought to the front when out of sight (2026-12-12).
+        self.app.drawer_front = lambda: DesktopAgent.drawer_front(self)
         self.app.size_notes_panel = self.size_notes_panel
         self.app.pin_notes_panel = self.pin_notes_panel
         self.app.full_notes_panel = self.full_notes_panel
@@ -884,9 +895,17 @@ class DesktopAgent:
         except Exception:        # pragma: no cover - the window has gone
             log.debug("could not note where the pointer is", exc_info=True)
         try:
-            self.root.after(self.POINTER_EVERY_MS, self._follow_the_pointer)
+            self.root.after(DesktopAgent._pointer_every(self), self._follow_the_pointer)
         except Exception:        # pragma: no cover - closing
             pass
+
+    #: The pointer looked at this often once the user left mouse and keys alone a while, and once they are away (ms) -
+    #: it does not move by itself (platform_layer/power.py; the user, 2026-12-11: "电脑上也要考虑耗电问题").
+    POINTER_IDLE_MS, POINTER_AWAY_MS = 1000, 3000
+
+    def _pointer_every(self) -> int:
+        from ..platform_layer import power
+        return power.every(self.POINTER_EVERY_MS, self.POINTER_IDLE_MS, self.POINTER_AWAY_MS)
 
     @staticmethod
     def _off_this_thread(what, name: str = "open-page") -> None:
@@ -1009,8 +1028,11 @@ class DesktopAgent:
         # as the message goes, never in its way (agent/two_speed.py look_at_screen).
         excluded = getattr(getattr(self.app, "front_pictures", None), "_excluded", None)
         never = bool(callable(excluded) and said and excluded(said))   # a program never read: neither its elements
-        from ..common.privacy_folders import why_no_picture
-        never = never or bool(why_no_picture(self.app.config))        # nothing of the screen while private
+        # NOT IN PRIVATE MODE, NOR OF A PRIVATE WINDOW ITSELF - another one open elsewhere leaves this one read (the user,
+        # 2026-12-12: "你只block对私密网页或者文件的读取，其它都正常").
+        from ..common.privacy_folders import why_not_read, window_not_to_read
+        never = never or bool(why_not_read(self.app.config)) or bool(
+            said and window_not_to_read(said.get("application") or "", said.get("title") or "", self.app.config))
         if told is not None and said and not never and (said.get("handle") or said.get("pid")):
             told["elements"] = DesktopAgent._elements_later(said)
         pictures = getattr(self.app, "front_pictures", None)
@@ -1175,12 +1197,30 @@ class DesktopAgent:
         return _filler(self.app)(key, *values)
 
     def _drain_queue(self) -> None:
-        # Asked for 150ms after the last time: anything more is the thread
+        # Asked for so long after the last time: anything more is the thread
         # held up - which a folder dialog open on it feels as a stutter.
+        every = DesktopAgent._drain_every(self)
         now = time.monotonic()
         due = getattr(self, "_drain_due", now)
         chooser.late(now - due)
-        self._drain_due = now + 0.15
+        self._drain_due = now + every / 1000.0
+        try:
+            DesktopAgent._drain_now(self)
+        finally:
+            self.root.after(every, self._drain_queue)
+
+    #: The queue looked at this often while nothing wakes Tk's thread for it (ms); once something does (wake.py), this
+    #: often all the same - for anything put in it some other way.
+    DRAIN_EVERY_MS, DRAIN_WOKEN_EVERY_MS = 150, 2000
+
+    def _drain_every(self) -> int:
+        waker = getattr(self, "_waker", None)
+        return self.DRAIN_WOKEN_EVERY_MS if waker is not None and waker.usable else self.DRAIN_EVERY_MS
+
+    def _drain_now(self) -> None:
+        """What waits in the queue done, on Tk's thread - and what Python let go of cleaned up (tk_finalizers)."""
+        from . import tk_finalizers
+        tk_finalizers.done_now()
         # ONE THING THAT FAILS IS SKIPPED, NOT EVERYTHING AFTER IT: a handler
         # that raised used to end this loop - it was never asked again, and
         # every bubble and note after it was silently lost until a restart.
@@ -1194,8 +1234,6 @@ class DesktopAgent:
                                 kind, exc_info=True)
         except queue.Empty:
             pass
-        finally:
-            self.root.after(150, self._drain_queue)
 
     def _handle(self, kind: str, payload: Any) -> None:
         """One thing from the queue, on the thread that owns the windows."""
@@ -1416,7 +1454,10 @@ class DesktopAgent:
         clock = getattr(self.app, "activity", None)
         if clock is not None:
             clock.reminders_waiting = len(self._bubble_queue) if self._blocker() else 0
-        self.root.after(self.BLOCKERS_EVERY_MS, self._watch_the_blockers)
+        # Left alone, and on battery, looked at less often (platform_layer/power.py; 2026-12-11: "电脑上也要考虑耗电问题").
+        from ..platform_layer import power
+        every = int(self.BLOCKERS_EVERY_MS)
+        self.root.after(power.every(every, every * 2, every * 3), self._watch_the_blockers)
 
     def _look_for_work_waiting(self) -> None:
         """Off Tk's thread: a run is asked, in its own process, and one look at a time."""
@@ -1836,13 +1877,14 @@ class DesktopAgent:
         dock = getattr(self, "_dock", None)
         if not shown and dock is not None and getattr(dock, "stepped_aside", False):
             # Out of the way of a film (dock.py), not put away: its strip kept, shown again when it is over.
-            self.root.after(self.NOTES_WATCH_MS, self._watch_notes)
+            self.root.after(DesktopAgent._notes_watch_every(self), self._watch_notes)
             return
         if shown:
             self._notes_seen = True
             self._notes_gone_looks = 0
             DesktopAgent._keep_docked(self)
             DesktopAgent._tab_when_covered(self)
+            DesktopAgent._no_tab_beside_it(self)
             # NOT PINNED, AS TALL AS A SCREEN THAT CHANGED (the user, 2026-11-23: "从大屏幕切到小屏幕，再到大屏幕上 ... agent高度没
             # 占满"); pinned, its strip's own watch does it (dock.py `_fit`).
             if sys.platform == "win32" and not getattr(self, "_notes_full", None):
@@ -1871,7 +1913,26 @@ class DesktopAgent:
             if on_a_mac is not None and on_a_mac.docked:
                 on_a_mac.undock()                        # moves back off this thread itself
             return
-        self.root.after(self.NOTES_WATCH_MS, self._watch_notes)
+        self.root.after(DesktopAgent._notes_watch_every(self), self._watch_notes)
+
+    #: Told by Windows of the panel's windows (`_told_of_windows`), the panel looked at this often all the same - for what
+    #: it says nothing of (ms): the user at the computer, left alone a while, away. Missed once, at NOTES_WATCH_MS.
+    NOTES_TOLD_MS = (2000, 4000, 8000)
+
+    def _notes_watch_every(self) -> int:
+        if not DesktopAgent._told_of_windows(self):
+            return self.NOTES_WATCH_MS
+        from ..platform_layer import power
+        return power.every(*DesktopAgent.NOTES_TOLD_MS)
+
+    def _notes_looked_at(self) -> None:
+        """Told one of the panel's windows changed, or another came in front: what its watch does while it is shown -
+        its strip kept, its tab while covered - at once (the watch itself says when it is gone)."""
+        if not self._notes_open_now():
+            return
+        DesktopAgent._keep_docked(self)
+        DesktopAgent._tab_when_covered(self)
+        DesktopAgent._no_tab_beside_it(self)
 
     def _tab_when_covered(self) -> None:
         """NOT PINNED, ITS TAB WHILE ANOTHER WINDOW IS OVER IT (the user, 2026-11-17: "取消pin之后，expand按钮缩放后也消失了，
@@ -1888,6 +1949,15 @@ class DesktopAgent:
             DesktopAgent._show_side_tab(self)
         elif not covered and getattr(self, "_tab_for_cover", False):
             self._side_tab_on = self._tab_for_cover = False
+            DesktopAgent._hide_side_tab(self)
+
+    def _no_tab_beside_it(self) -> None:
+        """THE PANEL ON THE SCREEN, ITS TAB AWAY (the user, 2026-12-11: the blue tab at the screen's edge beside the panel
+        open) - whatever way it came back and left the tab out; the tab of a panel covered by another window kept
+        (`_tab_when_covered`)."""
+        if getattr(self, "_side_tab_on", False) and not getattr(self, "_tab_for_cover", False):
+            log.info("the side panel is on the screen and its tab was out beside it: the tab put away")
+            self._side_tab_on = False
             DesktopAgent._hide_side_tab(self)
 
     #: How many looks in a row the side panel must be missing to be taken as gone.
@@ -2143,7 +2213,7 @@ class DesktopAgent:
                         time.monotonic() - since, getattr(self, "_notes_drawer", False),
                         round(time.monotonic() - page["at"]) if page.get("at") else "?", page.get("line") or "?")
 
-    def _side_edge_follow(self) -> None:
+    def _side_edge_follow(self, by_event: bool = False) -> None:
         """THE PANEL'S EDGE TAKEN ON BOTH SIDES OF ITS LINE (the user, 2026-11-20: "我把鼠标放在白色线的中间，就应该变成缩放的
         形状，但是现在是放在白色线右边才有"): the page's grip is inside the panel; outside it, a strip of this window's own -
         all but unseen, the resizing pointer over it, pressed it drags the edge as the grip does - kept beside the
@@ -2163,15 +2233,18 @@ class DesktopAgent:
                 DesktopAgent._drawer_watch(self, app_window)
             # NEVER SHOWN WITH NO DRAWER OUT (the user, 2026-11-26: "又出现这个bug了 ... 已经第三次了" - an empty box at the
             # panel's left): every few looks, the drawer's own window shown while none is out here is hidden, and said.
-            self._drawer_looks = (getattr(self, "_drawer_looks", 0) + 1) % DesktopAgent.DRAWER_CHECK_EVERY
-            if not self._drawer_looks and getattr(self, "_notes_drawer", False) != "apart" and \
+            # Told by Windows (`by_event`), only what follows the windows; what mends, at the watch's own looks.
+            if not by_event:
+                self._drawer_looks = (getattr(self, "_drawer_looks", 0) + 1) % DesktopAgent._drawer_check_every(self)
+            if not by_event and not getattr(self, "_drawer_looks", 0) and \
+                    getattr(self, "_notes_drawer", False) != "apart" and \
                     time.monotonic() - getattr(self, "_drawer_opening_at", 0.0) > 3.0 and \
                     app_window.drawer_apart_hide_titled({DesktopAgent.DRAWER_TITLE}):
                 log.info("the side panel's drawer window stood shown with no drawer out - hidden")
             # ITS PAGE DRAWN WHERE IT IS SEEN (the user, 2026-12-03, the panel black: WebView2 drew it into a child window
             # 32000 px off - "改"): every few looks, each shown window of the panel's host checked, and mended - in every
             # build; said in the log only with the Debugger.
-            if not self._drawer_looks:
+            if not by_event and not self._drawer_looks:
                 for titles in (self._notes_titles(), {DesktopAgent.DRAWER_TITLE}, {DesktopAgent.PROJECT_POP_TITLE},
                                {DesktopAgent.CHAT_POP_TITLE}):
                     for done in app_window.mend_webview_drawn(titles):
@@ -2209,7 +2282,94 @@ class DesktopAgent:
                 strip.withdraw()
         except Exception:
             log.debug("the side panel's edge outside could not be kept", exc_info=True)
-        self.root.after(self.SIDE_EDGE_EVERY_MS, lambda: DesktopAgent._side_edge_follow(self))
+        if by_event:
+            return
+        DesktopAgent._window_events_kept(self)
+        self.root.after(DesktopAgent._side_edge_every(self), lambda: DesktopAgent._side_edge_follow(self))
+
+    #: TOLD BY WINDOWS WHEN THE PANEL'S WINDOWS MOVE (platform_layer/window_events.py; the user, 2026-12-11: "电脑上也要考虑耗电
+    #: 问题"): the edges followed at once, and looked at this often all the same (ms) - for a screen taken away, another
+    #: scale: the user at the computer, left alone a while, away.
+    SIDE_EDGE_TOLD_MS = (1500, 3000, 6000)
+    #: Told, what follows the windows done at most this often while they move (a window dragged says so each few ms).
+    WINDOWS_CHANGED_LEAST_MS = 100
+
+    def _side_edge_every(self) -> int:
+        if not DesktopAgent._told_of_windows(self):
+            return self.SIDE_EDGE_EVERY_MS
+        from ..platform_layer import power
+        return power.every(*DesktopAgent.SIDE_EDGE_TOLD_MS)
+
+    def _drawer_check_every(self) -> int:
+        """Every so many looks what mends is done: each look once they are seconds apart."""
+        return 1 if DesktopAgent._told_of_windows(self) else DesktopAgent.DRAWER_CHECK_EVERY
+
+    def _told_of_windows(self) -> bool:
+        """Whether Windows tells of the side panel's windows - its host's (window_events.watch) - and Tk's thread can be
+        woken for it (wake.py): then the loops that follow them look only now and then."""
+        waker = getattr(self, "_waker", None)
+        return bool(waker is not None and waker.usable and getattr(self, "_window_events_stop", None)
+                    and getattr(self, "_window_events_pid", 0))
+
+    def _window_events_kept(self) -> None:
+        """Windows asked to tell of the panel host's windows - again for a host started anew - off this thread."""
+        waker = getattr(self, "_waker", None)
+        if sys.platform != "win32" or waker is None or not waker.usable or getattr(self, "_window_events_asking", False):
+            return
+        host = getattr(self, "panel_host", None)
+        child = getattr(host, "_child", None)
+        try:
+            pid = int(child.pid) if child is not None and child.poll() is None else 0
+        except Exception:
+            pid = 0
+        if pid == getattr(self, "_window_events_pid", 0) and (getattr(self, "_window_events_stop", None) or not pid):
+            return
+        self._window_events_asking = True
+        before = getattr(self, "_window_events_stop", None)
+        self._window_events_stop = None
+
+        def ask() -> None:
+            from ..platform_layer import window_events
+            try:
+                if before is not None:
+                    before()
+                stop = window_events.watch(lambda: waker.wake("windows"), pid or None) if pid else None
+                self._window_events_stop, self._window_events_pid = stop, (pid if stop else 0)
+                log.info("the side panel host's windows (pid %s) %s", pid,
+                         "told of by Windows: their edges followed as they move" if stop else
+                         "not told of by Windows: looked at as before")
+            except Exception:
+                log.info("Windows could not be asked to tell of the side panel's windows", exc_info=True)
+            finally:
+                self._window_events_asking = False
+        threading.Thread(target=ask, name="window-events-ask", daemon=True).start()
+
+    def _windows_changed(self) -> None:
+        """TOLD that one of the panel's windows was shown, hidden, moved or sized, or another window came in front: its
+        edges, its watch and its tab followed now - at most every WINDOWS_CHANGED_LEAST_MS, the last always done."""
+        if sys.platform != "win32":
+            return
+        now = time.monotonic()
+        wait = self.WINDOWS_CHANGED_LEAST_MS / 1000.0 - (now - float(getattr(self, "_windows_changed_at", 0.0) or 0.0))
+        if wait > 0:
+            if not getattr(self, "_windows_changed_later", False):
+                self._windows_changed_later = True
+
+                def later() -> None:
+                    self._windows_changed_later = False
+                    DesktopAgent._windows_changed(self)
+                self.root.after(max(1, int(wait * 1000)), later)
+            return
+        self._windows_changed_at = now
+        for what, step in (("edges", lambda: DesktopAgent._side_edge_follow(self, by_event=True)),
+                           ("panel", lambda: DesktopAgent._notes_looked_at(self)
+                            if getattr(self, "_notes_watching", False) else None),
+                           ("tab", lambda: DesktopAgent._side_tab_on_top(self, by_event=True)
+                            if getattr(self, "_side_tab_watching", False) else None)):
+            try:
+                step()
+            except Exception:
+                log.debug("the side panel's %s could not follow its windows", what, exc_info=True)
 
     def _side_edge_pressed(self) -> None:
         """Its edge pressed outside the line: dragged as from the page's grip - twice as wide when its picture's column
@@ -2309,15 +2469,53 @@ class DesktopAgent:
     DRAWER_TITLE = "Side drawer - Personal Agent WaterMelon"
     DRAWER_PATH = "/notes.html?placed=1&drawer=1"
 
-    def drawer_size_notes_panel(self, size: str) -> bool:
+    def _drawer_turned(self, which: str, shown: bool) -> bool:
+        """EACH DRAWER AS LARGE, AND WHERE, AS IT WAS ITSELF LEFT (the user, 2026-12-11: "要注意work, calender这些panel, 每个打开
+        的大小和位置都是单独保存的"): they share one window, so the place of the one now in it is taken up - its own, kept as
+        it was moved or sized (`window_drag`); one never moved, where they all stood before each had its own, else at the
+        panel's left. What was handed over, opened from a card in the window shown, stays where that stands till it has a
+        place of its own. `shown`: the window is; the same drawer in it - nothing is taken up. Whether another came in."""
+        from ..platform_layer import app_window
+        kept = app_window._DRAWER_SIZE
+        was = str(kept.get("which") or "")
+        which = str(which or "") or was
+        if shown and which == was:
+            return False
+        kept["which"] = which
+        config = getattr(self, "config", None)
+        places = config.get(DesktopAgent.DRAWER_PLACES, None) if config is not None else None
+        at = places.get(which) if isinstance(places, dict) else None
+        if at is None:
+            if shown and which == "handed":
+                return True
+            at = config.get(DesktopAgent.DRAWER_AT, None) if config is not None else None
+        kept["box"] = tuple(int(one) for one in at) if isinstance(at, (list, tuple)) and len(at) == 4 else None
+        return True
+
+    def drawer_size_notes_panel(self, size: str, which: str = "") -> bool:
         """THE DRAWER'S WINDOW AS TALL AS ASKED (app_window.DRAWER_SIZES - the instructions panel's collapse and size
         buttons; the user, 2026-11-30): placed at once while it is shown. Whether it was."""
         from ..platform_layer import app_window
         if sys.platform != "win32":
             return False
+        # ANOTHER DRAWER IN THE WINDOW SHOWN (`which`): to that one's own place (_drawer_turned).
+        shown = bool(which) and app_window._windows_page({self.DRAWER_TITLE}) is not None
+        if which and DesktopAgent._drawer_turned(self, which, shown) and shown:
+            app_window._DRAWER_SIZE["mode"] = size if size in app_window.DRAWER_SIZES else "full"
+            placed = app_window.drawer_apart_titled(self._notes_titles(), {self.DRAWER_TITLE},
+                                                    DesktopAgent._drawer_width(self, getattr(self, "_drawer_wide", 600)))
+            DesktopAgent._strips_now(self)
+            return placed
         return app_window.drawer_apart_size_titled(self._notes_titles(), {self.DRAWER_TITLE}, str(size or "full"))
 
-    def drawer_apart_notes_panel(self, width: int, size: str = "full") -> bool:
+    def _drawer_width(self, width: int) -> int:
+        """A drawer's width where none was placed: as they were last sized (the user, 2026-11-26: "这个work panel也要可以鼠标
+        resize", at 96 dpi), else as the page asks."""
+        config = getattr(self, "config", None)
+        kept = config.get(DesktopAgent.DRAWER_WIDTH, 0) if config is not None else 0
+        return int(kept) if isinstance(kept, (int, float)) and kept >= DesktopAgent.DRAWER_LEAST[0] else int(width)
+
+    def drawer_apart_notes_panel(self, width: int, size: str = "full", which: str = "") -> bool:
         """A RAIL'S DRAWER IN A WINDOW OF ITS OWN, AGAINST THE PANEL'S LEFT EDGE - NOTHING FLASHES (the user, 2026-11-24:
         "还是要先闪一下，似乎是把chat先放在左边再放在右边"): the panel's own window never touched, so its chat cannot move;
         the drawer's window - made hidden with the panel (`_prepare_drawer`) - shown and placed, `width` wide at the
@@ -2331,22 +2529,17 @@ class DesktopAgent:
             DesktopAgent._prepare_drawer(self)
             return False
         self._drawer_opening_at = time.monotonic()       # not taken for one shown with none out (`_side_edge_follow`)
-        # AS WIDE AS IT WAS LAST SIZED (the user, 2026-11-26: "这个work panel也要可以鼠标resize"): its width kept, at 96 dpi.
         config = getattr(self, "config", None)
-        kept = config.get(DesktopAgent.DRAWER_WIDTH, 0) if config is not None else 0
-        if isinstance(kept, (int, float)) and kept >= DesktopAgent.DRAWER_LEAST[0]:
-            width = int(kept)
-        # AS TALL AS IT WAS LEFT (full, its head alone, small - its head at the top), whichever drawer; small as tall as
-        # the user last dragged it
+        self._drawer_wide = int(width)
+        width = DesktopAgent._drawer_width(self, width)
+        # AS TALL AS IT WAS LEFT (full, its head alone, small - its head at the top), each its own (notes.js
+        # sideDrawerSizeKept); small as tall as the user last dragged it
         app_window._DRAWER_SIZE["mode"] = size if size in app_window.DRAWER_SIZES else "full"
         high = config.get(DesktopAgent.DRAWER_SMALL_HEIGHT, 0) if config is not None else 0
         app_window._DRAWER_SIZE["small_h"] = int(high) if isinstance(high, (int, float)) and high > 0 else 0
         # WHERE THE USER LEFT IT, FLOATING (the user, 2026-12-09: "你可以把那些弹出框都变成浮动的，不一定和侧边栏在一起") - shown
-        # already, where it stands; never moved by the user, at the panel's left.
-        if not app_window._windows_page({self.DRAWER_TITLE}):
-            at = config.get(DesktopAgent.DRAWER_AT, None) if config is not None else None
-            app_window._DRAWER_SIZE["box"] = (tuple(int(one) for one in at)
-                                              if isinstance(at, (list, tuple)) and len(at) == 4 else None)
+        # already with the same drawer in it, where it stands; never moved by the user, at the panel's left.
+        DesktopAgent._drawer_turned(self, which, bool(app_window._windows_page({self.DRAWER_TITLE})))
         out = app_window.drawer_apart_titled(self._notes_titles(), {self.DRAWER_TITLE}, int(width))
         if out:
             self._notes_drawer = "apart"
@@ -2369,6 +2562,29 @@ class DesktopAgent:
     DRAWER_SMALL_HEIGHT = "drawer_apart_small_height"
     #: Where the user left it floating (internal setting: x, y, width, height whole - in the screen's own pixels).
     DRAWER_AT = "drawer_apart_at"
+    #: ... each drawer's own (`_drawer_turned`): {"ongoing": [x, y, width, height whole], "calendar": ...}; DRAWER_AT and
+    #: DRAWER_WIDTH, from before, are where one never moved starts from.
+    DRAWER_PLACES = "drawer_apart_places"
+
+    def drawer_front(self) -> Dict[str, Any]:
+        """A TASK'S BUTTON PRESSED WHILE ITS DRAWER STANDS OPEN (the user, 2026-12-12: "为什么很多时候我点了work progress
+        panel, 他没有直接弹出来，而是我要再点击一下" - its window was behind another program's, and the press shut it;
+        ten of the day's thirteen such presses were followed by another within 4 s): seen - the press shuts it, as
+        before; out of sight - brought to the front, not shut. {"in_sight": True | False | None (cannot be told),
+        "brought": whether it now is in front, "why": why it was not in sight}."""
+        from ..platform_layer import app_window
+        titles = {self.DRAWER_TITLE}
+        why = app_window.in_sight_titled(titles)
+        if why is None:
+            return {"in_sight": None, "brought": False, "why": "cannot be told here"}
+        if not why:
+            return {"in_sight": True, "brought": False, "why": ""}
+        brought = False
+        if why != "not shown" and app_window.bring_back_titled(titles):
+            brought = app_window.in_sight_titled(titles) == ""
+        log.info("drawer window: a task's button pressed while it was out of sight (%s) - %s", why,
+                 "brought to the front" if brought else "opened again")
+        return {"in_sight": False, "brought": brought, "why": why}
 
     def window_drag(self, which: str, sides: str) -> bool:
         """A PRESS ON A WINDOW'S EDGE OR HEAD, FOLLOWED WHERE THE POINTER REALLY IS (app_window.drag_edges_titled; the user,
@@ -2394,13 +2610,25 @@ class DesktopAgent:
             if sides != "move" and (not sides or set(sides) - set("nsew") or (mode == "bar" and set(sides) & set("ns"))):
                 return False
             titles = {self.DRAWER_TITLE}
+            which_now = str(app_window._DRAWER_SIZE.get("which") or "")
 
-            def kept(box: Tuple[int, int, int, int]) -> None:
+            def kept(box: Optional[Tuple[int, int, int, int]]) -> None:
                 try:
+                    if box is None:
+                        return                             # only pressed: its head, to collapse it or make it whole
                     scale = app_window.dpi_titled(titles) / 96
-                    at = app_window.drawer_let_go(box)
-                    self.config.set(self.DRAWER_AT, list(at), internal=True)
-                    self.config.set(self.DRAWER_WIDTH, max(self.DRAWER_LEAST[0], round(box[2] / scale)), internal=True)
+                    # Its height only when that was dragged, whole as it was pressed (2026-12-11, drawer_let_go).
+                    at = app_window.drawer_let_go(box, sized=mode == "full" and bool(set(sides) & set("ns"))
+                                                  and sides != "move")
+                    if which_now:                          # its own place, the others' left as they are
+                        places = self.config.get(DesktopAgent.DRAWER_PLACES, None)
+                        places = dict(places) if isinstance(places, dict) else {}
+                        places[which_now] = list(at)
+                        self.config.set(DesktopAgent.DRAWER_PLACES, places, internal=True)
+                    else:
+                        self.config.set(self.DRAWER_AT, list(at), internal=True)
+                        self.config.set(self.DRAWER_WIDTH, max(self.DRAWER_LEAST[0], round(box[2] / scale)),
+                                        internal=True)
                     if mode == "small" and sides != "move":
                         high = max(app_window.DRAWER_SMALL_FEWEST, round(box[3] / scale))
                         app_window._DRAWER_SIZE["small_h"] = high
@@ -2854,7 +3082,7 @@ class DesktopAgent:
     #: Debugger build says it was (seconds).
     SIDE_TAB_ON_TOP_MS, SIDE_TAB_PUSHED_SAID_EVERY = 1500, 60.0
 
-    def _side_tab_on_top(self) -> None:
+    def _side_tab_on_top(self, by_event: bool = False) -> None:
         """THE TAB KEPT ABOVE EVERY WINDOW WHILE IT IS SHOWN (the user, 2026-12-06: its topmost mark still set, it stood
         under Firefox in full screen, a terminal, Slack and WeChat - "全屏的时候，哪怕是collapse状态，那个expand button还是要
         能显示", 2026-11-17): every SIDE_TAB_ON_TOP_MS, another program's ordinary window over it puts it on top again
@@ -2867,7 +3095,8 @@ class DesktopAgent:
         except tk.TclError:
             shown = False
         if not shown:
-            self._side_tab_watching = False
+            if not by_event:
+                self._side_tab_watching = False
             return
         try:
             import ctypes
@@ -2883,7 +3112,18 @@ class DesktopAgent:
                          ", full screen" if pushed["full_screen"] else "")
         except Exception:
             log.debug("whether the side panel's tab was pushed under could not be looked at", exc_info=True)
-        self.root.after(self.SIDE_TAB_ON_TOP_MS, lambda: DesktopAgent._side_tab_on_top(self))
+        if not by_event:
+            self.root.after(DesktopAgent._side_tab_on_top_every(self), lambda: DesktopAgent._side_tab_on_top(self))
+
+    #: Told by Windows when another window comes in front (`_windows_changed`), the tab looked at this often all the same
+    #: (ms): the user at the computer, left alone a while, away.
+    SIDE_TAB_TOLD_MS = (5000, 5000, 10000)
+
+    def _side_tab_on_top_every(self) -> int:
+        if not DesktopAgent._told_of_windows(self):
+            return self.SIDE_TAB_ON_TOP_MS
+        from ..platform_layer import power
+        return power.every(*DesktopAgent.SIDE_TAB_TOLD_MS)
 
     @staticmethod
     def _debugger_built() -> bool:
@@ -4111,10 +4351,16 @@ class DesktopAgent:
 
     def run(self) -> None:
         self._start_panel_host()
-        try:
-            self._stalls.start(self.root)       # the window's thread standing still: said (stall_watch.py)
-        except Exception:        # pragma: no cover - watched or not, the window runs
-            log.debug("the window's thread could not be watched", exc_info=True)
+        # THE WINDOW'S THREAD STANDING STILL, SAID - IN A BUILD WITH THE DEBUGGER ONLY (stall_watch.py; the user, 2026-12-11:
+        # "放到debugger里吧"): it beat four times a second and was looked at eight, all day.
+        if DesktopAgent._debugger_built():
+            try:
+                self._stalls.start(self.root)
+            except Exception:        # pragma: no cover - watched or not, the window runs
+                log.debug("the window's thread could not be watched", exc_info=True)
+        waker = getattr(self, "_waker", None)
+        if waker is not None:
+            waker.start()
         # A strip of the screen the side panel took and the application ended without giving back: given
         # back now (dock.py) - the setting off or not.
         if sys.platform == "win32":
@@ -4145,6 +4391,8 @@ class DesktopAgent:
 
     #: How long after the start the side panel's tab is put at the screen's edge.
     SIDE_TAB_AT_START_MS = 1500
+    #: The side panel on its way in at the start: the tab looked at again so long after.
+    SIDE_TAB_AGAIN_MS = 1000
 
     def _side_tab_at_start(self) -> None:
         """ITS TAB FROM THE START (the user, 2026-11-17: "agent启动之后就要有凸起的按钮让我可以expand, 而不是我第一次展开
@@ -4153,6 +4401,13 @@ class DesktopAgent:
             return
         try:
             if self._notes_open_now():
+                return
+            # NOT WHILE THE PANEL IS ON ITS WAY IN (the user, 2026-12-11: "现在屏幕右边这个蓝色的按钮" - brought in at the start,
+            # `_side_panel_at_start`, it shows only once its host is up, ~3 s; the tab put out meanwhile stayed beside it):
+            # looked at again a moment later - not in by NOTES_COMING_SECONDS, the tab after all.
+            coming = float(getattr(self, "_side_coming_at", 0) or 0)
+            if coming and time.monotonic() - coming < self.NOTES_COMING_SECONDS:
+                self.root.after(self.SIDE_TAB_AGAIN_MS, lambda: DesktopAgent._side_tab_at_start(self))
                 return
             self._side_tab_on = True
             DesktopAgent._show_side_tab(self)
@@ -4167,6 +4422,7 @@ class DesktopAgent:
             if not DesktopAgent._side_panel_here(self) or self._notes_open_now() or DesktopAgent._film_in_front(self):
                 return
             log.info("the side panel brought in at the start")
+            self._side_coming_at = time.monotonic()      # its tab not put out meanwhile (`_side_tab_at_start`)
             self.open_notifications(at_start=True)
         except Exception:
             log.info("the side panel could not be brought in at the start", exc_info=True)
@@ -4279,6 +4535,13 @@ class DesktopAgent:
         stalls = getattr(self, "_stalls", None)
         if stalls is not None:
             stalls.stop()
+        waker = getattr(self, "_waker", None)
+        if waker is not None:
+            waker.end()
+        told = getattr(self, "_window_events_stop", None)
+        if told is not None:
+            self._window_events_stop = None
+            threading.Thread(target=told, name="window-events-end", daemon=True).start()
         if not window_writes(self).flush(5.0):
             log.warning("what the window handed over was not all written before it closed")
         try:

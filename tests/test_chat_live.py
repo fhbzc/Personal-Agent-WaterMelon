@@ -208,9 +208,10 @@ class BothAtOnceTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: began == ["Book the room"]))
         self.quick = lambda request: _answer(json.dumps({"reply": "Hello!", "full_agent": "stop"}))
         two = self.two.send("hi", one["conversation_id"])
-        self.assertEqual(two["answer"], "Hello!")
+        self.assertTrue(two["queued"], "what is above it first (the user, 2026-12-11: agent/chat_queue.py)")
         held.set()
         self._done(one["turn"])
+        self.assertEqual(self._done(two["turn"])["answer"], "Hello!", "the quick voice's, after it")
         self._quiet(one["conversation_id"])
         self.assertEqual(began, ["Book the room"], "the turn called off while it waited never began")
 

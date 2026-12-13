@@ -541,10 +541,15 @@ def _obey(run: Any, order: Dict[str, Any]) -> None:
             run.close_for(str(order.get("why") or ""))
         elif what == "tell":
             # WHAT THE USER SAID OF THIS WORK WHILE IT GOES (WorkRuns.tell, 2026-11-29): with its next tool's result.
-            tools = getattr(run, "tools", None)
-            if tools is not None and str(order.get("words") or "").strip():
-                with tools._log_lock:
-                    tools.incoming.append(str(order["words"])[:6000])
+            # Kept in its record at once too (Run.heard_meanwhile, 2026-12-12).
+            heard = getattr(run, "heard_meanwhile", None)
+            if callable(heard):
+                heard(str(order.get("words") or ""))
+            else:
+                tools = getattr(run, "tools", None)
+                if tools is not None and str(order.get("words") or "").strip():
+                    with tools._log_lock:
+                        tools.incoming.append(str(order["words"])[:6000])
     except Exception:                          # pragma: no cover - told again
         log.warning("could not do %s", what, exc_info=True)
 

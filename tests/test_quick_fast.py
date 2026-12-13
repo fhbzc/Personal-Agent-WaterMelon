@@ -441,7 +441,11 @@ class TheReadyProcessTests(unittest.TestCase):
             two.models = models
             self.assertTrue(two.prepare_quick())
             two._quick("1+2=?", [], [])
-        ready, called = handed
+        ready, judging, called = handed
+        self.assertEqual((judging.task, judging.metadata), ("chat_goes_on", {"warm": "chat_goes_on"}),
+                         "and one for whether a message goes on with the one above it (2026-12-11)")
+        self.assertEqual(judging.reasoning_effort or "", models.lowest_effort(provider.provider_id, models.resolve(
+            "fast_reply").model_id), "one word: the least thinking, whatever was chosen")
         self.assertEqual(ready.system, called.system, "the same system text, its language said, as the call's")
         self.assertEqual(ready.reasoning_effort, called.reasoning_effort)
         self.assertEqual(ready.metadata, called.metadata)

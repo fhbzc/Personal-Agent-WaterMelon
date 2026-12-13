@@ -169,8 +169,10 @@ def serve_command() -> List[str]:
 
 #: KEPT WARM (the user, 2026-12-01: "我点下快捷键到弹出那个截图的黑屏之间有点卡" - "做"; the first press after an hour
 #: took 887 ms to show, the next ones 200-300): waiting, every WARM_SECONDS a rehearsal - a pixel grabbed, its hidden
-#: windows and Tk woken - so little of it is out of memory by the press. How often an ask is looked for (ms).
-WARM_SECONDS, LISTEN_MS = 60, 10
+#: windows and Tk woken - so little of it is out of memory by the press. How often an ask is looked for (ms): every
+#: LISTEN_MS till Tk is found to be woken by the line read (`serve`), every LISTEN_WOKEN_MS after - it had looked a
+#: hundred times a second all day (the user, 2026-12-11: "电脑上也要考虑耗电问题").
+WARM_SECONDS, LISTEN_MS, LISTEN_WOKEN_MS = 60, 10, 5000
 
 
 def _said_to_the_log(what: str, trace: bool = False) -> None:
@@ -212,13 +214,27 @@ def serve() -> int:
     layers = _Layers(host)
     # READ APART, ANSWERED ON TK'S THREAD - so Tk is not asleep in a read while it waits
     asked: "queue.Queue" = queue.Queue()
+    kept = {"warm": time.monotonic(), "woken": False}
+
+    def woken() -> None:
+        kept["woken"] = True
+        take()
+
+    def wake() -> None:
+        # TK WOKEN BY THE LINE READ (Tcl is built for threads: a call from here is done on Tk's own thread) - so it need
+        # not look for one a hundred times a second. Never woken, it looks as before.
+        try:
+            host.after(0, woken)
+        except Exception:
+            pass
 
     def read() -> None:
         for line in sys.stdin:
             asked.put(line)
+            wake()
         asked.put(None)
+        wake()
     threading.Thread(target=read, name="asked", daemon=True).start()
-    kept = {"warm": time.monotonic()}
 
     def answer(line: str) -> None:
         out, kind, pressed = (line.rstrip("\n").split("\t") + ["", "", ""])[:3]
@@ -238,23 +254,30 @@ def serve() -> int:
         sys.stdout.write(f"done {said} {json.dumps(TIMES)}\n")
         sys.stdout.flush()
 
+    def take() -> bool:
+        """Each line waiting answered, on Tk's thread. False once the input closed (the helper ends)."""
+        while True:
+            try:
+                line = asked.get_nowait()
+            except queue.Empty:
+                return True
+            if line is None:
+                _said_to_the_log("helper ending: the application closed its input")
+                host.quit()
+                return False
+            answer(line)
+            kept["warm"] = time.monotonic()
+
     def listen() -> None:
-        try:
-            line = asked.get_nowait()
-        except queue.Empty:
-            if time.monotonic() - kept["warm"] >= WARM_SECONDS:
-                kept["warm"] = time.monotonic()
-                layers.warm()
-            host.after(LISTEN_MS, listen)
+        if not take():
             return
-        if line is None:
-            _said_to_the_log("helper ending: the application closed its input")
-            host.quit()
-            return
-        answer(line)
-        kept["warm"] = time.monotonic()
-        host.after(LISTEN_MS, listen)
+        if time.monotonic() - kept["warm"] >= WARM_SECONDS:
+            kept["warm"] = time.monotonic()
+            layers.warm()
+        host.after(LISTEN_WOKEN_MS if kept["woken"] else LISTEN_MS, listen)
     host.after(LISTEN_MS, listen)
+    # Woken once at the start: whether a line read wakes Tk is found out before the first press.
+    threading.Timer(1.0, wake).start()
     host.mainloop()
     return 0
 
@@ -286,6 +309,37 @@ def _pressed_through(window) -> None:
         user32.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x08000000)  # LAYERED, TRANSPARENT, NOACTIVATE
     except Exception:
         pass                                                                   # pressed, as before
+
+
+def _in_front_now() -> int:
+    """The window that has the keys now (Windows) - 0 for none or where it cannot be read."""
+    try:
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def _give_back(handle: int) -> str:
+    """THE KEYS BACK WHERE THEY WERE (the user, 2026-12-12: a screenshot taken in the side panel's drawer, and the keys went
+    to the terminal behind it - "那就按照你说的来吧"): the window that had them before the shot made the one in front again -
+    asked while this helper's own window still has them, so that Windows lets it; were it left to Windows, the next
+    window down that is no tool window would take them, the side panel and its drawers passed over. Not one of this
+    process's own, not one gone, hidden or minimised meanwhile. What became of it, said."""
+    if not handle:
+        return "none was in front"
+    try:
+        import os
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(handle) or not user32.IsWindowVisible(handle) or user32.IsIconic(handle):
+            return "gone or put away meanwhile"
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return "it was this helper's own"
+        return "given back" if user32.SetForegroundWindow(ctypes.c_void_p(handle)) else "Windows refused"
+    except Exception:
+        return "could not be asked"
 
 
 def _never_active(window) -> None:
@@ -461,6 +515,7 @@ class _Layers:
         self.out, self.left, self.top = out, left, top
         self.size = size = self.shot.size
         self.press += 1
+        self.was_in_front = _in_front_now()          # given the keys back when it is done (`finish`)
         self.state.clear()
         self.state.update(start=None, box=None, chosen=None, kept=False, then=None, frozen=False, done=False,
                           moving=None, cursor="crosshair")
@@ -547,6 +602,10 @@ class _Layers:
         if self.state.get("done"):
             return
         self.state["done"] = True
+        # The keys back first, while the shot's window has them - hidden first, Windows would choose.
+        said = _give_back(getattr(self, "was_in_front", 0))
+        if said != "given back":
+            _said_to_the_log(f"the keys not given back to the window in front before: {said}")
         for one in reversed(self.windows):
             try:
                 one.withdraw()
