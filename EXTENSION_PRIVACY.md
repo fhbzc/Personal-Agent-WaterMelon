@@ -1,6 +1,6 @@
 # Personal Agent WaterMelon - browser extension privacy policy
 
-*As of 10 December 2026 (extension version 0.0.15).*
+*As of 21 December 2026 (extension version 0.0.16).*
 
 The Personal Agent WaterMelon browser extension (Chrome, Firefox) connects your
 browser to the Personal Agent WaterMelon app on the same computer. It keeps what
@@ -25,7 +25,14 @@ the part on screen:
   the sender's email address is read too.
 - **ChatGPT, Claude and Gemini:** the whole conversation, your messages and the
   answers. It reads it once each answer has finished.
-- **GitHub, Notion and Slack on the web:** the main text, its comments and its
+- **GitHub (page by page from 0.0.16):** an issue's, a pull request's or a
+  discussion's conversation; a repository's description, topics and README; lists
+  of issues, pull requests and Actions runs; a run's status, jobs and
+  annotations, and the last lines of a failed step's log; the text of a file you
+  open, up to 20,000 characters; a folder's entries; commits; the lines a pull
+  request or a commit changes; releases. Any other GitHub page is read as its
+  main text. This includes private repositories, when you open them.
+- **Notion and Slack on the web:** the main text, its comments and its
   discussion.
 - **Google Docs (from 0.0.10):** the document's name and its outline. Google Docs
   draws a document's words as a picture, so the page itself does not hold them.
@@ -73,10 +80,11 @@ is never sent twice.
 ## What it never keeps
 
 - **Anything typed in a box:** a password, a search, or a message or mail you are
-  still writing. When the extension reads a page, it leaves its boxes out. On a
-  form, only the options chosen are kept, as above. Boxes are looked at only when
-  you ask the agent in its chat to fill in a form or change a passage (both
-  below).
+  still writing. When the extension reads a page, it leaves its boxes out. The one
+  exception is a file you open on GitHub: the site keeps the file's text in a
+  read-only box, where nothing can be typed. On a form, only the options chosen
+  are kept, as above. Boxes are looked at only when you ask the agent in its chat
+  to fill in a form or change a passage (both below).
 - **Card numbers, ID numbers, passwords and one-time codes.** If any of these
   appear in a page's text, they are cut out before the text is sent.
 
