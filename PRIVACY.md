@@ -1,6 +1,6 @@
 # Personal Agent WaterMelon - privacy policy
 
-*Last updated 10 December 2026. This policy describes the current version of
+*Last updated 23 December 2026. This policy describes the current version of
 the app. Where it describes a feature that your version does not have yet,
 that part does not apply to you.*
 
@@ -229,8 +229,9 @@ the data folder until you delete it (see below).
 
 ## Seeing and deleting your data
 
-- **Web pages:** from the extension's icon, or in **Settings > Privacy > Kept
-  from your browser** (one page, or everything from one site).
+- **Web pages:** with everything else, as below. From version 0.4.3 the app
+  has no page of its own for them, and from version 0.0.17 the extension's icon
+  no longer shows them.
 - **Chats, tasks, reminders, calendar events, contacts, lessons, kept accounts
   and Society posts:** each can be deleted where it is shown in the app.
 - **Everything:** quit the app and delete its data folder. Uninstalling the app
