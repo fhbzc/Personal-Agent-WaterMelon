@@ -1,6 +1,6 @@
 # Personal Agent WaterMelon - browser extension privacy policy
 
-*As of 21 December 2026 (extension version 0.0.16).*
+*As of 23 December 2026 (extension version 0.0.17).*
 
 The Personal Agent WaterMelon browser extension (Chrome, Firefox) connects your
 browser to the Personal Agent WaterMelon app on the same computer. It keeps what
@@ -97,8 +97,9 @@ When you ask the agent in its chat to fill in a form:
   of the form you are on. It does not read what secret boxes hold.
 - It fills the boxes with the answers the agent drafted. It can attach a file
   from your computer only if you named that file in the chat.
-- A list at the top of the page shows what was filled, what is missing and what
-  the agent was unsure of.
+- The boxes it filled are outlined on the page. A list at the top of the page
+  shows what is missing and what the agent was unsure of. From 0.0.17 the list
+  is shown only when there is something for you to do by hand.
 - If you ask, it presses **Next** or **Continue** to move between the form's
   pages.
 - It **never** presses the final submit, send, pay or delete button. It never
@@ -118,12 +119,10 @@ page, such as a sentence in an email draft:
 - It only types. It **never** presses a button, sends or submits. It never
   touches a password box, a private window or a site that asks for privacy.
 
-## Seeing and deleting what was kept
+## Pages marked as read
 
-The extension's icon is marked on a page it has read. Click the icon to see what
-was kept of that page, and to delete it. In the app, **Settings > Privacy >
-Kept from your browser** lists everything that was kept. You can search it, and
-delete one page or everything from a site.
+The extension's icon is marked on a page it has read. From 0.0.17 the icon has
+no popup: clicking it does not show or delete what was kept.
 
 ## Where it goes
 
@@ -144,7 +143,8 @@ delete one page or everything from a site.
 The app keeps what was read in its own database on your computer. **After 30
 days, the original text is replaced by a short summary.** The summary is written
 by the AI model you chose for the app. Pages too small to need a summary keep
-only their title. You can delete any of it from the extension's icon at any time.
+only their title. The extension cannot delete what was kept. It is deleted with
+the app's data folder (see the app's privacy policy).
 
 ## What it tells the app by itself
 
@@ -164,16 +164,13 @@ latest address by its title, on your computer.
 
 - For as long as the browser runs: each tab's zoom from before the extension
   shrank it to fit beside the side panel, so that it can be put back.
-- For as long as the browser runs: which records each tab's pages went to, so
-  that its icon can show them to you.
 
 ## Permissions
 
 - **Access to all websites** (`<all_urls>`): so that every site you use can be
   read for your own agent, except the ones listed above.
 - **Native messaging:** to talk to the app on the same computer.
-- **Storage:** for the zoom and the records described above, for the browser's
-  session only.
+- **Storage:** for the zoom described above, for the browser's session only.
 - **Alarms:** to tell the app every six hours that the extension is still
   installed.
 
