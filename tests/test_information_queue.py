@@ -93,8 +93,7 @@ class JudgedTests(_Base):
             return made, self.queue.judge(self.app.notifications.get(made.id))
 
     def test_now_it_is_told_in_the_agents_own_words(self) -> None:
-        made, decision = self.judged(("now", None, "the club is soon", "The seed club's at 3:30 - bring the beans!",
-                                             []))
+        made, decision = self.judged(("now", None, "the club is soon", "The seed club's at 3:30 - bring the beans!"))
         self.assertEqual(decision, "now")
         self.assertEqual(self.created, [made.id])
         meta = self.meta(made.id)
@@ -152,7 +151,7 @@ class JudgedTests(_Base):
 
     def test_drop_is_read_and_logged_only(self) -> None:
         with self.assertLogs("personalized_agent.agent.information_queue", "INFO") as said:
-            made, decision = self.judged(("drop", None, "already known", "", []))
+            made, decision = self.judged(("drop", None, "already known", ""))
         self.assertEqual(decision, "drop")
         self.assertEqual(self.created, [])
         self.assertTrue(self.app.notifications.get(made.id)["read"])
@@ -160,7 +159,7 @@ class JudgedTests(_Base):
 
     def test_later_is_held_till_the_time_named_within_bounds(self) -> None:
         far = datetime.now(timezone.utc) + timedelta(days=5)
-        made, decision = self.judged(("later", far, "after the meeting", "", []))
+        made, decision = self.judged(("later", far, "after the meeting", ""))
         self.assertEqual(decision, "later")
         due = _when(self.meta(made.id)["judge_by"])
         # A time it named: kept up to a day on (2026-11-20: "just before tomorrow's 11 a.m." had been cut to 12 hours).
@@ -169,7 +168,7 @@ class JudgedTests(_Base):
 
     def test_a_time_named_within_a_day_is_kept_as_named(self) -> None:
         tomorrow = datetime.now(timezone.utc) + timedelta(hours=20)
-        made, decision = self.judged(("later", tomorrow, "just before tomorrow's opening", "", []))
+        made, decision = self.judged(("later", tomorrow, "just before tomorrow's opening", ""))
         self.assertEqual(decision, "later")
         due = _when(self.meta(made.id)["judge_by"])
         self.assertLess(abs((due - tomorrow).total_seconds()), 60, "not cut to twelve hours")
@@ -177,7 +176,7 @@ class JudgedTests(_Base):
     def test_later_never_past_what_it_is_about(self) -> None:
         soon = datetime.now(timezone.utc) + timedelta(minutes=20)
         made = self.notify(deadline=soon.isoformat())
-        with mock.patch.object(self.queue, "_ask", return_value=("later", soon + timedelta(hours=3), "", "", [])):
+        with mock.patch.object(self.queue, "_ask", return_value=("later", soon + timedelta(hours=3), "", "")):
             self.queue.judge(self.app.notifications.get(made.id))
         self.assertLessEqual(_when(self.meta(made.id)["judge_by"]), soon)
 
@@ -191,7 +190,7 @@ class JudgedTests(_Base):
         made = self.notify()
         meta = dict(self.meta(made.id), judge_by=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
         self.app.notifications.set_metadata(made.id, meta)
-        with mock.patch.object(self.queue, "_ask", return_value=("now", None, "", "", [])):
+        with mock.patch.object(self.queue, "_ask", return_value=("now", None, "", "")):
             self.queue.look()
         self.assertEqual(self.created, [made.id])
 

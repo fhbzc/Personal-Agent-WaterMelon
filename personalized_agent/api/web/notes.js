@@ -558,8 +558,7 @@ function notesCard(row, kind) {
     ${row.answered ? "" : sideSameAsHtml(row.same_as_answered, row.held_question)}
     ${sideReplyHtml([])}
     ${row.answered ? "" : sideChatAboutHtml({ kind: "card", note: String(row.id || ""), title: String(row.title || said || "").slice(0, 160) })}
-    ${sideExtras([{ key: "rules", label: "Rules used", html: sideRulesList(row.rules) },
-                  { key: "details", label: "More details", html: moreDetails }])}`;
+    ${sideExtras([{ key: "details", label: "More details", html: moreDetails }])}`;
 }
 
 /* NO WORDS-ONLY QUICK REPLIES ON WHAT THE AGENT TOLD (the user, 2026-12-13: "这些的快速回复是不是都没用了" - A'): the
@@ -4115,7 +4114,6 @@ function sideContentHtml(row) {
    collapse的content, 包括rules used, more details等)"): a small mark for each part there is, its part shown under it
    when pressed, put away when pressed again - one at a time. */
 const SIDE_EXTRA_MARKS = {
-  rules: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v12M4.5 14h7M3 5h10M3 5l-2 4.5h4zM13 5l-2 4.5h4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   details: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v4M8 4.9v.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
 };
 /* ITS PARTS ARE THE MESSAGE'S OWN: on the left, each named, with the arrow that opens it. */
@@ -4140,21 +4138,8 @@ function sideExtraPressed(mark) {
   const body = box.querySelector(`.side-extra-body[data-extra-body="${mark.dataset.extra}"]`);
   if (body) body.hidden = false;
 }
-function sideRulesList(rules) {
-  const list = (rules || []).filter(Boolean).slice(0, 3);
-  return list.length ? `<ul>${list.map((one) => `<li>${escapeHtml(one)}</li>`).join("")}</ul>` : "";
-}
-
-/* THE LEARNED RULES IT FOLLOWED, at most three, small under it - for the user to judge (the user, 2026-11-16:
-   "model 可以在chat里列出某个decision用到了哪些规则（选最重要的，不超过3条），方便我evaluate"). */
-function sideRulesHtml(rules) {
-  const list = (rules || []).filter(Boolean).slice(0, 3);
-  if (!list.length) return "";
-  return `<div class="side-rules"><span>${escapeHtml("Rules used:")}</span>
-    <ul class="chat-message">${list.map((one) => `<li>${escapeHtml(one)}</li>`).join("")}</ul></div>`;
-}
-
-/* A reply's own "Rules used:" block at its end, taken out of its words and drawn small (agent: RULES_USED_NOTE). */
+/* AN OLDER REPLY'S "Rules used:" BLOCK at its end, taken out of its words and shown nowhere (the user, 2026-12-23: "不用显
+   示详情看这个" - the chat asked for it no more; app.py). */
 const SIDE_RULES_HEAD = /\n\s*(?:\*\*)?(Rules used|用到的规则)\s*[:：](?:\*\*)?\s*\n((?:\s*[-•*]\s*.+\n?){1,5})\s*$/;
 function sideRulesOf(words) {
   const found = String(words || "").match(SIDE_RULES_HEAD);
@@ -5166,16 +5151,18 @@ function sideWrite(line, words, kind = "", fresh = true) {
   // answer is new, on a press of its mark when it is from before.
   const { words: said, view } = line.dataset.who === "agent" && typeof sideViewOf === "function"
     ? sideViewOf(words) : { words, view: null };
-  const { words: ruled, rules } = line.dataset.who === "agent" ? sideRulesOf(said) : { words: said, rules: [] };
   // ITS QUICK REPLIES, AS BUTTONS (agent/two_speed.py REPLIES_NOTE; the user, 2026-11-20): taken off its last line.
-  const { words: told, replies } = line.dataset.who === "agent" && kind !== "working" ? sideRepliesOf(ruled) : { words: ruled, replies: [] };
+  const { words: replied, replies } = line.dataset.who === "agent" && kind !== "working" ? sideRepliesOf(said) : { words: said, replies: [] };
+  // An older answer's "Rules used" block taken out of its words, shown nowhere (sideRulesOf) - after its quick replies,
+  // which came below it.
+  const told = line.dataset.who === "agent" ? sideRulesOf(replied).words : replied;
   // ITS PATHS PRESSED TO OPEN (the user, 2026-12-02: "这个要改") - a work's file, found by the server without its run.
   // THE AGENT'S WORDS LAID OUT AS MARKDOWN (the user, 2026-12-16: a work's report in the chat, its table one long line of
   // "| To | Result |" - "好"): bold, lists, tables, code blocks and links drawn (sideMdHtml); the user's own as typed.
   const body = line.dataset.who === "agent"
     ? `<div class="side-md side-handed-md">${sideLinkPaths(sideMdHtml(told))}</div>`
     : sideLinkPaths(linkify(escapeHtml(told)));
-  line.innerHTML = body + sideExtras([{ key: "rules", label: "Rules used", html: sideRulesList(rules) }])
+  line.innerHTML = body
     // IN A CARD'S CONVERSATION, NO ARROW UNDER EACH ANSWER (the user, 2026-11-22: "为什么你每次都要我点一下那个箭头才会出来
     // chat"): the card's own box is there already; its quick replies still are.
     + (line.dataset.who === "agent" ? sideReplyHtml(replies, false, Boolean(line.closest(".side-thread"))) : "");
@@ -6734,7 +6721,7 @@ async function sideDrawTold() {
       <div class="side-told-head">${escapeHtml(one.kind)} · ${escapeHtml(notesAt(one.at))}</div>
       ${one.said ? `<div class="chat-message">${linkify(escapeHtml(one.said))}</div>${one.url && !one.said.includes(one.url) ? sideContentHtml({ url: one.url }) : ""}`
         : sideContentHtml({ title: one.title, detail: one.words, url: one.url })}
-      ${sideRulesHtml(one.rules)}</div>`).join("")
+      </div>`).join("")
     || `<p class="side-drawer-empty">${escapeHtml("Nothing told in the last two days.")}</p>`;
 }
 
@@ -7713,7 +7700,6 @@ function sidePastNote(one) {
   line.dataset.time = notesAt(one.created_at);   // under it, as every other message's
   line.innerHTML = notesCard({ id: meta.notification_id, at: one.created_at, why: meta.why || "",
     title: meta.title || "", detail: meta.words || "", url: meta.url || "", said: meta.said || spoken,
-    rules: meta.rules || [],
     // ITS QUICK REPLIES STAY UNTIL IT IS ANSWERED (the user, 2026-11-23: "所有reminder, recommendation都有快速回复按钮"):
     // answered = a reply in its own thread (routes.py chat_reply_only keeps "thread" on the message).
     answered: Boolean(meta.thread),

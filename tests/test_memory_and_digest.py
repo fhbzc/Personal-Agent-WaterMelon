@@ -325,7 +325,8 @@ class EveryConversationTests(unittest.TestCase):
         self.assertNotIn("WHAT WAS SAID BEFORE", own, "its own conversation is its context already")
         prompt = app.agent._system_prompt("", "", given)
         self.assertIn("YOUR MEMORY", prompt)
-        self.assertIn("Rules used:", prompt, "the rules a decision followed, said for the user to judge")
+        # 2026-12-23: "这种能不说吗" - no "Rules used" block asked for any more.
+        self.assertNotIn("Rules used:", prompt)
 
     def test_the_main_chats_md_given_to_the_chat_not_to_a_messages_thread(self) -> None:
         """The user, 2026-11-25: "这个chat保存，然后chat用呀 ... 在message内部的chat不用这个md"."""

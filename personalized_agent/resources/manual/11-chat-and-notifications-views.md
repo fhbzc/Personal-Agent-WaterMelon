@@ -43,7 +43,7 @@ Each answer or card from the agent you have not read yet is marked - a blue bar 
 - Its kind and time, what it is about, and its own words with every link kept.
 - Buttons only where a press does something: a question's own answers, **Approve** for something waiting for approval, "Done" on a reminder. The card then shows "✓" and what you chose. A card has no buttons that would only say a few words for you; to answer it, use **Chat about this**.
 - **Chat about this** - talk about just this card: the box below shows what you are writing about, and what you send goes to the chat with the card beside it.
-- **More details** and **Rules used** - folded extras: why it was raised and which of your rules it followed.
+- **More details** - folded: why it was raised.
 - **Open the report** on a report card opens that issue in the main window's **Report** tab.
 
 A card answered somewhere else, or asked again in a newer card, says so and has no buttons.

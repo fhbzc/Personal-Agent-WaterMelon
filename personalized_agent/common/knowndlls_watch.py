@@ -7,8 +7,11 @@ when (to 50 ms), not who.
 So: at the start the handle is found among the process's own (its type "Directory", its name "\\KnownDlls"), and looked
 at every FAST_SECONDS for the first FAST_FOR_SECONDS, then every SLOW_SECONDS; the moment it is gone, or is another
 object at that value, where every thread of the process is (their whole stacks), with the last moments noted
-(common/last_moments.py), is written to its own file in the logs - FILE_NAME with the time - and said in the log.
-Only read, never acted on; Windows only."""
+(common/last_moments.py), is written to its own file in the logs - FILE_NAME with the time - and said in the log. Windows only.
+
+KEPT FROM BEING CLOSED (the user, 2026-12-23: "好"): found to be Python's own _wmi module - its query's thread, left
+running after a timeout, closed it (personalized_agent/__init__.py keeps `platform` from using it). In case anything else
+does the same, the handle is marked HANDLE_FLAG_PROTECT_FROM_CLOSE when found: a close of it then fails and it stays."""
 from __future__ import annotations
 
 import logging
@@ -24,6 +27,8 @@ log = logging.getLogger(__name__)
 FAST_SECONDS, FAST_FOR_SECONDS, SLOW_SECONDS = 0.02, 180.0, 5.0
 #: Handle values looked through at the start for it (a fresh process holds it low: 0x50 or 0x54).
 LOOK_UP_TO = 0x1000
+#: SetHandleInformation's flag that makes CloseHandle / NtClose of the handle fail.
+PROTECT_FROM_CLOSE = 0x2
 FILE_NAME = "knowndlls-gone"
 NAME = "\\KnownDlls"
 
@@ -58,6 +63,22 @@ def find() -> int:
         if _query(handle, 2) == "Directory" and _query(handle, 1) == NAME:
             return handle
     return 0
+
+
+def protect(handle: int) -> bool:
+    """Mark the handle so that no close of it succeeds - True when it is so marked."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+        kernel32.SetHandleInformation.restype = wintypes.BOOL
+        if kernel32.SetHandleInformation(wintypes.HANDLE(handle), PROTECT_FROM_CLOSE, PROTECT_FROM_CLOSE):
+            return True
+        log.info("the \\KnownDlls handle could not be kept from being closed (error %s)", ctypes.get_last_error())
+    except Exception:
+        log.debug("the \\KnownDlls handle could not be kept from being closed", exc_info=True)
+    return False
 
 
 def _every_thread() -> str:
@@ -96,7 +117,9 @@ def _watch(folder: Path, started: float) -> None:
     if not handle:
         log.info("the process's handle to \\KnownDlls was not found - not watched")
         return
-    log.info("the process's handle to \\KnownDlls is 0x%x - watched", handle)
+    kept = protect(handle)
+    log.info("the process's handle to \\KnownDlls is 0x%x - watched%s", handle,
+             ", kept from being closed" if kept else "")
     while not _going.is_set():
         if not _is_it(handle):
             _gone(folder, handle, started)
@@ -119,4 +142,4 @@ def stop() -> None:
     _going.set()
 
 
-__all__ = ["start", "stop", "find", "FAST_SECONDS", "FAST_FOR_SECONDS", "SLOW_SECONDS", "FILE_NAME"]
+__all__ = ["start", "stop", "find", "protect", "FAST_SECONDS", "FAST_FOR_SECONDS", "SLOW_SECONDS", "FILE_NAME"]

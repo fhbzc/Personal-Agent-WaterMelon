@@ -440,8 +440,7 @@ class NotificationService:
             row["metadata"] = _metadata_of(row)
         return rows
 
-    def release(self, notification_id: str, how: str, said: str = "",
-                rules: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    def release(self, notification_id: str, how: str, said: str = "") -> Optional[Dict[str, Any]]:
         """A held one told now - `how` it came to be (kept in its metadata) - as it would have been when made.
         `said`: the words the agent tells it in, as in a chat (agent/information_queue.py)."""
         row = self.get(notification_id)
@@ -454,8 +453,6 @@ class NotificationService:
         meta["released_at"] = datetime.now(timezone.utc).isoformat()
         if said:
             meta["said"] = said
-        if rules:
-            meta["rules_used"] = list(rules)[:3]          # shown with it, for the user to judge (notes.js)
         self.set_metadata(notification_id, meta)
         row["metadata"] = meta
         if self.bus is not None:

@@ -976,13 +976,17 @@ class ChatWork:
         # ITS THING WAITING, NO WAIT OF ITS SESSION'S KEPT (the user, 2026-12-04: one given a new wait by the work step
         # had its old one ended and none in its place - "stopped" while it waited on Google): the thing's own wait
         held = (thing or {}).get("waiting") if (thing or {}).get("status") == "waiting" else None
-        if isinstance(held, dict) and (held.get("label") or held.get("for")):
+        # ITS THING WAITING, THOUGH WHAT FOR WAS NOT WRITTEN (the user, 2026-12-23: "为什么这个是stopped 的状态" - its
+        # session's wait ended while its thing still said done, then the waiting check set it waiting again with only
+        # how often to look): waiting all the same, said by what its run said last at its end.
+        if isinstance(held, dict):
             from ..work_stage.waits import on_now, parts_of
             # EACH PART ITS OWN, AS ABOVE (the user, 2026-12-21, the extension's upload: "为什么等审核是waiting for
             # you" - its three parts were said as one, the label of Google's review under Waiting for you): whom the
             # whole is on stays as it was - the user's while any part is theirs.
             on = on_now(held)
-            short = _clip("; ".join(one["label"] for one in parts_of(held)) or held.get("label") or held.get("for"), 120)
+            short = _clip("; ".join(one["label"] for one in parts_of(held)) or held.get("label") or held.get("for")
+                          or (run.get("final") or {}).get("reason") or (thing or {}).get("why") or "", 120)
             out["waiting_on"] = {"on": on, "for": str(held.get("for") or ""), "from": self._person(held.get("from")),
                                  "until": str(held.get("until") or ""), "parts": parts_of(held)}
             if on == "you":

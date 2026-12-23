@@ -28,6 +28,9 @@ import os
 import sys
 import time
 
+if sys.platform == "win32":     # no WMI for `platform` - see personalized_agent/__init__.py (run as a file, not by it)
+    sys.modules.setdefault("_wmi", None)
+
 #: The detection's picture at most this on its longer side (above).
 DETECT_SIDE = 800
 #: Threads for each model: two kept the speed of four (2026-12-22) and leave the rest to the user.

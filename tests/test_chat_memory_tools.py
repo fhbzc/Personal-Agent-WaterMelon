@@ -125,7 +125,6 @@ class NoLessons(_WithData):
                                             if spec.name == "memory_write").description)
         self.assertNotIn("what was learned", QUICK_RULES)
         self.assertIsNone(getattr(self.app.agent, "lesson_retriever", None))
-        self.assertNotIn("lesson_find", self.app.RULES_USED_NOTE)
 
 
 class TheLookBack(_WithData):

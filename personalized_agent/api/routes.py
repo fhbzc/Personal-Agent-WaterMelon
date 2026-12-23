@@ -5245,8 +5245,7 @@ def build_routes(app: Any) -> Dict[Tuple[str, str], Callable[[Any], Any]]:
                 continue
             out.append({"id": one["id"], "at": one.get("created_at"), "title": one.get("title") or "",
                         "said": meta.get("said") or "", "words": one.get("message") or "",
-                        "url": meta.get("url") or "", "kind": category_of(one), "read": bool(one.get("read")),
-                        "rules": list(meta.get("rules_used") or [])[:3]})
+                        "url": meta.get("url") or "", "kind": category_of(one), "read": bool(one.get("read"))})
         return {"told": out}
 
     @route("POST", "/api/notifications/panel_toggle")

@@ -30,6 +30,9 @@ import os
 import sys
 import time
 
+if sys.platform == "win32":     # no WMI for `platform` - see personalized_agent/__init__.py (run as a file, not by it)
+    sys.modules.setdefault("_wmi", None)
+
 MAX_TOKENS = 256
 #: THE REVISION THE VECTORS WERE MEASURED ON (2026-11-16): every copy reads the very model its stored vectors
 #: came from. Another model named in the settings is read as its repository has it now.

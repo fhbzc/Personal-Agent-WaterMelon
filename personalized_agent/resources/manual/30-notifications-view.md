@@ -23,7 +23,7 @@ A card counts as read once it has stood in view a moment while you look at the p
 - **Open** buttons for what it names (a page, a file, a project) where it has any.
 - **Buttons that do something**, where there are any: a question's own answers, **Approve** for something waiting for approval, "Done" or "Not yet" on a reminder. A card has no buttons that would only say a few words for you - say it with **Chat about this**.
 - **Chat about this** - talk about this card in the panel's chat: the box shows what you are writing about, and the agent answers there.
-- **Rules used** and **More details** - small marks that open the rules the agent followed and the rest of what it knows of the card (why it was raised, what it was made from).
+- **More details** - a small mark that opens the rest of what it knows of the card (why it was raised, what it was made from).
 
 A report gives each of its things its own **Chat about this**.
 

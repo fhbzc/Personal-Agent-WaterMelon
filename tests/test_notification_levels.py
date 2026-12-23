@@ -451,7 +451,7 @@ class TheSidePanelTests(unittest.TestCase):
                   + _function(source, "sideCardQuickHtml") + _function(source, "sideReportWhole") + "const SIDE_QUICK = {\"\": [\"Got it\"]};"
                   # a card answered on another card says so (2026-11-24: one request, one question)
                   + _function(source, "sideAnsweredElsewhere") + _function(source, "sideSameAsHtml")
-                  + _function(source, "sideExtras") + _function(source, "sideRulesList")
+                  + _function(source, "sideExtras")
                   + _function(source, "sideChatAboutHtml") + "const sideWords = (x) => x;"
                   + "const SIDE_EXTRA_MARKS = {}; const SIDE_EXTRA_OPENS = \"\";"
                   + "const part = " + json.dumps(said["sections"][0]) + ";"

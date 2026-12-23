@@ -2655,13 +2655,9 @@ class AgentApplication:
                     log.debug("the side panel's conversation could not be named", exc_info=True)
             return ident
 
-    #: SAID WITH WHAT WAS DECIDED BY LEARNED RULES (the user, 2026-11-16: "model 可以在chat里列出某个decision用到了哪些规则
-    #: （选最重要的，不超过3条），方便我evaluate").
-    RULES_USED_NOTE = """
-
-[WHEN WHAT YOU SAY OR DO FOLLOWS LEARNED RULES - rules you were given, or your memory - end your reply with a short block, so that the user can judge them: a line "Rules used:" \
-(in Chinese "用到的规则：" when you answer in Chinese), then at most three of them, the most important first, one a \
-line starting with "- ", each in a few words. Leave the block out when no learned rule decided anything.]"""
+    # NO "RULES USED" BLOCK ANY MORE (the user, 2026-12-23: "这种能不说吗" - the chat listed the standing "connect it all"
+    # instructions as rules it had learned; "B ... 回答里还是要标used, 用到哪些东西, 但是不要用到什么规则"): what an answer
+    # used is still marked (common/used_results.py CHAT_RULE); the rules it followed are no longer asked for.
 
     #: How many of the side panel's last turns another conversation is given, besides its summary.
     ELSEWHERE_TURNS, ELSEWHERE_CHARS = 8, 600
@@ -2737,7 +2733,7 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         conversation other than the side panel's, what was said before there (its summary, its last turns): "所有chat都
         放在一起（类似于自动resume, 每次打开新的chat都有之前的context)"."""
         memory = getattr(self, "memory_files", None)
-        said = (memory.note() if memory is not None else "") + self.RULES_USED_NOTE
+        said = memory.note() if memory is not None else ""
         # WHETHER THE BROWSER EXTENSION IS IN EACH BROWSER, AND ITS STORE LINK TO OFFER (agent/core/extension_offer.py;
         # the user, 2026-11-23) - never in private mode (nothing of the window in front read then).
         try:
@@ -2973,7 +2969,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                                                                   "notification_id": str(said.get("id") or ""),
                                              "category": category_of(said), "url": str(meta.get("url") or ""),
                                              "title": title, "why": why, "words": message, "said": spoken,
-                                             "rules": list(meta.get("rules_used") or []),
                                              **({"report_groups": meta["report_groups"]}
                                                 if isinstance(meta.get("report_groups"), list) else {}),
                                              **({"delivered": meta["delivered"]}
@@ -3209,7 +3204,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 place = {}
             parts[category_of(one)].append({
                 "said": str(meta.get("said") or ""),       # the agent's own words for it, as in a chat
-                "rules": list(meta.get("rules_used") or [])[:3],   # the learned rules it followed
                 "id": ident, "title": str(one.get("title") or ""), "folds": True,
                 "at": str(meta.get("released_at") or one.get("created_at") or ""),   # told when it was released
                 "detail": str(one.get("message") or ""), "url": str(meta.get("url") or ""),

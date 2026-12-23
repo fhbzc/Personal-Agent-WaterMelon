@@ -338,10 +338,9 @@ class InformationQueue:
             if meta.get("own"):
                 self.notifications.release(ident, "the user's own, its time come")
                 return "now"
-            decision, at, why, say, rules = self._ask(row)
+            decision, at, why, say = self._ask(row)
             if decision == "drop":
-                log.info("information dropped (%s): %s - %s%s", ident, row.get("title"), why,
-                         f" (rules: {'; '.join(rules)})" if rules else "")
+                log.info("information dropped (%s): %s - %s", ident, row.get("title"), why)
                 self.notifications.settle_held(ident, "dropped", why or "judged not worth telling")
                 return "drop"
             if decision == "later":
@@ -356,7 +355,7 @@ class InformationQueue:
                 self.notifications.set_metadata(ident, meta)
                 log.info("information held till %s (%s): %s", due.astimezone().isoformat(timespec="minutes"), ident, why)
                 return "later"
-            self.notifications.release(ident, f"judged now: {why}" if why else "judged now", said=say, rules=rules)
+            self.notifications.release(ident, f"judged now: {why}" if why else "judged now", said=say)
             return "now"
         except Exception:
             log.warning("a held notification could not be judged; it is told", exc_info=True)
@@ -366,7 +365,7 @@ class InformationQueue:
             with self._lock:
                 self._judging.discard(ident)
 
-    def _ask(self, row: Dict[str, Any]) -> Tuple[str, Optional[datetime], str, str, List[str]]:
+    def _ask(self, row: Dict[str, Any]) -> Tuple[str, Optional[datetime], str, str]:
         meta = row.get("metadata") or {}
         given: Dict[str, Any] = {
             "now": datetime.now().astimezone().isoformat(timespec="minutes"),
@@ -427,9 +426,9 @@ class InformationQueue:
         decision = str(said.get("decision") or "now").lower()
         if decision not in ("now", "later", "drop"):
             decision = "now"
-        rules = [" ".join(str(one).split())[:300] for one in (said.get("rules_used") or []) if str(one).strip()][:3]
+        # (NO RULES IT FOLLOWED - asked for no more since 2026-12-08, none written since; shown nowhere, 2026-12-23.)
         return (decision, _when(said.get("at"), theirs=True), str(said.get("why") or "")[:300],
-                with_links(str(said.get("say") or "").strip()[:4000], row), rules)
+                with_links(str(said.get("say") or "").strip()[:4000], row))
 
     @staticmethod
     def _item(row: Dict[str, Any]) -> Dict[str, Any]:
