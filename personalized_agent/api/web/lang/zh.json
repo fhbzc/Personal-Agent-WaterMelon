@@ -4382,7 +4382,7 @@
 "The speech model (about {0} MB) could be downloaded from neither huggingface.co nor its mirror hf-mirror.com. Check the network and try again.": "语音模型（约 {0} MB）从 huggingface.co 和国内镜像 hf-mirror.com 都没能下载下来。请检查网络后再试。",
 "The speech model (about {0} MB) could not be downloaded from huggingface.co. Check the network and try again; where that site cannot be reached, a VPN is needed.": "语音模型（约 {0} MB）没能从 huggingface.co 下载下来。请检查网络后再试；如果这个网站在你所在的地方打不开，需要开 VPN。",
 "The standalone command-line client, installed with its own installer or through npm.": "独立的命令行客户端，通过它自己的安装程序或 npm 安装。",
-"The standalone command-line client, installed with its own installer or through npm. not installed on this machine - https://claude.com/product/claude-code": "独立的命令行客户端，通过它自己的安装程序或 npm 安装。本机未安装 - https://claude.com/product/claude-code",
+"The standalone command-line client, installed with its own installer or through npm. not installed on this machine - https://code.claude.com/docs/en/setup": "独立的命令行客户端，通过它自己的安装程序或 npm 安装。本机未安装 - https://code.claude.com/docs/en/setup",
 "the standing instruction, sent every round": "常设指令，每一轮都会发送",
 "The state heartbeat groups what you do into tasks and projects and writes their summaries and next steps; the agent heartbeat ticks the next steps it sees done.": "状态心跳把你做的事归纳成任务和项目，并写出它们的总结和下一步；助手心跳会勾选它看到已完成的下一步。",
 "the statement": "陈述",
