@@ -74,14 +74,27 @@ class TheFeelingChoosesTheSceneTests(unittest.TestCase):
         for name in ("snowfield", "snowy_peaks"):
             self.assertEqual(muse.MOOD_SCENES[name]["weather"], "snowy")
 
-    def test_read_from_their_words_and_the_rhythm_of_their_days_only(self) -> None:
+    def test_read_from_the_feelings_their_states_say_and_the_rhythm_of_their_days_only(self) -> None:
+        """2026-12-20: "play改成看state心情" - not their words in the side chat any more."""
+        def felt(strength, words):
+            return json.dumps({"emotion": {"feeling": f"{strength} worry", "about": "the demo", "strength": strength,
+                                           "tone": "meant", "trend": "unclear",
+                                           "evidence": [{"id": "event_x1", "quote": words}]}})
         db = Rows([{"created_at": "2026-11-03T14:00:00+00:00", "content": "So tired of this bug"}],
-                  [{"created_at": "2026-11-03T09:00:00"}, {"created_at": "2026-11-03T23:30:00"},
-                   {"created_at": "2026-11-04T10:00:00"}])
+                  [{"created_at": "2026-11-03T09:00:00", "metadata": felt("low", "hmm")},
+                   {"created_at": "2026-11-03T23:30:00", "metadata": felt("high", "this demo will fail")},
+                   {"created_at": "2026-11-04T10:00:00", "metadata": json.dumps({"kind": "work"})},
+                   {"created_at": "2026-11-05T10:00:00", "metadata": felt("moderate", "ok then")}])
         read = muse.feelings_between(db, "2026-11-01", "2026-11-08")
-        self.assertEqual(set(read), {"their_words", "their_rhythm"})
-        self.assertIn("So tired of this bug", read["their_words"][0])
-        self.assertEqual(len(read["their_rhythm"]), 2, "one line a day")
+        self.assertEqual(set(read), {"their_feelings", "their_rhythm"})
+        self.assertNotIn("So tired of this bug", json.dumps(read), "the chat's words not read")
+        self.assertEqual(len(read["their_feelings"]), 3)
+        self.assertIn('high worry (high, meant), about the demo - "this demo will fail"', read["their_feelings"][1])
+        self.assertNotIn("unclear", read["their_feelings"][1])
+        # spread over the days, a day's strongest first: two given, one a day
+        two = muse.feelings_between(db, "2026-11-01", "2026-11-08", most=2)["their_feelings"]
+        self.assertEqual([("high worry" in one, "moderate worry" in one) for one in two], [(True, False), (False, True)])
+        self.assertEqual(len(read["their_rhythm"]), 3, "one line a day")
         self.assertTrue(any("moments at work" in line for line in read["their_rhythm"]))
 
     def test_the_look_is_one_call_told_the_land_and_what_the_days_went_to(self) -> None:
@@ -92,7 +105,7 @@ class TheFeelingChoosesTheSceneTests(unittest.TestCase):
                           mood="Slow rainy days, deep in one thing, a little tired by night.",
                           fields=[{"field": "AI", "events": "A big release.", "feeling": "turmoil"}])
             keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG,
-                                  feelings=lambda s, u: {"their_words": ["one more bug"], "their_rhythm": ["d"]})
+                                  feelings=lambda s, u: {"their_feelings": ["one more bug"], "their_rhythm": ["d"]})
             world = keeper.world()
             land = world["regions"][0]
             land.update(starter=False, scene="rainy_forest", name="The Dripping Wood", days=["2026-10-01", "2026-10-16"])
@@ -107,7 +120,7 @@ class TheFeelingChoosesTheSceneTests(unittest.TestCase):
             self.assertEqual(told["these_days"], "2026-10-16 to 2026-10-31")
             self.assertEqual(told["land_now"]["went_to"], [{"name": "Hive census", "hours": 5.0, "days": 1, "share": "100%"}])
             self.assertEqual(told["went_to"][0]["hours"], 4.0)
-            self.assertIn("their_words", told)
+            self.assertIn("their_feelings", told)
             self.assertIn("THEME ", told["scenes"], "the scenes told with the call")
             self.assertFalse(check["switch"])
             self.assertEqual(world["land_checks"][-1]["until"], "2026-10-31")
@@ -171,12 +184,12 @@ class AHouseFirstTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             said = a_look({"scene": "misty_lake", "land_name": "Stillwater", "why": "You wrote slowly."},
                           mood="Long quiet days.", feeling="calm")
-            few = pw.PlayWorld(Path(folder) / "a", ByTask(said), CONFIG, feelings=lambda s, u: {"their_words": ["hi"]})
+            few = pw.PlayWorld(Path(folder) / "a", ByTask(said), CONFIG, feelings=lambda s, u: {"their_feelings": ["hi"]})
             world = few.world()
             self.assertIsNone(few._land_check(world, "2026-11-08T00:00:00"))
             self.assertEqual(few.models.asked, [], "too little to know them by: not even asked")
             many = pw.PlayWorld(Path(folder) / "b", ByTask(said), CONFIG,
-                                feelings=lambda s, u: {"their_words": ["w"] * 6, "their_rhythm": ["d"] * 4})
+                                feelings=lambda s, u: {"their_feelings": ["w"] * 6, "their_rhythm": ["d"] * 4})
             world = many.world()
             mood = many._land_check(world, "2026-11-08T00:00:00")["land"]
             self.assertEqual((mood["mood"], mood["feeling"]), ("Long quiet days.", "calm"))
@@ -198,7 +211,7 @@ class AHouseFirstTests(unittest.TestCase):
                            "music": {"tempo": 60, "instrument": "piano", "mode": "minor",
                                      "melody": "A4 C5 E5 - D5 C5 B4 A4", "bass": "A2 F2"}}, mood="m", feeling="low")
             keeper = pw.PlayWorld(Path(folder), ByTask(said), CONFIG,
-                                  feelings=lambda s, u: {"their_words": ["w"] * 9})
+                                  feelings=lambda s, u: {"their_feelings": ["w"] * 9})
             world = keeper.world()
             mood = keeper._land_check(world, "2026-11-08T00:00:00")["land"]
             self.assertEqual((mood["music"]["tempo"], mood["music"]["mode"]), (60, "minor"))

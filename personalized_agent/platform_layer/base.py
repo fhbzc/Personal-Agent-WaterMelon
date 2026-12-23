@@ -220,6 +220,11 @@ class PlatformActivityProvider(ABC):
         """
         return None
 
+    def window_image(self, handle: int) -> Optional[Any]:
+        """WHAT ONE WINDOW DRAWS, by its handle (listener/providers/page_ocr.py): never what stands over it on the
+        screen - None where it cannot be drawn so."""
+        return None
+
     @property
     def window_text_error(self) -> str:
         """Why the window in front cannot be read, when it cannot."""

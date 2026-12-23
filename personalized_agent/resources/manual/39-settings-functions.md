@@ -1,17 +1,12 @@
 ---
 id: settings-functions
-title: Settings, Functions - what the agent does by itself
-summary: The Functions view lists what the agent does on its own, with what each spent lately. Seven of them can be turned off to spend fewer tokens; the rest are always on because everything else stands on them. A chart at the top shows the tokens or cost by function.
+title: Settings, Usage - Functions: what the agent does by itself
+summary: Functions lists what the agent does on its own, with what each spent lately. Seven of them can be turned off to spend fewer tokens; the rest are always on because everything else stands on them.
 places:
   - main:settings|[data-settings-view="modules"]
   - main:settings|#modules-card
-  - main:settings|#dbg-tokens
 settings: [module_work_sessions_enabled, module_judgment_enabled, module_society_checker_enabled, module_connections_enabled, module_question_agent_enabled, module_play_world_enabled, module_growth_enabled]
 ---
-## The chart
-
-**Token usage** at the top shows what each part of the agent spent. Choose **per day** or the **last 600 calls**, how many days, and whether to show total, input or output tokens or the **API-price equivalent** - each call at its model's list price. On a Claude Code or Codex subscription your plan pays, not this: it is only what the same calls would cost on the API.
-
 ## The seven you can turn off
 
 Each row says what it does, what turning it off means, and what it spent in the last hours. A coloured bar on its left shows its share: pale for little, deep red for the most.
@@ -28,10 +23,6 @@ To change: tick or untick, then press **Save** (or **Cancel**).
 
 ## Always on
 
-Listed under "Always on" with what each spent: the heartbeat that reads your screen, the state heartbeat (tasks and projects), project pictures, the work scheduler, the notification model, the main chat, the Instruction tab, and learning from your work and feedback. These cannot be turned off.
+Listed under "Always on" with what each spent: the heartbeat that reads your screen, project pictures, the work scheduler, the notification model, the main chat, the Instruction tab, learning from your work and feedback, the daily reflection, and the chats the agent starts itself. These cannot be turned off.
 
 What you started yourself - work runs, the chat and the like - is shown at the end, apart from the functions.
-
-## Learning package
-
-The **Learning package** card packs everything learned about how you work into one folder and a zip, to carry to another computer and **Load a learning package** there.

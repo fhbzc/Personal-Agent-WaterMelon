@@ -375,31 +375,26 @@ class StepTwoTests(_Base):
         self.store.delete(gone["id"], by="user", reason="a newsletter, not a person")
         bo = self.store.add("Bo Lind", by="agent", relationship="acquaintance")
         self.store.edit(bo["id"], by="user", relationships=["colleague"], reason="we work together")
-        from unittest import mock
-        asked = []
-        with mock.patch.object(self.app.lesson_retriever, "text",
-                               side_effect=lambda *a, **k: asked.append(a) or ""):
-            said = people_step.context(self.store, "an email from Ana Ruiz about the plan, "
-                                                   "another newsletter from Spam Bot, and Bo "
-                                                   "Lind in copy")
+        said = people_step.context(self.store, "an email from Ana Ruiz about the plan, "
+                                               "another newsletter from Spam Bot, and Bo "
+                                               "Lind in copy")
         self.assertIn("Ana Ruiz · relationships: colleague · organisations: Acme · "
                       "added by the user", said)
         self.assertIn("DELETED by the user on", said)
         self.assertIn("a newsletter, not a person", said)
         # What the user set themselves, as data on the contact (the user, 2026-11-22).
         self.assertIn("added by the agent, changed by the user (relationships)", said)
-        # NO LESSONS (the user, 2026-11-22): none looked for, none given.
+        # NO LESSONS (the user, 2026-11-22): none given.
         self.assertNotIn("LESSONS", said)
-        self.assertEqual(asked, [])
         self.assertFalse(hasattr(self.store, "lessons_text"))
 
     def test_a_name_in_the_news_is_not_a_contact(self) -> None:
-        """What counts is the context: someone the user deals with - not a
-        name they read about, nor the author of what they read."""
+        """What counts is the context: someone in the user's own life - dealt with, named in their own chats or
+        taking part in the same thing - not a name they read about, nor the author of what they read."""
         said = " ".join(people_step.INSTRUCTION.split())
-        for rule in ("A NAME ON THE SCREEN IS NOT A CONTACT", "DEALS WITH THEM",
-                     "in the news", "the author of what they read",
-                     "In doubt, leave them out"):
+        for rule in ("SOMEONE IN THE USER'S OWN LIFE IS A CONTACT", "talking with the user directly is not needed",
+                     "own chats, mails and channels name them", "take part in the same thing",
+                     "in the news", "the author of what they read"):
             self.assertIn(rule, said)
         self.assertNotIn("the author of a post they read. Not", said)
 
@@ -407,8 +402,7 @@ class StepTwoTests(_Base):
         from personalized_agent.heartbeat.checklist.store import STEPS
         from personalized_agent.heartbeat.core.heartbeat import (GATHERS_FOR_ITSELF,
                                                                  PAUSED_STEPS, STEP_PROMPTS)
-        # What runs: who the user is stays kept, and paused; the notifications step paused too since 2026-12-03 (a
-        # thing's notifications are set by the work step).
+        # What runs: who the user is stays kept, and paused; the notifications step deleted (2026-12-15).
         self.assertEqual([one.id for one in STEPS if one.id not in PAUSED_STEPS],
                          ["step_state", "step_people"])
         self.assertIn("step_people", GATHERS_FOR_ITSELF)
@@ -795,8 +789,6 @@ class YourOwnProfileTests(_Base):
         mei = self.store.add("Mei Tan", by="user", reason="my advisor")
         self.assertEqual([one["person_id"] for one in self.store.actions("user")],
                          [mei["id"]])
-        self.assertEqual([one["title"] for one in self.store.describe_lessons()["lessons"]],
-                         ["Mei Tan"])
         self.assertNotIn("Robin Hale", self.store.changes_text())
 
     def test_nothing_of_yours_is_proposed_your_account_has_it(self) -> None:
@@ -933,54 +925,6 @@ class TimesTests(_Base):
         self.assertEqual(one["at"], "2026-04-01T00:00:00", "undated: dated when found")
         self.assertEqual(one["found_at"], "2026-04-01T00:00:00")
         self.assertTrue(one["created_at"])
-
-
-class ConnectionLessonsInTheLessonsTabTests(_Base):
-
-    def test_listed_with_the_notification_lessons_and_deletable(self) -> None:
-        ana = self.store.add("Ana", by="user", reason="gym")
-        self.store.edit(ana["id"], by="user", org="Acme", reason="new job")
-        self.store.delete(ana["id"], by="user", reason="moved away")
-        kinds = _route(self.app, "GET", "/api/lessons", {})["kinds"]
-        self.assertEqual([one["kind"] for one in kinds], ["notifications", "connections"])
-        mine = kinds[1]
-        self.assertEqual([one["did"] for one in mine["lessons"]],
-                         ["deleted", "edited", "added"])
-        self.assertTrue(mine["lessons"][0]["deleted_now"])
-        self.assertEqual(mine["lessons"][1]["event"]["changes"],
-                         [{"field": "org", "before": "", "after": "Acme"}])
-        self.assertEqual(mine["lessons"][1]["event"]["user_said"], "new job")
-        _route(self.app, "POST", "/api/lessons/delete",
-               {"kind": "connections", "id": mine["lessons"][1]["id"]})
-        self.assertNotIn("new job", self.store.changes_text())
-        self.assertEqual(self.store.get(ana["id"])["org"], "Acme", "the change itself stands")
-
-
-class InTheLessonsPackageTests(unittest.TestCase):
-
-    def test_packed_and_loaded_on_another_computer(self) -> None:
-        one, other = TemporaryAgent(), TemporaryAgent()
-        try:
-            store = one.app.connections
-            ana = store.add("Ana Ruiz", by="user", relationship="colleague", reason="team")
-            store.add_activity(ana["id"], "Sent the Q4 plan", "2026-10-11T09:00:00+01:00")
-            store.add_source("https://github.com/ana", "Ana's GitHub")
-            gone = store.add("Spam", by="agent")
-            store.delete(gone["id"], by="user", reason="a bot")
-            stats = one.app.lessons_package.package()
-            report = other.app.lessons_package.load(stats["zip_path"])
-            self.assertEqual(report["kinds"]["connection_person"]["added"], 2)
-            here = other.app.connections
-            loaded = here.get(ana["id"], with_details=True)
-            self.assertEqual(loaded["relationship"], "colleague")
-            self.assertEqual(loaded["activity"][0]["what"], "Sent the Q4 plan")
-            self.assertTrue(here.get(gone["id"])["deleted"])
-            self.assertIn("a bot", here.changes_text())
-            self.assertEqual(here.sources()[0]["label"], "Ana's GitHub")
-        finally:
-            one.cleanup()
-            other.cleanup()
-
 
 
 class SeveralRelationshipsAndOrganisationsTests(_Base):

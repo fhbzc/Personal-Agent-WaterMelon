@@ -304,18 +304,19 @@ def life_of(scene: str, said: Any) -> Dict[str, List[str]]:
     return {"edges": chosen_edges, "animals": chosen_animals}
 
 
-#: The world outside opens on a feeling read from this much at least - their words and their days, counted together.
+#: The world outside opens on a feeling read from this much at least - their feelings and their days, counted together.
 FIRST_LAND_EVIDENCE = 8
-#: How many of their words, and of the feelings read before, the call is told.
-MOOD_WORDS_MOST, MOODS_KEPT, MOODS_TOLD = 60, 60, 6
+#: How many of the feelings their states say (playmuse.feelings_between), and of the feelings read before, the call is
+#: told.
+MOOD_FEELINGS_MOST, MOODS_KEPT, MOODS_TOLD = 40, 60, 6
 #: A LAND IS A MAIN THEME OF THEIR LIFE, LOOKED AT EVERY FIFTEEN DAYS (the user, 2026-11-24: "only significant topic
 #: change 才变land (比如我某段时间都在做某个的开发，然后这个land就会越来越大，但不是新land。然后直到我换了一个主theme
 #: (生活节奏有很明显的变化）才会switch。land expansion 每15天做一个check是否变化。没有就等下一个15天"): whether a new land
 #: opens is asked at most once in this many days of their life - from the last look, else from the land's first day -
 #: and never between. It was a new land whenever a feeling's scene differed and a day had passed (MOOD_LAND_DAYS 1).
 LAND_CHECK_DAYS = 15
-#: The looks kept (world["land_checks"]); the projects of a stretch told, the most; their words told, the most.
-LAND_CHECKS_KEPT, LAND_PROJECTS_TOLD, LAND_WORDS_TOLD = 60, 8, 40
+#: The looks kept (world["land_checks"]); the projects of a stretch told, the most; their feelings told, the most.
+LAND_CHECKS_KEPT, LAND_PROJECTS_TOLD, LAND_FEELINGS_TOLD = 60, 8, 40
 
 #: THE LOOK, ONE CALL (2026-11-24; it was two at every growth - the feeling's paragraph, then the land from it, the
 #: scenes used hidden and a small swing counted a change): whether the main theme of their life changed; the feeling
@@ -330,14 +331,16 @@ Once in fifteen days of their life you look back. Given: THE LAND THEY ARE IN ("
 main theme it stands for, the projects its days went to by hours and on how many days - none when the world outside \
 is not made yet); THESE DAYS ("these_days": the dates; "went_to": the projects they went to, by hours, on how many of \
 the days and their share of the time, "leisure" marked; "their_rhythm": each day's moments at work, from when to \
-when, how late; "their_words": a few of their own words in their chats); THE LANDS BEFORE ("lands_before").
+when, how late; "their_feelings": how they felt, as read from all they did - each its time, the feeling, how \
+strong, its tone (meant, venting, joking, ironic: a joke or a vent is not a feeling meant as said), how it moved, \
+what it was about and their own words that show it); THE LANDS BEFORE ("lands_before").
 1. DID THE MAIN THEME OF THEIR LIFE CHANGE? "switch": true ONLY for a SIGNIFICANT change, clearly shown: a new main \
 project took most of these days while the land's own took little of them; or the rhythm of their life clearly \
 changed - work to a holiday or travel, a new job, a new semester, an exam season, a move. NOT a change: the same \
 main projects going on, whatever new parts or steps they grew; a side project or a new small task beside them; a few \
 odd days, a slow week, a busy week; a change of mood alone; anything you are unsure of. Staying is the rule; when in \
 doubt, false. With no land yet ("land_now" none), "switch" is true: the first land, of the main theme these days show.
-2. HOW THESE DAYS FELT, either way - the land's title says it: from their words and their rhythm, and THEIR FIELD'S \
+2. HOW THESE DAYS FELT, either way - the land's title says it: from their feelings and their rhythm, and THEIR FIELD'S \
 WEATHER (the user, 2026-11-20: "找当时user主要activity的领域（比如AI, 篮球之类）在那个时候的大事件，infer整体的心情"): \
 name the one to three broad public fields their days were spent in (AI, economics research, basketball, a game - \
 never their own projects) and SEARCH THE WEB for the big events in each in exactly these days, with only the field's \
@@ -378,37 +381,68 @@ def _local(stamp: Any) -> Optional[datetime]:
     return when.astimezone()
 
 
-def feelings_between(db: Any, since: str, until: str, most: int = MOOD_WORDS_MOST) -> Dict[str, List[str]]:
-    """WHAT THE FEELING IS READ FROM, and only this (the user chose: "聊天里的话, 任务和工作节奏"): their own words in
-    their chats, spread over the days; each day's rhythm - how many moments the agent saw them at work, from when to
-    when, how many after eleven at night. Read on this computer, kept in its world, sent nowhere else."""
+def _strength(feeling: Dict[str, Any]) -> int:
+    return {"high": 3, "moderate": 2, "low": 1}.get(str(feeling.get("strength") or "").strip().lower(), 0)
+
+
+def feelings_between(db: Any, since: str, until: str, most: int = MOOD_FEELINGS_MOST) -> Dict[str, List[str]]:
+    """WHAT THE FEELING IS READ FROM, and only this: HOW THE USER FELT, AS THEIR STATES SAY IT (the user, 2026-12-20:
+    "play改成看state心情" - their words in the side chat were read till then, and nothing of what they said elsewhere;
+    the heartbeat's state step reads all they did, the chat among it, and says a state's feeling where one shows:
+    heartbeat.py STEP_PROMPTS["step_state"]); and each day's rhythm - how many moments the agent saw them at work, from
+    when to when, how many after eleven at night. At most `most` feelings, spread over the days, each day's strongest
+    first. Read on this computer, kept in its world, sent nowhere else."""
     def rows(sql: str, *args: Any) -> List[Any]:
         try:
             return list(db.query(sql, args))
         except Exception:
             return []
-    said = rows("SELECT created_at, content FROM messages WHERE role = 'user' AND created_at >= ? AND created_at < ? "
-                "ORDER BY created_at", since, until)
-    step = max(1, len(said) // max(1, most))
-    words = []
-    for one in said[::step][:most]:
-        when = _local(one["created_at"])
-        text = " ".join(str(one["content"] or "").split())[:200]
-        if text:
-            words.append(f"{when:%Y-%m-%d %H:%M} {text}" if when else text)
+    lived = rows("SELECT created_at, metadata FROM states WHERE about = 'user' AND created_at >= ? AND created_at < ? "
+                 "ORDER BY created_at", since, until)
     days: Dict[str, List[datetime]] = {}
-    for one in rows("SELECT created_at FROM states WHERE about = 'user' AND created_at >= ? AND created_at < ? "
-                    "ORDER BY created_at", since, until):
+    felt: Dict[str, List[Tuple[datetime, Dict[str, Any]]]] = {}
+    for one in lived:
         when = _local(one["created_at"])
-        if when:
-            days.setdefault(f"{when:%Y-%m-%d}", []).append(when)
+        if not when:
+            continue
+        day = f"{when:%Y-%m-%d}"
+        days.setdefault(day, []).append(when)
+        try:
+            meta = one["metadata"]
+        except (IndexError, KeyError):
+            meta = None
+        try:
+            meta = json.loads(meta) if isinstance(meta, str) else meta
+        except ValueError:
+            meta = None
+        feeling = (meta or {}).get("emotion") if isinstance(meta, dict) else None
+        if isinstance(feeling, dict) and str(feeling.get("feeling") or "").strip():
+            felt.setdefault(day, []).append((when, feeling))
+    # SPREAD OVER THE DAYS: a day's strongest first, round by round, till `most`.
+    for day in felt:
+        felt[day].sort(key=lambda pair: -_strength(pair[1]))
+    chosen: List[Tuple[datetime, Dict[str, Any]]] = []
+    turn = 0
+    while len(chosen) < most and any(len(felt[day]) > turn for day in felt):
+        chosen += [felt[day][turn] for day in sorted(felt) if len(felt[day]) > turn][:most - len(chosen)]
+        turn += 1
+    feelings = []
+    for when, feeling in sorted(chosen, key=lambda pair: pair[0]):
+        quote = next((" ".join(str(one.get("quote") or "").split()) for one in feeling.get("evidence") or []
+                      if isinstance(one, dict) and str(one.get("quote") or "").strip()), "")
+        how = ", ".join(str(feeling.get(key) or "").strip() for key in ("strength", "tone", "trend")
+                        if str(feeling.get(key) or "").strip() and str(feeling.get(key)).strip() != "unclear")
+        about = " ".join(str(feeling.get("about") or "").split())[:160]
+        feelings.append(f"{when:%Y-%m-%d %H:%M} {' '.join(str(feeling['feeling']).split())[:120]}"
+                        + (f" ({how})" if how else "") + (f", about {about}" if about else "")
+                        + (f' - "{quote[:200]}"' if quote else ""))
     rhythm = []
     for day in sorted(days):
         times = days[day]
         late = sum(1 for t in times if t.hour >= 23 or t.hour < 5)
         rhythm.append(f"{day}: {len(times)} moments at work, {min(times):%H:%M} to {max(times):%H:%M}"
                       + (f", {late} after 11 pm" if late else ""))
-    return {"their_words": words, "their_rhythm": rhythm}
+    return {"their_feelings": feelings, "their_rhythm": rhythm}
 
 
 #: THE SCENES IN THEMES (the user, 2026-11-19: "把几十个场景分成几个大的主题，model先选主题，再选场景，然后一个主题里的场景
@@ -1462,8 +1496,7 @@ card's id>" - and a card with parts by its parts round it. Show what it is, not 
 packed, a test a lab bench, a design a drafting table; done, it stands finished; working, half made; waiting, \
 paused for another's part; unconfirmed, perhaps finished, not known; open, waiting its turn; set aside, covered and \
 put by.
-ITS WAY THROUGH, AS IT WAS LIVED (the user, 2026-11-20: "跟着箭头/路牌走能够带user重走user在时序上对这些project的经历"; \
-"包括一个项目内部发生的progress"): lay the cards' things along ONE WALKING WAY from the way in ("D"), in the order the \
+ITS WAY THROUGH, AS IT WAS LIVED: lay the cards' things along ONE WALKING WAY from the way in ("D"), in the order the \
 work happened ("first": the day each was first worked on) - the earliest nearest the door, what is being worked on \
 now at its end - with floor kept free between each and the next. Arrows on the floor and a numbered sign by each \
 are laid along it for them; they walk the work again, step by step.
@@ -1473,18 +1506,15 @@ columns where something already hangs).
 AN OPEN PLACE ("open_air": true - a garden, a square, a field, a yard): no walls and nothing on one; the same care \
 - its things in scenes with paths between them, what grows and what stands, its work shown \
 card by card as in a room.
-THEIR OWN WORK, ON SHOW - AS CARTOON THINGS (the user, 2026-11-19: "要让agent知道可以加入你自己的成果之类的信息"; "这个 \
-地图上应该画的是卡通物品，然后交互细节里有图片（比如申请表应该是个相关的物品）"): never a screenshot on the map - each piece \
+THEIR OWN WORK, ON SHOW - AS CARTOON THINGS: never a screenshot on the map - each piece \
 of their work shown by the thing that is it (an application form a clipboard with a form, a paper a stack of pages, \
 a talk a lectern); a frame, a poster, a banner or a statue is drawn as one. "their_pictures" (each its id, what it \
 shows, when) go IN THE CARD of the thing that stands for them - "picture": "<its id>"; never one twice. Or BUILD ONE \
 AFTER ITS PICTURE as a great piece, in the world's pixel style ("pieces", its "picture": the id).
-A PICTURE IN EACH THING'S CARD (the user, 2026-11-19: "程序不一定要看已有截图，而是要去找自己觉得合适的"; "模型主要rely on \
-自己搜，只是用户截图也是搜的一个source"): any thing - the lamp for an invitation, the desk for a paper - may ask for one, \
+A PICTURE IN EACH THING'S CARD: any thing - the lamp for an invitation, the desk for a paper - may ask for one, \
 "find_picture": "<THE THING ITSELF, as exactly as you can say it - their own work (their paper, their code, their \
 release, their draft, their data) said to be theirs and named as its card names it; a public thing (a journal, a \
-product, a place, an event) by its public name - never an example or a template of something like it>" (the user, \
-2026-11-20: "这个材料包的照片明显不是我的"). It is drawn as itself; the picture is LOOKED FOR - in their own files, \
+product, a place, an event) by its public name - never an example or a template of something like it>". It is drawn as itself; the picture is LOOKED FOR - in their own files, \
 screenshots and pages for what is theirs, on the web for what is public - and kept in its card for when they look \
 closely. Ask WHEREVER YOU THINK A \
 PICTURE FITS (the user: "觉得可以配图的就配图"). On the map only cartoon things; the real pictures are in the cards. What they achieved - a card \
@@ -1506,8 +1536,7 @@ sentences, to them>", "card": "<the card it stands for, if one>", "news": true (
 "picture": "<one of their_pictures' ids, for its card>", "find_picture": "<the thing itself its card's picture \
 should show - theirs said to be theirs, a public one by its name, never an example>", "task_note": "<how it ties to \
 their work, one short sentence>", "fun_fact": "<a fun fact about the thing or its subject, one or two sentences, no \
-links>"}}, ...}} - "picture", "find_picture", "task_note" and "fun_fact" each only where it adds something (the user, \
-2026-11-20: "每个做好的item可以描述一下相关的task, 和fun fact ... 每个不需要全加满"),
+links>"}}, ...}} - "picture", "find_picture", "task_note" and "fun_fact" each only where it adds something,
  "floor": ["<the grid again, row by row, each thing's letter on every tile it covers (a 2 x 2 bed is 2 rows of 2 of \
 its letter); '.' '#' 'D' 'X' kept as they were>", ...],
  "under": [{{"kind": "<rug, paint>", "x": <column>, "y": <row>, "name": "...", "why": "..."}}],

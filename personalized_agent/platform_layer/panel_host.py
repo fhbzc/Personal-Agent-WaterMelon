@@ -101,6 +101,9 @@ def serve(storage: str) -> int:
             if asked.get("op") == "focus":
                 answer({"focused": focus_panel(set(asked.get("titles") or []))})
                 continue
+            if asked.get("op") == "browse":
+                answer({"browsed": browse_from_here(str(asked.get("url") or ""))})
+                continue
             if asked.get("op") != "open":
                 answer({"error": "open or quit"})
                 continue
@@ -420,6 +423,20 @@ def watch_the_page_process(window: Any) -> bool:
 FOCUS_SECONDS = 1.0
 #: Left out of every picture taken of the screen (Windows 10 2004 and later) - for as long as it is said.
 WDA_EXCLUDEFROMCAPTURE = 0x11
+
+
+def browse_from_here(url: str) -> bool:
+    """A LINK PRESSED IN A PANEL, IN THE USER'S BROWSER, IN FRONT (the user, 2026-12-14: "我点击这个链接之后，他进了网页，但是
+    那个网页没有自动获取焦点"): opened from this process - the one the click was in, the one in front - which Windows lets
+    hand the front on to what it starts; opened by the application, behind, the browser stayed behind the panel. A web
+    address only."""
+    if not url.lower().startswith(("http://", "https://")):
+        return False
+    try:
+        import webbrowser
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
 
 
 def focus_panel(titles: set) -> int:
@@ -749,6 +766,23 @@ class PanelHost:
         finally:
             self._lock.release()
         return bool(said.get("focused"))
+
+    def browse(self, url: str) -> bool:
+        """A link pressed in a panel opened by the host - the process in front (browse_from_here). Whether it was."""
+        if not self.running():
+            return False
+        if not self._lock.acquire(timeout=FOCUS_SECONDS):
+            return False
+        try:
+            self._child.stdin.write(json.dumps({"op": "browse", "url": str(url)}) + "\n")  # type: ignore
+            self._child.stdin.flush()                                                    # type: ignore
+            said = self._next(FOCUS_SECONDS, "browsed")
+        except Exception:
+            log.debug("the side panel's host could not be asked", exc_info=True)
+            return False
+        finally:
+            self._lock.release()
+        return bool(said.get("browsed"))
 
     def leave_out(self, out: bool) -> bool:
         """Its panels out of the agent's own picture of the screen (`out`), or back in it: asked, and waited

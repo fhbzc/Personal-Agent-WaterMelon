@@ -399,12 +399,21 @@ class ThreadTests(_Store):
 class RegistryTests(_Store):
     def test_every_step_named(self) -> None:
         names = {one["name"] for one in sn.known_steps()}
-        self.assertEqual(names, {"work_scheduler", "notification_model", "society_checker", "heads_up",
-                                 "recommendation", "scam", "work", "project", "main_chat",
-                                 # v4-light (2026-11-25): each step its own md.
-                                 "heartbeat_notify", "people", "hanging",
+        self.assertEqual(names, {"work_scheduler", "notification_model", "society_checker", "work", "project",
+                                 "main_chat",
+                                 # (The heartbeat's state step has none since 2026-12-17: the reflection judges by
+                                 # the states, so nothing it writes may change them.)
+                                 # 2026-12-15: the glance's one md, in the heads-up's, the recommendation's and the
+                                 # scam check's place.
+                                 "glance",
+                                 # v4-light (2026-11-25): each step its own md. (The notifications step's,
+                                 # "heartbeat_notify", went with that step, 2026-12-15.)
+                                 "people", "hanging",
                                  # 2026-12-04: the Connections step's grouping, and asking people apart.
                                  "connections", "asking",
+                                 # 2026-12-14: the agent's chats (their topics and what interests the user: its own
+                                 # notes, a folder of files, since 2026-12-15).
+                                 "agent_chat",
                                  # 2026-12-03: the Instruction panel's own.
                                  "instruction"})
         self.assertTrue(all(one["about"] and one["md"].endswith(".md") for one in sn.known_steps()))
@@ -433,7 +442,7 @@ class RegistryTests(_Store):
                          ["project:Kite 2", "project:lantern-7", "work_scheduler"])
         listed = {one["name"]: one for one in sn.known_steps(self.root)}
         self.assertTrue(listed["work_scheduler"]["kept"])
-        self.assertFalse(listed["scam"]["kept"])
+        self.assertFalse(listed["glance"]["kept"])
         self.assertEqual(listed["project"]["items"], ["Kite 2", "lantern-7"])
         self.assertEqual(sn.kept_notes(self.top / "nothing-here"), [])
 
@@ -502,8 +511,8 @@ class RegistryTests(_Store):
                        connections_round.GROUP):
             self.assertIn("md_edits", system)
         from personalized_agent.heartbeat.judgment import look
-        self.assertNotIn("md_edits", look.SYSTEM, "heads-up, recommendation and scam: learning alone")
-        self.assertTrue({"heads_up", "recommendation", "scam", "work_scheduler", "people", "connections",
+        self.assertNotIn("md_edits", look.SYSTEM, "the glance: learning alone")
+        self.assertTrue({"glance", "work_scheduler", "people", "connections",
                          "notification_model", "hanging"} <= set(chat_digest.LEARNED_STEPS))
 
 

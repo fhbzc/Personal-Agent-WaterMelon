@@ -122,6 +122,15 @@ class TheDocumentTests(unittest.TestCase):
         patcher = mock.patch.object(od, "_running", _running({"Word.Application": self.app}))
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Where comtypes is not (a Mac): a stand-in, as Word is - the documents are the stand-in's.
+        try:
+            import comtypes.client  # noqa: F401
+        except ImportError:
+            import types
+            stand_in = mock.patch.dict(sys.modules, {"comtypes": types.ModuleType("comtypes"),
+                                                     "comtypes.client": types.ModuleType("comtypes.client")})
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
 
     def test_read_by_paragraphs_never_without_the_screen(self) -> None:
         control, _told = _control()

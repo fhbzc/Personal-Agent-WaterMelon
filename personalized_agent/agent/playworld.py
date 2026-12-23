@@ -96,7 +96,7 @@ Its things come in themes, the themes in groups ("THEMES": group -> theme -> wha
 {most} - whose things this growth may want: what these days were, the lands the world has, a festival or a season they \
 lived, a place's style. You will be given the things of those you choose. HOW OFTEN EACH WAS CHOSEN BEFORE is given \
 ("themes_used_before"; one not there was never chosen): where these days allow, choose those used least - never \
-used best - so the world keeps finding new things (the user, 2026-11-20: "主题的选择也尽可能选没用过的主题"). Answer \
+used best - so the world keeps finding new things. Answer \
 with only JSON: {{"themes": ["<theme>", ...]}}."""
 PICK_SYSTEM = """You are growing a small world that pictures the user's life, and asked to see some things side by side \
 before choosing. For each choice below you are shown its candidates in one picture, each with its id under it, and told \
@@ -335,8 +335,7 @@ islet, a waterfall, a grove - where the land and their life would have them. Lei
 {item_kinds}, and any thing of "THINGS_BY_THEME" ("id: what it is (size)"); unsure which looks right, give \
 "compare": [two to four ids] in place of "kind" and you will be shown them side by side. Things come in small scenes \
 (a desk with its chair, its lamp, its books and a plant); an important task gets about its "things_to_add" \nthis time. From the task's materials: a document a bookshelf, a page a \
-map, a message a lamp by the desk - "from" naming it. ON THE MAP CARTOON THINGS ONLY, NEVER A SCREENSHOT (the user, \
-2026-11-19: "这个地图上应该画的是卡通物品，然后交互细节里有图片（比如申请表应该是个相关的物品）"): what it is shown by the \
+map, a message a lamp by the desk - "from" naming it. ON THE MAP CARTOON THINGS ONLY, NEVER A SCREENSHOT: what it is shown by the \
 thing that is it - an application form a clipboard with a form, a paper a stack of pages, a release a crate; a \
 frame, a poster, a banner or a statue is drawn as one. Their pictures go IN ITS CARD: "picture": one of its PICTURES \
 ids. ANY THING MAY ALSO ASK FOR A PICTURE IN ITS CARD - \
@@ -403,9 +402,9 @@ THEIR TASTES are given as "their_tastes"."""
 #: THE THINGS ARE KEEPSAKES NOW (agent/playkeepsakes.py; the user, 2026-11-24): what the growth's call and each room's
 #: design are told, after their own instructions (each the same every time, for the cache).
 KEEPSAKE_GROW_NOTE = """
-THE THINGS ARE KEEPSAKES NOW (the user, 2026-11-24: "场景里的每个Item，都是有纪念意义的"): each thing of this world is made apart, for one moment of their life, and is the heart of its place. In "items" add ONLY a place's bare structure - a few functional pieces (a bed, a table, a lamp, a chair, a shelf) and, in open places, scenery (trees, hedges, flowers); no "story", no drawn things ("pixels"), no picture made a thing, no great pieces. "arrange" only what grows (trees, crops, flowers). Places, lands, their looks, roads and music as before."""
+THE THINGS ARE KEEPSAKES NOW: each thing of this world is made apart, for one moment of their life, and is the heart of its place. In "items" add ONLY a place's bare structure - a few functional pieces (a bed, a table, a lamp, a chair, a shelf) and, in open places, scenery (trees, hedges, flowers); no "story", no drawn things ("pixels"), no picture made a thing, no great pieces. "arrange" only what grows (trees, crops, flowers). Places, lands, their looks, roads and music as before."""
 KEEPSAKE_ROOM_NOTE = """
-ITS BARE STRUCTURE ONLY, A FEW SIMPLE THINGS (the user, 2026-11-24: "房间里的小item不要太多，仅做简单装饰，核心还是keepsake"; "没有含义的东西还是太多了，可能再砍一半"): the things of this world are KEEPSAKES now, each made apart for one moment of their life - they are the room's heart, set in it later. Lay only its bare structure: a few functional pieces (a bed, a table, a lamp, a chair, a shelf - {furniture} at most) and at most {decor} small plain things of simple decoration - counted with what the room holds already, and a room that holds as many already is given none; in an open place its scenery (trees, hedges, flowers). No thing for each card, no great pieces ("pieces": []), nothing to be made ("make": []), no picture as a thing, no news - leave the floor open round them, room for the keepsakes to come."""
+ITS BARE STRUCTURE ONLY, A FEW SIMPLE THINGS: the things of this world are KEEPSAKES now, each made apart for one moment of their life - they are the room's heart, set in it later. Lay only its bare structure: a few functional pieces (a bed, a table, a lamp, a chair, a shelf - {furniture} at most) and at most {decor} small plain things of simple decoration - counted with what the room holds already, and a room that holds as many already is given none; in an open place its scenery (trees, hedges, flowers). No thing for each card, no great pieces ("pieces": []), nothing to be made ("make": []), no picture as a thing, no news - leave the floor open round them, room for the keepsakes to come."""
 #: A ROOM'S DESIGN AND ITS LOOK, ONE SYSTEM PROMPT (the user, 2026-11-24: "1-5都做吧"): both calls' language said in
 #: these same words - the language line is the system prompt's first, and a line that differed made the look write
 #: the whole prompt to the cache again - and the library said once at its end (_design_room).
@@ -621,7 +620,7 @@ class PlayWorld:
         self.tasks = tasks
         # What each task was born of - joined into another, merged from some, split from one (`lineage()`).
         self.lineage = lineage
-        # What the feeling of these days is read from - their words in their chats, the rhythm of their days
+        # What the feeling of these days is read from - how they felt as their states say it, the rhythm of their days
         # (`feelings(since, until)`, playmuse.feelings_between).
         self.feelings = feelings
         # The Work panel's cards of these tasks, read only (`cards(task_ids)`, playmuse.work_cards) - NO LONGER READ
@@ -2430,7 +2429,7 @@ class PlayWorld:
                 read = dict(self.feelings(since, until) or {})
             except Exception:
                 log.debug("their days could not be read for the land's look", exc_info=True)
-        evidence = len(read.get("their_words") or []) + len(read.get("their_rhythm") or [])
+        evidence = len(read.get("their_feelings") or []) + len(read.get("their_rhythm") or [])
         # THE STRETCH LOOKED AT: the days since the last look, the last LAND_CHECK_DAYS of them at most - an old world
         # first looked at long after its land opened told its land's own days apart.
         try:
@@ -2458,8 +2457,8 @@ class PlayWorld:
                    "since": began, "went_to": self._went_to(world, began, these)},
                "went_to": went,
                **({"their_rhythm": list(read.get("their_rhythm") or [])} if read.get("their_rhythm") else {}),
-               **({"their_words": list(read.get("their_words") or [])[-muse.LAND_WORDS_TOLD:]}
-                  if read.get("their_words") else {}),
+               **({"their_feelings": list(read.get("their_feelings") or [])[-muse.LAND_FEELINGS_TOLD:]}
+                  if read.get("their_feelings") else {}),
                **({"lands_before": [{"name": r.get("name", ""), "scene": r.get("scene", "")}
                                     for r in world["regions"] if r is not land and r.get("scene")
                                     and not r.get("district_of")][-8:]} if not first else {}),
@@ -8043,9 +8042,9 @@ class PlayWorld:
 
 def lived_between(db: Any, since: str, until: str, most: int = 40) -> str:
     """WHAT THE USER LIVED BETWEEN TWO TIMES - MAINLY AS THE AGENT KNOWS IT (the user, 2026-11-17: "建图的输入改成以 agent
-    的任务、状态、项目为主"): their projects, their tasks (what each is, its goal, what they were doing), what the agent saw
-    them doing (its states, spread over the days); then, shorter, what they said, read, had to do and had on their
-    calendar."""
+    的任务、状态、项目为主"): what the agent saw them doing (its states, spread over the days); then, shorter, what they
+    said, read, had to do and had on their calendar. (Their old projects and tasks no longer: none made since
+    2026-11-28 - the user, 2026-12-15: "你其它那些死代码删了就行".)"""
     parts: List[str] = []
 
     def rows(sql: str, *args: Any) -> List[Any]:
@@ -8056,25 +8055,6 @@ def lived_between(db: Any, since: str, until: str, most: int = 40) -> str:
 
     def short(text: Any, n: int) -> str:
         return " ".join(str(text or "").split())[:n]
-    projects = rows("SELECT name, why FROM state_projects WHERE scope = 'live' AND name != '' AND updated_at >= ? "
-                    "AND created_at < ? ORDER BY updated_at DESC LIMIT 12", since, until)
-    if projects:
-        parts.append("THEIR PROJECTS:\n" + "\n".join(f"- {short(one['name'], 120)}: {short(one['why'], 220)}"
-                                                       for one in projects))
-    tasks = []
-    for one in rows("SELECT described, updated_at FROM state_tasks WHERE updated_at >= ? AND created_at < ? "
-                    "AND (retired_at IS NULL OR retired_at >= ?) ORDER BY updated_at DESC LIMIT 60", since, until, since):
-        try:
-            said = json.loads(one["described"] or "{}")
-        except ValueError:
-            continue
-        title = short(said.get("title"), 100)
-        if not title:
-            continue
-        more = "; ".join(f"{key}: {short(said.get(key), 140)}" for key in ("summary", "goal", "doing") if said.get(key))
-        tasks.append(f"- {title}" + (f" ({more})" if more else ""))
-    if tasks:
-        parts.append("THEIR TASKS:\n" + "\n".join(tasks[:30]))
     states = rows("SELECT created_at, title FROM states WHERE created_at >= ? AND created_at < ? AND about = 'user' "
                   "ORDER BY created_at", since, until)
     if states:                                          # spread over the days, not the last few hours
@@ -8112,7 +8092,7 @@ LOOK_MOST, LOOK_FINDS, LOOK_CHARS = 5, 6, 4000
 def look_up(db: Any, memory_root: Optional[Path], asked: List[str], until: str) -> str:
     """THE AGENT'S OWN RECORDS SEARCHED (the user, 2026-11-17: "允许它画之前先搜一轮" - "A": its records only, never the
     user's files nor the web): for each question, the best matches by its words in the chats, the memory files, what
-    was read, the states, the tasks, the projects, the to-dos and the calendar - up to the days drawn."""
+    was read, the states, the to-dos and the calendar - up to the days drawn."""
     import re as _re
     out: List[str] = []
 
@@ -8149,10 +8129,6 @@ def look_up(db: Any, memory_root: Optional[Path], asked: List[str], until: str) 
              "title || ' ' || summary", lambda r: f"{str(r['first_at'])[:10]} {r['title']} - {r['summary']}", until)
         take("state", "SELECT created_at, title, detail FROM states WHERE ({where}) AND created_at < ? LIMIT 30",
              "title || ' ' || detail", lambda r: f"{str(r['created_at'])[:10]} {r['title']} - {r['detail']}", until)
-        take("task", "SELECT described FROM state_tasks WHERE ({where}) AND created_at < ? LIMIT 15", "described",
-             lambda r: _task_line(r["described"]), until)
-        take("project", "SELECT name, why FROM state_projects WHERE ({where}) LIMIT 10", "name || ' ' || why",
-             lambda r: f"{r['name']}: {r['why']}")
         take("calendar", "SELECT scheduled_at, title FROM scheduled_tasks WHERE ({where}) AND scheduled_at < ? LIMIT 10",
              "title", lambda r: f"{time_shown(r['scheduled_at'])} {r['title']}", until)
         for name, text in memories:
@@ -8231,10 +8207,6 @@ def tastes_of(memory_root: Optional[Path], db: Any = None) -> str:
     return "\n\n".join(out)
 
 
-#: The important tasks of the days drawn: at most this many; materials named for each, pictures offered for each.
-MATERIALS_MOST, TASK_PICTURES_MOST = 12, 3
-#: A task's sources at most - files opened and pages read, where a picture may be found (agent/playfind.py).
-SOURCES_MOST = 10
 #: A task takes this many minutes of their activity in the days drawn to be given a place; no count fixed. One of less
 #: but at least SMALL_MINUTES is a small task: grouped with others like it into one whole scene.
 TASK_MINUTES, SMALL_MINUTES = 60, 20
@@ -8246,50 +8218,6 @@ FORMS = ("closed", "open_front", "u_court", "pavilion")
 SIGN_STYLES = ("wood", "stone", "metal", "scroll", "neon", "gold", "red", "pink")
 
 
-def _score_minutes(said: Dict[str, Any], db: Any, members: List[str]) -> float:
-    return float(said.get("minutes") or 0) if "minutes" in said else _states_minutes(db, members)
-
-
-def _states_day_minutes(db: Any, members: List[str]) -> Dict[str, float]:
-    """The time a task took each day (the user's own days): each state's minutes - its own, else its span no more than
-    SPAN_ONLY_MOST - on the day it began; never more on a day than the time its states covered that day."""
-    from datetime import datetime
-    ids = [str(one) for one in members if one][-900:]
-    if not ids:
-        return {}
-    try:
-        rows = db.query(f"SELECT metadata, starts_at, ends_at FROM states WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
-    except Exception:
-        return {}
-    said_by_day: Dict[str, float] = {}
-    spans: Dict[str, List[Tuple[float, float]]] = {}
-    for row in rows:
-        try:
-            began = datetime.fromisoformat(str(row["starts_at"]).replace("Z", "+00:00"))
-            ended = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            continue
-        try:
-            said = max(0.0, float((json.loads(row["metadata"] or "{}") or {}).get("minutes") or 0.0))
-        except (TypeError, ValueError):
-            said = 0.0
-        span = max(0.0, (ended - began).total_seconds() / 60)
-        said = min(said, span) if said else min(span, SPAN_ONLY_MOST)
-        day = began.astimezone().strftime("%Y-%m-%d")
-        said_by_day[day] = said_by_day.get(day, 0.0) + said
-        spans.setdefault(day, []).append((began.timestamp() / 60, began.timestamp() / 60 + said))
-    out = {}
-    for day, total in said_by_day.items():
-        covered, end = 0.0, None
-        for a, b in sorted(spans[day]):
-            if end is None or a > end:
-                covered, end = covered + b - a, b
-            elif b > end:
-                covered, end = covered + b - end, b
-        out[day] = round(min(total, covered), 1)
-    return {d: out[d] for d in sorted(out)}
-
-
 #: The pets and the animals of the fields and woods: never placed as still things (the user, 2026-11-18: "要是动画item放上去
 #: 不动，那你还是别放会动的item") - a land's few walk about on their own (api/web/play-act.js). A zoo's beasts and the sea's
 #: fish stay ("这些不要移除"), and the statues, the robots, a wisp.
@@ -8299,199 +8227,6 @@ FIELD_ANIMALS = {"cat", "dog", "rabbit", "squirrel", "chicken", "cow", "sheep", 
 def alive(kind: str) -> bool:
     """Whether a kind is one of the animals that only walk about, never stand still."""
     return kind in FIELD_ANIMALS
-
-
-def task_lineage(db: Any) -> Dict[str, Dict[str, Any]]:
-    """What each task was born of (state_tasks.born_of): joined into another, merged from some, split from one - and
-    whether it was retired since ("retired": a merge undone within the hour, 2026-10-17, is no join to follow)."""
-    try:
-        rows = list(db.query("SELECT id, born_of, retired_at FROM state_tasks WHERE scope = 'live'"))
-    except Exception:
-        return {}
-    out = {}
-    for row in rows:
-        try:
-            born = json.loads(row["born_of"] or "{}")
-        except ValueError:
-            continue
-        if isinstance(born, dict):
-            out[str(row["id"])] = {**born, **({"retired": True} if row["retired_at"] else {})}
-    return out
-
-
-def _project_day_minutes(db: Any, project_id: str) -> Dict[str, float]:
-    """A PROJECT'S TIME EACH DAY, ALL OF IT (2026-11-18: its row lists only its last 600 states - Personal Agent's
-    reached back 12 days of its 37): from the run tasks it is made of (state_run_tasks, kept whole), each one's minutes
-    shared over the days (the user's own) its time ran in. {} when it has none - not a project, or from before them."""
-    from datetime import datetime, timedelta
-    try:
-        rows = list(db.query("SELECT minutes, starts_at, ends_at FROM state_run_tasks WHERE project_id = ? AND scope = 'live'",
-                             (project_id,)))
-    except Exception:
-        return {}
-    out: Dict[str, float] = {}
-    for row in rows:
-        try:
-            began = datetime.fromisoformat(str(row["starts_at"]).replace("Z", "+00:00")).astimezone()
-            ended = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00")).astimezone()
-            minutes = max(0.0, float(row["minutes"] or 0))
-        except (TypeError, ValueError):
-            continue
-        span = (ended - began).total_seconds()
-        if span <= 0:
-            day = began.strftime("%Y-%m-%d")
-            out[day] = out.get(day, 0.0) + minutes
-            continue
-        at = began
-        while at < ended:                                # its minutes by the share of its span on each day
-            nxt = min(ended, (at + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0))
-            day = at.strftime("%Y-%m-%d")
-            out[day] = out.get(day, 0.0) + minutes * (nxt - at).total_seconds() / span
-            at = nxt
-    return {d: round(out[d], 1) for d in sorted(out)}
-
-
-def _states_days(db: Any, members: List[str]) -> List[str]:
-    """The days (the user's own) a task's states were in - each day it was worked on."""
-    return sorted(_states_day_minutes(db, members))
-
-
-#: The most a state that said no minutes of its own counts, in minutes.
-SPAN_ONLY_MOST = 180
-
-
-def _states_minutes(db: Any, members: List[str]) -> float:
-    """How long a task's states took, in minutes: each state's own minutes (its metadata), no more than its span - its
-    span when it said none (heartbeat/states/task_projects.py worked_minutes) - and never more than the time they
-    covered together (2026-11-18: states that overlapped were each counted whole, a six-day task 269 hours)."""
-    from datetime import datetime
-    ids = [str(one) for one in members if one][:400]
-    if not ids:
-        return 0.0
-    try:
-        rows = db.query(f"SELECT metadata, starts_at, ends_at FROM states WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
-    except Exception:
-        return 0.0
-    total, spans = 0.0, []
-    for row in rows:
-        try:
-            said = max(0.0, float((json.loads(row["metadata"] or "{}") or {}).get("minutes") or 0.0))
-        except (TypeError, ValueError):
-            said = 0.0
-        try:
-            began = datetime.fromisoformat(str(row["starts_at"]).replace("Z", "+00:00"))
-            ended = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
-            span = max(0.0, (ended - began).total_seconds() / 60)
-            # A state that said no minutes counts its span - but never more than SPAN_ONLY_MOST (one left open from
-            # 09-18 to 09-30 counted eleven days).
-            said = min(said, span) if said else min(span, SPAN_ONLY_MOST)
-            spans.append((began.timestamp() / 60, began.timestamp() / 60 + said))
-        except (TypeError, ValueError):
-            pass
-        total += said
-    covered, end = 0.0, None
-    for a, b in sorted(spans):
-        if end is None or a > end:
-            covered += b - a
-            end = b
-        elif b > end:
-            covered += b - end
-            end = b
-    if spans:
-        total = min(total, covered)
-    return round(total, 1)
-
-
-def important_tasks(db: Any, since: str, until: str) -> List[Dict[str, Any]]:
-    """THE IMPORTANT TASKS OF THESE DAYS, each with its materials (the user, 2026-11-17: "每个重要的task都有单独的房间/
-    房子/景色之类，里面最好有task相关的item,可以从task的素材里找"): the tasks alive then, by the importance the agent
-    gave them, else by the time they took; for each, what its states were seen with - files, pages, messages by their
-    titles, and pictures (their kept copies, to frame). Never the screen's pictures."""
-    try:
-        rows = list(db.query("SELECT id, members, described, created_at, updated_at FROM state_tasks WHERE updated_at >= ? AND created_at < ? "
-                             "AND (retired_at IS NULL OR retired_at >= ?)", (since, until, since)))
-    except Exception:
-        return []
-    scored = []
-    for row in rows:
-        try:
-            said = json.loads(row["described"] or "{}")
-            members = json.loads(row["members"] or "[]")
-        except ValueError:
-            continue
-        title = " ".join(str(said.get("title") or "").split())
-        if not title:
-            continue
-        importance = said.get("importance")
-        importance = int(importance) if str(importance or "").isdigit() else 0
-        minutes = float(said.get("minutes") or 0)
-        if "minutes" not in said:
-            # A TASK FROM BEFORE ITS TIME WAS COUNTED (tasks made before 2026-10-19 have none - the project round began
-            # counting then): its time from its states, each its own minutes held to its span, as that round counts.
-            minutes = _states_minutes(db, members)
-        # EVERY TASK THAT TOOK AN HOUR, NO COUNT FIXED (the user, 2026-11-17: "你理论上不要用固定的重要任务个数，只要比如总activity
-        # 超过1小时就算之类"), work and leisure alike ("包括lesisure task 也要作为一个空间").
-        if minutes < SMALL_MINUTES:
-            continue
-        scored.append((importance * 1000 + minutes, row["id"], title, said, members,
-                       [str(row["created_at"] or "")[:10], str(row["updated_at"] or "")[:10]]))
-    scored.sort(key=lambda one: -one[0])
-    chosen = scored
-    measured = project_measures(db)
-    out = []
-    for _score, task_id, title, said, members, lived in chosen:
-        materials, pictures, sources = [], [], []
-        ids = [str(one) for one in members][-200:]
-        if ids:
-            marks = ",".join("?" * len(ids))
-            try:
-                found = list(db.query(f"SELECT kind, title, copies, location FROM state_materials WHERE state_id IN ({marks}) "
-                                      f"AND kind IN ('file', 'page', 'message', 'picture') ORDER BY created_at DESC LIMIT 80",
-                                      tuple(ids)))
-            except Exception:
-                found = []
-            seen = set()
-            for one in found:
-                name = " ".join(str(one["title"] or "").split())[:100]
-                if one["kind"] == "picture" and len(pictures) < TASK_PICTURES_MOST:
-                    try:
-                        path = str(json.loads(one["copies"] or "{}").get("picture") or "")
-                    except ValueError:
-                        path = ""
-                    if path and Path(path).is_file():
-                        pictures.append({"id": f"task-{task_id}-{len(pictures) + 1}", "path": path,
-                                         "what": name or "a picture of this task", "when": ""})
-                        continue
-                if name and name not in seen and len(materials) < MATERIALS_MOST:
-                    seen.add(name)
-                    materials.append(f"{one['kind']}: {name}")
-                    # WHERE A PICTURE MAY BE FOUND FOR IT (agent/playfind.py): a file they opened, a page they read.
-                    where = str(dict(one).get("location") or "").strip()
-                    if where and len(sources) < SOURCES_MOST and (
-                            (one["kind"] == "page" and re.match(r"(?i)^https?://", where))
-                            or (one["kind"] == "file" and Path(where).suffix.lower() in playfind.IMAGE_SUFFIXES + (".pdf",))):
-                        sources.append({"id": f"src-{task_id}-{len(sources) + 1}", "kind": one["kind"], "title": name,
-                                        "where": where})
-        weight = minutes_of(said) + 3 * len(members)
-        day_minutes = _project_day_minutes(db, task_id) or _states_day_minutes(db, members)
-        # Its measures from its whole history; a task without run tasks (from before they were kept) measured by
-        # what it has - its time, its days, its states, what it was seen with.
-        own_minutes = minutes_of(said) or _states_minutes(db, members)
-        measures = measured.get(task_id) or {"hours": round(own_minutes / 60, 2), "switches": len(day_minutes),
-                                             "days": len(day_minutes), "places": 0,
-                                             "deliverables": 0.5 * len(materials), "pieces": len(members)}
-        complexity = complexity_of(measures)
-        out.append({"id": task_id, "title": title[:80], "summary": " ".join(str(said.get("summary") or "").split())[:240],
-                    **({"leisure": True} if str(said.get("kind") or "") == "leisure" else {}),
-                    **({"small": True} if _score_minutes(said, db, members) < TASK_MINUTES else {}),
-                    "lived": lived,                       # when the task was alive: its place is dated by it
-                    "day_minutes": day_minutes,           # its ties
-                    "measures": measures, "complexity": complexity, "fill": fill_of(complexity),   # its richness
-                    "story": project_story(db, task_id, until) if task_id in measured else [],     # how it grew
-                    "materials": materials, "pictures": pictures, "sources": sources, "weight": weight,
-                    "scale": task_scale(weight),
-                    "things": task_things(weight, len(materials) + len(pictures))})
-    return out
 
 
 #: THEIR FILES BY NAME, for a thing's picture (the user, 2026-11-22: the local index removed - "remove it"): at most
@@ -8614,13 +8349,6 @@ def first_lines(path: Any, config: Any = None, most: int = 400) -> str:
     return " ".join(text.replace("�", " ").split())[:max(0, int(most))]
 
 
-def minutes_of(said: Dict[str, Any]) -> float:
-    try:
-        return float(said.get("minutes") or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 #: A TASK'S PLACE AS LARGE AS THE TASK (the user, 2026-11-17: "房间的大小，细节度和task耗时，复杂度呈正比"): its weight -
 #: the minutes it took and three for each state it holds - to a size, and to how many of its things to add at a time.
 TASK_SCALES = ((180, "first"), (600, "full"), (1500, "large"), (float("inf"), "estate"))
@@ -8635,7 +8363,7 @@ TRANSLATE_RULE = 2          # 2: only proper nouns kept (2026-11-19) - what was 
 TRANSLATE_ROUNDS_MOST = 40
 WORD_MOST = {"name": 60, "grounds_name": 60, "why": 500, "room_idea": 300, "summary": 400, "idea": 400, "design": 600,
              "floor_text": 12, "card_title": 80, "task_title": 120, **keepsakes.CARD_WORDS}
-TRANSLATE_SYSTEM = """You put the words of a small world that pictures the user's life into @LANGUAGE@ - the language the user has chosen to see it in. Each entry is a place, a thing, a land, a line or a project; its fields are as they were written, in another language. Write each field in @LANGUAGE@ ONLY, EXPLICITLY (the user, 2026-11-19: "生成标牌什么的时候，都要explicitly给language") - never two languages mixed in one, never a sign left as it was - in the same warm, personal voice, as a native writer would say it, not word for word. A "name" and a "grounds_name" go on a sign: at most 24 characters in English, 10 in Chinese, never cut off; a "floor_text" is painted on a floor: at most 12 letters in English, 6 characters in Chinese; a "card_title" names a piece of their work: a few words. ONLY A PROPER NOUN IS KEPT AS IT IS (the user, 2026-11-19: "只有英文专有名词才不翻译") - a brand, a product, an app, a site, a person's or a place's own name (WaterMelon, ChatGPT, Bilibili, StarCatalog); every other word is translated, a project's descriptive name too ("Personalized Agent (WaterMelon)" is "个性化智能体（WaterMelon）", "Reading Club" is "读书会"), and words of another language mixed in are put into @LANGUAGE@ as well. Answer with only JSON: {"<the entry's key>": {"<field>": "<in @LANGUAGE@>", ...}, ...} - every entry, every field."""
+TRANSLATE_SYSTEM = """You put the words of a small world that pictures the user's life into @LANGUAGE@ - the language the user has chosen to see it in. Each entry is a place, a thing, a land, a line or a project; its fields are as they were written, in another language. Write each field in @LANGUAGE@ ONLY, EXPLICITLY - never two languages mixed in one, never a sign left as it was - in the same warm, personal voice, as a native writer would say it, not word for word. A "name" and a "grounds_name" go on a sign: at most 24 characters in English, 10 in Chinese, never cut off; a "floor_text" is painted on a floor: at most 12 letters in English, 6 characters in Chinese; a "card_title" names a piece of their work: a few words. ONLY A PROPER NOUN IS KEPT AS IT IS - a brand, a product, an app, a site, a person's or a place's own name (WaterMelon, ChatGPT, Bilibili, StarCatalog); every other word is translated, a project's descriptive name too ("Personalized Agent (WaterMelon)" is "个性化智能体（WaterMelon）", "Reading Club" is "读书会"), and words of another language mixed in are put into @LANGUAGE@ as well. Answer with only JSON: {"<the entry's key>": {"<field>": "<in @LANGUAGE@>", ...}, ...} - every entry, every field."""
 #: The languages the world may be put into, as the model is told them.
 TRANSLATE_LANGUAGES = {"en": "English", "zh": "Simplified Chinese"}
 #: THE MAP'S PICTURES KEPT beside the world (PlayWorld.keep_minimap; play.js playMiniKept): this many blocks at most,
@@ -8704,79 +8432,10 @@ DELIVERABLE_KINDS = {"code": 1.0, "document": 1.0, "data": 1.0, "main": 1.0, "pa
 FILL_MOST, FILL_SCALE = 0.65, 16.0
 
 
-#: A PROJECT'S STORY, STEP BY STEP (the user, 2026-11-18: "你做的建筑是要对user有纪念意义的，比如一个project, 你要让user 看到他的
-#: 成果是如何一步步变好的，比如personal agent一开始的demo是怎么样，后面又是怎么样这种"): a project's whole history in steps of
-#: about ten days (the first, middle and last of each month), each what was done then and up to STORY_PICTURES of its
-#: own pictures from then - the most colourful, none alike another of the story - shown as it looked at the time.
-STORY_PICTURES, STORY_CANDIDATES = 2, 10
-
-
 def story_step(day: str) -> str:
     """The step of the story a day falls in: "2026-10-1" for the 11th to the 20th of October."""
     d = int(day[8:10] or 1)
     return f"{day[:7]}-{0 if d <= 10 else 1 if d <= 20 else 2}"
-
-
-def project_story(db: Any, task_id: str, until: str = "") -> List[Dict[str, Any]]:
-    """Each step of a project's story up to `until`: its key, its days, what was done (its pieces' titles, the
-    most time first), what the largest said of itself, and its pictures from then."""
-    try:
-        rows = list(db.query("SELECT starts_at, minutes, title, summary, states FROM state_run_tasks "
-                             "WHERE project_id = ? AND scope = 'live' ORDER BY starts_at", (task_id,)))
-    except Exception:
-        return []
-    steps: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        day = str(row["starts_at"] or "")[:10]
-        if not day or (until and day > until[:10]):
-            continue
-        one = steps.setdefault(story_step(day), {"from": day, "to": day, "pieces": [], "states": []})
-        one["to"] = max(one["to"], day)
-        one["pieces"].append((float(row["minutes"] or 0), " ".join(str(row["title"] or "").split()),
-                              " ".join(str(row["summary"] or "").split())))
-        try:
-            one["states"] += [str(s) for s in json.loads(row["states"] or "[]")]
-        except ValueError:
-            pass
-    shown: List[int] = []
-    out = []
-    for key in sorted(steps):
-        one = steps[key]
-        pieces = sorted(one["pieces"], key=lambda p: -p[0])
-        did = list(dict.fromkeys(title for _m, title, _s in pieces if title))[:4]
-        pictures = []
-        ids = list(dict.fromkeys(one["states"]))[-400:]
-        if ids:
-            try:
-                found = list(db.query(f"SELECT created_at, title, copies FROM state_materials WHERE kind = 'picture' "
-                                      f"AND state_id IN ({','.join('?' * len(ids))}) ORDER BY created_at", tuple(ids)))
-            except Exception:
-                found = []
-            kept = []
-            for row in found:
-                try:
-                    path = str(json.loads(row["copies"] or "{}").get("picture") or "")
-                except ValueError:
-                    path = ""
-                if path and Path(path).is_file():
-                    kept.append((str(row["created_at"] or ""), " ".join(str(row["title"] or "").split())[:100], path))
-            every = max(1, len(kept) // STORY_CANDIDATES)
-            looked = []
-            for when, what, path in kept[::every][:STORY_CANDIDATES]:
-                made = picture_print(path)
-                if made and not any(prints_alike(made[0], s) for s in shown):
-                    looked.append((made[1], when, what, path, made[0]))
-            for colour, when, what, path, mark in sorted(looked, key=lambda p: -p[0]):
-                if len(pictures) >= STORY_PICTURES or any(prints_alike(mark, s) for s in shown):
-                    continue
-                shown.append(mark)
-                pictures.append({"id": f"story-{task_id}-{key}-{len(pictures) + 1}", "path": path,
-                                 "what": what or "a picture of the work then", "when": when[:10],
-                                 **({"plain": True} if colour < PLAIN_COLOUR else {})})
-        out.append({"step": key, "from": one["from"], "to": one["to"], "did": did,
-                    "said": (pieces[0][2] if pieces else "")[:240], "minutes": round(sum(p[0] for p in pieces)),
-                    "pictures": pictures})
-    return out
 
 
 def complexity_of(measures: Dict[str, Any]) -> float:
@@ -8789,41 +8448,6 @@ def fill_of(complexity: float) -> float:
     return round(FILL_MOST * (1 - math.exp(-max(0.0, complexity) / FILL_SCALE)), 3)
 
 
-def project_measures(db: Any) -> Dict[str, Dict[str, float]]:
-    """Each project's measures from all its run tasks: hours, switches into it, days, places, deliverables, pieces."""
-    try:
-        rows = list(db.query("SELECT project_id, minutes, starts_at, places, resources FROM state_run_tasks "
-                             "WHERE scope = 'live' ORDER BY starts_at"))
-    except Exception:
-        return {}
-    out: Dict[str, Dict[str, Any]] = {}
-    last = None
-    for row in rows:
-        project = str(row["project_id"] or "")
-        if not project:
-            last = None
-            continue
-        one = out.setdefault(project, {"minutes": 0.0, "switches": 0, "days": set(), "places": set(),
-                                       "made": {}, "pieces": 0})
-        one["minutes"] += float(row["minutes"] or 0)
-        one["pieces"] += 1
-        one["days"].add(str(row["starts_at"] or "")[:10])
-        if last != project:
-            one["switches"] += 1                        # come to it from something else
-        last = project
-        try:
-            one["places"] |= set((json.loads(row["places"] or "{}") or {}).keys())
-        except (ValueError, AttributeError, TypeError):
-            pass
-        try:
-            for res in json.loads(row["resources"] or "[]") or []:
-                kind = str(res.get("kind") or "other")
-                one["made"][(kind, str(res.get("where") or res.get("what") or ""))] = DELIVERABLE_KINDS.get(kind, 0.5)
-        except (ValueError, AttributeError, TypeError):
-            pass
-    return {p: {"hours": round(o["minutes"] / 60, 2), "switches": o["switches"], "days": len(o["days"]),
-                "places": len(o["places"]), "deliverables": round(sum(o["made"].values()), 1), "pieces": o["pieces"]}
-            for p, o in out.items()}
 #: A thing made large (an arrangement's "scale", and the large things that fill a great work's place): at most this
 #: many times its own size every way.
 SCALE_MOST = 6
@@ -8901,14 +8525,6 @@ def drawn_pixels(said: Any, most_w: int, most_h: int) -> Optional[Dict[str, Any]
     return {"palette": palette, "rows": rows}
 
 
-def _task_line(described: Any) -> str:
-    try:
-        said = json.loads(described or "{}")
-    except ValueError:
-        return ""
-    return " - ".join(str(said.get(key) or "") for key in ("title", "summary", "goal", "doing") if said.get(key))
-
-
 def earliest_lived(db: Any) -> str:
     """When the first of what is kept of the user's days was."""
     found = []
@@ -8947,8 +8563,8 @@ def chat_pictures_offered(conversations: Any, conversation_id: str, folder: Path
     return out
 
 
-__all__ = ["task_lineage", "PlayWorld", "ZONE_KINDS", "ITEM_KINDS", "cells", "chat_pictures_offered", "lived_between", "earliest_lived",
-           "look_up", "TASK_LOOK", "tastes_of", "important_tasks",
+__all__ = ["PlayWorld", "ZONE_KINDS", "ITEM_KINDS", "cells", "chat_pictures_offered", "lived_between", "earliest_lived",
+           "look_up", "TASK_LOOK", "tastes_of",
            "TASK"]
 
 def _minimap_clouds(said: Any) -> Optional[Dict[str, List[Dict[str, Any]]]]:

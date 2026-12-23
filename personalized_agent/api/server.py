@@ -4,14 +4,14 @@ The frontend (desktop agent, Overview, Calendar, Settings, Graph, Debugger)
 talks only to this API - it never reads Listener storage, the Knowledge Graph
 or the scheduler files directly (sections 9 and 60).
 
-The server binds to the loopback interface, validates the Host header against
-rebinding, and requires protocol authentication for anything an external
-application can call.
+The server binds to the loopback interface and validates the Host header against
+rebinding.
 
-AND THE KEY FOR EVERYTHING ELSE. Loopback is every program on this machine,
+AND THE KEY FOR EVERYTHING. Loopback is every program on this machine,
 not the user: each request to /api/ must carry the installation's key, or
 the browser's sign-in made from it, and must not say it comes from another
-origin (api/access.py says why, and what stays open). The static files -
+origin (api/access.py says why; the application protocol's routes, which
+answered without it, went - the user, 2026-12-16: "删掉吧"). The static files -
 the page, its scripts and styles - are served to anyone, because they hold
 nothing: no key is ever written into them.
 """
@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..common.paths import resource_path
 from ..version import __version__
-from .access import (EXTERNAL, SIGN_IN_PATH, TICKET_PARAM, ApiAccess, key_file_for,
+from .access import (SIGN_IN_PATH, TICKET_PARAM, ApiAccess, key_file_for,
                      scrub_sign_in)
 from .errors import ApiError, Raw, Stream
 from .routes import build_routes, find_route
@@ -81,10 +81,10 @@ class Request:
         self.body = body if isinstance(body, dict) else {}
         self.raw_body = body
         self.headers = headers
-        #: Whether the caller presented the key (or the browser's sign-in).
-        #: False only for the external protocol's routes, which answer
-        #: without it (api/access.EXTERNAL); a request built in-process -
-        #: a test, the application itself - is the application's own.
+        #: Whether the caller presented the key (or the browser's sign-in): always, since every
+        #: /api/ route needs it (the routes that answered without it went with the application
+        #: protocol, the user 2026-12-16: "删掉吧"). A request built in-process - a test, the
+        #: application itself - is the application's own.
         self.authorized = authorized
 
     def get(self, name: str, default: Any = None) -> Any:
@@ -105,12 +105,7 @@ class Request:
         except (TypeError, ValueError):
             return default
 
-    @property
-    def token(self) -> Optional[str]:
-        header = self.headers.get("Authorization") or ""
-        if header.lower().startswith("bearer "):
-            return header[7:].strip()
-        return self.get("session_token")
+    # (token, an application's session from the protocol, went with it, 2026-12-16: "删掉吧".)
 
 
 Handler = Callable[[Request], Any]
@@ -321,14 +316,14 @@ class ApiServer:
                     return
                 # Asked before the route is looked up, so that a caller
                 # without the key learns nothing - not even which routes
-                # there are.
-                external = (method, path) in EXTERNAL
+                # there are. Every route: none answers without it since the
+                # application protocol went (the user, 2026-12-16: "删掉吧").
                 refused = ApiAccess.origin_refusal(self.headers, self._port)
                 if refused:
                     self._refuse(403, {"error": refused})
                     return
                 authorized = server.access.authorized(self.headers)
-                if not authorized and not external:
+                if not authorized:
                     self._refuse(401, {"error": "this needs the agent's key: open the "
                                               "page from the agent's icon or window"})
                     return
@@ -463,6 +458,11 @@ class ApiServer:
             name="api", daemon=True)
         self._thread.start()
         log.info("api listening on http://%s:%s", host, port)
+        # SAFARI'S EXTENSION FINDS THE AGENT HERE (platform_layer/safari_extension.py): on a Mac, where it is and its key.
+        if sys.platform == "darwin":
+            from ..platform_layer.safari_extension import write_link
+            shown = "127.0.0.1" if host in ("0.0.0.0", "") else host
+            write_link(f"http://{shown}:{port}", self.access.key)
 
     def stop(self) -> None:
         if self._httpd is not None:

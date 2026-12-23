@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from . import event_times
+from ...common.record_sources import SOURCE_LINK_WORDS, SOURCES_WORDS
 
 #: Of one repeating event, at most so many of its times in one read: of those told the newest, of those to come the next.
 MOST_OF_ONE, MOST_AHEAD = 20, 15
@@ -62,7 +63,9 @@ ADD_SCHEMA = {"type": "object", "properties": {
     "people": {"type": "string", "description": "who it is with (optional)"},
     "rationale": {"type": "string", "description": "why it is added - what was agreed, and where"},
     "even_so": {"type": "boolean", "description": "true only when told something like it is there and it is "
-                                                  "NOT the same thing"}},
+                                                  "NOT the same thing"},
+    "sources": {"type": "array", "items": {"type": "string"}, "description": SOURCES_WORDS},
+    "source_link": {"type": "string", "description": SOURCE_LINK_WORDS}},
     "required": ["title", "description", "at_local", "zone", "notify"]}
 CLOSE_SCHEMA = {"type": "object", "properties": {
     "id": {"type": "string", "description": "the event's id, from calendar_read"},

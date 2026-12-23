@@ -1,11 +1,12 @@
 """Raw activity kept for a while, then let go.
 
 What the listener records is what the agent heartbeat reads its window
-from, what the Overview draws its day and its week from, and what a state's
-references are copied from when the state is written. None of them reaches
-back further than a week, and nothing reads the whole of it: kept for ever
-it is only a table that grows. So it is kept for `raw_activity_keep_days`
-(eight days by default) and then removed by age - and the file
+from, what the Overview draws its day and its week from, what a state's
+references are copied from when the state is written, and what a search
+finds opened whole. Kept for ever it is only a table that grows. So it is
+kept for `raw_activity_keep_days` (thirty days by default, from when it was
+recorded - the search's copy goes at the same time) and then removed by
+age, but for what is kept for good (common/kept_for_good.py) - and the file
 events that were never anybody's activity (a registry journal written ten
 thousand times in ten minutes) are swept out as soon as they are noticed.
 
@@ -66,7 +67,7 @@ class RawHousekeeping:
 
     def run_once(self) -> Dict[str, Any]:
         """Activity older than the keeping window removed, and the noise."""
-        keep_days = int(self.config.get("raw_activity_keep_days", 8) or 0)
+        keep_days = int(self.config.get("raw_activity_keep_days", 30) or 0)
         said: Dict[str, Any] = {}
         if self.before is not None:
             try:

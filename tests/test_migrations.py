@@ -230,5 +230,43 @@ class TheWaitsOnACodingAgentClosedTests(unittest.TestCase):
         self.assertEqual(things.get(theirs["id"])["status"], "open")
 
 
+class TheChatsOwnMarkedTests(unittest.TestCase):
+    """2026-12-15: "chat里只认chat创建的会话" - the earlier conversations marked once, the chat's as its."""
+
+    def test_the_chats_marked_and_those_made_elsewhere_not(self) -> None:
+        from personalized_agent.migrations import m0020_chats_made_by_the_chat as m
+        agent = TemporaryAgent()
+        self.addCleanup(agent.cleanup)
+        app, store = agent.app, agent.app.conversations
+        side, notes = app.side_conversation(), app.notes_conversation()
+        chat, empty, card, work, reply, old = (store.create() for _ in range(6))
+        store.add_message(chat, "user", "When is the tide?")
+        # A work handed from the chat says what it does there: still the chat's (judged by its first message).
+        store.add_message(chat, "assistant", "Handed to work", metadata={"origin": "chat_work"})
+        # Begun before the chat had its window (the main window's Chat tab): not begun in this chat.
+        store.add_message(old, "user", "An old question")
+        app.db.execute("UPDATE conversations SET created_at = '2026-11-15T17:48:47+00:00' WHERE id = ?", (old,))
+        store.add_message(card, "user", "Already done", metadata={"origin": "report_event"})
+        store.add_message(work, "user", "Draft the ferry note", metadata={"origin": "chat_work"})
+        told = store.add_message(notes, "assistant", "The ferry leaves at noon", metadata={"origin": "notification"})
+        store.set_metadata(told["id"], {"thread": reply})
+        app.db.execute("UPDATE conversations SET made_by = NULL")
+        said = m.run(mig.Context(db=app.db, config=app.config))
+        mine = (side, notes, chat, empty, card, work, reply, old)
+        made = {one: store.conversation(one)["made_by"] for one in mine}
+        self.assertEqual({one for one, by in made.items() if by == "chat"}, {chat, empty})
+        self.assertEqual({one for one, by in made.items() if by == m.OTHER}, {side, notes, card, work, reply, old})
+        self.assertEqual(said, {"chats": 2, "elsewhere": 6})
+        self.assertEqual(m.run(mig.Context(db=app.db, config=app.config)), {"chats": 0, "elsewhere": 0}, "once")
+        # WHERE THE FIRST MARKING RAN BEFORE IT KNEW SO (m0021): marked again by its rules now.
+        from personalized_agent.migrations import m0021_chats_begun_in_the_chat as again
+        app.db.execute("UPDATE conversations SET made_by = 'chat' WHERE id = ?", (old,))
+        app.db.execute("UPDATE conversations SET made_by = 'other' WHERE id = ?", (chat,))
+        said = again.run(mig.Context(db=app.db, config=app.config))
+        made = {one: store.conversation(one)["made_by"] for one in mine}
+        self.assertEqual({one for one, by in made.items() if by == "chat"}, {chat, empty})
+        self.assertEqual(said["before"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

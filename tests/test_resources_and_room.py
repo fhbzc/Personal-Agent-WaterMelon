@@ -35,6 +35,13 @@ class ADebuggerWayWaitsItsTurnTests(_DebuggerBase):
             return (True, "") if self.room["free"] else (False, "the computer is busy")
         self.app.work.governor.room = room
 
+    def _another_project(self):
+        """A second project, in a folder of its own: its way is a second way to start (ways B and C of one project
+        went with the thorough way, 2026-12-16: "thorough 可以都删掉")."""
+        other = Path(self.agent.dir) / "bench_two"
+        other.mkdir()
+        return self._project(name="Other notes", folder=str(other))
+
     def test_no_room_it_waits_and_starts_by_itself(self) -> None:
         self.app.work.models = _Models()
         project = self._project()
@@ -63,9 +70,9 @@ class ADebuggerWayWaitsItsTurnTests(_DebuggerBase):
 
     def test_one_waiting_is_not_started_after_all(self) -> None:
         project = self._project()
-        self.assertTrue(self._start(project, "noctx").get("waiting"))
+        self.assertTrue(self._start(project, "single").get("waiting"))
         self.assertEqual(self._post("/api/debugger/experience/unwait",
-                                    {"project": project["id"], "variant": "noctx"}),
+                                    {"project": project["id"], "variant": "single"}),
                          {"unwaited": True})
         self.room["free"] = True
         self.assertEqual(self.app.work.start_waiting(), [])
@@ -73,28 +80,29 @@ class ADebuggerWayWaitsItsTurnTests(_DebuggerBase):
 
     def test_clearing_a_way_takes_it_out_of_the_line(self) -> None:
         project = self._project()
-        self.assertTrue(self._start(project, "full").get("waiting"))
+        self.assertTrue(self._start(project, "single").get("waiting"))
         self._post("/api/debugger/experience/projects",
-                   {"action": "clear", "id": project["id"], "variant": "full"})
+                   {"action": "clear", "id": project["id"], "variant": "single"})
         self.assertEqual(self.app.work.waiting, [])
 
     def test_the_first_asked_goes_first(self) -> None:
         project = self._project()
+        other = self._another_project()
         self._start(project, "single")
-        self._start(project, "noctx")
+        self._start(other, "single")
         self.room["free"] = True
         order = []
         real = self.app.work.start
 
         def start(unit, *args, **kwargs):
-            order.append(unit["debug"]["variant"])
+            order.append(unit["id"])
             return {"run": "r" + str(len(order))}
         self.app.work.start = start
         try:
             self.app.work.start_waiting()
         finally:
             self.app.work.start = real
-        self.assertEqual(order, ["single", "noctx"])
+        self.assertEqual(order, [f"{project['id']}:single", f"{other['id']}:single"])
 
     def test_every_run_going_is_counted_the_debuggers_too(self) -> None:
         models = _Models(gate=True)
@@ -104,7 +112,7 @@ class ADebuggerWayWaitsItsTurnTests(_DebuggerBase):
         self.assertIn("run", self._start(project, "single"))
         self.assertTrue(_until(lambda: models.waiting >= 1, 30))
         self.counted.clear()
-        self._start(project, "noctx")
+        self._start(self._another_project(), "single")
         self.assertEqual(self.counted[0], 1)
         models.gate.set()
 
@@ -309,7 +317,7 @@ class TheResourceDebuggerTests(unittest.TestCase):
         web = Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
         self.assertIn('data-tab="resourcedebug"', (web / "index.html").read_text(encoding="utf-8"))
         script = (web / "app.js").read_text(encoding="utf-8")
-        self.assertIn('"languagedebug", "resourcedebug", "lessons"]', script)
+        self.assertIn('"languagedebug", "resourcedebug", "lessons", "cachedebug"]', script)
         self.assertIn('["naturedebug", "connectiondebug"', script, "gone from an installed build")
 
 

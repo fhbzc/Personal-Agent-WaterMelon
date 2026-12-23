@@ -162,7 +162,16 @@ class TheToolsTests(_WithRuns):
             self.assertIn("own code", str(caught.exception))
 
     def test_the_ways_are_still_sealed_from_each_other(self) -> None:
-        runtime, tools = self._debug_tools("single")
+        # B and C as a project made before the thorough way went has them (2026-12-16: "thorough 可以都删掉"):
+        # still sealed from its one way.
+        from personalized_agent.agent.work.debug_projects import DebugProjects
+        from personalized_agent.agent.work.tools import WorkTools
+        project = self._project()
+        for name in ("B", "C"):
+            (self.chosen / "try_1" / name).mkdir(parents=True, exist_ok=True)
+        unit = DebugProjects(self.app.work).unit(project["id"], "single")
+        runtime = self.app.work._runtime(unit, self.app.work.folder_of(unit))
+        tools = WorkTools(runtime)
         (self.chosen / "try_1" / "B" / "theirs.txt").write_text("theirs")
         said = tools.call("read_file", {"path": str(self.chosen / "try_1" / "B" / "theirs.txt")})
         self.assertIn("closed to this work", said.get("message", ""), said)

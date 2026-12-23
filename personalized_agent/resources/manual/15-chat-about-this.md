@@ -33,7 +33,7 @@ If you only ask a question about the card, it answers from what it knows.
 
 ## Where you will see it
 
-- Notification cards (beside their quick replies).
+- Notification cards (beside their buttons, where they have any).
 - Every Work card, whatever its state - after you have replied on a card, it is the only button left.
 - Waiting tasks in Work, and questions waiting for your answer.
 - The **Needs changes** button on a result is a "Chat about this" too: say there what to change.

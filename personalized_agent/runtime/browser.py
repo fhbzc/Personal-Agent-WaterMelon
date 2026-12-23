@@ -3,10 +3,12 @@
 Agents test what they build the way people do: start it and look at it. The
 browser for that is Google's "Chrome for Testing" headless shell - not the
 user's own Chrome, whose crash reporter cannot start inside a run's
-container, and which holds the user's accounts. It is downloaded only when
-the user asks (Settings, Browser testing), from Google's own storage, its
-checksum compared with the one the storage gives, and kept in the
-application's protected state:
+container, and which holds the user's accounts. It is downloaded BY THE
+PROGRAM ITSELF, in the background (the user, 2026-12-20: "一直会给" - no card
+in Settings, no button): a minute after the agent starts and then once a day
+it is installed when missing and updated when Google's current build is newer
+(`Installer.keep`), from Google's own storage, its checksum compared with the
+one the storage gives, and kept in the application's protected state:
 
     <internal>/browser/<version>/chrome-headless-shell-<platform>/...
     <internal>/browser/lib/agent_browser.py     the helper runs import
@@ -50,6 +52,16 @@ VERSIONS_URL = ("https://googlechromelabs.github.io/chrome-for-testing/"
 #: Only downloads from Google's own storage are taken from that list.
 DOWNLOAD_PREFIX = "https://storage.googleapis.com/chrome-for-testing-public/"
 _CHUNK = 1 << 20
+#: KEPT CURRENT BY ITSELF (the user, 2026-12-20): first looked at this long after the start - the start is not slowed -
+#: then once a day; a failed install is tried again an hour later.
+FIRST_LOOK_SECONDS = 60
+LOOK_EVERY_SECONDS = 24 * 3600
+AFTER_A_FAILURE_SECONDS = 3600
+
+
+def downloads_off() -> bool:
+    """Never under the tests (PA_NO_BROWSER_DOWNLOAD): an agent a test starts downloads nothing."""
+    return bool(os.environ.get("PA_NO_BROWSER_DOWNLOAD"))
 
 
 def platform_key() -> Optional[str]:
@@ -175,7 +187,7 @@ def _stored_md5(headers: Any) -> Optional[bytes]:
 
 class Installer:
     """One install at a time, on a thread of its own; its state for the
-    Settings card."""
+    application's status (`/api/browser`)."""
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir)
@@ -240,6 +252,35 @@ class Installer:
         except Exception as exc:
             log.warning("could not install the testing browser", exc_info=True)
             self.state.update(state="failed", error=str(exc), finished_at=time.time())
+
+    def keep_current(self) -> bool:
+        """Installed when missing, updated when Google's current build is another - waited for. True when one was
+        installed now."""
+        found = latest()
+        current = _read_current(self.data_dir) if installed(self.data_dir) else {}
+        if current.get("version") == found["version"]:
+            return False
+        log.info("the testing browser: %s, Google's current %s - installing",
+                 current.get("version") or "none", found["version"])
+        self.start()
+        self.wait()
+        return self.state.get("state") == "done"
+
+    def keep(self, stop: threading.Event) -> None:
+        """THE LOOP (the user, 2026-12-20: "一直会给"): `keep_current` a minute after the start, then once a day,
+        until `stop` is set."""
+        if downloads_off():
+            return
+        pause = FIRST_LOOK_SECONDS
+        while not stop.wait(pause):
+            pause = LOOK_EVERY_SECONDS
+            try:
+                self.keep_current()
+                if self.state.get("state") == "failed":
+                    pause = AFTER_A_FAILURE_SECONDS
+            except Exception:
+                log.info("could not look for the testing browser's current version", exc_info=True)
+                pause = AFTER_A_FAILURE_SECONDS
 
     def remove(self) -> Dict[str, Any]:
         with self._lock:

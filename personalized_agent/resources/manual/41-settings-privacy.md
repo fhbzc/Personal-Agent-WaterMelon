@@ -1,30 +1,26 @@
 ---
 id: settings-privacy
-title: Settings, Privacy - what the agent listens to
-summary: The Privacy view has a switch for each thing the agent records - the window in front, the text on screen, pictures of slides, browser history, files, coding assistants - with what you lose without it and what it costs the computer. It also lists what the browser extension kept, to delete.
+title: Settings, Privacy - what the agent never reads
+summary: The Privacy view lists the websites, programs and folders or files the agent never reads, and the folders whose files it follows. Everything else it listens to is as built in.
 places:
   - main:settings|[data-settings-view="privacy"]
   - main:settings|#privacy-card
-  - main:settings|#web-kept-card
-settings: [listener_hide_credentials, listener_application_enabled, listener_screen_enabled, listener_screenshots_enabled, listener_browser_enabled, listener_filesystem_enabled, listener_integrations_enabled, listener_assistant_enabled, listener_assistant_content_tools]
+settings: [listener_website_denylist, listener_application_denylist, listener_privacy_paths, listener_watch_paths]
 ---
-## The switches
+## Never read
 
-All are on by default. Each one off, the agent knows less of what you do; each one on, the computer does more work. Each row says what is left without it and what it costs.
+Each list is added to one at a time, and each entry has its own **Remove**.
 
-- **Hide passwords and codes** - passwords, one-time codes and keys are cut out before anything is kept, and a screenshot showing one is not kept. Done on this computer; no model ever sees a password.
-- **Application monitoring** - which program and window you use. Off, the agent loses the most.
-- **Read what is on the screen** - the text of the window in front. The heaviest on the computer, and the one to turn off first if you would rather the agent did not read inside windows.
-- **Take pictures of slides and figures** - a picture of a window that holds more than text.
-- **Browser monitoring** - pages visited, from your browser's history.
-- **Filesystem monitoring** - files created and changed in the watched folders (not their contents).
-- **Application integrations** - richer detail from apps' own plugins.
-- **Assistant activity** and **Record conversations from** - work done with coding assistants such as Claude Code, and, for the assistants you tick, what you and it said.
+- **Websites** - type a site, such as example.com, and press Enter. Its pages, and those of its subdomains, are never recorded or read, and while one is open no picture of the screen is taken.
+- **Programs** - choose a program. It is never observed: not its window, not what is in it.
+- **Folders and files** - press **Add…** and pick one; a folder is kept out as a folder, a file as a file. Their contents are never read, and while one is open no picture of the screen is taken. See Privacy folders and private mode.
 
-Change a switch, then press **Save**.
+## Watched folders
 
-Finer lists - watched folders, applications and websites never to observe, windows never to read, privacy folders - are in **Settings > Others** under Listener. (Others is only in the Debugger build, run from the source - not in the installed program.) On a Mac, a card lists the macOS permissions to give, Full Disk Access first.
+Files created and changed in these folders are noted - their names, never their contents. By default they are your Desktop, Documents and Downloads; a folder you give a piece of work is watched too, while the work has it. Add any other folder you work in, such as a synced folder.
 
-## Kept from your browser
+Files you open are known wherever they are; files saved outside these folders are not.
 
-What the browser extension read and kept for the agent, newest first: each page's site, title, kind and a short look at what was kept. Search it, press **Delete** for one page, or **Delete all from** a site. After 30 days the agent keeps only a summary.
+Change a list, then press **Save**.
+
+On a Mac, a card lists the macOS permissions to give, Full Disk Access first.

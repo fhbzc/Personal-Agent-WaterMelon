@@ -1,5 +1,5 @@
-"""Every kind of lesson, learned from evidence (engine.py)."""
+"""What the user did, kept (evidence.py), and what they were doing at the time (moment.py)."""
 
-from .engine import LessonEngine
+from .evidence import UserActions
 
-__all__ = ["LessonEngine"]
+__all__ = ["UserActions"]

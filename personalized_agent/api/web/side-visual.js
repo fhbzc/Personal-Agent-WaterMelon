@@ -8,9 +8,6 @@
 /* Read from its own start; what may come after it: the answer's last line, its quick replies (two_speed.py REPLIES_NOTE). */
 const SIDE_VIEW_BLOCK = /^```view[^\n]*\n([\s\S]*?)```[ \t]*(?=\n|$)/;
 const SIDE_VIEW_KINDS = new Set(["bar", "line", "table", "timeline", "stat"]);
-/* Not a drawing of its own: marks the agent puts on a copy of a picture in the small screen, or a name it gives one
-   (side-board.js). */
-const SIDE_VIEW_EDITS = new Set(["marks", "name"]);
 const SIDE_SERIES_MOST = 4;
 
 /* An answer's words and its picture, the block taken out of the words. A block that is not readable, or not
@@ -24,7 +21,7 @@ function sideViewOf(text) {
   if (!found) return { words, view: null };
   let view = null;
   try { view = JSON.parse(found[1]); } catch (_err) { return { words, view: null }; }
-  if (!view || typeof view !== "object" || !(SIDE_VIEW_KINDS.has(view.kind) || SIDE_VIEW_EDITS.has(view.kind))) {
+  if (!view || typeof view !== "object" || !SIDE_VIEW_KINDS.has(view.kind)) {
     return { words, view: null };
   }
   const after = words.slice(at + found[0].length).trim();

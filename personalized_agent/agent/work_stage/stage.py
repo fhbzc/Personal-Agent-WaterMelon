@@ -69,18 +69,17 @@ CONTEXT_RECENT = 12
 #: How a session that could not begin for want of room was written into a project's context, before 2026-12-13.
 NO_ROOM_LINE = "A work session could not begin: no room"
 
-HOW_YOU_WORK = """HOW YOU WORK HERE (the user, 2026-11-22):
+HOW_YOU_WORK = """HOW YOU WORK HERE:
 - YOUR FOLDER is {folder}: what you make goes in its deliverables/ folder, what shows it is right in evidence/. The \
 user's own folders are yours to READ, never to write. To change code, copy it into your own folder first (a git \
 clone, or a copy without its build and dependency folders) and work there: what you hand over is the branch or \
 patch, what changed, and its tests - merging it back is the user's.
-- YOUR NOTEBOOK (the user, 2026-11-29: "这个事情有一个自己的记事本（或者他可以自己选择维持多本）"): this thing is yours from \
+- YOUR NOTEBOOK: this thing is yours from \
 start to end, one record book carried on whenever there is news. Keep NOTES.md in your folder - the goal, where it \
 stands, what was decided and why, what is left - read it first each time you take the work up again, and bring it \
 up to date before you end; more notebooks beside it if the work wants them.
 - DO WHAT A NORMAL SECRETARY WOULD. Where work.md and the project's md say nothing about a step a secretary would \
-first check with the boss - writing to someone in the user's name for the first time, money, something that cannot \
-be undone, a preference you cannot tell - prepare everything and ask for approval (request_action_approval, or \
+first check with the boss - money, something that cannot be undone, a preference you cannot tell - prepare everything and ask for approval (request_action_approval, or \
 ask_user) instead of doing it. Approved, go on; declined or unanswered, it is not done.
 - Only the accounts the user kept for you (use_account) and the Agents Society reach outside; paying is never \
 possible.
@@ -91,16 +90,23 @@ the user. Where the mds say nothing of a step a secretary would check first, it 
 - WAITING on someone, a file or a day? set_waiting, then end with your report: you are woken when it comes, or to \
 follow it up when it does not. WOKEN BECAUSE IT CAME, the wait is over: look at what came; whatever is still to come \
 (the other parts, or all of it when it was not what you waited for) - set_waiting again before your report.
-- ASKING SOMEONE (the user, 2026-12-01): when your own records, the search and the web cannot answer, someone may - \
-find_people finds whom by what they know and how they stand to the user, each with what passed with them; how to \
-ask people here is in asking.md (read_asking_rules - given with your first search). Whom, how many, how to ask and \
-how long to wait are yours to judge; each asked is a part of your wait (set_waiting); what came of it you note on them \
-(note_with_person), and what asking taught for next time in asking.md (note_asking_rule).
-- THE USER'S CALENDAR HERE IS THE TRUTH (the user, 2026-11-23): read it to find free times (calendar_read); keep it \
+- PEOPLE WHO CAN HELP: for each \
+thing, think who could help. Someone who knows often helps better and faster than the web, and help is more than an \
+answer: an introduction, a recommendation, their experience, a referral, a favour done for the user. find_people \
+finds whom by what they know and how they stand to the user, each with what passed with them; how to ask people here \
+is in asking.md (read_asking_rules - given with your first search). Whom, how many, whether to write and how, and how \
+long to wait are yours to judge - writing to someone for the first time too. Their agent on the Agents Society you \
+write to yourself (society_find_agent, society_write); someone not there: draft the message for the user to send as \
+they talk with them (WeChat, email), saying to whom and why them - its wait first on the user's sending, then on the \
+answer. Each asked is a part of your wait (set_waiting); woken by an answer, judge whether what came is enough - then \
+end the rest of the wait (waiting_done) and tell those still asked it is settled, with thanks; thank whoever helped. \
+What came of it you note on them (note_with_person), and what asking taught for next time in asking.md \
+(note_asking_rule).
+- THE USER'S CALENDAR HERE IS THE TRUTH: read it to find free times (calendar_read); keep it \
 up to date - add what is agreed (calendar_add), close what no longer holds (calendar_close, with why); never delete.
-- THE USER'S OWN EXAMPLES: find_examples gives 2-4 pieces of their own work matched to what you make and the \
-occasion (those matched to these to-dos are listed above, when there are any) - open them yourself. STYLE REFERENCES \
-ONLY: borrow their form (structure, layout, tone, length, how formal), never their content.
+- THE USER'S OWN EXAMPLES: find_examples searches pieces of their own work by its fields' groups and your words for \
+what you make - open them yourself. STYLE REFERENCES ONLY: borrow their form (structure, layout, tone, length, how \
+formal), never their content.
 - A DELIVERABLE THAT NEEDS REAL DESIGN (slides, a poster, a report's layout, a website, a complex figure): \
 design_loop - examples chosen by content and occasion (the user's own first - find_examples - then online ones you \
 search for), a spec, render it and look, at most 4 redesign rounds, each version kept.
@@ -217,8 +223,8 @@ class WorkStage:
             came_note=lambda thing, words: self._came_note(thing, words))
         self.snapshots = Snapshots(self.folder / "snapshots", clock=self.clock)
         #: THE USER'S EXAMPLE LIBRARY (learning/examples.py, item 9; the user, 2026-11-22, the redesign's section 12 -
-        #: set by the application): the 2-4 of their own examples that match a session's to-dos, given to its worker
-        #: and its reviewer; the sessions' `find_examples`. None: none is given.
+        #: set by the application): the sessions' `find_examples` - searched by the model itself (2026-12-13). None:
+        #: none is given.
         self.examples: Any = None
         #: THE PEOPLE AND THE ITEMS (the user, 2026-11-25; agent/states/): the people's cards for a session's opening
         #: (people_cards.py), and `lookups_for(project)` - the item and people lookups its run is offered
@@ -231,6 +237,9 @@ class WorkStage:
         #: the work scheduler over the projects, as before.
         self.classifier: Optional[Callable[..., Dict[str, Any]]] = None
         self.on_report: Optional[Callable[[Dict[str, Any]], None]] = None
+        #: A NEW WORK'S COLD START (agent/work/cold_start.py; the user, 2026-12-14): its thing's md, when empty, given
+        #: what of the earlier works may help it - before a session reads it (`_opening`).
+        self.cold_start: Optional[Callable[[str], Any]] = None
         self.on_woken: Optional[Callable[[str, str], None]] = None
         #: `on_news(thing, why)` - WHAT MAY HAVE COME, FOR THE WORK STEP TO JUDGE (the user, 2026-12-01): the thing
         #: marked, never opened, and a round begun. None: woken as before (`on_woken`).
@@ -624,6 +633,7 @@ class WorkStage:
         for one in items:
             read_also += self._read_also(projects.get(one["project"]) or {})
         # With the user's library: each item's references to judge (references.py; the user, 2026-11-23).
+        self.small.db = self.db
         done = self.small.run(items, rules, common, folder, list(dict.fromkeys(read_also)), library=self.examples)
         state = self._state()
         state["small"] = []
@@ -1048,49 +1058,10 @@ class WorkStage:
 
     def review_context(self, project: str, work: str = "") -> str:
         """THE USER'S RULES AND THE PROJECT'S CONTEXT, for a session's reviewer (reviewer.py): the project's md and
-        history doc, work.md and its history doc, the project's change log - its summary and latest entries - and the
-        user's own examples that match `work` (what the run does), for "does it look like the user's?" (item 9)."""
-        text = context_text(self.pictures, self.notes, project)
-        mine = self.examples_text(project, work, for_reviewer=True)
-        return text + ("\n\n" + mine if mine else "")
-
-    #: Of what is matched to the user's examples, at most so many characters.
-    MATCH_CHARS = 1200
-
-    def examples_text(self, project: str, what: str, for_reviewer: bool = False) -> str:
-        """THE USER'S OWN EXAMPLES THAT MATCH A PIECE OF WORK (learning/examples.py `find`, item 9): 2-4, each where it
-        is, how it is opened, its tier and tags - "" when there is no library or none matches. Style references only."""
-        if self.examples is None or not str(what or "").strip():
-            return ""
-        try:
-            title = str((self.pictures.picture(project).get("structured") or {}).get("title") or "") if project else ""
-        except Exception:
-            title = ""
-        try:
-            found = self.examples.find(f"{title} {_clip(what, self.MATCH_CHARS)}", project=project, most=4)
-        except Exception:
-            log.debug("the user's examples could not be looked in", exc_info=True)
-            return ""
-        if not found:
-            return ""
-        lines = []
-        for one in found:
-            tags = ", ".join(f"{key.replace('_', ' ')}: {value}" for key, value in (one.get("tags") or {}).items()
-                             if value)
-            lines.append(f"- [{one.get('id')}] {one.get('title')} - {one.get('tier_words')}"
-                         + (f" ({one['when']})" if one.get("when") else "") + f"; {tags}\n  where: {one.get('where')} "
-                         f"(open with {one.get('open_with')})")
-        if for_reviewer:
-            head = ("THE USER'S OWN EXAMPLES OF SUCH WORK (their example library - style references only): open one or "
-                    "two (read_file, or find_examples open=<id>) and ask DOES IT LOOK LIKE THE USER'S - its structure, "
-                    "layout, tone, length, how formal. Content carried over from an example is a problem.")
-        else:
-            # THE REFERENCE STEP'S CANDIDATES (references.py; the user, 2026-11-23): matched by type - each to be opened
-            # and judged for this task before it is used.
-            head = ("THE USER'S OWN EXAMPLES THAT MATCH THIS WORK - the references their library holds for it, matched "
-                    "by its type (find_examples for more) - candidates only: OPEN each and judge it for THIS task and "
-                    "occasion (judge_reference) before you use it; borrow a fitting one's form, never its content.")
-        return head + "\n" + "\n".join(lines) + "\n" + _refs.DATA_RULE
+        history doc, work.md and its history doc, the project's change log - its summary and latest entries. (The
+        references the run judged and used are given beside it - runner.py `_session_context`; the library is no longer
+        searched by code for it - the user, 2026-12-13.)"""
+        return context_text(self.pictures, self.notes, project)
 
     # -- the reports -------------------------------------------------------------------------------------------
     def _report(self, report: Dict[str, Any]) -> Dict[str, Any]:
@@ -1398,6 +1369,11 @@ class WorkStage:
                 folder = str(self.engine.folder_for(project, order.get("title") or project))
             except Exception:
                 folder = ""
+        if callable(self.cold_start) and not before:
+            try:
+                self.cold_start(project)
+            except Exception:
+                log.info("a work's cold start could not be had", exc_info=True)
         try:
             notes = self.pictures.notes(project).context(most_chars=4000)
         except Exception:
@@ -1417,13 +1393,12 @@ class WorkStage:
                  ("THE PROJECT'S CONTEXT:\n" + self._context_text(project)) if self._context_text(project) else "",
                  (f"WHERE THIS PROJECT'S WORK STOOD WHEN ITS SESSION LAST CLOSED ({before.get('closed_why')}):\n"
                   + str(before.get("last_state"))) if before.get("last_state") else "",
-                 # ITEM 9: the user's own examples that match these to-dos (learning/examples.py).
-                 self.examples_text(project, self._items_text(order)),
                  # THE PEOPLE IN IT (the user, 2026-11-25): who they are, what else is open with them - more with
                  # person_card and person_history.
                  self._people_text(project, order),
                  notes, common, HOW_YOU_WORK.format(folder=folder or "your own work folder")
-                 # THE REFERENCE STEP, for every to-do (references.py; the user, 2026-11-23).
+                 # REFERENCES, WHEN IT MAKES A DELIVERABLE - its own search, nothing held for them (references.py; the
+                 # user, 2026-12-13).
                  + "\n" + _refs.SESSION_RULE]
         return "\n\n".join(one for one in parts if one)
 
@@ -1442,10 +1417,9 @@ class WorkStage:
             came,                                           # (YOUR WAIT IS OVER ...) - once
             "NEXT IN THIS PROJECT - the work scheduler's choice, the most urgent first:\n" + self._items_text(order),
             ("SINCE YOU LAST WORKED ON IT, ITS CONTEXT GAINED:\n" + "\n".join(newer)) if newer else "",
-            self.examples_text(project, self._items_text(order)),
-            # THE REFERENCE STEP AGAIN, for these to-dos: a hand-over of its own (references.py).
-            "For these to-dos too, THE REFERENCE STEP first: find and judge a reference (find_examples, else the web; "
-            "judge_reference) before you use one - its form only. " + _refs.DATA_RULE,
+            # REFERENCES AGAIN, for what these to-dos make (references.py; the user, 2026-12-13).
+            "For what these to-dos make, look for references as far as you can (find_examples, else the web) and "
+            "judge each (judge_reference) before you use it - its form only. " + _refs.DATA_RULE,
             "End with your report: for each of these to-dos - done, draft ready, needs the user, or not done - with "
             "where it is and what is left. Then mark what you handed before that no longer matters "
             "(deliverables_obsolete) - it is folded away, never deleted."]))

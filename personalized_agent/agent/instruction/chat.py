@@ -259,14 +259,9 @@ class InstructionChat:
             debugger = False
         if installed:
             words = ["The installed program (packaged, set up by its installer)."]
-            words.append("Settings shows General, Display, Functions, Privacy, Shortcuts, Accounts and Usage - NOT "
-                         "Others. What the manual puts under Settings > Others (quiet hours, No notifications, task "
-                         "sounds, proactive messages, Quick reply in Chat, privacy folders, the listener lists) cannot "
-                         "be reached there: say so plainly, never send them to Others, and say what they can do "
-                         "instead if anything (asking the agent in the Chat, for example).")
         else:
-            words = ["Run from its source - the Debugger build, as a developer runs it.",
-                     "Settings has every view the manual names, Others included."]
+            # (NO OTHERS IN EITHER - the user, 2026-12-20: its lines deleted, "好".)
+            words = ["Run from its source - the Debugger build, as a developer runs it."]
         words.append("The Debugger tabs (Debugger, Work debugger, Resource debugger and the rest) are "
                      + ("there." if debugger else "not there - never send them to one."))
         return "\n".join(f"- {one}" for one in words)

@@ -19,7 +19,7 @@ import tempfile
 
 from support import TemporaryAgent
 
-from personalized_agent.common.events.models import KnowledgeEdge, ListenerEvent
+from personalized_agent.common.events.models import ListenerEvent
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "personalized_agent" / "api" / "web"
@@ -530,8 +530,8 @@ class AssistantTickListTests(unittest.TestCase):
             "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
             "<script>window.addEventListener('load',async()=>{let err='';"
             "const wait=()=>new Promise(r=>setTimeout(r,60));"
-            # The list is among the other settings: in Settings' Others view.
-            "try{settingsView('privacy');await loadSettings();await wait();" + steps
+            # The list is among the other settings: on General since 2026-12-21 (Privacy keeps what is never read).
+            "try{settingsView('general');await loadSettings();await wait();" + steps
             + "}catch(e){err=e.message;}"
             "const box=document.querySelector('.multi-choice');"
             "document.title=JSON.stringify({err:err,"
@@ -2076,29 +2076,12 @@ class DesktopConversationTests(unittest.TestCase):
         for panel in ("ov-hourly", "library-list", "settings-form", "calendar-surface"):
             self.assertNotIn(panel, page, "the conversation window shows only the conversation")
 
-    def test_a_project_is_added_with_a_plus(self) -> None:
-        """A + opens a title, a description and its folders - one or more,
-        each chosen in the machine's own dialog - and nothing else."""
-        html = (WEB / "index.html").read_text(encoding="utf-8")
-        for field in ("xp-plus", "xp-new-title", "xp-new-description",
-                      "xp-new-choose", "xp-new-create"):
-            self.assertIn(f'id="{field}"', html)
-        for gone in ('id="xp-new-project"', 'id="xp-new-work"', 'id="xp-new-start"'):
-            self.assertNotIn(gone, html)
-        js = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('{ action: "create", name, description, paths: [...xpNew.paths] }', js)
-        self.assertIn('id="xp-new-paths"', html)
-        self.assertIn("/api/settings/choose-directory", js)
-        # In the order of when each was last active - not moved by hand.
-        self.assertNotIn('draggable="true" data-xp-row=', js)
-        self.assertNotIn("/api/experience/order", js)
-        self.assertIn("last active", js)
+    # (A project added with a + went with the projects' list, b9f8c51b.)
 
     def test_the_learning_is_one_panel_not_a_button_a_project(self) -> None:
         """No project is learned by its own button any more (2026-10-21): the learning learns all of the user's
         work, by itself - and no Learning panel shows it (the user, 2026-11-23: "现在不需要有个explicit的学习面板了")."""
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertIn("what the agent does on each project", html)
         # One experience: no test, no switch between two.
         for gone in ('id="xp-build"', 'data-xp-scope', 'id="xp-update"', 'id="xp-test-bars"'):
             self.assertNotIn(gone, html)
@@ -3008,7 +2991,8 @@ class ChatFollowUpPanelTests(unittest.TestCase):
 
 
 class LessonsPanelTests(unittest.TestCase):
-    """The Lessons tab, and the Bad notification button on a notification."""
+    """The Bad notification button on a notification, and what waits. (The Lessons tab's kinds of past activity
+    went with the lessons engine, 2026-12-21.)"""
 
     def setUp(self) -> None:
         self.kind, self.engine = _javascript_engine()
@@ -3020,34 +3004,6 @@ class LessonsPanelTests(unittest.TestCase):
         page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
                       (web / "index.html").read_text(encoding="utf-8"))
         stub = {
-            "/api/lessons": {"kinds": [{
-                "kind": "notifications", "title": "Notification lessons",
-                "text": "SUMMARY: deletes market reminders.", "summary": "x",
-                "max_chars": 20000, "actions": 1, "waiting": 0,
-                "lessons": [{
-                    "id": "calact_1", "acted_at": "2026-10-07T10:00:00+00:00",
-                    "action": "bad_notification",
-                    "did": "Marked bad by user",
-                    "title": "Check the market", "why": "Not wanted at work.",
-                    "reasoned_at": "2026-10-07T10:01:00+00:00",
-                    "lesson": "Do not remind about markets during work hours.",
-                    "event": {"task": {"title": "Check the market",
-                                       "description": "ZEBRA full detail"},
-                              "notification": {"message": "Markets are open"}}},
-                    {
-                    # An edit, once read: its title, the user's words and
-                    # what it changed - before and after - are what is kept.
-                    "id": "calact_2", "acted_at": "2026-10-06T10:00:00+00:00",
-                    "action": "edit", "did": "Edited by user",
-                    "title": "Stretch", "why": "Mornings are for work.",
-                    "reasoned_at": "2026-10-06T10:01:00+00:00",
-                    "lesson": "Prefer afternoon reminders to move.",
-                    "event": {"task": {"title": "Stretch"},
-                              "after": {"title": "Stretch"},
-                              "user_said": "Not in the morning",
-                              "changes": [{"field": "time",
-                                           "before": "Mon 12 Oct 2026 09:00",
-                                           "after": "Mon 12 Oct 2026 14:00"}]}}]}]},
             "/api/notifications": {"notifications": [{
                 "id": "notif_1", "title": "Stand up", "message": "Time to move",
                 "kind": "info"}]},
@@ -3067,8 +3023,6 @@ class LessonsPanelTests(unittest.TestCase):
             "const wait=()=>new Promise(r=>setTimeout(r,60));"
             "try{" + steps + "}catch(e){err=e.message;}"
             "document.title=JSON.stringify({err,more,"
-            "lessons:document.querySelector('#lessons-kinds').textContent"
-            ".split(/[^!-~]+/).join(' ').trim(),"
             "toasts:[...document.querySelectorAll('#toast .toast-item')]"
             ".map(t=>t.textContent.split(/[^!-~]+/).join(' ').trim()),"
             "posted:window.__posted});});</script>")
@@ -3089,93 +3043,6 @@ class LessonsPanelTests(unittest.TestCase):
         self.assertEqual(result["err"], "")
         return result
 
-    def test_the_lessons_tab_shows_each_lesson_with_its_record(self) -> None:
-        result = self._run("await loadLessons();await wait();")
-        for words in ("Notification lessons", "Check the market",
-                      "Do not remind about markets during work hours.",
-                      "Not wanted at work.", "Marked bad by user"):
-            self.assertIn(words, result["lessons"])
-        # The record is not kept, so not shown.
-        self.assertNotIn("Complete record", result["lessons"])
-        # What the agent is given is not shown.
-        self.assertNotIn("What the agent is given", result["lessons"])
-
-    def test_the_learned_lessons_in_force_forming_and_how_each_action_was_read(self) -> None:
-        """From the lessons engine: what the agent is given, how sure and on
-        how many cases; what is forming and how far it has to go; each
-        action saying which lesson it backs; and the user's say."""
-        engine = {"lessons": [{"id": "les_a", "statement": "Do not remind about chat "
-                               "meetings until the time is set", "confidence": 0.83,
-                               "pinned": False, "cases": 4, "against": 1, "evidence": [
-                                   {"relation": "supports", "summary": "The user deleted "
-                                    "this event.\nTitle: talk", "why": "unconfirmed"}],
-                               "history": [{"at": "2026-10-10T08:00:00+00:00",
-                                            "why": "promoted"}]}],
-                  "forming": [{"id": "les_b", "statement": "Keep reminders short",
-                               "confidence": 0.6, "pinned": False, "cases": 1,
-                               "against": 0, "to_promote": 1.6, "evidence": [],
-                               "history": []}],
-                  "retired": [], "waiting": 2}
-        steps = (
-            "STUB['/api/lessons'].kinds[0].engine=" + json.dumps(engine) + ";"
-            "STUB['/api/lessons'].kinds[0].lessons[0].read=[{relation:'supports',"
-            "statement:'Do not remind about chat meetings until the time is set'}];"
-            "await loadLessons();await wait();"
-            "document.querySelector('[data-rule=\"les_a\"] [data-rule-op=\"pin\"]').click();"
-            "await wait();")
-        result = self._run(steps)
-        for words in ("Kept from your past activity", "Do not remind about chat meetings until the time "
-                      "is set", "83% sure", "4 cases, 1 against", "Forming",
-                      "Keep reminders short", "about 2 more to be kept",
-                      "2 of your edits not learned from yet", "Learn now", "What you did",
-                      "Backs: Do not remind about chat meetings"):
-            self.assertIn(words, result["lessons"])
-        self.assertEqual([json.loads(one["b"]) for one in result["posted"]
-                          if one["p"] == "/api/lessons/rule"],
-                         [{"id": "les_a", "op": "pin", "statement": ""}])
-
-    def test_what_you_did_is_a_status_not_a_button_and_its_titles_line_up(self) -> None:
-        """An action's badge says what the user did: clicking "Deleted by
-        user" asks nothing - it once shared the Delete button's class, so it
-        asked to delete, and was pushed right with the button, out of line."""
-        # The page's own styles, as the app serves them: the probe is read
-        # from a folder of its own, where the stylesheet is not.
-        css = (ROOT / "personalized_agent" / "api" / "web" / "styles.css").read_text(
-            encoding="utf-8")
-        steps = (
-            "const css=document.createElement('style');css.textContent=" + json.dumps(css)
-            + ";document.head.append(css);"
-            "STUB['/api/lessons'].kinds[0].engine={lessons:[],forming:[],retired:[],waiting:0};"
-            "STUB['/api/lessons'].kinds[0].lessons[0].action='delete';"
-            "STUB['/api/lessons'].kinds[0].lessons[0].did='Deleted by user';"
-            "document.querySelector('button[data-tab=\"lessons\"]').click();"
-            "await loadLessons();await wait();"
-            "document.querySelector('.lesson-act').click();await wait();"
-            "const box=document.querySelector('#lessons-kinds');"
-            "const xs=[...box.querySelectorAll('.lesson-did-title')]"
-            ".map(e=>Math.round(e.getBoundingClientRect().left));"
-            "box.append(' ASKED:'+!box.querySelector('.lesson-sure').hidden"
-            "+' XS:'+xs.join('_')+' ');"
-            "box.querySelector('button.lesson-delete').click();await wait();"
-            "box.append(' THEN:'+!box.querySelector('.lesson-sure').hidden+' ');")
-        result = self._run(steps)
-        said = result["lessons"]
-        self.assertIn("ASKED:false", said)
-        self.assertIn("THEN:true", said, "the button still asks")
-        # Learned from by the engine, an action is forgotten, not deleted.
-        self.assertIn("Forget this action?", said)
-        xs = re.search(r"XS:([0-9_]+)", said).group(1).split("_")
-        self.assertEqual(len(xs), 2)
-        self.assertEqual(len(set(xs)), 1, f"titles start at {xs}")
-        self.assertGreater(int(xs[0]), 0, "laid out, not hidden")
-
-    def test_an_edit_lesson_shows_what_it_changed(self) -> None:
-        result = self._run("await loadLessons();await wait();")
-        for words in ("Edited by user", "Stretch",
-                      "Time Mon 12 Oct 2026 09:00 Mon 12 Oct 2026 14:00",
-                      "Not in the morning", "Prefer afternoon reminders to move."):
-            self.assertIn(words, result["lessons"])
-
     def test_a_reminder_can_come_back_later(self) -> None:
         result = self._run(
             "await pollNotifications();await wait();"
@@ -3186,25 +3053,6 @@ class LessonsPanelTests(unittest.TestCase):
         self.assertEqual(len(later), 1)
         self.assertIn("notif_1", later[0]["b"])
         self.assertFalse(any("Time to move" in one for one in result["toasts"]))
-
-    def test_a_lesson_is_deleted_only_when_the_user_says_yes(self) -> None:
-        asked = self._run("await loadLessons();await wait();"
-                          "document.querySelector('.lesson-delete').click();"
-                          "await wait();")
-        self.assertIn("Delete this record?", asked["lessons"])
-        self.assertFalse([p for p in asked["posted"]
-                          if p["p"] == "/api/lessons/delete"])
-        kept = self._run("await loadLessons();await wait();"
-                         "document.querySelector('.lesson-delete').click();"
-                         "document.querySelector('.lesson-no').click();await wait();")
-        self.assertFalse([p for p in kept["posted"]
-                          if p["p"] == "/api/lessons/delete"])
-        gone = self._run("await loadLessons();await wait();"
-                         "document.querySelector('.lesson-delete').click();"
-                         "document.querySelector('.lesson-yes').click();await wait();")
-        sent = [json.loads(p["b"]) for p in gone["posted"]
-                if p["p"] == "/api/lessons/delete"]
-        self.assertEqual(sent, [{"kind": "notifications", "id": "calact_1"}])
 
     def test_what_waits_is_listed_by_title_and_opens_in_place(self) -> None:
         result = self._run(
@@ -6310,246 +6158,7 @@ class RunningOneHeartbeatAndSeeingItTests(unittest.TestCase):
         self.assertIn("Not run from here yet", result["text"])
 
 
-class TheExperiencePanelTests(unittest.TestCase):
-    """Each piece of work as stages, how the user works as principles and
-    patterns, and the agent working on it when started."""
-
-    GRAPH = {
-        "unit": {"id": "project-1", "kind": "project", "name": "The agent release"},
-        "tasks": [{"id": "task-a", "title": "Group tasks into projects"}],
-        "cards": [
-            {"id": "card_root", "parent_id": "", "depth": 0, "level": "root",
-             "title": "The agent release", "statement": "the release ships",
-             "status": "working", "type": "", "specification": [],
-             "checked_by": {}, "why": {}, "refs": []},
-            {"id": "card_rows", "parent_id": "card_root", "depth": 1,
-             "level": "deliverable", "title": "Project rows", "type": "code",
-             "statement": "the panel groups tasks by project",
-             "status": "working",
-             "specification": [{"requirement": "it opens on one click",
-                                "source": "the user said: '一点就开'"}],
-             "checked_by": {"by": "user", "what": "clicks a row"},
-             "why": {"why": "the panel is read by project", "from": "inferred"},
-             "refs": []}],
-        "stages": [
-            {"id": "stage_1", "task_id": "task-a", "card_id": "card_rows",
-             "kind": "execution", "medium": "code", "summary": "built the rows",
-             "deliverable": {"excerpt": "rows"}, "evaluation": {}, "states": ["s1"],
-             "began": "2026-10-04T10:00:00+00:00", "created_at": "x",
-             "written_by": {"model": "claude-x", "provider": "anthropic"}},
-            {"id": "stage_2", "task_id": "task-a", "card_id": "card_rows",
-             "kind": "evaluation", "medium": "code", "summary": "rejected",
-             "deliverable": {}, "states": ["s2"],
-             "evaluation": {"verdict": "rejected", "criteria": ["it expands"],
-                            "words": ["还是没显示"]},
-             "found_by": {"words": ["expand", "rows"], "places": [".js", "web"]},
-             "natures": [{"id": "rec_9", "title": "Judges rows by opening them",
-                          "kind": "work", "aspect": "evaluation", "pattern": "",
-                          "example": {"what": "the project rows, opened one by one",
-                                      "references": [{"location": "C:/w/rows.png"}]}}],
-             "began": "2026-10-04T11:00:00+00:00", "created_at": "x",
-             "written_by": {"model": "claude-x", "provider": "anthropic"}}],
-        "edges": [{"source": "stage_2", "target": "stage_1", "kind": "evaluates"}],
-    }
-    TREE = {"principles": [{"id": "principle_1", "statement": "Judges on the real thing",
-                            "detail": "d", "support": 9,
-                            "written_by": {"model": "claude-x"},
-                            "patterns": [{"id": "pattern_1",
-                                          "statement": "Tries it by hand",
-                                          "support": 9, "written_by": {},
-                                          "members": [{"id": "rec_1",
-                                                       "title": "Tried the rows",
-                                                       "written_by": "claude-y"}]}]}],
-            "unplaced": [], "records": 9, "links": 3}
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def test_the_projects_and_the_agents_work_and_no_learned_graph(self) -> None:
-        """What was learned of the user's own work is not drawn on the Work
-        tab (2026-10-18): the panel is the agent's own Work on the project."""
-        web = ROOT / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        script = (web / "app.js").read_text(encoding="utf-8")
-        stub = {
-            "/api/experience": {"stages": 2, "patterns": 1, "principles": 1,
-                                "links": 3, "building": {},
-                                "units": [{"id": "project-1", "kind": "project",
-                                           "name": "The agent release",
-                                           "stages": 2, "pending": 0,
-                                           "tasks": [],
-                                           "learning": {"until": "2026-10-05T10:00:00",
-                                                        "learned_at": "2026-10-05T10:00:00",
-                                                        "tokens": 12345, "calls": 7}},
-                                          {"id": "task-new", "kind": "task",
-                                           "name": "Never learned", "stages": 0,
-                                           "pending": 3, "tasks": [], "learning": {}},
-                                          {"id": "work-1", "kind": "new project",
-                                           "name": "For the agents", "stages": 0,
-                                           "pending": 0, "tasks": [], "learning": {}}]},
-            "/api/experience/graph": self.GRAPH,
-            "/api/experience/all": {"units": [self.GRAPH]},
-            "/api/experience/patterns": self.TREE,
-            "/api/experience/nature": {
-                "id": "rec_9", "title": "Judges rows by opening them",
-                "summary": "opens each row before accepting it",
-                "example": {"what": "the project rows, opened one by one",
-                            "references": [{"location": "C:/w/rows.png", "what": "the rows"}]},
-                "pattern": {"id": "pattern_9", "statement": "Tries it by hand",
-                            "last_active": "2026-10-04T11:00:00+00:00"},
-                "principle": {"id": "principle_9", "statement": "Judges on the real thing",
-                              "last_active": "2026-10-04T11:00:00+00:00"},
-                "lessons": [{"id": "stage_2", "kind": "evaluation",
-                             "summary": "rejected", "began": "2026-10-04T11:00:00"}],
-                "body": "the whole record", "source": "experience"},
-            "/api/work/folders": {"folders": ["C:/w/paper"],
-                                  "warning": "Agents can create, change and delete any file"},
-            "/api/work/limits": {"defaults": {"minutes": 45, "tokens_in": 8000000,
-                                              "tokens_out": 400000, "calls": 200}},
-            "/api/work/tree": {
-                "unit": {"id": "project-1", "name": "The agent release"},
-                "cards": [{"id": "wc_root", "parent_id": "", "depth": 0, "level": "root",
-                           "title": "Write the notes", "statement": "notes exist",
-                           "status": "working", "type": "", "specification": [],
-                           "checked_by": {}, "why": {}, "refs": []},
-                          {"id": "wc_notes", "parent_id": "wc_root", "depth": 1,
-                           "level": "deliverable", "title": "The notes",
-                           "statement": "notes.md says hello", "status": "done",
-                           "type": "document", "specification": [],
-                           "checked_by": {"by": "agent", "what": "read it"},
-                           "why": {}, "refs": []}],
-                "stages": [{"id": "ws_1", "card_id": "wc_notes", "task_id": "project-1",
-                            "kind": "execution", "medium": "document",
-                            "summary": "wrote the notes", "states": [],
-                            "began": "2026-10-06T10:00:00+00:00",
-                            "evaluation": {"verdict": "accepted",
-                                           "words": ["it says hello"]},
-                            "work": {"decision": {"about": "what to write",
-                                                  "chose": "a greeting", "by": "agent"}},
-                            "notes": {"proposals": [{"summary": "write hi"},
-                                                    {"summary": "write hello"}],
-                                      "reviews": [
-                                          {"verdict": "revise", "on": "the proposal",
-                                           "round": 1, "change": "say hello",
-                                           "comments": [{"say": "greet properly",
-                                                         "because": ["stage_9"]}]},
-                                          {"verdict": "approve", "on": "the proposal",
-                                           "round": 2, "comments": []},
-                                          {"verdict": "accepted", "on": "the result",
-                                           "checked": ["notes.md"],
-                                           "comments": [{"say": "it says hello",
-                                                         "because": ["own judgement"]}]}]}}],
-                "edges": []},
-            "/api/work/runs": {"runs": [{
-                "id": "run_1", "alive": False, "status": "not finished",
-                "continuable": True, "instruction": "",
-                "folder": "C:/w/agent_work/x", "started_at": "2026-10-04T12:00:00",
-                "plan": {"contract": {"goal": "the goal", "scope": ["the rows"],
-                                      "deliverables": [{"card": "card_1",
-                                                        "title": "Project rows",
-                                                        "statement": "rows group"}]},
-                         "deck": {"finished": False, "title": "Rows",
-                                  "deliverables": [{"name": "The panel",
-                                                    "location": "C:/w/agent_work/x/panel.js",
-                                                    "what": "groups tasks"}]},
-                         "todo": {"next": ["finish the panel"], "open": [], "blocked": []},
-                         "decisions": [{"about": "the order", "chose": "by date",
-                                        "over": "by name", "why": "newest first",
-                                        "support": "strong", "because": ["stage_1"]}],
-                         "rounds": [{"n": 1, "card": "Project rows",
-                                     "objective": "draw the rows",
-                                     "progress": "advanced", "stage": "stage_2"}],
-                         "sessions": [{}], "total": {"calls": 3, "tokens_in": 100,
-                                                     "tokens_out": 20}},
-                "final": {"reason": "the call limit"},
-                "log": [{"at": "2026-10-04T12:00:01", "what": "plan"}]}]},
-        }
-        harness = (
-            "<script>const STUB=" + json.dumps(stub) + ";"
-            "window.__asked=[];"
-            "window.fetch=(u)=>{const p=String(u).split('?')[0];window.__asked.push(p);"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + script + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';let out={};"
-            "try{await loadExperience(true);"
-            "out.units=document.querySelector('#xp-units').textContent.replace(/\s+/g,' ');"
-            "window.__asked.length=0;"
-            "out.graph=['xp-graph','xp-stage'].map((id)=>{const e=document.getElementById(id);"
-            "  return [e.hidden,e.innerHTML.trim()];});"
-            "out.title=document.querySelector('#xp-graph-title').textContent;"
-            "out.gone=['xp-all','xp-patterns','xp-pattern-card','xp-prompts','xp-all-prompts']"
-            "  .filter((id)=>document.getElementById(id)).length;"
-            "document.querySelector('#xp-units [data-xp-unit=\\\"task-new\\\"]')"
-            "  .dispatchEvent(new MouseEvent('click',{bubbles:true}));"
-            "await new Promise((r)=>setTimeout(r,50));"
-            "out.chosen=document.querySelector('#xp-units .xp-unit.selected').textContent.replace(/\s+/g,' ');"
-            "out.asked=window.__asked.slice();"
-            "out.work=document.querySelector('#xp-work').textContent.replace(/\s+/g,' ');"
-            "out.workRows=document.querySelectorAll('#xp-work-tree [data-xp-card]').length;"
-            "out.limits=['minutes','tokens_in','tokens_out','calls'].map((n)=>(document.getElementById('xp-limit-'+n)||{}).value);"
-            "document.querySelector('#xp-work-tree [data-xp-stage=\\\"ws_1\\\"]')"
-            "  .dispatchEvent(new MouseEvent('click',{bubbles:true}));"
-            "out.workStage=document.querySelector('#xp-work-stage').textContent.replace(/\s+/g,' ');"
-            "}catch(e){err=String(e&&e.stack?e.stack:e);}"
-            "document.title=JSON.stringify({error:err,out:out});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-        match = re.search(r"<title>(.*?)</title>", completed.stdout or "", re.S)
-        self.assertIsNotNone(match, "the page never finished rendering")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["error"], "", result["error"])
-        out = result["out"]
-        # One list: no PROJECT / FOLDER labels to tell them apart.
-        self.assertNotIn("PROJECT", out["units"])
-        # No row is learned by its own button any more (2026-10-21): Work's
-        # Learning panel learns all of the user's work.
-        for gone in ("Update learning", "Start learning", "Update by itself",
-                     "tokens spent learning it"):
-            self.assertNotIn(gone, out["units"])
-        # The learned stages are not drawn - neither the picture nor a stage
-        # of it - and the project is still headed by its name.
-        self.assertEqual(out["graph"], [[True, ""], [True, ""]])
-        self.assertTrue(out["title"].strip())
-        # One piece of work at a time: no picture of all of them, no prompts,
-        # no tree of principles (that is on the overview now).
-        self.assertEqual(out["gone"], 0)
-        # Choosing another redraws only its own part - the list is not asked
-        # for again.
-        self.assertIn("Never learned", out["chosen"])
-        self.assertNotIn("/api/experience", out["asked"])
-        self.assertIn("Start working on this", out["work"])
-        # A run: the contract in force on top, unfolded; its results - the
-        # slides and where each deliverable is - then what is left and the
-        # decisions made for you; paused, it can be continued.
-        for said in ("The results - not finished", "Show the slides",
-                     "C:/w/agent_work/x/panel.js", "groups tasks",
-                     "To do", "finish the panel", "Contract in force main Goal: the goal",
-                     "Decisions made for you (1)", "strongly backed by your past work",
-                     # Tokens in and out, apart.
-                     "Continue", "the call limit", "100 in · 20 out"):
-            self.assertIn(said, out["work"])
-        # The agents' own work: the folders they may change, said plainly;
-        # the limits; their tree; and every review of a stage.
-        self.assertIn("C:/w/paper", out["work"])
-        self.assertIn("delete any file", out["work"])
-        self.assertEqual(out["limits"], ["45", "8000000", "400000", "200"])
-        self.assertEqual(out["workRows"], 2)
-        self.assertIn("Proposed 2 times", out["workStage"])
-        self.assertIn("revise · on the proposal (round 1) greet properly - stage_9",
-                      out["workStage"])
-        self.assertIn("accepted · on the result", out["workStage"])
-        self.assertIn("Looked at: notes.md", out["workStage"])
+# (The Work page's own panel test went with the page - the user, 2026-12-15: "我现在没有work 页面了，删掉".)
 
 
 class NatureExamplesPanelTests(unittest.TestCase):

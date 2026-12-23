@@ -1,5 +1,5 @@
 """What a run keeps of what was said: THE FULL TRANSCRIPT - every model call
-of the builder and the reviewer, whole and laid out to be read, in numbered
+of the agent and its monitor, whole and laid out to be read, in numbered
 plain-text files beside the live session, in the project's one folder of run
 logs - a folder per run, named by when it started - locked from the agents'
 own tools, out of every version, and opened from the page; the live
@@ -21,7 +21,7 @@ from test_work_runs import _TwoAgents
 
 
 class _Counted(_TwoAgents):
-    """The two agents, each answer with what it cost: 100 tokens in, 7 out."""
+    """The quick agent, each answer with what it cost: 100 tokens in, 7 out."""
 
     def invoke(self, request, role=""):
         reply = super().invoke(request, role)
@@ -36,8 +36,8 @@ LONG_CODE = ("import json\n"
 
 
 class _LongArgument(_Counted):
-    """The work agent's round begins with run_python and a long piece of
-    code - longer than any line of the session shows."""
+    """The quick agent's first turn begins with run_python and a long piece
+    of code - longer than any line of the session shows."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -45,10 +45,9 @@ class _LongArgument(_Counted):
 
     def invoke(self, request, role=""):
         from personalized_agent.models.base import ToolCall
-        first = request.messages[0]["content"]
-        first = first if isinstance(first, str) else json.dumps(first)
-        if ("You review a work agent" not in request.system and "WORK ONE ROUND" in first
-                and not self.ran and len(request.messages) == 1):
+        last = request.messages[-1]["content"]
+        if ("on your own" in (request.system or "") and isinstance(last, str) and not self.ran
+                and "WRITE THE README" not in last and "BEFORE YOU START THIS WORK" not in last):
             self.ran = True
             self.asked.append(request)
             reply = self._reply("", [ToolCall(id="c0", name="run_python",
@@ -96,7 +95,7 @@ class _Base(unittest.TestCase):
 #: the run, when it started and finished in local time with the offset, how
 #: long it took, the model and the tokens in and out.
 HEADER_BLOCK = re.compile(
-    r"^={80}\nCALL #(\d+) · (BUILDER|REVIEWER) · ([^\n]+)\n"
+    r"^={80}\nCALL #(\d+) · (BUILDER|REVIEWER|MONITOR) · ([^\n]+)\n"
     r"started  (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d)\n"
     r"finished (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d) \(([^)]+)\)\n"
     r"model (\S+) · input ([\d,]+) tokens · output ([\d,]+) tokens\n={80}$", re.M)
@@ -138,11 +137,13 @@ class TheFullTranscriptTests(_Base):
         headers = HEADER_BLOCK.findall(text)
         self.assertEqual(len(headers), len(models.asked))
         self.assertEqual([int(one[0]) for one in headers], list(range(1, len(headers) + 1)))
-        self.assertEqual({one[1] for one in headers}, {"BUILDER", "REVIEWER"})
+        # The quick agent's calls - and its monitor's. (The reviewer's, and the contract, the final review, the
+        # deck and the slides, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
+        whos = {one[1] for one in headers}
+        self.assertIn("BUILDER", whos)
+        self.assertLessEqual(whos, {"BUILDER", "MONITOR"})
         parts = {one[2].strip() for one in headers}
-        for part in ("contract", "round 1", "final review", "deck"):
-            self.assertIn(part, parts)
-        self.assertTrue(any(one.startswith("slides of v") for one in parts), parts)
+        self.assertIn("turn 1", parts)
         times = [(one[3], one[4]) for one in headers]
         self.assertTrue(all(begun <= ended for begun, ended in times))
         self.assertEqual([one[0] for one in times], sorted(one[0] for one in times),
@@ -155,11 +156,10 @@ class TheFullTranscriptTests(_Base):
         # their arguments a key a line.
         self.assertEqual(text.count("=== INPUT ==="), len(headers))
         self.assertEqual(text.count("=== OUTPUT ==="), len(headers))
-        self.assertIn("You review a work agent", text)
-        self.assertIn("DRAFT THE CONTRACT", text)
+        self.assertIn("write the notes", text)
         self.assertIn("[tool result for c1]\n  written: ", text)
         self.assertIn("[tool call write_file id=c1]\n  path: notes.md\n  content: hello", text)
-        self.assertIn('"verdict": "approve"', text)
+        self.assertIn('"done": true', text)
         # What a conversation sends again is written again, whole, and said
         # to be sent before; what is new is marked so.
         self.assertRegex(text, r"--- message 1 of \d+ · user \(sent before, in #\d{4}\) ---")
@@ -392,7 +392,7 @@ class TheProjectsLogFolderTests(_Base):
 
     def test_a_run_from_before_reads_and_goes_on_where_its_logs_were(self) -> None:
         from personalized_agent.agent.work.runner import NOT_FINISHED, WorkRuns
-        models = _Counted()
+        models = _Counted(rounds_to_complete=50)
         self.app.work.models = models
         said = self.app.work.start(self.unit, "write the notes",
                                    limits={"calls": 8, "minutes": 0, "tokens": 0})
@@ -512,10 +512,10 @@ class LockedFromTheAgentsTests(_Base):
         self.assertIn("locked", tools.call("delete_file", {"path": relative})["error"])
         self.assertIn("locked", tools.call("delete_file", {"path": "run_logs"})["error"])
         self.assertEqual(kept.read_text(encoding="utf-8"), before)
-        # And the run's own tools - the builder's and the reviewer's - hold
-        # the project's run logs locked, and where an older run kept its own.
+        # And the run's own tools hold the project's run logs locked, and where an older run kept its own. (The
+        # reviewer's went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
         run = self.app.work._running[said["run"]]
-        for held in (run.tools.locked, run.review_tools.locked):
+        for held in (run.tools.locked,):
             held = [Path(one).resolve() for one in held]
             self.assertIn((Path(said["folder"]) / "run_logs").resolve(), held)
             self.assertIn((Path(said["folder"]) / "runs" / said["run"] / ".session").resolve(),
@@ -567,9 +567,9 @@ class EveryLineWholeTests(_Base):
         self.assertIn(LONG_CODE, full)
         self.assertIn("THE LAST LINE OF THE CODE", full)
         self.assertIn("returncode", full)
-        # A model's answer in full too, and the reviewer's verdicts.
+        # A model's answer in full too.
         turn = next(e for e in events if e["kind"] == "turn" and e["who"] == "worker"
-                    and "DRAFT" not in e["text"] and "full" in e.get("detail", {}))
+                    and "full" in e.get("detail", {}))
         self.assertTrue(turn["detail"]["full"])
         # Read back from the run's folder the same.
         from personalized_agent.agent.work.runner import read_session
@@ -579,8 +579,9 @@ class EveryLineWholeTests(_Base):
 
     def test_a_long_note_is_kept_whole(self) -> None:
         from personalized_agent.agent.work.runner import _note_as_event
+        # (A contract reviewed went with the thorough way, 2026-12-16: "thorough 可以都删掉"; packages refused, each why.)
         comments = [f"comment {n}: " + "a long reason " * 30 for n in range(6)]
-        entry = {"what": "contract reviewed", "verdict": "revise", "comments": comments}
+        entry = {"what": "packages refused", "why": comments}
         short = _note_as_event(entry)
         whole = _note_as_event(entry, whole=True)
         self.assertNotIn(comments[5], short[2])

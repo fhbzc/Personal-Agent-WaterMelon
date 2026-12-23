@@ -387,7 +387,7 @@ function growthNotes(said) {
       <div class="gr-note-label">The agent's evaluation</div>
       <p class="gr-note-text">${growthEscape(off ? "Growth is turned off." : "No evaluation yet.")}</p>
       <p class="gr-note-plain">${growthEscape(off
-        ? "The agent no longer evaluates your days. Your attributes still show what your own data counts. Turn it on in Settings > Functions."
+        ? "The agent no longer evaluates your days. Your attributes still show what your own data counts. Turn it on in Settings > Usage."
         : "After a day at the computer, the agent writes a few words on it the next morning, and moves your attributes a little.")}</p>
     </div>`;
   }
@@ -398,7 +398,7 @@ function growthNotes(said) {
       <div class="gr-note-label"><span>The agent's evaluation</span> · <span class="gr-note-day">${growthEscape(growthDate(latest.day))}</span></div>
       <p class="gr-note-text gr-said">${growthEscape(latest.text)}</p>
       ${growthChips(said, latest.deltas)}
-      ${said.on === false ? `<p class="gr-note-plain">${growthEscape("Growth is turned off: no new evaluations. Turn it on in Settings > Functions.")}</p>` : ""}
+      ${said.on === false ? `<p class="gr-note-plain">${growthEscape("Growth is turned off: no new evaluations. Turn it on in Settings > Usage.")}</p>` : ""}
     </div>
     ${earlier.length ? `<div class="gr-ticker" tabindex="0" aria-roledescription="ticker" aria-label="Earlier evaluations">
       <div class="gr-ticker-head"><span>Earlier evaluations</span>

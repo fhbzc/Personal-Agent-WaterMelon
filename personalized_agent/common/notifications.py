@@ -5,7 +5,10 @@ operating system's notification centre: one of this agent's interruptions is a
 template with options attached, and a system notification can carry none of
 them. Sending both put the same words on screen twice - once answerable, once
 not - and the one the user reached first was usually the one they could do
-nothing with.
+nothing with. SAVE WHILE THE SIDE PANEL IS PUT AWAY (the user, 2026-12-18): then
+the desktop has the system pop it instead, and nothing else does - a press opens
+its card in the panel (ui/desktop.py `_pop_by_the_system`,
+platform_layer/system_notice.py).
 
 
 Data Heartbeat failures must be visible, but a heartbeat that runs every five
@@ -45,10 +48,15 @@ NOT_A_TRIGGER_AT_ALL = "None: sent by the application"
 # YOU (a question, a click, something only they can do), WORK DONE (a result to look at, nothing asked), WORK UPDATE
 # (how it goes, what it waits on from others).
 NEEDS_YOU, WORK_DONE, WORK_UPDATE = "Needs you", "Work done", "Work update"
+#: WHAT THE AGENT SAYS OF ITSELF, A KIND OF ITS OWN (the user, 2026-12-19: "这个的category 要专门是chat initiated by
+#: model 之类的" - "你这种是单独一类" - "就叫agent chat"; 2026-12-21, a check on a friend shown as "Recommended
+#: content": "我不是早就说了，新开一个类别吗"): every chat the agent opens of itself (agent_chat), a find in it or not -
+#: the morning's news and the other content it recommends stay "Recommended content".
+AGENT_CHAT = "Agent chat"
 #: The notification model's word for a card (agent/notify_model/decide.py "kind"), as its category.
 WORK_KINDS = {"needs_you": NEEDS_YOU, "done": WORK_DONE, "update": WORK_UPDATE}
-CATEGORIES = ("Heads up", NEEDS_YOU, "Recommended content", "Summaries", "Overview", "Report", "Reminders", WORK_DONE,
-              WORK_UPDATE)
+CATEGORIES = ("Heads up", AGENT_CHAT, NEEDS_YOU, "Recommended content", "Summaries", "Overview", "Report", "Reminders",
+              WORK_DONE, WORK_UPDATE)
 #: THE LINE BESIDE THE AVATAR, a row a kind in this order (the user, 2026-11-07: "应该是分行 X
 #: notification / X summary / X recommendation ... 按照这个顺序，每行不同的颜色"): its name, the
 #: groups of the list it counts, its words.
@@ -57,6 +65,8 @@ LINE_KINDS = (("notifications", ("Report", "Reminders", NEEDS_YOU, WORK_DONE, WO
               ("summaries", ("Summaries", "Overview"), ("{0} summary", "{0} summaries")),
               # What the user should know now, said by the judgment system's heads-up (heartbeat/judgment/).
               ("headsup", ("Heads up",), ("{0} heads-up", "{0} heads-ups")),
+              # What the agent opened a chat about, of itself (AGENT_CHAT).
+              ("agentchat", (AGENT_CHAT,), ("{0} agent chat", "{0} agent chats")),
               ("recommendations", ("Recommended content",),
                ("{0} recommendation", "{0} recommendations")))
 
@@ -77,7 +87,13 @@ def category_of(row: Dict[str, Any]) -> str:
             metadata = json.loads(metadata or "{}")
         except ValueError:
             metadata = {}
-    if metadata.get("heads_up"):
+    # BY WHO SENT IT, where the sender settles it (the user, 2026-12-16: "这个就行了" - the categories were a muddle:
+    # the calendar's reminders under "Needs you", a scam warning and the agent's own chats under "Reminders"): its
+    # sender as the delivery outlet kept it (delivery/outlet.py).
+    delivery = metadata.get("delivery")
+    sender = str(delivery.get("sender") or "") if isinstance(delivery, dict) else ""
+    # A scam warning of the judgment system's is a heads-up too.
+    if metadata.get("heads_up") or metadata.get("scam"):
         return "Heads up"
     if metadata.get("report"):                 # the report at the user's times (agent/reports.py; the user,
         return "Report"                         # 2026-11-19: "report的类型变成report, 而不是other")
@@ -85,8 +101,15 @@ def category_of(row: Dict[str, Any]) -> str:
         return "Overview"
     if metadata.get("summary"):
         return "Summaries"
+    # A CHAT THE AGENT OPENS OF ITSELF, ITS OWN KIND (AGENT_CHAT) - a find in it or none; content it recommends
+    # otherwise, the morning's news among it, is "Recommended content".
+    if metadata.get("agent_chat") or sender == "agent_chat":
+        return AGENT_CHAT
     if metadata.get("recommended"):
         return "Recommended content"
+    # A calendar reminder at its time is a reminder, whatever the notification model called its card.
+    if sender == "calendar_reminder":
+        return "Reminders"
     if row.get("kind") == "proactive":
         return "Reminders"
     # THE WORK'S, BY WHAT IT ASKS OF THE USER: as the card's maker said it, else by what it carries.
@@ -313,8 +336,7 @@ class NotificationService:
         question: Optional[Dict[str, Any]] = None,
         level: str = POP,
     ) -> Optional[Notification]:
-        if not bool(self.config.get("notifications_enabled", True)) and not force:
-            return None
+        # (NO MASTER SWITCH - the user, 2026-12-20: notifications always on; "No notifications" keeps them in the list.)
         metadata = dict(metadata or {})
         metadata["level"] = COLLAPSE if level == COLLAPSE and kind not in ALWAYS_POP else POP
         if self.moment_now is not None:
@@ -334,6 +356,11 @@ class NotificationService:
             log.debug("suppressed duplicate notification %s", dedupe_key)
             return None
 
+        # WHERE TO MEND IT, SAID IN ITS WORDS (the user, 2026-12-21, "Heartbeat paused": "你不是应该在notification里指向
+        # setting -> general 加model的部分吗"): its hint was kept and shown nowhere - under the words, the place named
+        # ("Settings > General > Models") is a button that opens it (goto.js).
+        if action_hint and action_hint.strip() and action_hint.strip() not in message:
+            message = f"{message.rstrip()}\n{action_hint.strip()}"
         notification = Notification(
             title=title, message=message, kind=kind, dedupe_key=dedupe_key,
             action_hint=action_hint, metadata=metadata,

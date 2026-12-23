@@ -76,13 +76,14 @@ class KeptInTheFileInsteadTests(unittest.TestCase):
         manager.delete("model.key")
         self.assertIsNone(manager.get("model.key"))
 
-    def test_the_agent_starts_with_its_identity(self) -> None:
+    def test_the_agent_starts(self) -> None:
+        # It no longer stores an identity key at start - the key went with the application
+        # protocol (the user, 2026-12-16: "删掉吧") - so the start asks the keychain to keep
+        # nothing; it still starts with a keychain that refuses.
         from support import TemporaryAgent
-        agent = TemporaryAgent()            # stored its identity key: did raise
+        agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
-        self.assertGreaterEqual(self.keychain.asked_to_keep, 1)
-        self.assertNotEqual(agent.app.credentials.backend, "keyring")
-        self.assertIsNotNone(agent.app.identity)
+        self.assertIsNotNone(agent.app.credentials)
 
 
 class NotSignedByADeveloperTests(unittest.TestCase):

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS side_reads (
 #: The row that keeps from when unread is counted: everything said before it is read.
 SINCE = "*since*"
 #: Said by the application, or marks: never unread.
-NOT_SAID = {"notification_answer", "compacted", "work_handover", "screen_approved", "command_approved"}
+NOT_SAID = {"notification_answer", "compacted", "work_handover", "screen_approved", "command_approved", "browser_approved"}
 
 
 def _now(now: Optional[datetime] = None) -> str:
@@ -92,6 +92,20 @@ def unread(db: Any, chat: str, notes: str) -> Dict[str, Any]:
     return out
 
 
+def said_after(db: Any, chat: str, notes: str, after: str) -> bool:
+    """NEW SINCE THE PANEL WAS PUT AWAY (the user, 2026-12-23: "现在这个蓝点，好像没新消息呀"; "打开一次侧边面板之后蓝点就灭";
+    "注意notification和chat两个面板都是的"): whether the agent said anything unread in either view - an answer in the Chat,
+    a card in Notifications - after `after` (UTC, ISO). The dot on the panel's tab at the screen's edge."""
+    views = [ident for ident in (chat, notes) if ident]
+    if not views or not after:
+        return False
+    marks = ",".join("?" * len(views))
+    rows = db.query(f"SELECT role, content, metadata FROM messages WHERE conversation_id IN ({marks}) AND created_at > ? "
+                    "AND role = 'assistant' AND id NOT IN (SELECT message_id FROM side_reads) ORDER BY created_at",
+                    (*views, max(str(after), since(db))))
+    return any(counts_as_said(row["role"], row["content"], row["metadata"]) for row in rows)
+
+
 def mark(db: Any, ids: Iterable[str] = (), notes: Iterable[str] = (), notes_conversation: str = "",
          now: Optional[datetime] = None) -> int:
     """Read: these messages - and the messages of these notifications (a card known by its notification)."""
@@ -113,4 +127,4 @@ def mark(db: Any, ids: Iterable[str] = (), notes: Iterable[str] = (), notes_conv
         return int(conn.total_changes - before)
 
 
-__all__ = ["SCHEMA", "since", "unread", "mark", "counts_as_said", "ensure"]
+__all__ = ["SCHEMA", "since", "unread", "said_after", "mark", "counts_as_said", "ensure"]

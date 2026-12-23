@@ -279,8 +279,11 @@ class TheReferenceStepForChatWorkTests(unittest.TestCase):
             owner=SimpleNamespace(db=None, work_stage=None, save=lambda run: None), plan=plan,
             instruction="Review the grant abstract for the coral group", id="run_new", folder=folder)
 
-    def test_a_hand_over_waits_for_a_judged_reference_as_a_sessions(self) -> None:
+    def test_the_judge_is_given_and_nothing_is_held_for_a_reference(self) -> None:
+        """A WORK FROM THE CHAT judges its references as a session's does - and, since 2026-12-13 ("但是不强制检查"),
+        hands over with none: no hold on hand_over, no earlier work offered by code, no refusal at its end."""
         from personalized_agent.agent.work.runner import Run
+        from personalized_agent.agent.work_stage import references as refs
         folder = Path(tempfile.mkdtemp(prefix="pa-ref-"))
         self.addCleanup(shutil.rmtree, folder, True)
         run = self._fake_run(folder, {"started_from": "chat"})
@@ -288,58 +291,14 @@ class TheReferenceStepForChatWorkTests(unittest.TestCase):
         self.assertFalse(Run._judged_work(SimpleNamespace(plan={})))
         Run._reference_step(run)
         self.assertIn("judge_reference", run.tools.extra)
-        self.assertTrue(run.plan["references"]["own_first_held"], "their own earlier work before the web, held")
-        self.assertIn("NOT HANDED OVER - THE REFERENCE STEP", run.tools.handlers["hand_over"]({})["error"])
-        from personalized_agent.agent.work_stage.references import refusal
-        self.assertIn("NOT HANDED OVER YET", refusal(run.plan["references"]))
+        self.assertNotIn("own_first", run.plan["references"])
+        self.assertEqual(run.tools.handlers["hand_over"]({}), {"handed": True}, "never held")
+        for gone in ("ready", "refusal", "own_earlier", "own_first_text", "REFUSED"):
+            self.assertFalse(hasattr(refs, gone), gone)
         source = (ROOT / "agent" / "work" / "runner.py").read_text(encoding="utf-8")
         self.assertIn('elif self.plan.get("started_from") == "chat" and local and not self.debug:', source)
-        self.assertIn("if done and self._judged_work() and \"judge_reference\" in self.tools.extra:", source)
-
-    def test_the_users_own_earlier_work_of_the_same_type_is_offered_and_judged_first(self) -> None:
-        from personalized_agent.agent.work_stage import references as refs
-        folder = Path(tempfile.mkdtemp(prefix="pa-ref-"))
-        self.addCleanup(shutil.rmtree, folder, True)
-        earlier = folder / "abstract feedback.md"
-        earlier.write_text("Line by line notes on the abstract.", encoding="utf-8")
-        library = SimpleNamespace(find=lambda what, most=4: [
-            {"id": "e_online", "tier": "online", "kind": "online", "title": "abstract tips", "open_with": "x"},
-            {"id": "e_doc", "tier": "user", "kind": "document", "title": "grant abstract notes",
-             "open_with": "read_file", "where": str(folder / "notes.md")},
-            {"id": "e_pair", "tier": "edited", "kind": "pair", "title": "feedback on a grant abstract",
-             "open_with": "find_examples open"}],
-            entry=lambda ident: {"id": ident, "kind": "pair", "title": "feedback on a grant abstract", "tier": "edited"})
-        plan = json.dumps({"handed": [{"kind": "file", "title": "Feedback on the abstract", "path": str(earlier)}]})
-        db = SimpleNamespace(query=lambda sql, params=(): [
-            {"id": "run_old", "unit_name": "Feedback on the grant abstract", "plan": plan, "status": "done"},
-            {"id": "run_other", "unit_name": "Plan the garden beds", "plan": plan, "status": "done"}])
-        found = refs.own_earlier(library, db, "Review the grant abstract for the coral group", besides="run_new")
-        self.assertEqual([one["key"] for one in found],
-                         ["library:e_pair", "library:e_doc", f"earlier:{str(earlier).lower()}"],
-                         "the pair first, never the online find, the earlier run of the same type - not the garden")
-        book = {"own_first": found, "own_first_held": True}
-        tools = SimpleNamespace(examples=library, files_read=set(), references_opened={"e_pair"}, pages_read={},
-                                searched=[{"query": "abstract review"}], fetch_url=None)
-        judge = refs.ReferenceJudge(book, tools, folder, save=lambda: None, run_id="run_new")
-        web = judge({"source": "online", "url": "https://example.test/x", "verdict": "fits", "why": "w",
-                     "borrows": "b", "tags": {"work_type": "review"}})
-        self.assertIn("judge the user's own earlier work of this type first", web["error"])
-        self.assertEqual(judge({"source": "library", "id": "e_pair", "verdict": "does not fit",
-                                "why": "another occasion"})["kept"], "does not fit")
-        after = judge({"source": "online", "url": "https://example.test/x", "verdict": "does not fit", "why": "w"})
-        self.assertNotIn("judge the user's own earlier work", str(after.get("error") or ""),
-                         "one of their own judged first: the web may be looked at")
-        self.assertIn("read it first", judge({"source": "earlier", "where": str(earlier), "verdict": "fits",
-                                              "why": "w", "borrows": "b"})["error"])
-        tools.files_read.add(str(earlier))
-        self.assertEqual(judge({"source": "earlier", "where": str(earlier), "verdict": "fits",
-                                "why": "the same kind of review", "borrows": "line by line notes"})["kept"], "fits")
-        self.assertEqual(refs.used(book)[0]["source"], "earlier")
-        self.assertEqual(refs.ready(book), "")
-        text = refs.own_first_text(book)
-        self.assertIn("THE USER'S OWN EARLIER WORK OF THIS TYPE - YOUR FIRST REFERENCES", text)
-        self.assertNotIn("statement of purpose", (ROOT / "agent" / "work_stage" / "references.py").read_text(
-            encoding="utf-8").lower())
+        self.assertNotIn("refused = refusal(", source)
+        self.assertIn("WHEN YOU MAKE A DELIVERABLE", refs.SESSION_RULE)
 
 
 class ChatWorkTests(unittest.TestCase):
@@ -563,8 +522,8 @@ class ChatWorkTests(unittest.TestCase):
         self.assertIn("relatively complex OR that needs context gathered", spec.description)
         self.assertIn("details", spec.input_schema["properties"])
         source = (ROOT / "agent" / "core" / "agent_core.py").read_text(encoding="utf-8")
-        self.assertIn('if name in (LOOK_BACK, "assign_work", "md_edit") and (gate or {}).get("conversation_id"):',
-                      source)
+        self.assertIn('if name in (LOOK_BACK, "assign_work", "md_edit", "chat_notes_write", "chat_notes_set_aside") \\\n'
+                      '                        and (gate or {}).get("conversation_id"):', source.replace("\r\n", "\n"))
 
     def test_a_start_that_waited_for_room_finds_its_run_or_is_started_again(self) -> None:
         """The user, 2026-11-25: "这个为什么work starting了这么久还没好" - started with no room on the computer, it waited in
@@ -759,7 +718,7 @@ class TheSidePanelTests(unittest.TestCase):
         self.assertIn('`class="side-ongoing-work ${key === "waiting" ? "side-new" : "side-new side-unread-card"}`', source_now)
         source = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn('ongoing: "Work", calendar: "Calendar",', source)     # the Calendar after it (2026-11-24)
-        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "collections", "ongoing", "calendar", "task"]);',
+        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "ongoing", "calendar", "task"]);',
                       source)
         self.assertIn('(which === "ongoing" ? \'<span class="side-rail-count" id="side-ongoing-count" hidden></span>\' : "")',
                       source)

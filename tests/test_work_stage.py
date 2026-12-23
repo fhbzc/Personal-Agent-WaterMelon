@@ -814,8 +814,10 @@ class TheEngineTests(unittest.TestCase):
         said = self.engine.begin({"project": "proj_h", "title": "Harbour", "read_also": [str(self.dir)]}, "Do it", True)
         self.assertEqual(said["run"], "run_9")
         unit, instruction, kw = self.started[0]
-        self.assertEqual((kw["way"], kw["call_task"], kw["live_key"], kw["started_by"]),
-                         ("quick", "work_session_urgent", "work:proj_h", "work_sessions"))
+        # The quick way, the only one: no way is passed (the thorough way went, 2026-12-16: "thorough 可以都删掉").
+        self.assertNotIn("way", kw)
+        self.assertEqual((kw["call_task"], kw["live_key"], kw["started_by"]),
+                         ("work_session_urgent", "work:proj_h", "work_sessions"))
         # in the sandbox unless handed over in the chat (engine.py `unconfined_for`; the user, 2026-12-08)
         self.assertFalse(kw.get("unconfined"), "a thing not the chat's: in the sandbox")
         self.assertEqual(self.read, [(unit, [str(self.dir)])], "the user's folders: read only")

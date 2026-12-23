@@ -100,6 +100,36 @@ class KeptTests(unittest.TestCase):
         left = sorted(one.name for one in (self.folder / ch.FOLDER).iterdir())
         self.assertEqual(left, ["2030-03-19", "2030-03-20"], "never the day being written")
 
+    def test_the_reflections_calls_are_kept_for_good(self) -> None:
+        """The user, 2026-12-16: "我要evaluate" - "就在debugger永久保存就行"."""
+        history = CallHistory(self.folder, self.config_get, available=lambda: True)
+        now = datetime(2030, 3, 20, tzinfo=timezone.utc)
+        for days in (40, 3, 2, 0):
+            day = self.folder / ch.FOLDER / (now - timedelta(days=days)).strftime("%Y-%m-%d")
+            day.mkdir(parents=True)
+            (day / "heartbeat_step_people.call_a.json.gz").write_bytes(b"x" * 100)
+            for task in ("reflection_find", "reflection_wander_small", "search_tuning", "work_cold_start"):
+                (day / f"{task}.call_b.json.gz").write_bytes(b"x" * 1000)
+        old = ch.MOST_BYTES
+        ch.MOST_BYTES = 250                     # 300 bytes of others' calls: one day of them too many
+        try:
+            gone = history.prune(now)
+        finally:
+            ch.MOST_BYTES = old
+        self.assertEqual(gone, ["2030-02-08", "2030-03-17"], "the reflection's own not counted in the size")
+        for days in (40, 3):
+            names = sorted(one.name for one in
+                           (self.folder / ch.FOLDER / (now - timedelta(days=days)).strftime("%Y-%m-%d")).iterdir())
+            self.assertEqual(names, ["reflection_find.call_b.json.gz", "reflection_wander_small.call_b.json.gz",
+                                     "search_tuning.call_b.json.gz", "work_cold_start.call_b.json.gz"])
+        day = self.folder / ch.FOLDER / "2030-03-18"
+        self.assertTrue((day / "heartbeat_step_people.call_a.json.gz").exists())
+        (day / "heartbeat_step_people.call_a.json.gz").unlink()
+        for one in list(day.iterdir()):
+            one.unlink()
+        history._let_go(day)
+        self.assertFalse(day.exists(), "a day with nothing left goes")
+
 
 class InTheApplicationTests(unittest.TestCase):
 

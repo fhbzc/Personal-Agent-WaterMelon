@@ -1,15 +1,15 @@
-"""Editing an event on the calendar, and the edit kept as a lesson.
+"""Editing an event on the calendar, and the edit kept.
 
 An event still to come can be edited - its title, the words its notification
 shows, its time, how it repeats - from its card. A repeating one is edited
 whole. Its accompanying state follows it, and the task says it was edited
 without forgetting who made it or why.
 
-Every edit is the user saying what they wanted INSTEAD, so it is recorded as
-a notification lesson: the event whole as it was, whole as it is now, the
-fields that changed, and why, if they said - for a model to compare and draw
-the lesson from. Once read, only the title, the user's words and the changed
-fields (before and after, in words) are kept.
+Every edit is the user saying what they wanted INSTEAD, so it is recorded
+(calendar_actions, and among what the user did): the event whole as it was,
+whole as it is now, the fields that changed, and why, if they said. (The
+notification lessons once drawn from it went with the lessons engine,
+2026-12-21.)
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ class CalendarEditTests(unittest.TestCase):
             "SELECT * FROM calendar_actions WHERE action = 'edit'")
 
     def _asked_about_edit(self) -> str:
-        """The edit as the lessons engine's evidence: what it learns from."""
+        """The edit as it is kept among what the user did."""
         return next(row["summary"] for row in self.app.db.query(
             "SELECT summary FROM lesson_evidence WHERE kind = 'notifications' "
             "AND action = 'edit'"))
@@ -267,7 +267,6 @@ class CalendarEditTests(unittest.TestCase):
         self._edit(event.id, at=later.isoformat(), message="Walk around.",
                    repeat={"every": 1, "unit": "days"},
                    why="Mornings are for deep work")
-        self.app.calendar_nature.wait()
         asked = self._asked_about_edit()
         # Both events, whole: before and after, side by side.
         self.assertIn("THE EVENT BEFORE THE EDIT", asked)
@@ -293,7 +292,6 @@ class CalendarEditTests(unittest.TestCase):
     def test_an_edit_is_kept_whole_with_its_changes(self) -> None:
         event = self._event()
         self._edit(event.id, title="Stretch your back", why="clearer")
-        self.app.calendar_nature.wait()
         row = self._lesson_rows()[0]
         kept = json.loads(row["event"])
         self.assertEqual(kept["task"]["title"], "Stretch")
@@ -301,27 +299,6 @@ class CalendarEditTests(unittest.TestCase):
         self.assertEqual(kept["user_said"], "clearer")
         self.assertEqual(kept["changes"], [{"field": "title", "before": "Stretch",
                                             "after": "Stretch your back"}])
-        # The panel says what was done and what it changed.
-        lessons = self._get("/api/lessons")["kinds"][0]["lessons"]
-        mine = next(one for one in lessons if one["action"] == "edit")
-        self.assertEqual(mine["did"], "Edited by user")
-        self.assertEqual(mine["title"], "Stretch your back")
-        self.assertEqual(mine["changes"],
-                         ['title: "Stretch" -> "Stretch your back"'])
-        # What the agent is given is what was learned, never the record.
-        self.assertNotIn("sat for three hours", self.app.calendar_nature.text())
-
-    def test_the_panel_shows_the_changes_before_it_is_read(self) -> None:
-        self.app.models.invoke = lambda *a, **k: (_ for _ in ()).throw(
-            RuntimeError("away"))
-        event = self._event()
-        self._edit(event.id, title="Stretch your back")
-        self.app.calendar_nature.wait()
-        lessons = self._get("/api/lessons")["kinds"][0]["lessons"]
-        mine = next(one for one in lessons if one["action"] == "edit")
-        self.assertIsNone(mine["reasoned_at"])
-        self.assertEqual(mine["changes"],
-                         ['title: "Stretch" -> "Stretch your back"'])
 
 
 if __name__ == "__main__":

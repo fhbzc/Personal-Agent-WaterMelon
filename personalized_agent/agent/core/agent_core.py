@@ -23,10 +23,11 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import contextlib
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from ..chat_files import ALONE
 from ..decisions import QUESTIONS
 from ..two_speed import CORRECTION, FULL_NOTE, NOTHING_TO_ADD, WAITED_NOTE
@@ -66,6 +67,10 @@ said to each other - WeChat, the Agents Society, mail - and who a person is
 to them (`search_messages`, with that person's contact card).
 Search only when the message needs it, and answer from what was found, not
 from a guess.
+SEARCHES TOGETHER: searches that do not wait on one another's results - other
+wordings, other languages, other places, the web and the user's own record -
+go out together, all in one turn, never one after another; then read what
+came back and search again only for what it showed is still missing.
 
 SUFFICIENT DETAIL, JUDGED WITH THE REFERENCE: for everything you answer or do,
 gather the details that are SUFFICIENT for that thing - not everything there
@@ -78,6 +83,13 @@ card (`search_messages`), their things and what they did (`search_context`), the
 have them. Never a guess where a needed fact can be looked up; never a
 placeholder like "[project]" or "[name]"; a needed fact you cannot find, ask
 the user in one precise question.
+
+REFERENCES, WHEN YOU WRITE SOMETHING TO BE DELIVERED (a letter, an email, a
+review or comments on a paper, a statement, a document): look for references
+as far as you can first - the user's own examples (`find_examples`, by the
+groups of the fields that matter, content_type first, and what you write as
+`about`); open the ones that fit and borrow only their FORM (structure,
+layout, tone, length) - never their content. None found: write it anyway.
 
 RELATIVELY COMPLEX, OR NEEDS CONTEXT GATHERED -> WORK: a task that is relatively
 complex OR that needs context gathered (the people's messages, the project,
@@ -144,6 +156,14 @@ part matters, find what was said with `search_conversations` - never guess it.
    file's path in that run's folder or its whole path, each space as %20,
    ( as %28 and ) as %29. One
    click opens it.
+6. WHEN A PICTURE SAYS IT BETTER than words - how things connect, steps in
+   order, a comparison, a layout, a timeline, a small sketch - draw it: one
+   ```svg block holding a single <svg> with a viewBox, at most about 800 wide,
+   on a light background, no scripts and nothing from outside it (no linked
+   images or fonts). It is shown as a picture where it stands. Only when it
+   helps; a plain answer stays words. A chart of numbers is the ```view block
+   where you are told of one. A picture on this computer is shown when you
+   write its whole path.
 
 What this application has - each its own thing, never taken for another:
 - Calendar: this application's own entries, which last. `schedule_task` puts
@@ -152,8 +172,6 @@ What this application has - each its own thing, never taken for another:
   is not Google's or Outlook's calendar, not a browser, and not anything the
   program running you has of its own; none of those stands in for it. An
   entry only notifies: nothing on the calendar is carried out.
-- Tasks: what the agent grouped from the user's activity, with their stages.
-  Not calendar entries - `schedule_task` does not make one.
 - To-do: things for the user to do, which they can hand over to Work.
 - Work: longer pieces of work handed to the agent, each in its own folder.
 - Connections: the people around the user and what they are doing, as the
@@ -192,6 +210,25 @@ Putting something on the calendar:
 Workspace: {workspace}
 """
 
+#: THE USER'S CHROME, SAID TO THE CHAT WHEN IT HAS IT (runtime/chrome_guard.py; the user, 2026-12-21: a meme found by
+#: Claude Code in their Chrome, not by the chat - "侧边栏的应该可以让模型有claude的能力吧").
+CHROME_SAID = """
+
+YOUR BROWSER - THE USER'S OWN CHROME (when Claude in Chrome's tools,
+mcp__claude-in-chrome__*, are among yours): use it when a page must be SEEN -
+a picture, image search results, a page your web tools cannot read whole, a
+page the user is looking at - and when your web tools did not find what was
+asked. Open a tab of your own for it (tabs_context_mcp, then
+tabs_create_mcp), unless the user asks about one of theirs. Each step is
+checked by this application before it is taken: looking, opening, scrolling
+and moving between pages and results are done at once; what submits, sends,
+posts, deletes, accepts terms, changes an account or types what is the
+user's waits for their click on a card in the chat - refused for that, say
+in ONE line that it waits for their click and end your turn; paying, private
+pages and the requests a page made are never yours. Not having those tools,
+say you have no browser here, and offer to take the screen
+(screen_control_start)."""
+
 #: THE WEB, FOR CHAT (the user, 2026-10-27): the app's search and page reader.
 #: A client with search of its own is never given web_search beside it
 #: (claude_code_provider, codex_provider); fetch_url reads a page as it is now.
@@ -208,6 +245,8 @@ CHAT_WEB_TOOLS = [
                "required": ["url"]}),
 ]
 CHAT_WEB_TOOL_NAMES = {one.name for one in CHAT_WEB_TOOLS}
+#: How many local searches of one round run at once (`answer`'s loop; the user, 2026-12-16).
+LOCAL_READS_AT_ONCE = 8
 
 #: Added to the prompt when the older part of the conversation is summarised.
 #: THE TOPIC A CONVERSATION IS UNDER (the user, 2026-11-03, from PR #8): its
@@ -415,7 +454,15 @@ class AgentCore:
         #: conversation's turns are taken one at a time. Different
         #: conversations, and scheduled runs, are not held up by each other.
         self._conversation_locks: Dict[str, threading.Lock] = {}
+        #: How many turns of each conversation wait for its lock (`_turn_holds`): what holds it in the background - the
+        #: quiet-time summary (agent/chat_digest.py) - is called off for them (`turn_waiting`).
+        self._turns_waiting: Dict[str, int] = {}
         self._screen_refused = {}
+        #: THE REFLECTION'S READERS (agent/reflection/memory.py; app.py sets them): the portrait and the people's lines
+        #: for the user's own chat - None: none, and the chat is given what it was before.
+        self.reflection_memory: Any = None
+        #: Each conversation's people whose line it was given (agent/reflection/given.py): once a session.
+        self._people_shown: Dict[str, Set[str]] = {}
         self.tools: ToolRegistry = build_registry(
             runtime=runtime, scheduler=scheduler,
             notifications=notifications, config=config,
@@ -452,7 +499,7 @@ class AgentCore:
         return HISTORY_BUDGET_CHARS, RECENT_BUDGET_CHARS
 
     # -- prompt -------------------------------------------------------------
-    def _system_prompt(self, summary: str = "", topic: str = "", more: str = "") -> str:
+    def _system_prompt(self, summary: str = "", topic: str = "", more: str = "", chat: bool = False) -> str:
         prompt = SYSTEM_PROMPT.format(
             agent_name=avatar_name(self.config, getattr(self, "characters", None)),
             workspace=str(self.runtime.policy.workspace_root),
@@ -461,6 +508,15 @@ class AgentCore:
         )
         from ..decisions import RULES as _DECIDING
         prompt += "\n" + _DECIDING
+        # WHICH RESULTS HELPED (common/used_results.py; the user, 2026-12-14): a line before the quick replies.
+        from ...common.used_results import CHAT_RULE as _USED
+        prompt += "\n" + _USED + "\n"
+        # WHAT THE AGENT KNOWS OF THE USER, IN THEIR OWN CHAT (agent/reflection/given.py, trial C5; the user, 2026-12-20:
+        # "reflection按照C5版本替换"): the rule to connect every piece, the portrait, the people's head - after the fixed
+        # rules, the same all day (written once a day), so the session's text is cached; nothing with no portrait yet.
+        if chat:
+            from ..reflection.given import chat_part
+            prompt += chat_part(self.reflection_memory)
         if topic:
             prompt += TOPIC_CONTEXT.format(context=topic.strip())
         if summary:
@@ -513,7 +569,7 @@ class AgentCore:
         files = getattr(self, "chat_files", None)
         attached = files.for_the_model(attachments) if files is not None and attachments else None
         conversation_id = self.conversations.ensure(conversation_id)
-        with self._conversation_lock(conversation_id):
+        with self._turn_holds(conversation_id):
             # Read before this message is written: the history is what came
             # before it, and the message itself is the turn being answered.
             earlier = self.conversations.messages(conversation_id, limit=None)
@@ -624,6 +680,33 @@ class AgentCore:
         with self._lock:
             return self._conversation_locks.setdefault(conversation_id, threading.Lock())
 
+    @contextlib.contextmanager
+    def _turn_holds(self, conversation_id: str) -> Iterator[None]:
+        """A TURN TAKES ITS CONVERSATION, SAYING IT WAITS (the user, 2026-12-14: a message waited ten minutes on the
+        quiet-time summary, whose call hung - "你一发新消息，后台摘要就立刻被叫停，这一轮自己接着做"): while it waits,
+        `turn_waiting` is true, and the summary holding the conversation is called off."""
+        lock = self._conversation_lock(conversation_id)
+        with self._lock:
+            self._turns_waiting[conversation_id] = self._turns_waiting.get(conversation_id, 0) + 1
+        try:
+            lock.acquire()
+        finally:
+            with self._lock:
+                left = self._turns_waiting.get(conversation_id, 1) - 1
+                if left > 0:
+                    self._turns_waiting[conversation_id] = left
+                else:
+                    self._turns_waiting.pop(conversation_id, None)
+        try:
+            yield
+        finally:
+            lock.release()
+
+    def turn_waiting(self, conversation_id: str) -> bool:
+        """Whether a turn of the conversation waits for it (`_turn_holds`)."""
+        with self._lock:
+            return self._turns_waiting.get(conversation_id, 0) > 0
+
     @staticmethod
     def _emit_debug(debug: Any, kind: str, data: Dict[str, Any]) -> None:
         """A snapshot for whoever is watching, if anyone is.
@@ -670,7 +753,8 @@ class AgentCore:
         return self._summary_read(prior, older, task_id, debug)[0]
 
     def _summary_read(self, prior: str, older: List[Dict[str, Any]], task_id: str,
-                      debug: Any = None, task: str = "chat_history_summary") -> Tuple[str, str]:
+                      debug: Any = None, task: str = "chat_history_summary",
+                      cancelled: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
         """The summary so far with `older` merged into it, and "" - or "" and why the
         answer was not one ("" again when the model could not be asked at all). `task`: its
         call's (a summary point the chat makes while quiet is background - agent/chat_digest.py).
@@ -691,6 +775,8 @@ class AgentCore:
             messages=[{"role": "user", "content": content}],
             system=SUMMARY_SYSTEM, max_tokens=SUMMARY_MAX_TOKENS,
             task=task or "chat_history_summary",
+            # CALLED OFF (`cancelled`): the quiet-time summary, when a message comes (agent/chat_digest.py).
+            cancelled=cancelled,
             # Read by the model before it answers, not by the user.
             language=in_english("the summary"),
             debug=(lambda kind, data: self._emit_debug(
@@ -699,6 +785,9 @@ class AgentCore:
         )
         try:
             response = self.models.invoke(request, role="primary")
+        except CallCancelled:
+            log.info("the earlier conversation's summary was called off: a message came")
+            return "", "called off: a message came"
         except Exception as exc:          # a summary is help, never a failure
             log.info("could not summarise the earlier conversation: %s", exc)
             self._emit_debug(debug, "history_summary", {
@@ -747,10 +836,17 @@ class AgentCore:
         except Exception:                # pragma: no cover - naming is cosmetic
             return "the model"
 
+    #: Whether the chat's answer is shown as it is written (`_reply_so_far`) - no: whole, once it is (2026-12-16).
+    WRITTEN_AS_IT_COMES = False
+
     def _reply_so_far(self, task_id: str, text: str, told: Any, control: Optional[TurnControl] = None) -> None:
         """Shown as it is written - unless it is a tool call written out,
         which is no reply (models/providers/local_tools.py) - or it is not yet known to be the answer shown
         (agent/core/turn_control.py): then held, and shown at once when it is."""
+        # SHOWN WHOLE, NOT AS IT IS WRITTEN (the user, 2026-12-16: "滚动出字幕好像省不了多少时间，要不一次性全出了吧"):
+        # nothing of it till the answer is whole - its "Took" till then, the avatar speaking it then (`speaks_whole`).
+        if not self.WRITTEN_AS_IT_COMES:
+            return
         if text.lstrip().startswith("{"):
             return
         if control is not None:
@@ -867,7 +963,8 @@ class AgentCore:
                 live_chat = getattr(self, "live_chat", None)
                 if cid and live_chat is not None and live_chat.applies(cid):
                     live = live_chat.request(cid, context.get("earlier") or [], history, summary, more,
-                                                  self._system_prompt("", topic, ""), context.get("ids") or [],
+                                                  self._system_prompt("", topic, "", chat=context.get("chat") is True),
+                                                  context.get("ids") or [],
                                                   max(budgets(cid)[0], HISTORY_BUDGET_CHARS))
                 result = self._reason(instruction, task_id, trace_id, started, more=more,
                                       pictures=context.get("pictures"), said=said,
@@ -906,6 +1003,110 @@ class AgentCore:
             self.bus.publish("agent.instruction_completed", result)
         return result
 
+    #: How long the full agent waits for the records picked by code, a look-up begun for its message (agent/two_speed.py).
+    RELATED_WAIT_SECONDS = 10.0
+
+    def _related(self, refs: Any, said: Optional[str], gate: Optional[Dict[str, Any]],
+                 people: Optional[List[str]] = None) -> str:
+        """THE RECORDS PICKED BY CODE FOR THE USER'S OWN MESSAGE IN A CHAT (agent/search/related.py, the place "chat"),
+        numbered in this turn's `refs` - as words to go with the message; "" for none, and outside a chat. `people`:
+        told the people of the records picked."""
+        if (gate or {}).get("chat") is not True or not str(said or "").strip():
+            return ""
+        try:
+            from ..search import related
+            from ..search.query_words import before_of
+            conversation = str((gate or {}).get("conversation_id") or "")
+            # WHAT CAME BEFORE IT (2026-12-21), for words written here should the side panel not have begun the look-up
+            # as the message came (agent/two_speed.py `send`): the messages said before this one.
+            before = ""
+            if conversation and self.conversations is not None:
+                try:
+                    said_before = self.conversations.stretch(conversation, limit=5, said_only=True)
+                    if said_before and said_before[-1].get("role") == "user" and \
+                            " ".join(str(said_before[-1].get("content") or "").split()) == " ".join(str(said).split()):
+                        said_before = said_before[:-1]
+                    before = before_of(said_before)
+                except Exception:
+                    before = ""
+            picked = related.pick(str(said), "chat", conversation=conversation, wait=self.RELATED_WAIT_SECONDS,
+                                  before=before)
+            records = related.numbered(refs, picked)
+            if people is not None:
+                from ..reflection.given import people_of
+                people.extend(people_of(records))
+            return related.block(records, picked)
+        except Exception:
+            log.debug("the records picked by code could not be given to the chat", exc_info=True)
+            return ""
+
+    def _people_given(self, said: Optional[str], gate: Optional[Dict[str, Any]], live: Optional[Dict[str, Any]],
+                      of_records: List[str], picked: str, instruction: str = "") -> Tuple[str, Set[str]]:
+        """THE PEOPLE IN THE USER'S MESSAGE AND IN ITS RECORDS (agent/reflection/given.py, trial C4/C5; the user,
+        2026-12-20: "全部附上 ... 自动带的是一句话summary, 模型可以打开具体的full description"): each one's line with what is
+        open with them, under the records picked - and the set of those given, for its searches' results. ONCE A SESSION:
+        a live session going on (or taken up again) has heard those it was given; one begun now, or a call with no
+        session, is given them again."""
+        cid = str((gate or {}).get("conversation_id") or "")
+        memory = self.reflection_memory
+        if memory is None or (gate or {}).get("chat") is not True:
+            return picked, set()
+        going_on = False
+        if live:
+            going_on = bool(live.get("resume"))
+            if not going_on and cid and getattr(self, "live_chat", None) is not None:
+                try:
+                    going_on = bool(self.live_chat.session(cid).get("alive"))
+                except Exception:
+                    going_on = False
+        shown = self._people_shown.get(cid) if going_on and cid else None
+        if shown is None:
+            shown = set()
+        if cid:
+            self._people_shown[cid] = shown
+        from ..reflection.given import people_in
+        from ..reflection.memory import HEAD
+        # NAMED ON THE SCREEN OR IN THE RECORDS PICKED (the user, 2026-12-22: "主聊天也拿屏幕文字和挑出来的记录正文去匹配名字"):
+        # the records' words first, then the rest of the message - what is in front of the user.
+        screen = str(instruction or "").replace(str(said or ""), " ", 1)
+        lines = people_in(memory, str(said or ""), of_records, shown=shown, more=(picked, screen))
+        if not lines:
+            return picked, shown
+        words = HEAD + "\n" + "\n".join(lines)
+        if picked.endswith("]"):
+            return picked[:-1] + "\n\n" + words + "]", shown
+        return picked + "\n\n[" + words + "]", shown
+
+    def _carry(self, live: Optional[Dict[str, Any]], gate: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """THE RECORDS THE CHAT USED BEFORE (agent/search/carried.py; the user, 2026-12-20: "chat的时候，能不能有一个context
+        的cache"): put into a live session's opening - said only to a session begun now, which holds nothing of what was
+        found before - and, once one is begun with them, counted as given. A session taken up again has them already."""
+        if not live or (gate or {}).get("chat") is not True:
+            return live
+        db = getattr(self.conversations, "db", None)
+        conversation = str((gate or {}).get("conversation_id") or "")
+        try:
+            from ..search import carried
+            from .live_chat import NEW
+            records = carried.carried(db, conversation)
+            if not records:
+                return live
+            opening = str(live.get("opening") or "")
+            at = opening.rfind(NEW)
+            words = "\n" + carried.block(records)
+            opening = opening[:at] + words + opening[at:] if at >= 0 else opening + words
+            given = live.get("on_given")
+
+            def on_given(fresh: bool) -> None:
+                if fresh:
+                    carried.begun(db, conversation, records)
+                if callable(given):
+                    given(fresh)
+            return {**live, "opening": opening, "on_given": on_given}
+        except Exception:
+            log.debug("what the chat used before could not be carried", exc_info=True)
+            return live
+
     def _reason(self, instruction: str, task_id: str, trace_id: str,
                 started: datetime, withheld: tuple = (),
                 history: Optional[List[Dict[str, Any]]] = None, summary: str = "",
@@ -925,9 +1126,22 @@ class AgentCore:
         # a line that changes every minute at the top made every call read the whole conversation again at full
         # price - nothing after it could come from the provider's prompt cache. The user's clock by name, not UTC:
         # a time to schedule is given as a clock shows it, the offset worked out by code (scheduler/core/given.py).
+        # EACH RESULT OF A SEARCH NUMBERED FOR THIS TURN (common/used_results.py; the user, 2026-12-14): the answer's
+        # "Used:" line names those that helped.
+        from ...common.used_results import RefBook
+        refs = RefBook()
+        # RECORDS PICKED BY CODE, UNASKED (agent/search/related.py; the user, 2026-12-15: "给3个排的最高的直接放在prompt里
+        # （不需要直接搜索)"): in the user's own chat, those of their record its words match best, numbered as any result -
+        # with the message, before its clock.
+        of_records: List[str] = []
+        picked_by_code = self._related(refs, said, gate, of_records)
+        # WHAT THE CHAT USED BEFORE, IN A SESSION BEGUN AGAIN (agent/search/carried.py; the user, 2026-12-20).
+        live = self._carry(live, gate)
+        # THE PEOPLE IN IT, THEIR LINES (agent/reflection/given.py; trial C5) - once a session, with its searches' too.
+        picked_by_code, people_shown = self._people_given(said, gate, live, of_records, picked_by_code, instruction)
         messages: List[Dict[str, Any]] = [*(history or []),
-                                          {"role": "user", "content": _said(f"{instruction}\n\n[{now_line()}]",
-                                                                            pictures)}]
+                                          {"role": "user", "content": _said(f"{instruction}{picked_by_code}\n\n"
+                                                                            f"[{now_line()}]", pictures)}]
         tool_calls_made: List[Dict[str, Any]] = []
         answer = ""
         classification = "immediate"
@@ -941,6 +1155,23 @@ class AgentCore:
         from ...runtime.web_guard import WebGuard
         guard = WebGuard()
         guard.know(_json.dumps(messages, ensure_ascii=False, default=str), "user")
+        # THE USER'S CHROME, IN THEIR OWN CHAT ONLY (runtime/chrome_guard.py; the user, 2026-12-21: "侧边栏的应该可以让模型有
+        # claude的能力吧" - "用B1。开始做"): each step held to this turn's checks; none where it is not installed.
+        chrome = None
+        chrome_checks = getattr(self, "chrome_checks", None)
+        if chrome_checks is not None and (gate or {}).get("chat") is True:
+            try:
+                chrome = chrome_checks.guard(str((gate or {}).get("conversation_id") or ""), guard)
+            except Exception:
+                log.info("the browser's checks could not be had: no browser this turn", exc_info=True)
+        # ITS OWN COMMANDS AND FILES, IN ITS OWN AUTO MODE, IN THE USER'S OWN CHAT (models/base.py own_commands; the user,
+        # 2026-12-21: "我觉得这个就行，反正就在主chat"): for a client that has them, in place of run_command.
+        own = None
+        commands = getattr(self, "chat_commands", None)
+        if commands is not None and (gate or {}).get("chat") is True and COMMAND_TOOL not in withheld:
+            here = str((gate or {}).get("conversation_id") or "")
+            own = {"replaces": (COMMAND_TOOL,), "check": commands.own_check,
+                   "ask": lambda tool, given: commands.own_ask(here, tool, given)}
         made: Dict[str, Any] = {"classification": classification, "iteration": 0}
 
         def run_tool(name: str, arguments: Dict[str, Any], call_id: str = "") -> Any:
@@ -976,7 +1207,8 @@ class AgentCore:
                 outcome = held
             else:
                 placed = self._placed(name, arguments, folder)
-                if name in (LOOK_BACK, "assign_work", "md_edit") and (gate or {}).get("conversation_id"):
+                if name in (LOOK_BACK, "assign_work", "md_edit", "chat_notes_write", "chat_notes_set_aside") \
+                        and (gate or {}).get("conversation_id"):
                     # Which conversation is this one, for the look-back to tell its own messages apart - for work
                     # handed over, the chat it is told done in (agent/work/chat_work.py) - and for an md changed, the
                     # answer it is said under (agent/chat_writes.py `written`).
@@ -995,7 +1227,18 @@ class AgentCore:
                     placed = {**placed, "_said": str((gate or {}).get("said") or "") if mine else "",
                               "_agent_before": str((gate or {}).get("agent_before") or "") if mine else "",
                               "_here": str((gate or {}).get("conversation_id") or "")}
-                outcome = self._execute_tool(task_id, name, placed)
+                # A PERSON READ WHOLE, AND THE PEOPLE UNDER WHAT A SEARCH FOUND (agent/reflection/given.py; trial C5):
+                # in the user's own chat - read_found with a person's id gives their line and paragraph.
+                mine = (gate or {}).get("chat") is True and self.reflection_memory is not None
+                person = None
+                if mine and name == "read_found":
+                    from ..reflection.given import person_read
+                    person = person_read(self.reflection_memory, str(arguments.get("id") or ""))
+                outcome = person if person is not None else self._execute_tool(task_id, name, placed)
+                if mine and name == "search_context":
+                    from ..reflection.given import with_people
+                    outcome = with_people(self.reflection_memory, outcome, people_shown)
+            outcome = refs.tag(name, outcome, arguments)
             self._emit_debug(debug, "tool_result", {
                 "task_id": task_id, "trace_id": trace_id, "iteration": iteration,
                 "id": call_id, "name": name, "arguments": arguments,
@@ -1041,7 +1284,8 @@ class AgentCore:
                 # The client's own reading tools, denied where the chat may
                 # not read.
                 native_read=unreadable_for(self.runtime.policy),
-                system=self._system_prompt(summary, topic, more),
+                system=self._system_prompt(summary, topic, more, chat=(gate or {}).get("chat") is True)
+                + (CHROME_SAID if chrome is not None else ""),
                 # The app's tools, and its web tools - which a client with
                 # search of its own is given only to read pages with.
                 tools=[spec for spec in [*self.tools.specs, *CHAT_WEB_TOOLS]
@@ -1051,7 +1295,11 @@ class AgentCore:
                 # search and reading are held to the web's checks.
                 tool_runner=lambda name, arguments: run_tool(name, arguments),
                 on_text=lambda text: self._reply_so_far(task_id, text, on_text, control),
+                # WHAT IT LOOKS UP WITH ITS OWN TOOLS, on the thinking line as the app's are (the user, 2026-12-17).
+                on_tool_begun=self.on_tool_step if callable(self.on_tool_step) else None,
                 web_guard=guard,
+                chrome_guard=chrome,
+                own_commands=own,
                 # CALLED OFF, the call under way ends (a live session is told to stop - claude_live).
                 cancelled=control,
                 # IN ITS LIVE SESSION (agent/core/live_chat.py): the first step only - its tools run within it.
@@ -1139,8 +1387,27 @@ class AgentCore:
                              "content": response.raw_content or response.text})
             results_block = []
             screens_now: List[Any] = []
-            for call in response.tool_calls:
-                outcome = run_tool(call.name, call.arguments, call.id)
+            # LOCAL SEARCHES TOGETHER (the user, 2026-12-16: "如果是local search 也允许一次跑好多个"): several calls in one
+            # round, each only reading the user's own record (marked read_only - as the client's bridge already runs
+            # them side by side, models/providers/mcp_bridge.py), run at once; their results kept in the calls' order.
+            # Any other call among them - all one after another, as before.
+            calls = list(response.tool_calls)
+            from ...common import tool_rounds
+            with tool_rounds.in_round():
+                this_round = tool_rounds.now()          # one reply's calls: one round (the searches' log)
+            outcomes: Dict[int, Any] = {}
+            if len(calls) > 1 and all(self._local_read(call.name) for call in calls):
+                import contextvars
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(LOCAL_READS_AT_ONCE, len(calls)),
+                                        thread_name_prefix="chat-local-read") as pool:
+                    with tool_rounds.calling(this_round):
+                        running = [pool.submit(contextvars.copy_context().run, run_tool, call.name, call.arguments,
+                                               call.id) for call in calls]
+                    outcomes = {n: one.result() for n, one in enumerate(running)}
+            for n, call in enumerate(calls):
+                with tool_rounds.calling(this_round):
+                    outcome = outcomes[n] if n in outcomes else run_tool(call.name, call.arguments, call.id)
                 if isinstance(outcome, dict) and outcome.get("_screen_picture"):
                     screens_now.append((len(results_block), str(outcome["_screen_picture"])))
                 # A picture it read goes as a picture (models/vision.py).
@@ -1168,6 +1435,28 @@ class AgentCore:
         else:
             error = error or "tool iteration limit reached"
 
+        # WHAT IT USED, TAKEN OFF ITS ANSWER AND KEPT (common/used_results.py): never shown, never in the conversation.
+        from ...common.used_results import keep as _keep_used, take_used_line
+        answer, used = take_used_line(answer)
+        # A RECORD CARRIED FROM AN EARLIER SESSION, NAMED BY ITS NUMBER THERE ("c2", agent/search/carried.py): numbered
+        # in this turn as any result, and kept as used.
+        if any(str(one).startswith("c") for one in used):
+            try:
+                from ..search import carried as _carried
+                named = _carried.named(getattr(self.conversations, "db", None),
+                                       str((gate or {}).get("conversation_id") or ""),
+                                       [one for one in used if str(one).startswith("c")])
+                tagged = refs.tag("carried", {"results": _carried.as_results(named)}) if named else {}
+                used = [one for one in used if not str(one).startswith("c")] + [
+                    one["ref"] for one in (tagged or {}).get("results") or [] if isinstance(one, dict) and one.get("ref")]
+            except Exception:
+                log.debug("the carried records used could not be kept", exc_info=True)
+                used = [one for one in used if not str(one).startswith("c")]
+        # GIVEN RECORDS PICKED BY CODE, ITS SEARCHES LOGGED WHATEVER IT USED (`keep` - that pick among them,
+        # agent/search/related.py: "所有读了这个的heuristics 推荐的，也要记录有哪些heuristics 推荐的是used"); what it used
+        # kept when it named any. EVERY TURN, USED OR NOT (the user, 2026-12-15: "没用上也要写，只是是空的内容而已"): a turn
+        # that searched and used nothing has its searches logged too - `keep` writes nothing for a turn with none.
+        _keep_used(getattr(self.conversations, "db", None), "chat", refs, used, task=task_id)
         # Blank is not an answer either: a reply of spaces drew an empty
         # bubble that looked like the chat had failed to render.
         if not answer.strip():
@@ -1261,6 +1550,11 @@ class AgentCore:
         if name in READING_TOOLS:
             return True
         return any(spec.name == name and getattr(spec, "read_only", False) for spec in self.tools.specs)
+
+    def _local_read(self, name: str) -> bool:
+        """Whether a tool only reads the user's own record here - marked read_only, never the web's."""
+        return name not in CHAT_WEB_TOOL_NAMES and any(
+            spec.name == name and getattr(spec, "read_only", False) for spec in self.tools.specs)
 
     @staticmethod
     def _placed(name: str, arguments: Dict[str, Any],

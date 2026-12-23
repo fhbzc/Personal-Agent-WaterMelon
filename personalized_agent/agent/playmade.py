@@ -68,16 +68,14 @@ def things_told(library: Dict[str, Any]) -> str:
                      for k, v in (library.get("items") or {}).items())
 
 
-ROOM_MADE_NOTE = """ITS SURFACES, ITS OWN (the user, 2026-11-19: "为什么现在模型怎么喜欢用木头墙" - every room of a land \
-of wood had copied it): the land's look ("land_look") is where it starts, NOT A RULE - choose from what THIS room is \
+ROOM_MADE_NOTE = """ITS SURFACES, ITS OWN: the land's look ("land_look") is where it starts, NOT A RULE - choose from what THIS room is \
 and is for: a lab in metal, glass or tiles, a study in dark wood, a vault in stone, a greenhouse in glass; never the \
 same as the rooms beside it ("materials_nearby"). "floor_material": one of {floors}; "wall_material" (a room under a \
 roof): one of {walls}.
 MADE BY YOU, KEPT FOR AGAIN: things made for rooms before, each with what it is: {things}. When nothing there is \
 what this room needs, ask for it to be made ("make": up to {most}, each "kind": "thing", "floor" or "wall", "name": a \
 few words, "description": what it is and looks like, for a thing "w" x "h" - {size} at most) - and use it already, by \
-its name, in this design: it is drawn after and kept for every room to come. BUILD ON ONE MADE BEFORE (the user, \
-2026-11-20: "以一个为基础进行修改这样"): "base": "<the name of a thing, floor or wall above>", "change": "<what to make \
+its name, in this design: it is drawn after and kept for every room to come. BUILD ON ONE MADE BEFORE: "base": "<the name of a thing, floor or wall above>", "change": "<what to make \
 different>" with a name of its own - drawn from it, kept beside it."""
 
 MAKE_SYSTEM = """You are the maker of things for a small world that pictures the user's life - a 2D pixel world seen \

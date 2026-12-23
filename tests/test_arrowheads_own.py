@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import unittest
 
-from test_connections_panel import _render
 from test_panels import _javascript_engine
 
 
@@ -17,26 +16,8 @@ class OwnHeadsTests(unittest.TestCase):
         if kind != "chrome":
             self.skipTest("no browser available to render the page")
 
-    def test_two_stage_maps_each_point_at_their_own_head(self) -> None:
-        said = _render(self.engine, {}, (
-            "const graph={stages:[{id:'a',kind:'goal',summary:'Plan the soil survey',card:'c1'},"
-            "{id:'b',kind:'plan',summary:'Pick the plots',card:'c1'}],"
-            "edges:[{source:'b',target:'a',kind:'after'}],"
-            "cards:[{id:'c1',title:'Soil survey'}]};"
-            "const first=document.createElement('div');first.style.display='none';"
-            "first.innerHTML=xpGraphSvg(graph);document.body.appendChild(first);"
-            "const second=document.createElement('div');"
-            "second.innerHTML=xpGraphSvg(graph);document.body.appendChild(second);"
-            "const own=(host)=>[...host.querySelectorAll('[marker-end]')].every(line=>{"
-            "  const id=line.getAttribute('marker-end').slice(5,-1);"
-            "  return host.querySelector('marker#'+CSS.escape(id))!==null;});"
-            "out.lines=second.querySelectorAll('[marker-end]').length;"
-            "out.own=own(first)&&own(second);"
-            "out.ids=[...document.querySelectorAll('marker')].map(m=>m.id);"))
-        self.assertEqual(said["err"], "", said["err"])
-        self.assertGreaterEqual(said["out"]["lines"], 1)
-        self.assertTrue(said["out"]["own"], said["out"])
-        self.assertEqual(len(set(said["out"]["ids"])), len(said["out"]["ids"]), "no id twice")
+    # (Two stage maps each pointing at their own head - xpGraphSvg, the drawing of the agents' work - went with that drawing
+    # and the thorough way, 2026-12-16: "thorough 可以都删掉".)
 
     def test_and_so_do_the_task_pictures(self) -> None:
         import pathlib

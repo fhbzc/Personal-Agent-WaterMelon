@@ -5,6 +5,8 @@ Every work that was for a thing, read from where each kind keeps itself - a work
 the thing, agent/work/activity.py) - each with where it stands, what it made, and THE LINK THAT OPENS ITS INSTRUCTIONS
 PANEL: `agent://instructions/<run>/<n>`, which the side panel draws as the Work panel's own button (notes.js linkify).
 So the chat finds a thing's work, and hands the user its panel; and a work is not handed over again while one is on it.
+And ANY WORK, by its run's id, for the chat's read_work_report (the user, 2026-12-15: "chat 看不到 work 做出的东西 ... 这些允许
+chat查"): its report and what it made (`run_report`), and the latest works with their ids (`recent_works`).
 Nothing here calls a model.
 """
 
@@ -100,6 +102,149 @@ def works_of(app: Any, thing_id: str, most: int = MOST) -> List[Dict[str, Any]]:
     return out[:most]
 
 
+# -- ANY WORK, READ BY THE CHAT (the user, 2026-12-15: "chat 看不到 work 做出的东西 ... 这些允许chat查"): its report and
+# what it made, by its run's id, whoever began it - the chat, the work step, the heartbeat, the user in the Work panel
+# (until then read_work_report read only a work given from the chat). Read only; nothing here starts, stops or changes.
+
+#: Of a work read: its report, so many characters; what it handed, so many, each so much of it; its instruction.
+REPORT_CHARS, MADE_MOST, MADE_CHARS, ASKED_CHARS = 6000, 8, 1500, 800
+#: The latest works listed, at most; the runs looked through for them.
+LISTED_MOST, LISTED_LOOKED = 12, 300
+
+
+def _private(where: str, config: Any = None) -> bool:
+    """A deliverable in a privacy folder, or at a private page: never read for the chat, as no tool of its reads them
+    (common/privacy_folders.py)."""
+    from ...common.privacy_folders import address_is_private, is_private
+    where = str(where or "").strip()
+    if not where:
+        return False
+    try:
+        if where.lower().startswith(("http://", "https://")):
+            return bool(address_is_private(where, config))
+        return bool(is_private(where, config))
+    except Exception:
+        return True
+
+
+def _state_of(app: Any, row: Any) -> str:
+    """Where a run stands, its row read already: "running" while it works this moment, else its row's status."""
+    try:
+        if app.work.run_going(str(row["id"])):
+            return "running"
+    except Exception:
+        pass
+    return str(row["status"] or "")
+
+
+def _shown_time(value: Any) -> str:
+    from ...common.times import shown
+    return shown(value) if value else ""
+
+
+def made_of(app: Any, run_id: str, row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """WHAT A RUN MADE: each thing it handed (its place n, kind, title, where, its words as the checks read them, and the
+    link that opens it in its instructions panel) and its files to open - none in a privacy folder or at a private
+    page (said how many were left out)."""
+    from ..work import handed as handing
+    config = getattr(app, "config", None)
+    try:
+        row = row if row is not None else app.work.run(run_id)
+    except Exception:
+        row = None
+    if not row:
+        return {}
+    items = [one for one in (row.get("plan") or {}).get("handed") or [] if isinstance(one, dict)]
+    made, left = [], 0
+    for n, one in enumerate(items):
+        where = str(one.get("path") or one.get("url") or "")
+        if _private(where, config):
+            left += 1
+            continue
+        try:
+            words = handing.shown(one)[:MADE_CHARS]
+        except Exception:
+            words = ""
+        made.append({"n": n, "kind": str(one.get("kind") or ""), "title": _clip(one.get("title"), 200),
+                     **({"where": where} if where else {}), **({"shown": words} if words else {}),
+                     "open": link(run_id, n)})
+    try:
+        files = [dict(one) for one in app.work.results_of(row) if not _private(str(one.get("path") or ""), config)]
+    except Exception:
+        log.debug("a run's files could not be read for the chat", exc_info=True)
+        files = []
+    out: Dict[str, Any] = {"made": made[:MADE_MOST]}
+    if len(made) > MADE_MOST:
+        out["more_made"] = len(made) - MADE_MOST
+    if files:
+        out["files"] = files
+    if left:
+        out["left_out"] = f"{left} in a privacy folder or at a private page - not read"
+    return out
+
+
+def run_report(app: Any, run_id: str) -> Dict[str, Any]:
+    """ANY WORK'S LATEST, BY ITS RUN'S ID: its name, what it was asked (the start), where it stands, when it began and
+    ended, its thing, its report - its last answer once it has one, else its last report - and what it made. {} for no
+    such run."""
+    run_id = str(run_id or "").strip()
+    work = getattr(app, "work", None)
+    if not run_id or work is None:
+        return {}
+    try:
+        row = work.run(run_id)
+    except Exception:
+        row = None
+    if not row:
+        return {}
+    plan, final = row.get("plan") or {}, row.get("final") or {}
+    answer = str(final.get("answer") or "") if isinstance(final, dict) else ""
+    report, by = (answer, "its last answer") if answer.strip() else (str(plan.get("last_report") or ""), "its last report")
+    try:
+        thing = str(app.thing_of_run(run_id) or "") if hasattr(app, "thing_of_run") else ""
+    except Exception:
+        thing = ""
+    out: Dict[str, Any] = {"work": run_id, "title": _clip(row.get("unit_name"), 200),
+                           "asked": _clip(row.get("instruction"), ASKED_CHARS), "state": _state_of(app, row),
+                           "began": _shown_time(row.get("started_at")), "ended": _shown_time(row.get("ended_at")),
+                           **({"thing": thing} if thing else {}),
+                           "report": report[:REPORT_CHARS], "by": by if report.strip() else "no report from it yet"}
+    out.update(made_of(app, run_id, row))
+    return {key: value for key, value in out.items() if value not in ("", None)}
+
+
+def recent_works(app: Any, words: str = "", most: int = LISTED_MOST) -> List[Dict[str, Any]]:
+    """THE LATEST WORKS, WHOEVER BEGAN THEM, the newest first - each its id (its run's), name, where it stands, when
+    it began and its thing; `words`: only those whose name or instruction holds every one of them. None the user
+    removed from the Work panel's tries."""
+    wanted = [one.casefold() for one in str(words or "").split() if one.strip()]
+    try:
+        rows = app.db.query("SELECT id, unit_name, status, instruction, started_at, ended_at, CASE WHEN json_valid(plan) "
+                            "THEN json_extract(plan, '$.hidden') END AS hidden FROM work_runs ORDER BY started_at DESC "
+                            "LIMIT ?", (LISTED_LOOKED,))
+    except Exception:
+        log.debug("the works could not be listed for the chat", exc_info=True)
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        hay = f"{row['unit_name'] or ''} {row['instruction'] or ''}".casefold()
+        if wanted and not all(one in hay for one in wanted):
+            continue
+        if row["hidden"]:
+            continue
+        try:
+            thing = str(app.thing_of_run(str(row["id"])) or "") if hasattr(app, "thing_of_run") else ""
+        except Exception:
+            thing = ""
+        out.append({key: value for key, value in (
+            ("work", str(row["id"])), ("title", _clip(row["unit_name"], 160)), ("state", _state_of(app, row)),
+            ("began", _shown_time(row["started_at"])), ("ended", _shown_time(row["ended_at"])), ("thing", thing))
+            if value})
+        if len(out) >= max(1, int(most)):
+            break
+    return out
+
+
 def going_on(app: Any, thing_id: str) -> Optional[Dict[str, Any]]:
     """A WORK STILL AT IT FOR THE THING - none is handed over again meanwhile (the chat's assign_work, the work stage)."""
     for one in works_of(app, thing_id):
@@ -108,4 +253,4 @@ def going_on(app: Any, thing_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-__all__ = ["LINK", "LINK_SHAPE", "GOING", "link", "works_of", "going_on"]
+__all__ = ["LINK", "LINK_SHAPE", "GOING", "link", "works_of", "going_on", "made_of", "run_report", "recent_works"]

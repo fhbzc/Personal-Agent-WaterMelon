@@ -177,8 +177,6 @@ OPTIONAL_OPTIONS: Dict[str, Tuple[Option, ...]] = {
                "the user wanted more: they opened the page it pointed to"),
         Option("good_to_know", "Good to know", COMPLETE,
                "the user was glad to be told, and wanted no more than that"),
-        Option("add_to_collection", "Add to collection", COMPLETE,
-               "the user kept it in their collection: it was worth keeping"),
     ),
 }
 

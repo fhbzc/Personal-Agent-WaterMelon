@@ -183,19 +183,22 @@ def _wechat(db: Any, names: List[str], ids: List[str], words: List[str], since: 
         return []
     marks = ",".join("?" * len(wanted))
     rows = db.query(
-        "SELECT m.id, m.conversation_id, m.sender_role, m.text, COALESCE(m.message_time, m.first_seen_at) AS at "
-        f"FROM listener_wechat_messages m WHERE m.conversation_id IN ({marks}) AND NOT EXISTS ("
+        "SELECT m.id, m.conversation_id, m.sender_role, m.text, m.payload, COALESCE(m.message_time, m.first_seen_at) "
+        f"AS at FROM listener_wechat_messages m WHERE m.conversation_id IN ({marks}) AND NOT EXISTS ("
         "SELECT 1 FROM listener_wechat_message_aliases a WHERE a.id = m.id) ORDER BY at DESC LIMIT ?",
         (*wanted, SCAN))
+    from ...data_manage.storage.wechat_store import sender_of
     out = []
     for row in rows:
         if not _within(row["at"], since, until) or not _has(words, row["text"]):
             continue
         chat = wanted[row["conversation_id"]]
         peer = str(chat["peer_name"] or "")
+        # In a group, the sender its reading named (wechat_names.py), or their avatar's mark.
+        named = sender_of(row["payload"]) if row["sender_role"] == "other" else None
         out.append({"id": f"wechat:{row['id']}", "where": "WeChat" + (" group" if chat["kind"] == "group" else ""),
-                    "with": peer, "who": "the user" if row["sender_role"] == "self"
-                    else peer if row["sender_role"] == "other" and chat["kind"] != "group" else "someone in the chat",
+                    "with": peer, "who": "the user" if row["sender_role"] == "self" else named
+                    or (peer if row["sender_role"] == "other" and chat["kind"] != "group" else "someone in the chat"),
                     "at": _iso(row["at"]), "words": _clip(row["text"])})
     return out
 
@@ -267,15 +270,18 @@ def _around(db: Any, ident: str, args: Dict[str, Any]) -> Dict[str, Any]:
         chat = db.query_one("SELECT peer_name, kind FROM listener_wechat_conversations WHERE id = ?",
                             (one["conversation_id"],)) or {}
         rows = db.query(
-            "SELECT * FROM (SELECT m.id, m.sender_role, m.text, COALESCE(m.message_time, m.first_seen_at) AS at, "
-            "m.rowid AS n FROM listener_wechat_messages m WHERE m.conversation_id = ? AND m.rowid < ? AND NOT EXISTS "
+            "SELECT * FROM (SELECT m.id, m.sender_role, m.text, m.payload, COALESCE(m.message_time, m.first_seen_at) "
+            "AS at, m.rowid AS n FROM listener_wechat_messages m WHERE m.conversation_id = ? AND m.rowid < ? AND NOT EXISTS "
             "(SELECT 1 FROM listener_wechat_message_aliases a WHERE a.id = m.id) ORDER BY m.rowid DESC LIMIT ?) "
-            "UNION ALL SELECT * FROM (SELECT m.id, m.sender_role, m.text, COALESCE(m.message_time, m.first_seen_at), "
+            "UNION ALL SELECT * FROM (SELECT m.id, m.sender_role, m.text, m.payload, "
+            "COALESCE(m.message_time, m.first_seen_at), "
             "m.rowid FROM listener_wechat_messages m WHERE m.conversation_id = ? AND m.rowid >= ? AND NOT EXISTS "
             "(SELECT 1 FROM listener_wechat_message_aliases a WHERE a.id = m.id) ORDER BY m.rowid LIMIT ?)",
             (one["conversation_id"], one["n"], each, one["conversation_id"], one["n"], each + 1))
         peer = str(chat.get("peer_name") or "")
-        said = [{"id": f"wechat:{row['id']}", "who": "the user" if row["sender_role"] == "self" else peer,
+        from ...data_manage.storage.wechat_store import sender_of
+        said = [{"id": f"wechat:{row['id']}", "who": "the user" if row["sender_role"] == "self"
+                 else (sender_of(row["payload"]) if row["sender_role"] == "other" else None) or peer,
                  "at": _local(row["at"]), "words": _clip(row["text"]), "n": row["n"]} for row in rows]
         said.sort(key=lambda row: row.pop("n"))
         return {"where": "WeChat", "with": peer, "messages": said}

@@ -30,6 +30,11 @@ agent (agent/core/live_chat.py `on_session`: its id, what it was begun with, how
 IDLE_SECONDS of its last turn, begun with the same command, it is RESUMED (`--resume`) and given only what it has not
 heard. Ended for good - its command changed, past its window, failed, another in its place, a resume not taken - its
 file is removed (`_forget_file`). IDLE_SECONDS five minutes, the cache's own (2026-12-02).
+
+THE CHAT'S, AN HOUR (the user, 2026-12-17: "claude cli 会话一直不关，你能不能也一直不关" - "好的" to an hour): a turn
+may say how long its session is kept idle (`live["idle"]`, agent/core/live_chat.py CHAT_IDLE_SECONDS) - the chat's
+writes the hour's cache (Claude Code's own, measured that day: every write ephemeral_1h), so within the hour it is
+carried on, or resumed, and read from it; past the hour begun again from the opening. Any other: IDLE_SECONDS.
 """
 
 from __future__ import annotations
@@ -116,6 +121,8 @@ def _fingerprint(provider: Any, request: ModelRequest, model: str, cli: str, web
                   for one in request.tools or []],
         "read": list(request.native_read) if request.native_read is not None else None,
         "web": bool(web), "cwd": str(getattr(provider, "workspace", "") or ""),
+        "chrome": request.chrome_guard is not None,
+        "own": bool(request.own_commands),
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -158,6 +165,7 @@ class _Session:
         self.last_used = time.monotonic()
         self.closed = False
         self.asked = 0
+        self.idle = 0.0                              # kept idle this long; 0: the pool's own (`live["idle"]`)
         self._readers = [threading.Thread(target=target, name=name, daemon=True)
                          for target, name in ((self._read_out, "claude-live-out"), (self._read_err, "claude-live-err"))]
         for one in self._readers:
@@ -276,7 +284,8 @@ class LivePool:
             with self._lock:
                 sessions = list(self._sessions.items())
             for key, session in sessions:
-                if time.monotonic() - session.last_used < self.idle_seconds:
+                idle = session.idle or self.idle_seconds
+                if time.monotonic() - session.last_used < idle:
                     continue
                 if not session.lock.acquire(blocking=False):
                     continue
@@ -284,8 +293,7 @@ class LivePool:
                     with self._lock:
                         if self._sessions.get(key) is session:
                             self._sessions.pop(key)
-                    session.close(f"no message for {int(self.idle_seconds // 60) or self.idle_seconds:g} min"
-                                  if self.idle_seconds >= 60 else "idle")
+                    session.close(f"no message for {int(idle // 60) or idle:g} min" if idle >= 60 else "idle")
                 finally:
                     session.lock.release()
 
@@ -301,7 +309,7 @@ class LivePool:
             return "it had ended"
         if session.fingerprint != fingerprint:
             return "its model, tools or instructions changed"
-        if time.monotonic() - session.last_used >= self.idle_seconds:
+        if time.monotonic() - session.last_used >= (session.idle or self.idle_seconds):
             return "idle"
         if window and session.held > max(window, session.opening + window // LEAST_ROOM_PART):
             return "what it holds passed its window"
@@ -365,7 +373,8 @@ class LivePool:
         if str(record["id"]) in _NOT_AGAIN:
             return None
         held, opening = int(record.get("held") or 0), int(record.get("opening") or 0)
-        fit = (record.get("fingerprint") == fingerprint and time.time() - float(record.get("at") or 0) < self.idle_seconds
+        idle = float(live.get("idle") or 0) or self.idle_seconds
+        fit = (record.get("fingerprint") == fingerprint and time.time() - float(record.get("at") or 0) < idle
                and not (window and held > max(window, opening + window // LEAST_ROOM_PART)))
         if not fit:
             _forget_file(str(record["id"]))
@@ -385,7 +394,9 @@ class LivePool:
         its tools' server kept with it - its session kept in Claude Code's store, to be resumed (`resume`: the
         agent's record of one to take up)."""
         from .mcp_bridge import ToolBridge
-        bridge = ToolBridge(request.tools, _between_turns, guard=request.web_guard if web else None)
+        from .claude_code_provider import own_checks, own_tools
+        bridge = ToolBridge(own_tools(request), _between_turns, guard=request.web_guard if web else None,
+                            chrome=request.chrome_guard, checks=own_checks(request))
         bridge.__enter__()
         files: List[Any] = []
         try:
@@ -441,13 +452,19 @@ class LivePool:
         with session.lock:
             if session.closed:
                 raise _Gone()
+            session.idle = float(live.get("idle") or 0)
             before = str(live.get("opening") or "") if fresh else str(live.get("since") or "")
             content = _content(before, live.get("message"), live.get("opening_pictures") if fresh else None)
             said = text_of(content)
             # THIS TURN'S TOOLS AND CHECKS: its own runner (the turn's sandbox, record and guard), its web checks.
-            session.bridge.runner = request.tool_runner or _between_turns
+            from .claude_code_provider import own_checks, own_runner
+            session.bridge.runner = own_runner(request, request.tool_runner or _between_turns)
+            if request.own_commands and session.bridge.checks is not None:
+                session.bridge.checks = own_checks(request)
             if request.web_guard is not None and session.bridge.guard is not None:
                 session.bridge.guard = request.web_guard
+            if request.chrome_guard is not None and session.bridge.chrome is not None:
+                session.bridge.chrome = request.chrome_guard
             session.bridge.calls = []
             request.emit_debug("provider_request", {
                 "provider": provider.provider_id, "model": model, "input": said,

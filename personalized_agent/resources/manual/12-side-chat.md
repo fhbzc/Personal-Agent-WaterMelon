@@ -5,8 +5,7 @@ summary: Type in the box at the bottom of the side panel to talk to your agent -
 places:
   - side|#side-input
   - side|#side-send
-  - side|#side-search-open
-settings: [chat_two_speed, chat_fast_model]
+settings: [chat_fast_model]
 ---
 # Talking to your agent
 
@@ -25,7 +24,7 @@ The box at the bottom of the side panel ("Message your agent") is where you talk
 
 While it works, the line shows "Thinking…", the seconds so far, and what it is doing ("Searching the web", "Reading a page"…). Under each answer, "Took N s" says how long it took.
 
-You can turn the quick answer off in Settings ("Quick reply in Chat"); then every message waits for the full agent.
+The quick answer is always on; there is no switch for it.
 
 ## Sending several messages in a row
 
@@ -46,7 +45,6 @@ While a line says "Thinking…", it has a small **×** ("Stop - as if not said")
 - **Files and folders** on your computer, written in an answer, are buttons - press to open. Only the work's own folders (and ones you granted) open this way; a program is shown, never run.
 - **Quick replies** - some answers end with a few buttons; a press answers with those words.
 - **Pictures and charts** the agent draws appear under its words.
-- **Add to collection** (the bookmark mark) keeps an answer in Collections.
 - **Open what it handed you** and **See its progress** buttons belong to work it started for you - see "Tasks started from the chat".
 
 ## Commands it runs on your computer
@@ -65,7 +63,7 @@ Select some words in an answer and an **Ask about** button appears beside them. 
 
 ## Finding earlier talk
 
-Scroll up and earlier messages load. The **Search** button at the top searches the whole conversation.
+Scroll up and earlier messages load. To find something said earlier, ask the agent - it searches your conversations.
 
 ## Example
 

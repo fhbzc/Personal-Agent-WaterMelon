@@ -134,20 +134,17 @@ class HowTheyWriteTests(unittest.TestCase):
 
 
 class LikeThisFromTheExamplesTests(unittest.TestCase):
-    """2026-11-28 ("为什么不是example给出，还需要like_this这种东西吗"): their own pieces of the same kind, from the example
-    library - no folders of tasks walked."""
+    """Their own pieces of the same kind are the model's to search (find_examples) - never looked for by code here (the
+    user, 2026-12-13: "让模型自己搜更好")."""
 
-    def test_their_pieces_of_the_same_kind_are_given(self) -> None:
+    def test_their_pieces_are_pointed_to_not_searched(self) -> None:
         asked = []
-        piece = {"id": "ex_1", "kind": "document", "where": "C:/notes/beehive_grant_update.md",
-                 "title": "Beehive grant update"}
         tools = _tools(_Records())
-        tools.examples = SimpleNamespace(find=lambda what, occasion="", most=4: asked.append((what, occasion))
-                                         or [piece])
+        tools.examples = SimpleNamespace(find=lambda *a, **k: asked.append(a) or [{"id": "ex_1"}])
         said = tools.how_the_user_writes({"where": "Email", "what": "an update on the beehive sensor grant"})
-        self.assertEqual(said["like_this"], [piece])
-        self.assertEqual(asked, [("an update on the beehive sensor grant", "Email")])
-        self.assertIn("like_this", said["said"])
+        self.assertEqual(asked, [], "nothing searched by code")
+        self.assertFalse(said.get("like_this"))
+        self.assertIn("find_examples", said["said"])
 
     def test_without_the_library_nothing_is_looked_for(self) -> None:
         said = _tools(_Records()).how_the_user_writes({"where": "Email", "what": "an update on the grant"})

@@ -23,21 +23,28 @@ from .governor import BUSY_CPU, SHORT_MEMORY, _psutil
 
 #: The tools that only read: run side by side with one another.
 READ_ONLY = frozenset({"list_dir", "read_file", "find_files", "find_in_files",
-                       "search_context", "read_found", "around", "open_card", "open_stage",
+                       "search_context", "read_found", "around",
+                       # (open_stage went with the experience retriever, 2026-12-16: "都删掉".)
                        "open_case", "open_reason", "open_person",
                        "how_the_user_writes",
                        # the user's example library, looked in (learning/examples.py, 2026-11-22)
                        "find_examples",
                        # the user's own calendar, read (scheduler/core/agent_calendar.py, 2026-11-23)
-                       "calendar_read"})
+                       "calendar_read",
+                       # EVERY OTHER LOOK INTO THE USER'S OWN RECORD (the user, 2026-12-16: "如果是local search 也允许一次跑好多个
+                       # ... 包括你的work session"): their files, contacts and whom to ask, states, events, items, things,
+                       # pages they read, coding sessions, what is installed - each only reads.
+                       "find_user_files", "find_people", "read_asking_rules", "find_precedents", "list_items",
+                       "read_items", "person_card", "person_history", "read_events", "read_state", "past_events",
+                       "read_thing", "read_seen_page", "list_sessions", "read_session", "installed_version"})
 #: The tools that only WAIT - on a job, on a moment, on a helper agent: they
 #: take no place at all, so that nothing waits behind a wait (a helper's
 #: tools, a job's end being looked at).
 WAITING = frozenset({"job_status", "wait_for", "stop_job", "delegate",
                      # the user's click waited for (the user, 2026-11-22): the rest of the run goes on meanwhile
                      "request_action_approval", "run_with_my_login"})
-#: At most this many at once.
-MOST_SIDE_BY_SIDE = 4
+#: At most this many at once (4 before; the user, 2026-12-16: as many local searches at once as the chat - 8).
+MOST_SIDE_BY_SIDE = 8
 #: The computer looked at no more often than this.
 LOOK_EVERY = 2.0
 

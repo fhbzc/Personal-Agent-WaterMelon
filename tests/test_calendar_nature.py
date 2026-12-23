@@ -1,16 +1,14 @@
-"""Notification lessons: each add, edit, disable and delete the user makes on
-the calendar, and each notification they mark as a bad one, is written down
-whole - and is a piece of evidence for the lessons engine, which learns the
-lessons from many of them (test_lessons_engine). The step that schedules
-notifications is given only what it learned, never the records. It is not
-experience, and nothing groups it."""
+"""What the user did on the calendar: each add, edit, disable and delete they
+make, and each notification they mark as a bad one, is written down whole
+(calendar_actions) - and kept among what the user did (lesson_evidence). No
+model is asked about it (the lessons engine and its notification lessons were
+deleted, 2026-12-21). It is not experience, and nothing groups it."""
 
 from __future__ import annotations
 
 import json
 import socket
 import unittest
-import urllib.error
 import urllib.request
 from datetime import timedelta
 
@@ -76,16 +74,10 @@ class NotificationLessonTests(unittest.TestCase):
         with urllib.request.urlopen(keyed(self.app, f"{self.base}{path}"), timeout=30) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def _lessons(self):
-        kinds = self._get("/api/lessons")["kinds"]
-        self.assertEqual(kinds[0]["kind"], "notifications")
-        return kinds[0]
-
-    def _asked(self):
-        """The first question about a lesson (adding an event also asks a
-        model to fill in what was left blank; that is not this question)."""
-        return next(one for one in self.answers.asked
-                    if one.task == "notification_lessons").messages[0]["content"]
+    def _actions(self):
+        """What was written down of the user's actions, newest first, each with its record."""
+        return [dict(row, event=json.loads(row["event"] or "{}")) for row in self.app.db.query(
+            "SELECT * FROM calendar_actions ORDER BY acted_at DESC, rowid DESC")]
 
     def _agents_event(self, title: str) -> ScheduledTask:
         return self.app.scheduler.create_task(ScheduledTask(
@@ -99,20 +91,19 @@ class NotificationLessonTests(unittest.TestCase):
         kept = self._agents_event("A reminder")
         self.app.calendar_nature.record("enable", kept)
         self.app.calendar_nature.record("run_now", kept)
-        self.assertEqual(self._lessons()["actions"], 0)
+        self.assertEqual(self._actions(), [])
 
     def test_a_bad_notification_without_an_event_is_still_kept(self) -> None:
         shown = self.app.notifications.notify("A note", "Something to know.",
                                               kind="info")
         self._post("/api/notifications/bad", {"id": shown.id})
-        self.app.calendar_nature.wait()
-        lesson = self._lessons()["lessons"][0]
+        lesson = self._actions()[0]
         self.assertIsNone(lesson["event"]["task"])
-        self.assertEqual(lesson["title"], "A note")
+        self.assertEqual(lesson["event"]["notification"]["title"], "A note")
 
     def test_the_bubble_offers_it(self) -> None:
         """The desktop bubble carries the notification's id, and its Bad
-        notification button keeps it as a lesson."""
+        notification button keeps it."""
         from personalized_agent.ui import desktop
 
         queued = []
@@ -129,34 +120,16 @@ class NotificationLessonTests(unittest.TestCase):
         ui._on_notification("notification.created", shown.to_dict())
         self.assertEqual(queued[0][1]["notification_id"], shown.id)
         ui._mark_bad(shown.id)                  # what the button runs
-        self.app.calendar_nature.wait()
-        self.assertEqual(self._lessons()["lessons"][0]["action"], "bad_notification")
+        self.assertEqual(self._actions()[0]["action"], "bad_notification")
 
-    def test_the_agent_adds_nothing_without_a_reason(self) -> None:
-        when = (utcnow() + timedelta(hours=3)).isoformat()
-        added = self.app.heartbeat._add_notifications("task_1", [
-            {"type": "reminder", "title": "Stretch", "message": "Time to stretch.",
-             "at": when},
-            {"type": "reminder", "title": "Send the draft",
-             "message": "You said Friday.", "at": when,
-             "why": "The promise in this morning's reply."}])
-        self.assertFalse(added[0]["ok"])
-        self.assertIn("reason", added[0]["error"])
-        self.assertTrue(added[1]["ok"])
-        made = self.app.scheduler.store.get(added[1]["task_id"])
-        self.assertEqual(made.reason, "The promise in this morning's reply.")
+    # (The heartbeat's notifications step adding nothing without a reason - deleted with that step, 2026-12-15.)
 
-    # -- the actions as the lessons engine's evidence ------------------------------
-    def _learning(self):
-        from test_lessons_engine import _Model
-        self.app.lessons.models = _Model()
-
+    # -- the actions kept among what the user did ------------------------------------
     def _evidence(self):
         return self.app.db.query("SELECT * FROM lesson_evidence WHERE kind = 'notifications' "
                                  "ORDER BY at, rowid")
 
     def test_each_action_is_evidence_read_whole(self) -> None:
-        self._learning()
         self._post("/api/tasks", {
             "title": "Call the dentist",
             "scheduled_at": (utcnow() + timedelta(days=1)).isoformat()})
@@ -164,12 +137,10 @@ class NotificationLessonTests(unittest.TestCase):
         self._post("/api/tasks/action", {"id": disabled.id, "action": "disable"})
         deleted = self._agents_event("Check the market")
         self._post("/api/tasks/action", {"id": deleted.id, "action": "delete"})
-        self.app.calendar_nature.wait()
-        said = self._lessons()
-        self.assertEqual(said["actions"], 3)
-        actions = {row["action"]: row for row in said["lessons"]}
+        said = self._actions()
+        self.assertEqual(len(said), 3)
+        actions = {row["action"]: row for row in said}
         self.assertEqual(set(actions), {"add", "disable", "delete"})
-        self.assertEqual(actions["delete"]["did"], "Deleted by user")
         evidence = {row["action"]: row for row in self._evidence()}
         self.assertEqual(set(evidence), {"add", "disable", "delete"})
         # Each is the whole event as it read, with why the agent made it.
@@ -177,12 +148,8 @@ class NotificationLessonTests(unittest.TestCase):
         self.assertIn("Your sign-up bonus ends Friday.", evidence["delete"]["summary"])
         self.assertIn("seen on a brokerage page", evidence["delete"]["summary"])
         self.assertNotIn("THE COMPLETE RECORD", evidence["delete"]["summary"])
-        # And each says how it was read, once read.
-        self.assertTrue(all("read" in row for row in said["lessons"]))
-        self.assertIn("engine", said)
 
     def test_a_reason_is_kept_and_weighs_more(self) -> None:
-        self._learning()
         made = self._agents_event("Check the market")
         self._post("/api/tasks/action", {
             "id": made.id, "action": "delete",
@@ -191,7 +158,6 @@ class NotificationLessonTests(unittest.TestCase):
             "title": "Water the plants",
             "scheduled_at": (utcnow() + timedelta(days=1)).isoformat(),
             "reason": "The agent never reminds me of chores."})
-        self.app.calendar_nature.wait()
         rows = {row["action"]: row for row in self._evidence()}
         self.assertEqual(rows["delete"]["reason"], "I only check it on weekends, not during work.")
         self.assertEqual(rows["delete"]["weight"], 2.0)
@@ -199,7 +165,6 @@ class NotificationLessonTests(unittest.TestCase):
         self.assertEqual(rows["add"]["reason"], "The agent never reminds me of chores.")
 
     def test_a_bad_notification_is_evidence_with_both_records(self) -> None:
-        self._learning()
         event = self._agents_event("Northbank Invest bonus ends Friday")
         shown = self.app.notifications.notify(
             "Northbank Invest bonus ends Friday", "Your sign-up bonus ends Friday.",
@@ -207,78 +172,15 @@ class NotificationLessonTests(unittest.TestCase):
         said = self._post("/api/notifications/bad", {"id": shown.id,
                                                      "why": "Too vague to act on."})
         self.assertTrue(said["ok"])
-        self.app.calendar_nature.wait()
         self.assertTrue(self.app.notifications.get(shown.id)["read"])
-        lesson = self._lessons()["lessons"][0]
+        lesson = self._actions()[0]
         self.assertEqual(lesson["action"], "bad_notification")
-        self.assertEqual(lesson["did"], "Marked bad by user")
         [evidence] = self._evidence()
         self.assertIn("marked this as a bad notification", evidence["summary"])
         self.assertIn("THE NOTIFICATION AS IT WAS SHOWN", evidence["summary"])
         self.assertEqual(evidence["reason"], "Too vague to act on.")
 
-    def test_the_notification_step_is_given_no_lessons(self) -> None:
-        """The user, 2026-11-22: the heartbeat judges from the user's activity only - even with
-        notification lessons in force, its step that adds notifications is given none."""
-        from personalized_agent.heartbeat.core.heartbeat import StateFloor
-        self._learning()
-        keeper = self.app.calendar_nature
-        for _ in range(3):
-            keeper.record("delete", self._agents_event("Check the market"))
-        keeper.wait()
-        self.app.lessons.learn("notifications")
-        self.assertIn("[les_", keeper.text(), "a lesson there is")
-        floor = StateFloor(15, [], [])
-        floor.scheduled, floor.pending = [], []
-        context = floor.context_text()
-        self.assertNotIn("LESSONS ABOUT THE USER'S NOTIFICATIONS", context)
-        self.assertNotIn("[les_", context)
-        self.assertFalse(hasattr(floor, "calendar_nature"))
-
-    def test_deleting_an_action_or_a_lesson_from_the_panel(self) -> None:
-        self._learning()
-        keeper = self.app.calendar_nature
-        for _ in range(3):
-            keeper.record("delete", self._agents_event("Check the market"))
-        keeper.wait()
-        # Learned by no round now (only the work's is, 2026-11-22): asked for here.
-        self.app.lessons.learn("notifications")
-        rule = self.app.lessons.rules("notifications", ("active",))[0]
-        action = self._lessons()["lessons"][0]
-        self.assertTrue(self._post("/api/lessons/delete",
-                                   {"kind": "notifications", "id": action["id"]})["deleted"])
-        self.assertEqual(len(self._evidence()), 2, "its evidence went with it")
-        self.assertTrue(self._post("/api/lessons/delete",
-                                   {"kind": "notifications", "id": rule["id"]})["deleted"])
-        self.assertEqual(keeper.text(), "", "rejected: not given, not learned again")
-        self.assertEqual(self.app.lessons.rule(rule["id"])["state"], "rejected")
-        said = self._post("/api/lessons/rule", {"id": rule["id"], "op": "pin"})
-        self.assertTrue(said["pinned"])
-
-    def test_what_the_heartbeat_adds_follows_no_lessons_and_none_is_counted(self) -> None:
-        """It is given no lessons (the user, 2026-11-22): lessons named in what the model
-        answers are not kept with the notification, nor counted as followed."""
-        self._learning()
-        keeper = self.app.calendar_nature
-        for _ in range(3):
-            keeper.record("delete", self._agents_event("Check the market"))
-        keeper.wait()
-        self.app.lessons.learn("notifications")
-        rule = self.app.lessons.rules("notifications", ("active",))[0]
-        when = (utcnow() + timedelta(hours=3)).isoformat()
-        added = self.app.heartbeat._add_notifications("task_1", [
-            {"type": "reminder", "title": "Send the draft", "message": "You said Friday.",
-             "at": when, "why": "The promise in this morning's reply.",
-             "lessons": [rule["id"]]}])
-        made = self.app.scheduler.store.get(added[0]["task_id"])
-        self.assertNotIn("lessons_used", made.metadata)
-        self.assertEqual(self.app.db.query("SELECT * FROM lesson_uses"), [])
-
-
-    def test_deleting_what_is_not_there_says_so(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError) as refused:
-            self._post("/api/lessons/delete", {"id": "calact_none"})
-        self.assertEqual(refused.exception.code, 404)
+    # (What the heartbeat's notifications step added following no lessons - deleted with that step, 2026-12-15.)
 
     def test_remind_me_later_is_the_same_reminder_in_half_an_hour(self) -> None:
         event = self._agents_event("Send the revised draft")
@@ -311,8 +213,8 @@ class NotificationLessonTests(unittest.TestCase):
         self.assertEqual(log[0]["from"], iso(event.scheduled_at))
         self.assertEqual(log[1]["from"], log[0]["to"])
         self.assertEqual(log[1]["to"], iso(same[0].scheduled_at))
-        # Not a lesson: nothing was said against it.
-        self.assertEqual(self._lessons()["actions"], 0)
+        # Not kept as an action: nothing was said against it.
+        self.assertEqual(self._actions(), [])
 
     def test_a_repeating_reminder_keeps_its_series_and_one_postponed(self) -> None:
         from datetime import timedelta
@@ -364,7 +266,6 @@ class NotificationLessonTests(unittest.TestCase):
         """Nothing that groups natures can see it: it is not in the library."""
         keeper = self.app.calendar_nature
         keeper.record("delete", self._agents_event("Check the market"))
-        keeper.wait()
         for record in self.app.library.records("user_nature"):
             self.assertNotIn("Check the market", str(record.to_dict()))
         tables = {row["name"] for row in self.app.db.query(

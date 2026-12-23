@@ -149,10 +149,7 @@ def register_builtin_tests(app: Any) -> None:
         description="Report what this operating system actually exposes.",
         component_id="platform_layer", risk_level="read_only",
         run=lambda ctx: _test_platform(app))
-    add(test_id="protocol.identity", name="Test Agent Identity",
-        description="Sign a challenge and verify it with the public key.",
-        component_id="protocol_service", risk_level="read_only",
-        run=lambda ctx: _test_identity(app))
+    # (protocol.identity went with the agent's identity key, the user 2026-12-16: "删掉吧".)
 
     # ---- Connection tests (section 14.14) --------------------------------
     add(test_id="conn.agent_model.reachable", name="Check provider reachable",
@@ -571,7 +568,7 @@ def _test_runtime_dry_run(app: Any, ctx: DiagnosticContext) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Platform and protocol
+# Platform
 # ---------------------------------------------------------------------------
 def _test_platform(app: Any) -> Dict[str, Any]:
     capabilities = app.platform.capabilities().to_dict()
@@ -584,18 +581,7 @@ def _test_platform(app: Any) -> Dict[str, Any]:
                                 for name in missing]}
 
 
-def _test_identity(app: Any) -> Dict[str, Any]:
-    if app.identity is None:
-        return {"status": "unsupported", "summary": "the agent protocol is unavailable"}
-    from ..protocol.identity.keys import b64, unb64, verify_signature
-
-    challenge = b64(b"diagnostic-challenge-0123456789ab")
-    proof = app.identity.sign_challenge(challenge)
-    ok = verify_signature(app.identity.public_key, unb64(challenge), proof["signature"])
-    return {"status": "passed" if ok else "failed",
-            "summary": "the agent proved possession of its private key" if ok
-            else "signature verification failed",
-            "details": {"agent_id": app.identity.agent_id, "algorithm": proof["algorithm"]}}
+# (_test_identity went with the agent's identity key, the user 2026-12-16: "删掉吧".)
 
 
 # ---------------------------------------------------------------------------

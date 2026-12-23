@@ -113,7 +113,7 @@ def _hold(host: str, error: Exception) -> None:
 FIND_SYSTEM = """You find the picture for a thing in a small pixel world that pictures someone's work - shown when \
 they look at it closely. What the thing is ("what"), the card of their work it stands for ("card": its title, what is \
 true when it is done, its status) and what its picture should show ("look_for") are given.
-THE THING ITSELF, NEVER ONE LIKE IT (the user, 2026-11-20: "这个材料包的照片明显不是我的"; "明显可以用我的照片"): \
+THE THING ITSELF, NEVER ONE LIKE IT: \
 when it is THEIR OWN WORK - their paper, their code, their release, their draft, their data, their notes - its \
 picture is theirs: one of their files ("their_files": found on their computer now by the card's words; a PDF shown \
 at a page, a folder as its tree, a text as its first lines), their screenshots ("their_pictures") or the files and \

@@ -14,10 +14,10 @@ class (tests/test_every_call_has_a_module.py: a call with none fails).
 
 THE SWITCHES (Settings > Modules): EXACTLY SIX can be turned off - work sessions, the judgment system, the Society
 checker, contacts, the question agent, Play - and, since 2026-12-03, the growth's one call a day (agent/growth.py), a
-seventh. ALL OTHERS CANNOT (state heartbeat, project pictures, the work scheduler,
+seventh. ALL OTHERS CANNOT (the heartbeat, project pictures, the work scheduler,
 the notification model, the main chat, learning - learning loses its old switch). The old modules' switches are kept
-as settings (MODULES, read by the code that runs them, `enabled`) but no longer shown; the two that belong to what
-cannot be turned off now are read as on (FORCED_ON).
+as settings (MODULES, read by the code that runs them, `enabled`) but no longer shown; the one that belongs to what
+cannot be turned off now is read as on (FORCED_ON).
 """
 
 from __future__ import annotations
@@ -25,12 +25,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-#: THE STATE HEARTBEAT - always on: everything else is built on it. The agent heartbeat's steps (the states, the
-#: calendar's reminders, the next steps ticked) and the state heartbeat's tasks and projects, counted as one.
-CORE = {"key": "core", "name": "State heartbeat (tasks and projects)",
-        "what": "Every 4 hours, what you did written down as tasks, grouped into projects that it names and follows "
-                "over time.",
-        "off": ""}
+#: (THE STATE HEARTBEAT'S ROW - "State heartbeat (tasks and projects)" - is gone, the user, 2026-12-21: "代码都要删干净":
+#: its tasks and projects, its project round and the lists' grouping no longer run; their old calls are Features taken
+#: out's.)
 #: THE AGENT HEARTBEAT, COUNTED APART FROM THE STATE HEARTBEAT (the user, 2026-11-24: "我记得我本来是state heartbeat和
 #: heartbeat分开的" - asked whether to split the line, "可以的"): its steps - the screen read into states, the calendar's
 #: reminders, the to-do list ticked - were counted under "State heartbeat", which made it look like the state heartbeat
@@ -43,12 +40,6 @@ AGENT_HEARTBEAT = {"key": "agent_heartbeat", "name": "Heartbeat (screen and remi
 #: THE SWITCHES AS SETTINGS - every module that ever had one, NOTHING DELETED: the code that runs each reads its switch
 #: through `enabled`. Only SWITCHES are shown (Settings > Modules); the rest are hidden (`hidden` says why).
 MODULES: List[Dict[str, str]] = [
-    {"key": "tasks", "setting": "module_tasks_enabled", "name": "Task organisation",
-     "hidden": "the state heartbeat's own: it cannot be turned off - read as on",
-     "what": "The state heartbeat writes down what you did in each stretch as tasks, with "
-             "how long you worked on each, and groups them into projects that it names and "
-             "follows over time.",
-     "off": "No new tasks or projects. Work loses the background of what you are working on."},
     # THE DAY'S PLAN (heartbeat/agenda/), apart from Task organisation (the user, 2026-11-10: "auto
     # work, 包括planning那一整条都是可以关掉的"; "planning是大功能，auto-work是planning下的一个子功能，大功能关了
     # 子功能也关，但是允许子功能关大功能不关"). No longer started (2026-11-22), and DELETED (the user, 2026-11-23: "好的"):
@@ -71,7 +62,7 @@ MODULES: List[Dict[str, str]] = [
      "off": "The plan is still made and still reminds you, but the agent starts none of it: its "
             "part stays on the plan, for you."},
     {"key": "calendar", "setting": "module_calendar_enabled", "name": "Calendar management",
-     "hidden": "counted in the state heartbeat; kept as it was set (the user to say whether it may still be off)",
+     "hidden": "counted in the heartbeat; kept as it was set (the user to say whether it may still be off)",
      "what": "The agent heartbeat's notification step - reminders added, filled in and "
              "closed, and what waits for a time; invitations and agreed times acted on at "
              "once; the notification lessons learned.",
@@ -161,16 +152,8 @@ MODULES: List[Dict[str, str]] = [
              "its switch is on).",
      "off": "No update by itself; what was learned is still used, and Update now in Work "
             "still works."},
-    # LEARNING FROM WHAT THE USER DOES (the user, 2026-11-10: "所有的learning (基于反馈进行的分析）都是自动
-    # 调用的，要单独进一个功能。如果这个功能被关了feedback还是会记录，但是不会进行学习") - the lessons, counted in Learning.
-    {"key": "learning", "setting": "module_learning_enabled", "name": "Learning from your answers",
-     "hidden": "the lessons no longer have a switch of their own; kept as it was set",
-     "what": "What you do with what the agent tells you and makes - every answer, edit, deletion "
-             "and correction - read for the lessons in it: the notification, contact, "
-             "recommendation, work and general lessons, their patterns, and the reasons behind "
-             "your answers.",
-     "off": "What you do is still written down, but nothing is learned from it: the lessons stay "
-            "as they are, and once it is on again, all that was kept meanwhile is learned from."},
+    # (LEARNING FROM WHAT THE USER DOES - the lessons' own switch - went with the lessons engine, 2026-12-21: "删掉吧".
+    # What the user does is still written down, and read by the chat's learning, agent/chat_digest.py.)
 ]
 
 BY_KEY = {one["key"]: one for one in MODULES}
@@ -182,13 +165,12 @@ SWITCHES = ("work_sessions", "judgment", "society_checker", "connections", "ques
 
 #: THE OLD SWITCHES OF WHAT CANNOT BE TURNED OFF NOW, READ AS ON whatever they hold (the user, 2026-11-22: the state
 #: heartbeat and learning "cannot be turned off" - "learning loses its old switch"): the settings kept, not shown.
-FORCED_ON = ("tasks", "experience")
+FORCED_ON = ("experience",)
 
 #: ALWAYS ON, WITH NO SWITCH (the user, 2026-11-22: "ALL OTHERS CANNOT be turned off"): each counts its own tokens, as a
 #: switch's does, and is listed as always on.
 ALWAYS_ON: List[Dict[str, str]] = [
     AGENT_HEARTBEAT,
-    CORE,
     {"key": "project_picture", "name": "Project pictures",
      "what": "After each update of your tasks, at most every 4 hours: for each work project with something new, a "
              "picture of where it stands - what was done on it lately and where, its resources, what is open under "
@@ -230,8 +212,29 @@ ALWAYS_ON: List[Dict[str, str]] = [
     # Its name says what it learns from (the user, 2026-11-23: "learning是啥，现在还有learning吗").
     {"key": "learning", "name": "Learning from your work and feedback",
      "what": "Every 12 hours, your work read for how you do it - the folders your work projects name, with your "
-             "coding agents' conversations in them - and the library of your own examples kept up; what you do with "
-             "what the agent makes learned from.",
+             "coding agents' conversations in them - and the library of your own examples kept up.",
+     "off": ""},
+    # THE REFLECTION (agent/reflection/; the user, 2026-12-14: "反思系统要有专门的token调用情况"; 2026-12-20: "reflection按照
+    # C5版本替换"): once a day the day before grouped into scenes, the portrait of the user, a line and a paragraph of each
+    # person, what to bring up; and a new work's first look at the earlier ones.
+    {"key": "reflection", "name": "Reflection",
+     "what": "Once a day, after 06:00 (when the app was off then, at its next start - three days back at most), "
+             "the day before read: its records grouped, and each group's scene written by the small model; once a "
+             "week the last 30 days' too. From them the large model writes its portrait of you - who you are first, "
+             "then how you have been, your tastes, the matters on your mind, the people around you, its guesses - "
+             "weekly and daily; a line and a paragraph of each person the scenes name; and what it means to bring up "
+             "with you in the chats it starts. Each step has its own model calls and its own tokens. When a work "
+             "begins with no rules of its own yet, the earlier works looked at for what may help it are counted here "
+             "too.",
+     "off": ""},
+    # THE AGENT STARTING A CHAT (heartbeat/judgment/agent_chat.py; the user, 2026-12-14: "大模型不需要一个单独的
+    # recommendation, 全部都是chat from agent"): the minute's look says whether (its share of that call stays the judgment
+    # system's), the large model writes it - a topic kept for the user, or something found on the web - counted here.
+    {"key": "agent_chat", "name": "Agent starts a chat",
+     "what": "When the minute's look at your screen finds it a good moment, your agent starts a chat with you of its "
+             "own, at the end of the side panel's chat - about a topic it kept for you, or something it found on the "
+             "web for what you are doing (what was a recommendation) - written by the large model, or nothing said "
+             "when nothing is worth it. Only while the judgment system is on.",
      "off": ""},
 ]
 ALWAYS_ON_KEYS = tuple(one["key"] for one in ALWAYS_ON)
@@ -257,7 +260,6 @@ BY_YOU = ":by_you"
 #: `parts_by`: what the usage panel breaks it down by - Work sessions per project, Play by cause.
 CLASSES: List[Dict[str, Any]] = [
     {"key": "agent_heartbeat", "kind": "always", "parts": ("agent_heartbeat", "calendar")},
-    {"key": "core", "kind": "always", "parts": ("core", "tasks")},
     {"key": "project_picture", "kind": "always"},
     {"key": "work_scheduler", "kind": "always"},
     {"key": "work_sessions", "kind": "switch", "parts_by": "project"},
@@ -269,6 +271,8 @@ CLASSES: List[Dict[str, Any]] = [
     {"key": "manual_chat", "kind": "always"},
     {"key": "instruction", "kind": "always"},
     {"key": "learning", "kind": "always", "parts": ("experience", "learning")},
+    {"key": "reflection", "kind": "always"},
+    {"key": "agent_chat", "kind": "always"},
     {"key": "question_agent", "kind": "switch"},
     {"key": "play_world", "kind": "switch", "parts_by": "cause"},
     {"key": "growth", "kind": "switch"},
@@ -297,11 +301,12 @@ KEY_CLASS = {part: one["key"] for one in CLASSES for part in one.get("parts", (o
 #: nothing deleted); "heartbeat" alone is the agent heartbeat from before its steps were told apart.
 TASK_MODULE = {
     # THE AGENT HEARTBEAT (AGENT_HEARTBEAT, counted apart since 2026-11-24): its steps - the states, the calendar's
-    # reminders, the next steps ticked. THE STATE HEARTBEAT (CORE): its tasks and projects.
+    # reminders, the next steps ticked.
     "heartbeat:step_state": "agent_heartbeat",
     "heartbeat:step_people": "connections",
     # The item types' tidy (agent/states/items.py; the user, 2026-11-25): with step_people, on the small model.
     "heartbeat:item_types_tidy": "agent_heartbeat",
+    # The notifications step - deleted 2026-12-15; its calls already counted.
     "heartbeat:step_notify": "agent_heartbeat",
     "heartbeat:step_todo": "agent_heartbeat",
     # What a to-do leaving the list leaves behind (agent/feedback/after_todo.py).
@@ -314,7 +319,8 @@ TASK_MODULE = {
     "agenda_triage": "agenda",
     "agenda_build": "agenda",
     "agenda_review": "agenda",
-    "state_heartbeat_english": "core",
+    # THE STATE HEARTBEAT'S, THE PROJECT ROUND'S AND THE LISTS' GROUPING'S OLD CALLS (gone, 2026-12-21): taken out.
+    "state_heartbeat_english": "other",
     "heartbeat:same_notification": "agent_heartbeat",
     "heartbeat_trigger": "agent_heartbeat",
     # THE MONITOR, DELETED (the user, 2026-11-23: "monitor删掉") - its old calls kept readable, as "Features taken out":
@@ -387,7 +393,7 @@ TASK_MODULE = {
     "learning_answers": "learning",
     "experience_stages": "experience_manual",
     "experience_merge": "experience_manual",
-    "state_heartbeat": "core",
+    "state_heartbeat": "other",
     # WHAT THE BROWSER EXTENSION READ, SUMMED UP AFTER 30 DAYS (heartbeat/activity/web_records.py; the user, 2026-11-23:
     # "summary") - the activity input's own, batched, on the background tier (models/usage_budget.py tier_of).
     "web_records_summary": "agent_heartbeat",
@@ -403,6 +409,9 @@ TASK_MODULE = {
     # THE EXAMPLE LIBRARY'S TAGS (learning/examples.py, item 9; the user, 2026-11-22): one small-model call a batch of
     # new examples, at the end of each learning update - the learning's.
     "learning_examples": "learning",
+    # THE GROUPS OF ITS TAGS' VALUES (learning/examples.py `regroup`; the user, 2026-12-13): one large-model call after
+    # the tagging, only when values came that no group holds - the learning's too.
+    "learning_example_groups": "learning",
     "heartbeat": "heartbeat (before modules)",
     "work_run": "manual_work",
     # The two final checks of a run: kinds of their own, in Work runs.
@@ -423,7 +432,11 @@ TASK_MODULE = {
     "screen_steps": "manual_chat",
     # Whether a command the chat runs in the background needs the user's click (agent/chat_commands.py, 2026-12-10).
     "chat_command": "manual_chat",
+    # Whether a step the chat takes in the user's Chrome needs their click (runtime/chrome_guard.py, 2026-12-21).
+    "chat_browser": "manual_chat",
     "chat_fast": "manual_chat",
+    # The words of an automatic search, written by the small model (agent/search/query_words.py, 2026-12-21).
+    "search_query": "manual_chat",
     # Whether a message goes on with the one above it, not answered yet (agent/chat_queue.py, 2026-12-11).
     "chat_goes_on": "manual_chat",
     "chat_followup": "manual_chat",
@@ -431,8 +444,6 @@ TASK_MODULE = {
     # The agent judging when to tell what it holds (agent/information_queue.py) - no longer deciding: retired, its own
     # class now the Monitor it was counted under is deleted (2026-11-23).
     "information_queue_judge": "information_queue",
-    # How the user talks, read from what they write in chat (agent/talk_style.py).
-    "talk_style": "manual_chat",
     # The chat summarised and learned from while quiet (agent/chat_digest.py).
     "chat_digest": "manual_chat",
     # A summary point of the chat, made while quiet (agent/chat_digest.py `_point`, 2026-11-24).
@@ -448,11 +459,11 @@ TASK_MODULE = {
     # A summary document of answers the user ticked (agent/chat_summary.py).
     "chat_summary_document": "manual_chat",
     "scheduled_task": "manual_scheduled",
-    # The to-do list and Work assigned grouped (agent/feedback/list_groups.py).
-    "list_grouping": "core",
+    "list_grouping": "other",
     "verification": "manual_scheduled",
     "task_completion": "manual_scheduled",
-    "lessons_package": "manual_lessons",
+    # THE LEARNING PACKAGE WENT (the user, 2026-12-22: "这个功能先删掉（代码也先删掉)"): its old calls, taken out.
+    "lessons_package": "other",
     "lessons": "manual_lessons",
     "diagnostic": "manual_other",
     # REMOVED from the application on 2026-10-06 - the data heartbeat and
@@ -500,11 +511,11 @@ TASK_MODULE = {
     # The briefing counted in a row of its own since 2026-11-24 (the user: "its own row") - not the day's plan's.
     "brief the user": "briefing",
     "judge whether to brief": "briefing",
-    # The heartbeat's notifications and instant triggers - the calendar step's (heartbeat:step_notify).
+    # The heartbeat's notifications and instant triggers - the calendar step's (heartbeat:step_notify). Deleted
+    # 2026-12-15; kept here for their calls already counted.
     "heartbeat_notify": "agent_heartbeat",
     "trigger": "agent_heartbeat",
-    # The state heartbeat's project round.
-    "project_round": "core",
+    "project_round": "other",
     # The Agents Society's replies - the contacts'.
     "society_reply": "connections",
     "society_rewrite": "connections",
@@ -574,6 +585,40 @@ TASK_MODULE = {
     "question_agent_second_look": "question_agent",
     # HOW YOU ARE GROWING (agent/growth.py; the user, 2026-12-03): the day before evaluated, once a day.
     "growth_evaluation": "growth",
+    # THE REFLECTION (the user, 2026-12-14: "反思系统要有专门的token调用情况"; 2026-12-20: "你要注意reflection的token统计放到
+    # 新的里"): every task of the new reflection is named here, as "reflection". The old 12-hour reflection's tasks -
+    # these below, its search shortening's and its wander's - were deleted 2026-12-20 with it: kept so their calls of
+    # before are counted where they were. A new work's look at the earlier ones (agent/work/cold_start.py) is counted
+    # here too.
+    # THE NEW REFLECTION'S (agent/reflection/run.py; the user, 2026-12-20: "reflection按照C5版本替换"): the day's scenes
+    # and the week's (the small model), the weekly and the daily portrait, the people, what to bring up (the large one).
+    "reflection_scenes": "reflection",
+    "reflection_week_scenes": "reflection",
+    "reflection_week": "reflection",
+    "reflection_day": "reflection",
+    "reflection_people": "reflection",
+    "reflection_bring_up": "reflection",
+    # The hours' things set out with their evidence, before both looks (happenings.py; the user, 2026-12-17).
+    "reflection_sort": "reflection",
+    "reflection_sort_settle": "reflection",
+    "reflection_find": "reflection",
+    "reflection_edit": "reflection",
+    # Where each trouble is fixed - the lessons and the searches' proposals brought together (the user, 2026-12-15).
+    "reflection_plan": "reflection",
+    # THE RANDOM WANDER in its run (the old reflection's wander.py; the user, 2026-12-16: "v5就行"): a lesson's words
+    # translated and its pool read by the small model, its marks reviewed by the large one. The things it looks for
+    # picked by the large model from the hours (the user, 2026-12-16: "所有state -> 事情-> 漫游结果").
+    "reflection_wander_pick": "reflection",
+    "reflection_wander_translate": "reflection",
+    "reflection_wander_small": "reflection",
+    "reflection_wander_review": "reflection",
+    "work_cold_start": "reflection",
+    # THE SEARCH SHORTENING (the old reflection's search_tuning.py; the user, 2026-12-14): its own calls in the
+    # reflection's run - its analysis, and its changes as the plan says - their tokens their own tasks'.
+    "search_tuning": "reflection",
+    "search_tuning_apply": "reflection",
+    # THE AGENT STARTING A CHAT (heartbeat/judgment/agent_chat.py): the large model's, in the recommendation's place.
+    "agent_chat_open": "agent_chat",
 }
 #: A REVIEW OF A CALL, OR ITS REWRITE, IS THE CALL'S OWN MODULE ("heartbeat_notify_review", "trigger_revise",
 #: "after_todo_words": the outside reviewer's and the rewriter's calls, named after the call they look at).
@@ -620,7 +665,7 @@ def module_of(task: Any, by_user: bool = False, module: str = "") -> str:
         # A CALL TAGGED WITH WHY IT WAS MADE ("play_world_room:grown" - agent/playworld.py DESIGN_CAUSES; the user,
         # 2026-11-22): its task's own class, the cause kept in the task for what it cost to be summed by.
         key = TASK_MODULE[task.split(":", 1)[0]]
-    elif task.startswith("lessons_") and task != "lessons_package":
+    elif task.startswith("lessons_"):
         key = "learning"
     elif task.startswith("work"):
         key = "manual_work"
@@ -648,11 +693,11 @@ def module_name(key: str) -> str:
 
 
 def enabled(config: Any, key: str) -> bool:
-    """Whether a module is on - the core always is, and what cannot be turned off now (FORCED_ON)."""
-    if key == "core" or config is None:
+    """Whether a module is on - what cannot be turned off now is (FORCED_ON)."""
+    if config is None:
         return True
     if key in FORCED_ON:
-        return True                        # the state heartbeat's and learning's old switches, read as on
+        return True                        # learning's old switch, read as on
     one = BY_KEY.get(key)
     if one is None:
         return True
@@ -705,8 +750,10 @@ def _rows(db: Any, since: str) -> List[Dict[str, Any]]:
     """Every call since `since`, summed by what it was for - its task, who started it, the module it was made for, and
     the run and project it was made in (where it said) - with what it read (the cache's reads among it), wrote and
     cost. An older table without the run's columns is read without them."""
-    from .observability.model_calls import INPUT_SQL
-    figures = (f"COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS tokens, "
+    # The tokens: what was read however it was got - the cache's reads and writes too - and written, as the Debugger's
+    # charts count them (the user, 2026-12-15); the stored `total_tokens` leaves the cache out.
+    from .observability.model_calls import INPUT_SQL, TOTAL_SQL
+    figures = (f"COUNT(*) AS calls, COALESCE(SUM({TOTAL_SQL}), 0) AS tokens, "
                f"COALESCE(SUM({INPUT_SQL}), 0) AS input, "
                f"COALESCE(SUM(COALESCE(cached_input_tokens, 0)), 0) AS cached, "
                f"COALESCE(SUM(output_tokens), 0) AS output, "
@@ -768,11 +815,11 @@ def tiers_of(key: str) -> List[str]:
 #: EACH FEATURE'S OWN LINE UNDER ITS CLASS (the user, 2026-12-03: "包括之前新加的一些功能，也要加token使用记录"): a call's
 #: task said as the feature it is for; one not named here said by its task's own words (`feature_name`).
 FEATURES = {
-    "agent_instruction": "Answers in the chat", "chat_fast": "Quick answers", "chat_goes_on": "Which messages go together", "chat_followup": "Follow-ups",
-    "screen_steps": "Work on your screen", "chat_command": "Commands checked before they run", "chat_after_answer": "What you said, kept where it belongs",
+    "agent_instruction": "Answers in the chat", "chat_fast": "Quick answers", "search_query": "Search words written", "chat_goes_on": "Which messages go together", "chat_followup": "Follow-ups",
+    "screen_steps": "Work on your screen", "chat_command": "Commands checked before they run", "chat_browser": "Browser steps checked before they are taken", "chat_after_answer": "What you said, kept where it belongs",
     "chat_digest": "The chat's digest", "chat_summary_point": "The conversation's summary",
     "chat_history_summary": "The conversation's summary", "chat_picture_summary": "Pictures in the chat",
-    "talk_style": "How you talk", "event_thread": "A card's thread",
+    "event_thread": "A card's thread",
     "instruction_chat": "Answers", "instruction_update": "Its notes after an update",
     "instruction_screen": "Shown on your screen",
     "notify_model": "Notifications decided", "notify_model_check": "Notifications checked",
@@ -780,10 +827,21 @@ FEATURES = {
     "work_step": "The work step", "hanging_check": "The waiting check",
     "judgment_look": "Looks at your screen", "judgment_recommendation": "Recommendations",
     "judgment_morning_news": "Morning news", "judgment_recheck": "Judgments looked at again",
-    "heartbeat:step_state": "The screen read into states", "heartbeat:step_notify": "Reminders (paused)",
+    "heartbeat:step_state": "The screen read into states", "heartbeat:step_notify": "Reminders (deleted)",
     "heartbeat:step_people": "The people step", "state_heartbeat": "Tasks and projects",
     "brief the user": "Briefings", "judge whether to brief": "Whether to brief",
     "growth_evaluation": "The day's evaluation",
+    "reflection_scenes": "The day's scenes", "reflection_week_scenes": "The week's scenes",
+    "reflection_week": "The weekly portrait", "reflection_day": "The portrait of the day",
+    "reflection_people": "The people's lines", "reflection_bring_up": "What to bring up",
+    "reflection_sort": "The hours' things set out",
+    "reflection_sort_settle": "The unsure things looked up",
+    "reflection_find": "Lessons found", "reflection_edit": "Rules written", "reflection_plan": "Lessons placed",
+    "reflection_wander_pick": "Things picked for the wander",
+    "reflection_wander_translate": "Things translated for the wander",
+    "reflection_wander_small": "The wander's records read", "reflection_wander_review": "The wander's finds reviewed",
+    "work_cold_start": "A new work's start", "agent_chat_open": "Chats started",
+    "search_tuning": "Searches looked at", "search_tuning_apply": "Searches shortened",
 }
 
 
@@ -890,8 +948,7 @@ def described(config: Any, usage: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     def spent(key: str) -> Dict[str, Any]:
         return usage.get(key) or {"calls": 0, "total_tokens": 0, "estimated_cost": 0.0}
     shown = set(SWITCHES) | set(ALWAYS_ON_KEYS)
-    return {"core": dict(CORE, enabled=True, spent=spent("core")),
-            # EXACTLY THE SIX SWITCHES (the user, 2026-11-22, the redesign's section 40). `on`: its own switch, as its
+    return {# EXACTLY THE SIX SWITCHES (the user, 2026-11-22, the redesign's section 40). `on`: its own switch, as its
             # box shows it.
             "modules": [dict(BY_KEY[key], enabled=enabled(config, key), on=own_switch(config, key),
                              spent=spent(key)) for key in SWITCHES],
@@ -919,7 +976,7 @@ def described(config: Any, usage: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
             "names": dict(NAMES)}
 
 
-__all__ = ["MODULES", "CORE", "AGENT_HEARTBEAT", "ALWAYS_ON", "ALWAYS_ON_KEYS", "TASK_MODULE", "MANUAL_KEYS", "MANUAL_GROUPS", "BY_YOU",
+__all__ = ["MODULES", "AGENT_HEARTBEAT", "ALWAYS_ON", "ALWAYS_ON_KEYS", "TASK_MODULE", "MANUAL_KEYS", "MANUAL_GROUPS", "BY_YOU",
            "module_of", "module_name", "is_manual", "enabled", "described", "BY_KEY", "CLASSES", "CLASS_BY_KEY",
            "KEY_CLASS", "SWITCHES", "FORCED_ON", "class_on", "by_class", "tiers_of", "TIERS",
            "NAMES", "own_switch", "STARTED_BY_SOURCE", "shares"]

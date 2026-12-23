@@ -106,10 +106,8 @@ class TheCopyTests(_Live):
         copy = self.made()
         self.assertEqual(self.ids(copy, "states"), {"s-old"},
                          "one that ended after it, or began after it: not given")
-        late = json.loads(copy.query_one("SELECT described FROM state_tasks WHERE id = 't-late'")
-                          ["described"])
-        self.assertEqual(late, {"directories": ["/home/sam/orchard"]},
-                         "a project rewritten since: its folders, none of its words")
+        # (The old task grouping's state_tasks are no longer copied - nothing reads them, 2026-12-15.)
+        self.assertIsNone(copy.query_one("SELECT id FROM state_tasks WHERE id = 't-late'"))
         self.assertEqual(self.ids(copy, "learn_cases"), {"C-old"},
                          "a case changed since, or made since: not given")
         self.assertEqual(self.ids(copy, "learn_judgments"), {"J-old"},

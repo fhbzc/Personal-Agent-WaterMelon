@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -202,8 +203,9 @@ class TwoSpeedsTests(unittest.TestCase):
         self.assertEqual(request.tools, [], "only the full agent acts")
         self.assertIn("WHENEVER A TOOL MIGHT BE NEEDED", request.system)
         self.assertIn('"remember"', request.system)
-        self.assertIn("ONE ANSWER IS SHOWN", request.system)
-        self.assertIn("your reply is never shown", request.system)
+        self.assertIn("ONE ANSWER STAYS", request.system)
+        self.assertIn("shown only till its answer takes its place", request.system)
+        self.assertIn("never speak of a full agent", request.system)
         self.assertIn(self.app.agent._system_prompt()[:60], request.system, "who it is, as ever")
         # ITS OWN LEAN SYSTEM TEXT, NOT THE FULL AGENT'S WHOLE PROMPT (the user, 2026-11-24: "1+2=?" took 10 s -
         # agent/two_speed.py QUICK_PERSONA): who it is first, then its rules.
@@ -231,15 +233,39 @@ class TwoSpeedsTests(unittest.TestCase):
     def test_the_full_agents_answer_is_the_one_answer_and_is_never_told_of_a_quick_one(self) -> None:
         self.quick, self.full = json.dumps({"reply": "Looking.", "full_agent": "run"}), "The whole answer."
         said = self.two.send("What is on today?")
-        self.assertEqual(said["answer"], "", "the quick reply never shown")
+        self.assertEqual(said["answer"], "", "the quick reply is never the answer")
         state = self._done(said["turn"])
         self.assertEqual((state["answer"], state["kind"]), ("The whole answer.", "more"))
+        self.assertNotIn("quick", state, "its words gone with the answer")
         full = self._asked("primary")[0]
         self.assertNotIn("Looking.", str(full.messages[-1]["content"]), "no quick reply was shown to follow")
         self.assertNotIn("A quick reply has already been shown", str(full.messages[-1]["content"]))
         messages = self._messages(said["conversation_id"])
         self.assertEqual([(one["role"], one["metadata"].get("layer")) for one in messages],
                          [("user", None), ("assistant", "full")], "the user's words written once")
+
+    def test_the_quick_words_stand_till_the_answer_takes_their_place(self) -> None:
+        """THE USER, 2026-12-17, an answer of 72 s: "可以先显示它，完整答案好了再替换" - "可以"."""
+        for reply, shown in (("Mostly kept as files, searched when needed.", "Mostly kept as files, searched when needed."),
+                             ("", None)):
+            held = threading.Event()
+            self.quick, self.full = json.dumps({"reply": reply, "full_agent": "run"}), "The whole answer."
+            invoke = self.app.agent.models.invoke
+
+            def slow(request, role="primary", **more):
+                if role == "primary":
+                    held.wait(10)
+                return invoke(request, role=role, **more)
+            with mock.patch.object(self.app.agent.models, "invoke", slow):
+                said = self.two.send("How does an agent remember?")
+                state = self.two.state(said["turn"])
+                self.assertEqual((said["answer"], state["state"], state.get("quick")), ("", "running", shown))
+                held.set()
+                state = self._done(said["turn"])
+            self.assertEqual((state["answer"], "quick" in state), ("The whole answer.", False))
+            kept = [one["content"] for one in self._messages(said["conversation_id"])
+                    if one["role"] == "assistant"]
+            self.assertEqual(kept, ["The whole answer."], "the quick words kept nowhere")
 
     def test_a_file_always_goes_to_the_full_agent_and_the_quick_voice_is_not_asked(self) -> None:
         self.quick, self.full = json.dumps({"reply": "Nice.", "full_agent": "stop"}), "Read it."
@@ -370,11 +396,33 @@ class TheReplyAsItIsWrittenTests(unittest.TestCase):
         stream.line(self._line(piece("Found it.")))
         self.assertEqual(said, ["", "Let me ", "Let me look.", "", "Found it."])
 
+    def test_the_clients_own_tools_told_as_they_begin_and_when_none_is_left(self) -> None:
+        """THE USER, 2026-12-17: seventeen look-ups on the web, the line saying "Thinking... 44s" alone."""
+        from personalized_agent.models.base import ModelRequest
+        from personalized_agent.models.providers.claude_code_provider import _Stream
+        told = []
+        stream = _Stream(ModelRequest(messages=[], on_tool_begun=lambda name, given: told.append((name, given))), None, 60)
+
+        def use(ident, name, given):
+            stream.line(json.dumps({"type": "assistant", "message": {"id": "m1", "usage": {}, "content": [
+                {"type": "tool_use", "id": ident, "name": name, "input": given}]}}))
+
+        def back(ident):
+            stream.line(json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": ident, "content": "words"}]}}))
+        use("a", "WebSearch", {"query": "bean soaking"})
+        use("b", "mcp__pa__search_context", {"words": "beans"})
+        back("a")
+        self.assertEqual(told, [("WebSearch", {"query": "bean soaking"})], "the app's own told by whoever runs it")
+        back("b")
+        self.assertEqual(told[1:], [("", {})], "all back: it thinks")
+
     def test_a_bad_line_is_nothing(self) -> None:
         stream = self._stream(lambda text: 1 / 0)
         stream.line('{"stream_event": broken')
         stream.line(self._line({"type": "message_start"}))     # its failure is no failure here
 
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_shown_with_the_progress_but_never_a_tool_call_written_out(self) -> None:
         from personalized_agent.agent.core.agent_core import AgentCore
         from personalized_agent.common.observability.metrics import Observability

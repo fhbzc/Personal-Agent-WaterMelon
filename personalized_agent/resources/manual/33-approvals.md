@@ -34,7 +34,7 @@ Approved requests the agent has not used yet are listed under **Approved, not us
 
 ## Always allowing a command
 
-On a command card you may tick **Always allow these exact commands here**. Those exact commands in that folder then run without asking. A command that deletes something is always asked. To withdraw one, go to **Settings > Accounts**, "Commands you always allow", and press **Take away**.
+On a command card you may tick **Always allow these exact commands here**. Those exact commands in that folder then run without asking. A command that deletes something is always asked.
 
 ## Example
 

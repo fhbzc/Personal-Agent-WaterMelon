@@ -52,6 +52,15 @@ def dialogs_on(root: Any, submit: Callable[[Callable[[], None]], None]) -> None:
     _HOST = (root, submit)
 
 
+def dialogs_off() -> None:
+    """The app is closing: a chooser still asked for is not opened (it was, after the windows had gone)."""
+    global _CLOSING
+    _CLOSING = True
+
+
+_CLOSING = False
+
+
 def _show(dialog: Callable[[Any], Any], what: str) -> Any:
     """Run `dialog(parent)` and return what it chose (None when cancelled),
     or the exception it raised, or None after the timeout."""
@@ -90,7 +99,13 @@ def _show(dialog: Callable[[Any], Any], what: str) -> Any:
             top.withdraw()
             return top
 
-        submit(lambda: on_its_thread(make, lambda top: top.destroy()))
+        def when_its_turn() -> None:
+            if _CLOSING:
+                result.put(None)
+                return
+            on_its_thread(make, lambda top: top.destroy())
+
+        submit(when_its_turn)
     else:
         def own() -> Any:
             import tkinter
@@ -265,6 +280,7 @@ def browse_folder_or_file(title: str, owner: int = 0, start_at: Optional[str] = 
     BIF_NONEWFOLDERBUTTON, BIF_BROWSEINCLUDEFILES = 0x200, 0x4000
     BFFM_INITIALIZED, BFFM_SETSELECTIONW = 1, 0x467
     WM_COMMAND, IDOK = 0x111, 1
+    HWND_TOPMOST, SWP_NOSIZE, SWP_NOMOVE, SWP_SHOWWINDOW = -1, 0x1, 0x2, 0x40
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.UINT,
                                        wintypes.LPARAM, wintypes.LPARAM)
 
@@ -279,6 +295,9 @@ def browse_folder_or_file(title: str, owner: int = 0, start_at: Optional[str] = 
                                     ctypes.c_wchar_p]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
                                     wintypes.LPARAM]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, wintypes.UINT]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     shell32.SHBrowseForFolderW.argtypes = [ctypes.POINTER(BrowseInfo)]
     shell32.SHBrowseForFolderW.restype = ctypes.c_void_p
     shell32.SHGetPathFromIDListW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
@@ -287,6 +306,11 @@ def browse_folder_or_file(title: str, owner: int = 0, start_at: Optional[str] = 
 
     def on_event(hwnd: Any, message: int, _lparam: Any, _data: Any) -> int:
         if message == BFFM_INITIALIZED:
+            # IN FRONT (the user, 2026-12-22: Add pressed, "点击好像没有"): its owner is a hidden window of the
+            # character's, so the dialog came up behind the main window - open, unseen, and the character's thread
+            # held by it. Put above the rest and given the keys, as a dialog asked for is.
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            user32.SetForegroundWindow(hwnd)
             if start:
                 user32.SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, start)
             if accept_at_once:

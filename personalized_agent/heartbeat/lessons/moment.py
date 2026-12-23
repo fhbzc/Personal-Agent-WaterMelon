@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-KEPT = ("mode", "depth", "activity", "application", "title", "project", "task", "hour", "weekday",
+KEPT = ("mode", "depth", "activity", "application", "title", "hour", "weekday",
         "in_meeting", "presenting", "since_break_minutes", "worked_today_minutes")
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -42,10 +42,6 @@ def line_of(moment: Optional[Dict[str, Any]]) -> str:
         parts.append(f"in {moment['application']}")
     if moment.get("title"):
         parts.append(f'window "{moment["title"]}"')
-    if moment.get("project"):
-        parts.append(f'on the project "{moment["project"]}"')
-    if moment.get("task"):
-        parts.append(f'task "{moment["task"]}"')
     if moment.get("hour") is not None:
         hour = float(moment["hour"])
         day = DAYS[int(moment["weekday"]) % 7] + " " if moment.get("weekday") is not None else ""

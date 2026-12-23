@@ -56,7 +56,7 @@ function progressPanel(host) {
       live.classList.add("msg", "assistant", "is-live");
       host.appendChild(live);
     }
-    live.textContent = text;
+    live.textContent = chatRepliesOf(text).words;      // its quick replies' line, buttons once it is whole
     host.scrollTop = host.scrollHeight;
   };
 
@@ -105,7 +105,19 @@ const chatQueue = new Map();              // its key -> {line, turn} (chatQueued
 const chatQueueBox = document.createElement("div");
 chatQueueBox.className = "chat-queue";
 
+/* DRAWN WHOLE, LAID OUT ONCE (the user, 2026-12-15: "我现在chat点击一个历史的聊天，直接卡死" - 1703 messages, each one
+   taking the log to its end and laying out its follow-ups, so the whole log was laid out again for each: the page's
+   process stood still till Windows called it unresponsive). While it is set, a line put in does neither - done once after. */
+let chatDrawingWhole = false;
+
 function showConversation(conversation) {
+  chatDrawingWhole = true;
+  try { showConversationWhole(conversation); } finally { chatDrawingWhole = false; }
+  layoutFollowUps();
+  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+}
+
+function showConversationWhole(conversation) {
   conversationId = conversation.conversation_id || null;
   // A citation card the main page has open (app.js), closed with it.
   if (typeof window.closeCitation === "function") window.closeCitation();
@@ -163,8 +175,6 @@ function showConversation(conversation) {
     if (reply) chatTook(el, meta.took_seconds);
     quick = meta.layer === "fast" ? el : null;
   }
-  layoutFollowUps();
-  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
 }
 
 /* FILES AND PICTURES ATTACHED (the user, 2026-11-04: "要和gpt一样支持上传附件或者
@@ -848,6 +858,40 @@ $("#chat-form").addEventListener("submit", async (event) => {
    among them: a site's name, of the endings sites have, with a path after it. */
 const CHAT_LINK = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)|(?<![\w@./\-])((?:[a-z0-9\-]+\.)+(?:com|org|net|edu|gov|io|ai|co|us|uk|cn|app|dev)\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)/gi;
 
+/* A DRAWING THE AGENT MADE, SHOWN AS A PICTURE WHERE IT STANDS (the user, 2026-12-21: "它自己画 ... 可以"; as the side panel,
+   notes.js sideDrawingSrc): each ```svg block of one <svg> an <img> of it - none of its scripts run, nothing outside it is
+   fetched; too large, or no <svg>, it stays as written. */
+const CHAT_DRAWING = /```[ \t]*svg[ \t]*\n([\s\S]*?)\n[ \t]*```/gi;
+const CHAT_DRAWING_MOST = 200000;
+function chatDrawingSrc(words) {
+  const svg = String(words || "").trim();
+  if (svg.length > CHAT_DRAWING_MOST || !/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(svg) || !/<\/svg>$/i.test(svg)) return "";
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+function writeWithDrawings(element, text) {
+  const said = String(text || "");
+  if (!/```[ \t]*svg/i.test(said)) { writeWithLinks(element, said); return; }
+  element.replaceChildren();
+  let at = 0;
+  const words = (some) => {
+    if (!some.trim()) return;
+    const part = document.createElement("span");
+    writeWithLinks(part, some.replace(/^\n+|\n+$/g, ""));
+    element.append(part);
+  };
+  for (const found of said.matchAll(CHAT_DRAWING)) {
+    const src = chatDrawingSrc(found[1]);
+    if (!src) continue;
+    words(said.slice(at, found.index));
+    const picture = document.createElement("img");
+    picture.className = "chat-drawing";
+    picture.alt = "";
+    picture.src = src;
+    element.append(picture);
+    at = found.index + found[0].length;
+  }
+  words(said.slice(at));
+}
 function writeWithLinks(element, text) {
   element.replaceChildren();
   const words = (some) => { if (some) element.append(document.createTextNode(some)); };
@@ -874,23 +918,107 @@ function writeWithLinks(element, text) {
   words(String(text).slice(at));
   // A PLACE OF THE APP NAMED, OPENED WITH A PRESS (goto.js; 2026-12-03)
   if (typeof gotoLinkifyElement === "function") gotoLinkifyElement(element);
+  chatLocalPictures(element, text);
+}
+
+/* A PICTURE ON THIS COMPUTER, NAMED IN AN ANSWER, SHOWN UNDER IT (the user, 2026-12-21: "直接在chat里渲染出来不就行了"; as
+   the side panel, notes.js sideLocalPicture): each path to a .png/.jpg/.gif/.webp once, from /api/local/picture - none in a
+   privacy folder, none too large; gone when it cannot be shown. */
+const CHAT_PICTURE_PATH = /(?:[A-Za-z]:\\|\/Users\/|\/home\/)[^\s<>"'`|*?（）。，；、]+?\.(?:png|jpe?g|gif|webp)(?!\w|\.\w)/gi;
+function chatLocalPictures(element, text) {
+  const seen = new Set();
+  for (const found of String(text || "").matchAll(CHAT_PICTURE_PATH)) {
+    const path = found[0];
+    if (seen.has(path) || seen.size >= 6) continue;
+    seen.add(path);
+    const picture = document.createElement("img");
+    picture.className = "chat-local-picture";
+    picture.loading = "lazy";
+    picture.decoding = "async";
+    picture.alt = "";
+    picture.title = path;
+    picture.addEventListener("error", () => picture.remove());
+    // SHOWN, ITS PATH NOT (the user, 2026-12-21: "如果已经渲染了图片，不需要给地址了"): taken out of the words, with the
+    // backticks around it.
+    picture.addEventListener("load", () => chatPathOut(element, path));
+    // Pressed, opened in the system's picture viewer; its right-click (context-menu.js), copied or shown in its folder.
+    picture.dataset.picturePath = path;
+    picture.addEventListener("click", () => chatPictureOpen(path, false));
+    picture.src = `/api/local/picture?path=${encodeURIComponent(path)}`;
+    element.append(picture);
+  }
+}
+function chatPathOut(element, path) {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const at = node.nodeValue.indexOf(path);
+    if (at < 0) continue;
+    const quoted = node.nodeValue[at - 1] === "`" && node.nodeValue[at + path.length] === "`";
+    const from = quoted ? at - 1 : at;
+    node.nodeValue = node.nodeValue.slice(0, from) + node.nodeValue.slice(at + path.length + (quoted ? 1 : 0));
+    return;
+  }
+}
+async function chatPictureOpen(path, folder) {
+  try { await api.post("/api/local/picture/open", { path, folder }); }
+  catch (err) { if (typeof toast === "function") toast(err.message, "error"); }
+}
+
+/* ITS QUICK REPLIES, AS BUTTONS (the user, 2026-12-15: "chat里的quick reply加载有问题" - its last line "Quick replies: a |
+   b | c" shown as words): taken off the answer's last line, as the side panel does (notes.js sideRepliesOf); pressed,
+   one is sent as the next message. */
+function chatRepliesOf(text) {
+  const said = String(text || "");
+  // Its line taken off wherever it is, not only last (2026-12-22), as notes.js sideRepliesOf.
+  const lines = said.split("\n");
+  const head = /^[ \t]*(?:quick replies|快速回复)[ \t]*[:：][ \t]*/i;
+  let at = -1;
+  lines.forEach((line, index) => { if (head.test(line)) at = index; });
+  if (at < 0) return { words: said, replies: [] };
+  const replies = lines[at].replace(head, "").split(/[|｜]/).map((one) => one.trim()).filter(Boolean).slice(0, 4);
+  return { words: lines.filter((_, index) => index !== at).join("\n").trimEnd(), replies };
+}
+function chatRepliesDraw(el, replies) {
+  if (!replies.length) return;
+  const row = document.createElement("div");
+  row.className = "chat-quick-replies";
+  for (const one of replies) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "small secondary chat-quick-reply";
+    button.textContent = one;
+    button.addEventListener("click", () => {
+      const input = $("#chat-input");
+      if (!input) return;
+      input.value = one;
+      $("#chat-form").requestSubmit();
+    });
+    row.append(button);
+  }
+  const followups = el.querySelector(":scope > .followups");
+  if (followups) el.insertBefore(row, followups); else el.append(row);
 }
 
 function appendMessage(role, text, messageId = "") {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
+  let replies = [];
+  if (role === "assistant") ({ words: text, replies } = chatRepliesOf(text));
   if (role === "assistant" && messageId) {
     // A reply can be asked about: select a word or phrase in it - or all of
     // it - and "Ask about" appears. The answers sit under it, one level deep.
     el.dataset.message = messageId;
     el.innerHTML = `<div class="msg-text"></div><div class="followups"></div>`;
-    writeWithLinks(el.querySelector(".msg-text"), text);
+    writeWithDrawings(el.querySelector(".msg-text"), text);
+    chatRepliesDraw(el, replies);
   } else if (role === "assistant") {
-    writeWithLinks(el, text);
+    writeWithDrawings(el, text);
+    chatRepliesDraw(el, replies);
   } else {
     el.textContent = text;
   }
   $("#chat-log").appendChild(el);
+  if (chatDrawingWhole) return el;                 // a whole conversation drawn: laid out once, after (showConversation)
   $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
   layoutFollowUps();
   return el;
@@ -982,6 +1110,7 @@ function followUpGrip() {
 /* Every follow-up, and the question being written, put where it belongs:
    in the margin beside what it points at, or under its reply. */
 function layoutFollowUps() {
+  if (chatDrawingWhole) return;                    // done once, after the whole conversation is drawn
   const log = $("#chat-log");
   if (!log) return;
   const notes = [...log.querySelectorAll(".followups > .followup, .followups > .fu-form")];

@@ -257,9 +257,9 @@ class ChildRun:
     def release(self, now: bool = False) -> None:
         self._tell("stop", now=bool(now or self.stop_now))
 
-    def tell_words(self, words: str) -> bool:
+    def tell_words(self, words: str, todo: bool = True) -> bool:
         """What the user said of this work while it goes (WorkRuns.tell) - to the run in its process."""
-        return self._tell("tell", words=str(words or "")[:6000])
+        return self._tell("tell", words=str(words or "")[:6000], todo=bool(todo))
 
     def answer(self, request_id: str, allow: bool, note: str = "") -> Optional[Dict[str, Any]]:
         # The user's own words with it (2026-11-12) go to the run in its process too.
@@ -544,7 +544,7 @@ def _obey(run: Any, order: Dict[str, Any]) -> None:
             # Kept in its record at once too (Run.heard_meanwhile, 2026-12-12).
             heard = getattr(run, "heard_meanwhile", None)
             if callable(heard):
-                heard(str(order.get("words") or ""))
+                heard(str(order.get("words") or ""), order.get("todo") is not False)
             else:
                 tools = getattr(run, "tools", None)
                 if tools is not None and str(order.get("words") or "").strip():

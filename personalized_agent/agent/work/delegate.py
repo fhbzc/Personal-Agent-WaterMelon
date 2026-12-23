@@ -67,11 +67,8 @@ PLAN_UNREAD = ("The plan could not be written: the model's answer could not be r
 #: What the plan says - the user may change each.
 PLAN_PARTS = ("title", "understanding", "goal", "steps", "deliverables", "out_of_scope",
               "questions")
-#: HOW THE WORK IS DONE (the user, 2026-10-26): "quick" - one agent on its
-#: own judgement, with the user's context - or "full", Thorough: a builder
-#: and a reviewer, with a contract. The plan says which it would take and
-#: why; the user chooses.
-WAYS = ("quick", "full")
+#: HOW THE WORK IS DONE: "quick" - one agent on its own judgement, with the user's context. (The choice of "full",
+#: Thorough - a builder and a reviewer, with a contract - went, 2026-12-16: "thorough 可以都删掉".)
 #: How much is read of each thing collected.
 PAGE_CHARS, SCREEN_CHARS, README_CHARS, MOST_ENTRIES = 8000, 6000, 3000, 60
 #: Of each try before, what it reported last, read this far.
@@ -104,7 +101,9 @@ document documents""".split())
 #: THE OTHER SOURCES (the user, 2026-11-08: "收集时加上这几个来源"): at most so many of each.
 MOST_SAID, MOST_LEARNED, MOST_OTHER_WORKS, MOST_MAIL, MOST_CALENDAR, MOST_REMINDERS = 10, 10, 6, 5, 8, 6
 
-PLAN_PROMPT = """THE USER IS HANDING YOU A PIECE OF WORK. Before any of it is done, say
+#: THE PLAN: one call, with nothing of a way to choose - every piece of work is done the quick way. (The plan that
+#: chose between the quick way and the thorough one went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
+PLAN_PROMPT_QUICK = """THE USER IS HANDING YOU A PIECE OF WORK. Before any of it is done, say
 how you understand it, as a short HIGH-LEVEL PLAN they will check and may
 change: not the detailed plan - only enough for them to see at a glance
 whether you understood the task.
@@ -135,7 +134,7 @@ Return ONLY this JSON object:
                    send; a meeting - an event for their calendar; words to
                    paste - text to copy; a document to share - .docx or .pdf;
                    figures - a sheet; a change to their files - the change;
-                   an answer - the answer. With "full", always a README.md
+                   an answer - the answer. With more than one file, a README.md
                    saying how to check and use what was made"],
  "out_of_scope": ["what you will not do, where it could be mistaken for part
                    of it"],
@@ -143,28 +142,7 @@ Return ONLY this JSON object:
              the records give them, with their email address where it is
              known: "Name <address>" - none when it is for no one"],
  "questions": ["only what you cannot settle from the context and would change
-                the plan - often none"],
- "way": "quick or full",
- "way_why": "one sentence: why that way, from what the work is"}
-
-THE WAY: "quick" - ONE AGENT ON ITS OWN, told everything at the start, as
-a session of a coding assistant would do it: light work with one result the
-user will read themselves - an email, a reply, a note, a short document, a
-small change. "full" - THOROUGH: a builder and a reviewer, a contract of
-what each deliverable must meet, checked round by round - work with several
-deliverables that depend on each other, code to build and test, anything
-long, or where a mistake is costly. When you are not sure, "full".
-With "quick", a README.md only when it makes more than one file."""
-
-#: THE PLAN WHILE THE THOROUGH WAY IS SWITCHED OFF (the user, 2026-10-31):
-#: the same one call, with nothing of a way to choose - every piece of work
-#: is done the quick way.
-PLAN_PROMPT_QUICK = PLAN_PROMPT.replace(
-    'With "full", always a README.md\n                   saying how to check and use what was made"],',
-    'With more than one file, a README.md\n                   saying how to check and use what was made"],'
-).replace(""",
- "way": "quick or full",
- "way_why": "one sentence: why that way, from what the work is"}""", "}").split("\n\nTHE WAY:")[0]
+                the plan - often none"]}"""
 
 
 def local_path(url: str) -> Optional[Path]:
@@ -495,10 +473,6 @@ class Drafts:
         said = _who(person) if person else None
         return said if said and (said.get("who") or said.get("names")) else None
 
-    def _thorough(self) -> bool:
-        """Whether the thorough way is open (runner.THOROUGH_OPEN)."""
-        return bool(getattr(self.app.work, "thorough_open", True))
-
     def _tries(self, todo: str, besides: str = "",
                removed_too: bool = False) -> List[Dict[str, Any]]:
         """A to-do's tries started and not removed (`removed_too`: those the
@@ -698,17 +672,16 @@ class Drafts:
             return {"error": "it was started already"}
         kept = dict(draft.get("options") or {})
         kept.update({k: v for k, v in (options or {}).items()
-                     if k in ("sound", "unconfined", "way", "see_tries")})
+                     if k in ("sound", "unconfined", "see_tries")})
         kept["saved"] = True
         values: Dict[str, Any] = {"options": kept}
         if folders is not None:
             values["folders"] = [str(one) for one in folders if str(one).strip()][:12]
         if isinstance(plan, dict) and draft["status"] in (READY, FAILED) \
                 and any(plan.get(part) for part in PLAN_PARTS):
-            approved = plan_of(plan, fallback=asked_of(draft) or draft.get("text") or "",
-                               thorough=self._thorough())
+            approved = plan_of(plan, fallback=asked_of(draft) or draft.get("text") or "")
             values["plan"] = approved
-            if approved != plan_of(draft.get("plan") or {}, thorough=self._thorough()):
+            if approved != plan_of(draft.get("plan") or {}):
                 values["plan_by"] = "user"
         self._set(draft_id, **values)
         if draft["status"] == WRITING and (str(instruction or "").strip() or draft.get("text")
@@ -960,8 +933,8 @@ class Drafts:
         """WHAT THERE IS TO OPEN (the user, 2026-11-06: "必须必须有open deliverable"), stopped or
         finished: there is no Work panel to go and look in. What it handed to the user first
         (handed.py) - opened as it is meant to be: an email in their mail, an event in their
-        calendar - else the deck's deliverable, else its folder. Only a folder that has gone
-        leaves nothing."""
+        calendar - else its folder. Only a folder that has gone leaves nothing. (The deck's
+        deliverable went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
         work = self.app.work
         items = (run.get("plan") or {}).get("handed") or []
         if items:
@@ -972,9 +945,7 @@ class Drafts:
                                "title": str(one.get("title") or ""),
                                "name": Path(str(one.get("path"))).name if one.get("path") else ""}
                               for n, one in enumerate(items[:8])]}
-        made = [str(one.get("location") or "") for one in
-                ((run.get("plan") or {}).get("deck") or {}).get("deliverables") or []
-                if isinstance(one, dict)]
+        made: List[str] = []
         output = ((self.app.experience.store.workspace(unit_id) or {})
                   .get("summary") or {}).get("output_folder") or ""
         if int((run.get("plan") or {}).get("attempt") or 0) > 1:
@@ -1074,24 +1045,29 @@ class Drafts:
         unit = self._unit(draft)
         if unit is not None:
             context["work"] = {"name": unit.get("name"), "kind": unit.get("kind"),
-                               "about": str(unit.get("description") or unit.get("why")
-                                            or "")[:1500]}
+                               # (A unit's description went - always empty - 2026-12-15: "删掉吧，work 运行也别读这个了".)
+                               "about": str(unit.get("why") or "")[:1500]}
         return self._found(draft, context)
 
     def _found(self, draft: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
-        """FOUND BY ITS WORDS: what was handed over, in English search words
-        (one model call), matched against every state, task and stage - for
-        each try of the same work again (the user, 2026-10-31: so it sees
+        """FOUND BY ITS WORDS: what was handed over, as search words written by
+        the small model (agent/search/query_words.py - in the languages the
+        records use; the user, 2026-12-21: "两个都换", in place of English words
+        by the large model), matched by the one search of the user's record -
+        for each try of the same work again (the user, 2026-10-31: so it sees
         what happened since), by its own instruction."""
         window = draft.get("window") or {}
-        from .context_search import english_words
-        handed = {"text": "\n".join(one for one in (asked_of(draft), draft.get("text") or "")
-                                    if one),
-                  "unit": (context.get("work") or {}).get("name"),
+        from ..search import related
+        asked = "\n".join(one for one in (asked_of(draft), draft.get("text") or "") if one)
+        around = {"work": (context.get("work") or {}).get("name"),
                   "folders": [Path(one).name for one in draft.get("folders") or []],
                   "files": [Path(one).name for one in draft.get("files") or []],
                   "page": (context.get("page") or {}).get("title") or window.get("title") or ""}
-        query = english_words(self.app.models, handed)
+        before = "A piece of work handed over to the agent - " + "; ".join(
+            f"{key}: {', '.join(value) if isinstance(value, list) else value}"
+            for key, value in around.items() if value)
+        words = related.written(asked or before, before if asked else "")
+        query = {"keywords": words.split()[:20]}
         context["query"] = query
         # FOUND BY THE ONE SEARCH OF THE USER'S RECORD (agent/search/; the user, 2026-11-28: "我觉得应该收拢search") -
         # by the match alone, in any language - in place of the English-only index of states, tasks and stages.
@@ -1288,7 +1264,7 @@ class Drafts:
                                              "data": one["data"]}} for one in pictures]]
         response = self.app.models.invoke(ModelRequest(
             messages=[{"role": "user", "content": content}],
-            system=PLAN_PROMPT if self._thorough() else PLAN_PROMPT_QUICK,
+            system=PLAN_PROMPT_QUICK,
             max_tokens=2000, task="work_draft",
             language=in_display("every field of the plan and the context summary - names of "
                                 "files, people, products and code keep their own wording")),
@@ -1317,8 +1293,7 @@ class Drafts:
         if context["people"]:
             context["me"] = self._me()
         self._set(draft["id"], context=context)
-        plan = plan_of(said, fallback=asked_of(draft) or draft.get("text") or "",
-                       thorough=self._thorough())
+        plan = plan_of(said, fallback=asked_of(draft) or draft.get("text") or "")
         if not read.ok:
             # SAID, NOT AN EMPTY PLAN THAT LOOKS REAL (2026-11-07): an answer cut off or
             # unreadable gave a plan of nothing under a made-up title. What is shown at approval
@@ -1348,11 +1323,10 @@ class Drafts:
         if draft["status"] in (COLLECTING, DRAFTING):
             # STARTED BEFORE ITS PLAN IS DRAFTED (the user, 2026-10-26): it
             # starts once it is, with these settings - nothing more to approve.
-            way = str((plan or {}).get("way") or "auto")
             kept = dict(draft.get("options") or {},
                         **{k: v for k, v in (options or {}).items()
-                           if k in ("sound", "unconfined", "see_tries")},
-                        start_when_ready={"way": way, "at": _now(),
+                           if k in ("sound", "unconfined", "see_tries", "routine")},
+                        start_when_ready={"at": _now(),
                                           # where it works, as the box said it
                                           **({"folders": [str(one) for one in folders]}
                                              if folders is not None else {})})
@@ -1427,8 +1401,7 @@ class Drafts:
                     most: float = 30 * 60.0) -> None:
         """A draft started before its plan was drafted: once it is - or
         could not be, and is to be written from what was handed over - it
-        is started with the plan as drafted, the way chosen (or the plan's
-        own, "auto") and the settings given."""
+        is started with the plan as drafted and the settings given."""
         try:
             began = time.monotonic()
             while time.monotonic() - began < most:
@@ -1458,8 +1431,6 @@ class Drafts:
                                if k != "start_when_ready"}
                     self._set(draft_id, options=options)
                     plan = dict(draft.get("plan") or {})
-                    if wanted.get("way") in WAYS:
-                        plan["way"] = wanted["way"]
                     self.start_apart(draft_id, plan=plan,
                                      folders=wanted.get("folders", draft.get("folders")),
                                      options={"plan_unseen": True})
@@ -1543,10 +1514,8 @@ class Drafts:
         if draft["status"] in (WRITING, COLLECTING, DRAFTING):
             return {"error": "its plan is not drafted yet - Create it first"}
         approved = plan_of(plan if isinstance(plan, dict) else draft.get("plan") or {},
-                           fallback=asked_of(draft) or draft.get("text") or "",
-                           thorough=self._thorough())
-        edited = isinstance(plan, dict) and plan_of(plan, thorough=self._thorough()) \
-            != plan_of(draft.get("plan") or {}, thorough=self._thorough())
+                           fallback=asked_of(draft) or draft.get("text") or "")
+        edited = isinstance(plan, dict) and plan_of(plan) != plan_of(draft.get("plan") or {})
         folders = [str(one) for one in (folders if folders is not None
                                         else draft.get("folders") or []) if str(one).strip()]
         # STARTED BY THE AGENT ITSELF, ONLY ITS OWN FOLDER (the user, 2026-11-10: "现在agent只能在自己的
@@ -1649,12 +1618,13 @@ class Drafts:
                           # does not confine installs, asked all the same.
                           limits={}, packages="auto",
                           sound=options.get("sound"),
-                          way=approved["way"],
                           **({"unconfined": True} if options.get("unconfined") else {}),
                           # Started by the agent itself: its calls counted under that module.
                           **({"started_by": started_by(draft)} if started_by(draft) else {}),
                           # Handed over from the chat: its every call foreground (the user, 2026-11-23).
                           **({"from_chat": True} if from_the_chat(draft) else {}),
+                          # A routine's run: reviewed as a work session's is (runner.py `_final_checks`).
+                          **({"routine": str(options["routine"])} if options.get("routine") else {}),
                           **tried)
         if said.get("error"):
             if made is not None:
@@ -1792,10 +1762,8 @@ def output_folder_for(workspace: Path, name: str,
     return folder
 
 
-def plan_of(said: Any, fallback: str = "", thorough: bool = True) -> Dict[str, Any]:
-    """A plan as kept: each part there, lists as lists of short lines.
-    `thorough`: false while the thorough way is switched off - the quick
-    way, whatever was said."""
+def plan_of(said: Any, fallback: str = "") -> Dict[str, Any]:
+    """A plan as kept: each part there, lists as lists of short lines - the quick way, whatever was said."""
     said = said if isinstance(said, dict) else {}
     out: Dict[str, Any] = {}
     for part in PLAN_PARTS:
@@ -1808,14 +1776,10 @@ def plan_of(said: Any, fallback: str = "", thorough: bool = True) -> Dict[str, A
                          if str(one).strip(" -*\t")][:12]
     if not out["title"]:
         out["title"] = " ".join(str(fallback).split()[:8])[:80] or "Delegated work"
-    # The way, as the planner suggested it or the user chose: thorough when
-    # nothing says otherwise.
-    way = str(said.get("way") or "").strip().lower()
-    out["way"] = (way if way in WAYS else "full") if thorough else "quick"
-    out["way_why"] = str(said.get("way_why") or "").strip()[:400] if thorough else ""
-    if out["way"] == "full" and not any("readme" in one.lower() for one in out["deliverables"]):
-        out["deliverables"].append("README.md - what was made, where it is, how to check "
-                                   "it and how to use it")
+    # The way: the quick one. (The way the planner suggested or the user chose - thorough when nothing said otherwise,
+    # its README added to the deliverables - went, 2026-12-16: "thorough 可以都删掉".)
+    out["way"] = "quick"
+    out["way_why"] = ""
     return out
 
 
@@ -2126,14 +2090,8 @@ def instruction_of(draft: Dict[str, Any], plan: Dict[str, Any],
                   "them - they are the user's working copy. Everything you make, a changed copy "
                   "of one of their files too, goes in your own folder. " + TOO_BIG_TO_COPY,
                   *[f"  - {one}" for one in reading], ""]
-    if unseen:
-        heading = UNSEEN_PLAN + (":" if plan.get("way") == "quick" else
-                                 "; the detailed contract is drafted from it, by the same rule:")
-    else:
-        heading = ("THE PLAN THE USER APPROVED - follow it; it is theirs:"
-                   if plan.get("way") == "quick" else
-                   "THE PLAN THE USER APPROVED - follow it; it is theirs, and the detailed "
-                   "contract is drafted from it:")
+    # (A thorough run's heading - "the detailed contract is drafted from it" - went, 2026-12-16: "thorough 可以都删掉".)
+    heading = UNSEEN_PLAN + ":" if unseen else "THE PLAN THE USER APPROVED - follow it; it is theirs:"
     lines += [heading,
               f"Title: {plan.get('title')}",
               f"What they want: {plan.get('understanding')}",

@@ -18,9 +18,13 @@ from test_work_runs import _TwoAgents
 
 
 class _Cached(_TwoAgents):
-    """The two agents, on a provider with a prompt cache: each call reads
+    """The quick agent, on a provider with a prompt cache: each call reads
     three tokens plainly, forty thousand from the cache and a thousand into
-    it, and writes five hundred."""
+    it, and writes five hundred. Three turns unless told otherwise. (The two
+    agents of the thorough way went with it, 2026-12-16: "thorough 可以都删掉".)"""
+
+    def __init__(self, rounds_to_complete=3, **kwargs):
+        super().__init__(rounds_to_complete=rounds_to_complete, **kwargs)
 
     @staticmethod
     def _reply(text="", calls=None):
@@ -110,7 +114,10 @@ class InputIsCountedWholeTests(_Base):
         self.assertEqual(calls[0]["tokens_in_cache_written"], 1_000)
         # Who made each, in which part of the run, when, numbered in order.
         self.assertEqual([one["n"] for one in calls], list(range(1, len(calls) + 1)))
-        self.assertEqual({one["who"] for one in calls}, {"builder", "reviewer"})
+        # The quick agent's own calls, and its monitor's; no builder or reviewer.
+        whos = {one["who"] for one in calls}
+        self.assertIn("single", whos)
+        self.assertLessEqual(whos, {"single", "monitor"})
         self.assertTrue(all(one["part"] for one in calls))
         self.assertTrue(all(one["started"] <= one["finished"] for one in calls))
         self.assertTrue(all(one["seconds"] >= 0 for one in calls))
@@ -160,7 +167,7 @@ class TokensInAndOutAreLimitedApartTests(_Base):
         from personalized_agent.agent.work.runner import NOT_FINISHED
         # Each call reads 41,003: a limit of 300,000 in, its reserve of
         # 150,000 kept for the wrap-up, stops new work after a few calls.
-        run, started = self._run(_Cached(), limits={
+        run, started = self._run(_Cached(rounds_to_complete=50), limits={
             "minutes": 0, "calls": 0, "tokens_in": 300_000, "tokens_out": 10 ** 7})
         self.assertEqual(run["status"], NOT_FINISHED, run["log"][-6:])
         session = run["plan"]["sessions"][-1]
@@ -170,7 +177,7 @@ class TokensInAndOutAreLimitedApartTests(_Base):
                                              "tokens_out": 10 ** 7, "calls": 0})
 
     def test_the_output_limit_does_too(self) -> None:
-        run, _started = self._run(_Cached(), limits={
+        run, _started = self._run(_Cached(rounds_to_complete=50), limits={
             "minutes": 0, "calls": 0, "tokens_in": 0, "tokens_out": 2_000})
         self.assertEqual(run["plan"]["sessions"][-1]["ended_because"],
                          "the output token limit")
@@ -224,10 +231,11 @@ class ASoundWhenItEndsTests(_Base):
         """Stopped at a limit with no sound asked; continued with one: the
         continued session plays it, once, as it ends - finished."""
         from personalized_agent.agent.work.runner import NOT_FINISHED
-        run, _started = self._run(_TwoAgents(), limits={"calls": 8, "minutes": 0,
-                                                        "tokens_in": 0, "tokens_out": 0})
+        run, _started = self._run(_TwoAgents(rounds_to_complete=50),
+                                  limits={"calls": 8, "minutes": 0, "tokens_in": 0, "tokens_out": 0})
         self.assertEqual(run["status"], NOT_FINISHED)
         self.assertEqual(self.played, [])
+        self.app.work.models = _TwoAgents()
         said = self.app.work.continue_run(run["id"], self.unit, {"calls": 0, "minutes": 0},
                                           sound=True)
         self.assertNotIn("error", said, said)
@@ -237,7 +245,7 @@ class ASoundWhenItEndsTests(_Base):
         self.assertEqual(self.played, ["done"])
 
     def test_a_run_that_stops_at_a_limit_plays_it_as_stopped(self) -> None:
-        run, _started = self._run(_TwoAgents(), sound="1",
+        run, _started = self._run(_TwoAgents(rounds_to_complete=50), sound="1",
                                   limits={"calls": 8, "minutes": 0})
         self.assertNotEqual(run["status"], "done")
         self.assertEqual(self.played, ["stopped"])

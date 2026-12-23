@@ -43,6 +43,58 @@ TASKS_READ = 200
 #: many states, and the one entry's id.
 RECENT_DAYS, RECENT_STATES, RECENT_WORK = 30, 2000, "recent_work"
 _URL = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
+#: A page's address and a file's path written in a state's sources and evidence (moved here from
+#: heartbeat/states/task_projects.py when the old task grouping was deleted - the user, 2026-12-15: "删掉可以的").
+_PLACE_URL = re.compile(r"""https?://[^\s<>"'|)\]]+""")
+_PLACE_PATH = re.compile(r"""(?i)(?:\b[a-z]:[\\/]|(?<![\w.])/(?:users|home|volumes)/)[^\s<>"'|*?]+""")
+#: The kinds of a resource, the main one first.
+RESOURCE_KINDS = ("main", "code", "data", "document", "page", "chat", "other")
+
+
+def state_places(state: Any) -> List[str]:
+    """The files, folders and pages a state rests on."""
+    import json
+    metadata = getattr(state, "metadata", None) or {}
+    found: List[str] = []
+    for key in ("sources", "evidence"):
+        for one in metadata.get(key) or []:
+            text = one if isinstance(one, str) else json.dumps(one, ensure_ascii=False)
+            for hit in _PLACE_URL.findall(text) + _PLACE_PATH.findall(text):
+                hit = hit.rstrip(".,;:'")
+                if hit not in found:
+                    found.append(hit)
+    return found[:12]
+
+
+def _comparable(place: str) -> str:
+    return re.sub(r"[\/]+$", "", str(place or "").strip().replace("\\", "/")).lower()
+
+
+def resources_of(tasks: Sequence[Dict[str, Any]], most: int = 14) -> List[Dict[str, Any]]:
+    """The resources of these tasks, newest first: each place once, as its latest task said it, with how many
+    tasks used it; the main folder first, then by kind and use."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for task in tasks:
+        for one in task.get("resources") or []:
+            if not isinstance(one, dict) or not one.get("where"):
+                continue
+            key = _comparable(one["where"])
+            if key in found:
+                found[key]["tasks"] += 1
+                if not found[key]["what"] and one.get("what"):
+                    found[key]["what"] = str(one["what"])
+                continue
+            found[key] = {"kind": str(one.get("kind") or "other"), "where": str(one["where"]),
+                          "what": str(one.get("what") or ""), "tasks": 1,
+                          "last": str(task.get("ends_at") or task.get("written_at") or "")}
+    # The one most tasks were in; of those, the newest (the tasks come newest first).
+    mains = sorted((one for one in found.values() if one["kind"] == "main"),
+                   key=lambda one: -one["tasks"])
+    for extra in mains[1:]:
+        extra["kind"] = "other"
+    order = {kind: at for at, kind in enumerate(RESOURCE_KINDS)}
+    return sorted(found.values(), key=lambda one: (order.get(one["kind"], 99), -one["tasks"],
+                                                   one["where"].lower()))[:most]
 
 
 def _norm(path: Any) -> str:
@@ -160,7 +212,6 @@ class Places:
         """THE DIRECTORIES THE TASKS NAME (the user, 2026-11-22): each resource of theirs that is
         a folder, or a file of code, data or a document - its folder - as it is on disk. Not a
         page, nor a folder within another one kept."""
-        from ..heartbeat.states.task_projects import resources_of
         out: List[str] = []
         for one in resources_of(tasks, most=10_000):
             path = on_disk(one.get("where"))
@@ -189,14 +240,13 @@ class Places:
 
     def recent_folders(self, db: Any, days: float = None) -> List[str]:
         """WHERE THE USER HAS BEEN WORKING: the folder of each file their own states of the last `days` days rest on
-        (their sources and evidence - heartbeat/states/task_projects.py `state_places`; never the agent's own
+        (their sources and evidence - `state_places`; never the agent's own
         states, nor a retired one), then each folder the user gave a piece of work (work_folders) - each lifted to
         the root of its piece of work, never a folder that holds everything, one of the application's own, nor one
         deleted from the learning (`_folder`). A folder within another kept is left out."""
         import json
         from datetime import datetime, timedelta, timezone
         from types import SimpleNamespace
-        from ..heartbeat.states.task_projects import state_places
         since = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS if days is None else days)).isoformat()
         places: List[str] = []
         try:

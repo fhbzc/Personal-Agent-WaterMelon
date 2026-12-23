@@ -20,15 +20,19 @@ class ConversationStore:
     def __init__(self, db: Any) -> None:
         self.db = db
 
-    def create(self, title: str = "", project_id: Optional[str] = None) -> str:
+    #: MADE BY THE CHAT (the user, 2026-12-15: "chat里只认chat创建的会话"): the only conversations its list shows - not
+    #: the side panel's, a card's, a reply's or a work's, each made elsewhere.
+    CHAT = "chat"
+
+    def create(self, title: str = "", project_id: Optional[str] = None, made_by: str = "") -> str:
         if project_id and not self.project(project_id):
             raise ValueError("there is no such chat project")
         conversation_id = new_id("conv")
         self.db.execute(
-            "INSERT INTO conversations (id, created_at, title, project_id) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO conversations (id, created_at, title, project_id, made_by) "
+            "VALUES (?, ?, ?, ?, ?)",
             (conversation_id, datetime.now(timezone.utc).isoformat(), title,
-             project_id or None),
+             project_id or None, made_by or None),
         )
         return conversation_id
 
@@ -110,6 +114,16 @@ class ConversationStore:
             "SELECT id, conversation_id, role, content, created_at FROM messages WHERE role IN ('user', 'assistant') "
             "AND instr(lower(content), lower(?)) > 0 ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (words, int(limit)))
+
+    def threads(self) -> List[str]:
+        """The conversations of a reply to one message (a message's "thread": app.py, api/routes.py) - each kept apart
+        from the chats as the side panel's own."""
+        out: List[str] = []
+        for row in self.db.query("SELECT metadata FROM messages WHERE metadata LIKE '%\"thread\"%'"):
+            thread = str((json_load(row.get("metadata")) or {}).get("thread") or "")
+            if thread:
+                out.append(thread)
+        return out
 
     def withdraw(self, message_id: str) -> bool:
         """A MESSAGE THE USER TOOK BACK WHILE IT WAS BEING ANSWERED (agent/two_speed.py `stop`): out of the conversation,
@@ -261,7 +275,7 @@ class ConversationStore:
         """
         return self.db.query(
             """
-            SELECT c.id, c.created_at, c.project_id, c.pinned_at,
+            SELECT c.id, c.created_at, c.project_id, c.pinned_at, c.made_by,
                    COALESCE(NULLIF(c.title, ''),
                        (SELECT substr(content, 1, 120) FROM messages
                         WHERE conversation_id = c.id AND role = 'user'

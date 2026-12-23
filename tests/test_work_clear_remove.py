@@ -7,7 +7,6 @@ to-do. Nothing in the user's own folders is touched."""
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -17,7 +16,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import TemporaryAgent
-from test_work_panel import _PanelBase, _render
 
 from personalized_agent.agent.work import runner as rn
 from personalized_agent.platform_layer import trash
@@ -98,18 +96,6 @@ class ClearTests(unittest.TestCase):
             self.assertIn("DeletionDate=", info)
 
 
-class RemovedStaysRemovedTests(unittest.TestCase):
-
-    def test_a_project_made_again_of_mostly_its_tasks_is_hidden(self) -> None:
-        from personalized_agent.heartbeat.experience.service import _made_again
-        removed = {"project_old": {"tasks": ["t1", "t2", "t3"]}}
-        again = {"id": "project_new", "tasks": [SimpleNamespace(id=one) for one in ("t1", "t2", "t9")]}
-        other = {"id": "project_other", "tasks": [SimpleNamespace(id=one) for one in ("t1", "t8", "t9")]}
-        self.assertTrue(_made_again(again, removed), "two of its three tasks: the one removed")
-        self.assertFalse(_made_again(other, removed), "one of three: work of its own")
-        self.assertFalse(_made_again({"id": "folder_1", "tasks": []}, removed))
-
-
 class ATryRemovedTests(unittest.TestCase):
 
     def test_from_its_project_and_its_to_do_never_the_project(self) -> None:
@@ -132,53 +118,9 @@ class ATryRemovedTests(unittest.TestCase):
         self.assertEqual([one["id"] for one in app.work.runs(unit)], ["run_v1"])
         self.assertEqual([one["version"] for one in app.drafts.of_todos()["todo_fern"]["versions"]],
                          [1])
-        self.assertIn(unit, [one["id"] for one in app.experience.units()],
+        # Among the shown projects (Experience.units went with the old Work page, 2026-12-15: "你检查一下能不能删").
+        self.assertIn(unit, [one["id"] for one in app.experience._shown_units()],
                       "the project stays")
-
-
-class ThePageAsksFirstTests(_PanelBase):
-
-    def test_clear_lists_what_goes_and_remove_may_clear_too(self) -> None:
-        run = {"id": "run_1", "folder": "C:/w/agent_work/fern", "alive": False, "status": "done",
-               "continuable": False, "paused": False, "started_at": "2026-10-31T10:00:00",
-               "instruction": "repot it", "final": {}, "log": [], "versions": {"count": 0},
-               "plan": {"packages": {"mode": "ask", "requests": []}}}
-        stub = {"/api/work/runs": {"runs": [run]},
-                "/api/work/folders": {"folders": [], "warning": ""},
-                "/api/work/limits": {"defaults": {}},
-                "/api/work/tree": {"cards": [], "stages": [], "edges": []},
-                "/api/work/clear": {"folders": [{"path": "C:/w/agent_work/fern", "files": 3,
-                                                 "bytes": 2048}], "busy": ""},
-                "/api/experience": {"units": [{"id": "work_fern", "name": "Repot the fern",
-                                               "kind": "new project", "stages": 0}],
-                                    "learning": 1},
-                "/api/experience/graph": {"unit": {"id": "work_fern", "name": "Repot the fern",
-                                                   "kind": "new project"}, "stages": []}}
-        steps = (
-            "experienceState.unit='work_fern';await loadExperience(false);await wait(1200);"
-            "click(document.querySelector('[data-xp-clear]'));await wait(600);"
-            "out.asked=text(document.querySelector('.xp-unit-ask'));"
-            "click(document.querySelector('[data-xp-clear-yes]'));await wait(800);"
-            "out.cleared=window.__posts.map(p=>p.p);window.__posts.length=0;"
-            "click(document.querySelector('[data-xp-remove]'));await wait(400);"
-            "document.querySelector('[data-xp-remove-clear]').checked=true;"
-            "click(document.querySelector('[data-xp-remove-yes]'));await wait(800);"
-            "out.removed=window.__posts.map(p=>p.p);window.__posts.length=0;"
-            "experienceState.unit='work_fern';await xpLoadRuns(true);await wait(400);"
-            "click(document.querySelector('[data-xp-run-remove]'));await wait(600);"
-            "click(document.querySelector('[data-xp-run-remove-yes]'));await wait(800);"
-            "out.tryRemoved=window.__posts.map(p=>[p.p,p.body.run]);")
-        result = _render(self.engine, stub, steps)
-        self.assertEqual(result["err"], "", result["err"])
-        out = result["out"]
-        self.assertIn("moved to the Recycle Bin", out["asked"])
-        self.assertIn("C:/w/agent_work/fern", out["asked"])
-        self.assertIn("3 files, 2 KB", out["asked"])
-        self.assertIn("Your own folders are not touched", out["asked"])
-        self.assertEqual(out["cleared"], ["/api/work/clear"])
-        self.assertEqual(out["removed"], ["/api/work/clear", "/api/experience/remove"],
-                         "cleared first, then removed")
-        self.assertIn(["/api/work/runs/remove", "run_1"], out["tryRemoved"])
 
 
 if __name__ == "__main__":

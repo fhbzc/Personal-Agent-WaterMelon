@@ -82,9 +82,8 @@ class LessMemoryTests(unittest.TestCase):
 
     def test_the_rest(self) -> None:
         root = Path(__file__).resolve().parents[1] / "personalized_agent"
-        reading = (root / "learning" / "reading.py").read_text(encoding="utf-8")
-        self.assertIn('marks["files"] = dict(kept["files"])', reading, "the files' table copied, not read again")
-        self.assertIn("seen.pop(key, None)", reading, "what is never read is not marked")
+        # (learning/reading.py went with the cleanup of 2026-12-16 - b9f8c51b.)
+        self.assertFalse((root / "learning" / "reading.py").exists())
         embedding = (root / "heartbeat" / "states" / "embedding.py").read_text(encoding="utf-8")
         self.assertIn('kept[state_id] = array.array("f", row["vector"])', embedding)
         text = (root / "platform_layer" / "window_text.py").read_text(encoding="utf-8")

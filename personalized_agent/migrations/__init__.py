@@ -84,7 +84,8 @@ ALL = ("m0001_todos_cleared", "m0002_stage_terms_orphans", "m0003_things_from_pr
        "m0012_old_reminders_to_things",
        "m0013_things_without_notifications",
        "m0014_defaults_out_of_users_md", "m0015_achievements", "m0016_growth_days", "m0017_side_reads",
-       "m0018_event_times")
+       "m0018_event_times", "m0019_chat_notes", "m0020_chats_made_by_the_chat",
+       "m0021_chats_begun_in_the_chat")
 
 
 def migrations() -> List[Any]:
@@ -96,7 +97,8 @@ def migrations() -> List[Any]:
                    m0010_recommendation_rules, m0011_thing_notification_rules,
                    m0012_old_reminders_to_things,
                    m0013_things_without_notifications, m0014_defaults_out_of_users_md,
-                   m0015_achievements, m0016_growth_days, m0017_side_reads, m0018_event_times)
+                   m0015_achievements, m0016_growth_days, m0017_side_reads, m0018_event_times,
+                   m0019_chat_notes, m0020_chats_made_by_the_chat, m0021_chats_begun_in_the_chat)
     found = [importlib.import_module(f"{__name__}.{name}") for name in ALL]
     for module in found:
         module.ID = module.__name__.rsplit(".", 1)[-1]

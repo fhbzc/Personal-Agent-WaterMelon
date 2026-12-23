@@ -1,13 +1,13 @@
-"""Settings in three views - General: the model in use and its connections
-(the APIs and the command-line and desktop clients); Display: the language,
-the avatar and the size of the text; Others: every other setting - and the
-interface in the user's language.
+"""Settings in views - General: the model in use and its connections
+(the APIs and the command-line and desktop clients), and a setting with no
+pane of its own; Display: the language, the avatar and the size of the text;
+no Others (the user, 2026-12-20) - and the interface in the user's language.
 
 Rendered in a real browser with the page's own script and fetch stubbed:
 the views switch; the providers are grouped by kind; an API's address, the
 page where its key is made and the warning that it is billed by the token
 show with it; the address is sent with the key; the language, the avatar
-and the text sizes are in Display, the rest in Others. With the interface in
+and the text sizes are in Display, the rest on General. With the interface in
 Chinese, the application's own words are Chinese - and what the user or the
 agent wrote is not touched."""
 
@@ -74,7 +74,7 @@ MODELS = {
 SETTINGS = {
     "values": {"interface_language": "zh", "display_language": "zh",
                "heartbeat_interval_seconds": 900, "state_heartbeat_every_hours": 6,
-               "listener_screen_enabled": True, "start_at_login": True,
+               "listener_screen_enabled": True, "start_at_login": True, "quiet_hours": "",
                "primary_model": "opus", "agent_name": "Agent"},
     "schema": [
         {"key": "interface_language", "label": "Interface language", "type": "choice",
@@ -89,13 +89,15 @@ SETTINGS = {
         {"key": "character", "label": "Character / avatar", "type": "string",
          "section": "General", "description": "Its look."},
         {"key": "heartbeat_interval_seconds", "label": "How often the agent wakes",
-         "type": "int", "section": "Heartbeat", "description": "Its review."},
+         "type": "int", "section": "Heartbeat", "description": "Its review.", "hidden": True},
+        {"key": "quiet_hours", "label": "Quiet hours", "type": "string", "section": "Notifications",
+         "description": "Nothing delivered then.", "hidden": True},
         {"key": "start_at_login", "label": "Start when I sign in", "type": "bool",
          "section": "General", "description": "Started when you sign in."},
         {"key": "listener_screen_enabled", "label": "Read what is on the screen",
          "type": "bool", "section": "Listener", "description": "The text of the window in front."},
         {"key": "state_heartbeat_every_hours", "label": "How often states are grouped",
-         "type": "float", "section": "Heartbeat", "description": "Its grouping."},
+         "type": "float", "section": "Heartbeat", "description": "Its grouping.", "hidden": True},
         {"key": "primary_model", "label": "Primary model", "type": "string",
          "section": "Models", "description": "The model."},
         {"key": "log_level", "label": "Log level", "type": "string", "section": "System",
@@ -117,9 +119,7 @@ def _modules():
              "of_automatic": 40.0, "of_all": 30.0}
     before = {"calls": 1, "total_tokens": 900, "estimated_cost": 0.07, "by": "cost",
               "of_automatic": 58.3, "of_all": 41.2}
-    always = {"calls": 2, "total_tokens": 4000, "estimated_cost": 0.02, "by": "cost",
-              "of_automatic": 20.0, "of_all": 15.0}
-    return dict(modules.described(None, {"connections": spent, "core": always,
+    return dict(modules.described(None, {"connections": spent,
                                           "heartbeat (before modules)": before}), hours=72)
 
 
@@ -177,7 +177,7 @@ class SettingsViewsTests(unittest.TestCase):
         if self.kind != "chrome":
             self.skipTest("no browser available to render the page")
 
-    def test_general_and_others(self) -> None:
+    def test_general_and_the_views(self) -> None:
         steps = (
             "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
             "await loadSettings();await wait();"
@@ -189,9 +189,7 @@ class SettingsViewsTests(unittest.TestCase):
             "out.avatar=!!document.querySelector('#settings-form-avatar');"
             "out.languages=[...document.querySelectorAll("
             "'#settings-form-display select option')].map(o=>o.textContent);"
-            "out.avatarEditor=!document.querySelector('#avatar-editor')"
-            "  ||document.querySelector('#avatar-editor').hidden;"
-            "out.others=text(document.querySelector('#settings-form'));"
+            "out.rest=text(document.querySelector('#settings-form-general'));"
             "out.kinds=[...document.querySelectorAll('#model-register-panel tr.provider-kind')].map(text);"
             # The list, in order: each model, how it stands.
             "out.chain=[...document.querySelectorAll('#model-chain li')].map(text);"
@@ -243,7 +241,7 @@ class SettingsViewsTests(unittest.TestCase):
             "out.costShown=!document.querySelector('#model-chain-cost').hidden;"
             "click(document.querySelector('[data-chain-down=\"0\"]'));await wait(300);"
             "out.moved=window.__posts.filter(x=>x.p==='/api/models/chain').slice(-1)[0].body;"
-            "click(document.querySelector('[data-settings-view=\"others\"]'));await wait();"
+            "click(document.querySelector('[data-settings-view=\"display\"]'));await wait();"
             "out.second=shown();"
             "out.remembered=localStorage.getItem('settings-view');"
             # From a run waiting on its model: General, at the provider.
@@ -265,23 +263,22 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertFalse(out["avatar"])
         # General: the models - no settings rows of its own.
         self.assertNotIn("Display language", out["general"])
-        # Every other setting - the models' others too - in Others.
+        # A setting shown with no pane of its own is on General.
         for said in ("Log level", "Primary model"):
-            self.assertIn(said, out["others"])
+            self.assertIn(said, out["rest"])
         for gone in ("Display language", "Font size", "Character / avatar", "Agent name"):
-            self.assertNotIn(gone, out["others"])
+            self.assertNotIn(gone, out["rest"])
         # Each language by its full name.
         self.assertEqual(out["languages"][:2], ["English", "Chinese (中文)"])
-        # "Customize avatar" is off the page for now.
-        self.assertTrue(out["avatarEditor"])
-        self.assertEqual(out["kinds"], ["Command-line and desktop clients", "APIs", "Offline"])
+        # No local model shown or offered (the user, 2026-12-16: "默认的local model 取消").
+        self.assertEqual(out["kinds"], ["Command-line and desktop clients", "APIs"])
         self.assertEqual(len(out["chain"]), 1)
         self.assertIn("Claude Code (local)", out["chain"][0])
         self.assertIn("answering", out["chain"][0])
         self.assertTrue(out["addHidden"])
         self.assertTrue(out["addShown"])
         self.assertEqual(out["apis"], ["anthropic", "openrouter", "custom_openai"])
-        self.assertEqual(out["services"], ["offline", "claude_code"])
+        self.assertEqual(out["services"], ["claude_code"])
         self.assertTrue(out["clientNoAddress"])
         self.assertTrue(out["clientNoBilling"])
         self.assertIn("Ready", out["clientState"])
@@ -314,46 +311,55 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertEqual(out["moved"], {"chain": [{"provider": "openrouter", "model": "x"},
                                                   {"provider": "claude_code", "model": "opus",
                                                    "effort": "high"}]})
-        self.assertEqual(out["second"], ["others"])
-        self.assertEqual(out["remembered"], "others")
+        self.assertEqual(out["second"], ["display"])
+        self.assertEqual(out["remembered"], "display")
         self.assertEqual(out["third"], ["general"])
         self.assertEqual(out["chosen"], "anthropic")
         self.assertTrue(out["formOpen"])
 
-    def test_changed_in_place_saved_with_save_and_the_heartbeats_in_minutes(self) -> None:
+    def test_changed_in_place_saved_with_save(self) -> None:
         """No Edit: each value changed where it stands. Save appears once one
         is changed - with the first letter typed - and nothing is sent until
-        it is pressed; then it goes again. The heartbeats in minutes."""
+        it is pressed; then it goes again. NO HEARTBEATS' CARD (the user,
+        2026-12-20: "这个setting里不需要这个，没东西要改"), nor where a mail or an
+        event is opened ("那就都auto好了，直接删掉"), nor quiet hours and No
+        notifications (2026-12-21: "不开放设置"): General's card holds only what has no pane of its own."""
         steps = (
             "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
             "await loadSettings();await wait();"
-            "const card=document.querySelector('#settings-form-heartbeats');"
+            "out.beatsCard=!!document.querySelector('#settings-form-heartbeats, #heartbeat-settings-card');"
+            "out.title=text(document.querySelector('#general-settings-card h3'));"
+            "out.generalShown=!document.querySelector('#general-settings-card').hidden;"
+            "const card=document.querySelector('#settings-form-general');"
+            "out.rest=text(card);"
             "const bar=()=>card.querySelector('[data-save-bar]');"
-            "out.beats=text(card);"
-            "const boxes=[...card.querySelectorAll('input')];"
-            "out.values=boxes.map(b=>b.value);"
-            "out.open=boxes.every(b=>!b.disabled);"
+            "const box=[...card.querySelectorAll('.setting-row')].find(r=>text(r).includes('Primary model'))"
+            "  .querySelector('input');"
+            "out.open=!box.disabled;"
             "out.edit=!!document.querySelector('[data-settings-edit]');"
             "out.saveBefore=!bar().hidden;"
-            "boxes[0].value='10';boxes[0].dispatchEvent(new Event('input',{bubbles:true}));"
+            "box.value='sonnet';box.dispatchEvent(new Event('input',{bubbles:true}));"
             "out.saveAfter=!bar().hidden;"
             "out.unsent=window.__posts.filter(x=>x.p==='/api/settings').length;"
-            "click(document.querySelector('[data-settings-save=\"settings-form-heartbeats\"]'));"
+            "click(document.querySelector('[data-settings-save=\"settings-form-general\"]'));"
             "await wait();"
             "out.sent=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);"
-            "out.saveGone=document.querySelector('#settings-form-heartbeats [data-save-bar]').hidden;")
+            "out.saveGone=document.querySelector('#settings-form-general [data-save-bar]').hidden;")
         result = _render(self.engine, steps)
         self.assertEqual(result["err"], "")
         out = result["out"]
-        self.assertIn("Agent heartbeat, every (minutes)", out["beats"])
-        self.assertIn("State heartbeat, every (minutes)", out["beats"])
-        self.assertEqual(out["values"], ["15", "360"])
+        self.assertFalse(out["beatsCard"])
+        self.assertEqual(out["title"], "", "no Notifications title")
+        self.assertTrue(out["generalShown"], "shown: something with no pane of its own is in it")
+        for gone in ("How often the agent wakes", "How often states are grouped", "Your mail", "Your calendar",
+                     "Quiet hours", "No notifications"):
+            self.assertNotIn(gone, out["rest"])
         self.assertTrue(out["open"], "changed where it stands")
         self.assertFalse(out["edit"], "no Edit")
         self.assertFalse(out["saveBefore"], "no Save until something is changed")
         self.assertTrue(out["saveAfter"], "Save once something is changed")
         self.assertEqual(out["unsent"], 0, "held until Save")
-        self.assertEqual(out["sent"], [{"values": {"heartbeat_interval_seconds": 600}}])
+        self.assertEqual(out["sent"], [{"values": {"primary_model": "sonnet"}}])
         self.assertTrue(out["saveGone"])
 
     def test_the_avatars_on_the_overview_each_described_worn_at_once_its_name_with_save(self) -> None:
@@ -417,7 +423,6 @@ class SettingsViewsTests(unittest.TestCase):
             "const card=document.querySelector('#startup-settings-card');"
             "out.inGeneral=!!card.closest('[data-settings-pane=\"general\"]');"
             "out.shown=card.getBoundingClientRect().height>0;"
-            "out.inOthers=!!document.querySelector('#settings-form [data-key=\"start_at_login\"]');"
             "const box=card.querySelector('input[type=checkbox]');out.on=box.checked;"
             "box.checked=false;box.dispatchEvent(new Event('change',{bubbles:true}));"
             "click(card.querySelector('[data-settings-save]'));await wait();"
@@ -428,37 +433,6 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertTrue(out["inGeneral"] and out["shown"])
         self.assertTrue(out["on"], "on by default")
         self.assertEqual(out["sent"], [{"values": {"start_at_login": False}}])
-
-    def test_privacy_each_listening_its_switch(self) -> None:
-        """Privacy: what is listened to, each its own switch - what is left
-        without it, and what it costs the computer; held until Save."""
-        steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
-            "click(document.querySelector('[data-settings-view=\"privacy\"]'));"
-            "await loadSettings();await wait();"
-            "const card=document.querySelector('#privacy-card');"
-            "out.shown=!card.closest('.settings-pane').hidden&&card.getBoundingClientRect().height>0;"
-            "out.text=text(card);"
-            "out.inOthers=!!document.querySelector('#settings-form [data-key=\"listener_screen_enabled\"]');"
-            "const open=[...card.querySelectorAll('input[type=checkbox]')][0];"
-            "out.open=!open.disabled;"
-            "const r=open.getBoundingClientRect();out.box=[Math.round(r.width),Math.round(r.height)];"
-            "open.checked=false;open.dispatchEvent(new Event('change',{bubbles:true}));"
-            "out.unsent=window.__posts.filter(x=>x.p==='/api/settings').length;"
-            "click(document.querySelector('[data-settings-save=\"settings-form-privacy\"]'));"
-            "await wait();"
-            "out.sent=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);")
-        result = _render(self.engine, steps)
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        for words in ("Read what is on the screen", "If turned off:",
-                      "Only window titles are left", "Performance influence:", "The heaviest", "Changing these changes performance"):
-            self.assertIn(words, out["text"])
-        self.assertTrue(out["shown"], "the Privacy view opens")
-        self.assertTrue(out["open"], "a switch to turn, where it stands")
-        self.assertEqual(out["box"], [18, 18], "a box, not a field's width")
-        self.assertEqual(out["unsent"], 0, "held until Save")
-        self.assertEqual(out["sent"], [{"values": {"listener_screen_enabled": False}}])
 
     def test_modules_each_with_what_turning_it_off_means(self) -> None:
         """Modules: what runs by itself, each said - what it does, what
@@ -495,12 +469,11 @@ class SettingsViewsTests(unittest.TestCase):
                                         "module_society_checker_enabled", "module_connections_enabled",
                                         "module_question_agent_enabled", "module_play_world_enabled",
                                         "module_growth_enabled"])
-        # The agent heartbeat listed apart from the state heartbeat (the user, 2026-11-24: "我记得我本来是state heartbeat和
-        # heartbeat分开的" - "可以的").
-        self.assertEqual(out["always"], ["Heartbeat (screen and reminders)", "State heartbeat (tasks and projects)",
+        self.assertEqual(out["always"], ["Heartbeat (screen and reminders)",
                                          "Project pictures", "Work scheduler",
                                          "Notification model", "Main chat", "Instruction",
-                                         "Learning from your work and feedback"])
+                                         "Learning from your work and feedback", "Reflection",
+                                         "Agent starts a chat"])
         # (the briefing no longer begun, the Instruction tab its own row - 2026-12-03)
         self.assertIn("Always on", out["text"])
         self.assertIn("These cannot be turned off", out["text"])
@@ -513,7 +486,6 @@ class SettingsViewsTests(unittest.TestCase):
         heat = {name: (share, colour) for name, share, colour in out["heat"]}
         self.assertEqual(heat["Contacts"][0], "100%")
         self.assertEqual(heat["Work sessions"][0], "0%")
-        self.assertEqual(heat["State heartbeat (tasks and projects)"][0], "56%")
         self.assertEqual(heat["Heartbeat (screen and reminders)"][0], "0%", "spent nothing here")
         self.assertNotEqual(heat["Contacts"][1], heat["Work sessions"][1])
         self.assertIn("deep red for the most", out["text"])
@@ -533,70 +505,10 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertFalse(out["saveBack"], "changed back, nothing to save")
         self.assertEqual(out["sent"], [{"values": {"module_connections_enabled": False}}])
 
-    def test_usage_per_class_with_its_cache_reads_and_per_project(self) -> None:
-        """SETTINGS > USAGE (the user, 2026-11-22, the redesign's section 39: "the usage panel shows calls / input /
-        cache read / output / cost / tier per class" - "work sessions ALSO per project"): a row a class, its tiers
-        and figures; Work sessions' projects under it; Play by cause; the whole at the foot."""
-        classes = {"hours": 168, "total": {"calls": 7, "input_tokens": 1500000, "cached_tokens": 1200000,
-                                           "output_tokens": 9000, "estimated_cost": 1.5},
-                   "classes": [
-                       {"key": "core", "name": "State heartbeat", "kind": "always", "tiers": ["important"],
-                        "calls": 3, "input_tokens": 250000, "cached_tokens": 200000, "output_tokens": 3000,
-                        "estimated_cost": 0.5, "on": True},
-                       {"key": "work_sessions", "name": "Work sessions", "kind": "switch",
-                        "tiers": ["important", "background"], "calls": 4, "input_tokens": 1200000,
-                        "cached_tokens": 1000000, "output_tokens": 6000, "estimated_cost": 1.0, "on": True,
-                        "parts_by": "project",
-                        "parts": [{"key": "project:p1", "name": "Harbour survey", "calls": 3,
-                                   "input_tokens": 900000, "cached_tokens": 800000, "output_tokens": 5000,
-                                   "estimated_cost": 0.8},
-                                  {"key": "small", "name": "The small items, together", "calls": 1,
-                                   "input_tokens": 300000, "cached_tokens": 200000, "output_tokens": 1000,
-                                   "estimated_cost": 0.2}]},
-                       {"key": "play_world", "name": "Play", "kind": "switch", "tiers": ["optional"], "calls": 0,
-                        "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "estimated_cost": 0.0,
-                        "on": False, "parts_by": "cause", "parts": []}]}
-        budget = {"keep_for_me": 30, "level": "normal", "known": False, "windows": {}, "levels": {}}
-        steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
-            "click(document.querySelector('[data-settings-view=\"usage\"]'));"
-            "await wait(300);"
-            "const card=document.querySelector('#usage-card');"
-            "out.shown=!card.closest('.settings-pane').hidden;"
-            "out.rows=[...card.querySelectorAll('tbody tr')].map(r=>[...r.children].map(c=>c.textContent.trim()));"
-            "out.head=[...card.querySelectorAll('thead th')].map(c=>c.textContent.trim());"
-            "out.foot=[...card.querySelectorAll('tfoot td, tfoot th')].map(c=>c.textContent.trim());"
-
-            "out.text=text(card);")
-        result = _render(self.engine, steps, extra={"/api/usage/budget": budget, "/api/usage/classes": classes})
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        self.assertTrue(out["shown"])
-        self.assertEqual(out["head"], ["What", "Tier", "Calls", "Input", "Cache read", "Output", "API-price equivalent"])
-        rows = out["rows"]
-        self.assertEqual(rows[0], ["State heartbeat", "Important", "3", "250k", "200k", "3k", "$0.50"])
-        self.assertEqual(rows[1], ["Work sessions", "Important · Background", "4", "1.2M", "1M", "6k", "$1.00"])
-        self.assertEqual(rows[2], ["Per project"])
-        self.assertEqual(rows[3], ["Harbour survey", "", "3", "900k", "800k", "5k", "$0.80"])
-        self.assertEqual(rows[4][0], "The small items, together")
-        self.assertEqual(rows[5][:2], ["Play off", "Optional"], "a class switched off says so")
-        self.assertEqual(len(rows), 6, "no parts row where there are none")
-        self.assertEqual(out["foot"], ["All of it", "", "7", "1.5M", "1.2M", "9k", "$1.50"])
-        for words in ("Where the tokens went", "its cache reads among it", "The tier is how a call waits"):
-            self.assertIn(words, out["text"])
-
-    def test_no_learning_view_and_what_it_spends_in_usage(self) -> None:
+    def test_no_learning_view(self) -> None:
         """NO LEARNING PANEL (the user, 2026-11-23: "学习面板整个搬进设置 › 学习（含「你的范例」）- 现在不需要有个explicit的
         学习面板了。没有需要用户设置的地方"): Settings has no Learning view - no status, no Update now, no switch, no
-        limits, no examples; one remembered from before opens General. What learning spends is still its class row
-        in Settings > Usage."""
-        classes = {"hours": 168, "total": {"calls": 2, "input_tokens": 80000, "cached_tokens": 50000,
-                                           "output_tokens": 2000, "estimated_cost": 0.25},
-                   "classes": [
-                       {"key": "learning", "name": "Learning from your work and feedback", "kind": "always",
-                        "tiers": ["background"], "calls": 2, "input_tokens": 80000, "cached_tokens": 50000,
-                        "output_tokens": 2000, "estimated_cost": 0.25, "on": True}]}
-        budget = {"keep_for_me": 30, "level": "normal", "known": False, "windows": {}, "levels": {}}
+        limits, no examples; one remembered from before opens General."""
         steps = (
             "click(document.querySelector('#tabs button[data-tab=\"settings\"]'));"
             "out.views=[...document.querySelectorAll('[data-settings-view]')].map(b=>b.dataset.settingsView);"
@@ -606,12 +518,8 @@ class SettingsViewsTests(unittest.TestCase):
             "out.shown=[...document.querySelectorAll('[data-settings-pane]')].filter(p=>!p.hidden)"
             ".map(p=>p.dataset.settingsPane);"
             "out.remembered=localStorage.getItem('settings-view');"
-            "out.noFunctions=['loadLearning','drawLearning','learningDo'].filter(n=>typeof window[n]==='function');"
-            "click(document.querySelector('[data-settings-view=\"usage\"]'));"
-            "await wait(300);"
-            "out.rows=[...document.querySelectorAll('#usage-card tbody tr')]"
-            ".map(r=>[...r.children].map(c=>c.textContent.trim()));")
-        result = _render(self.engine, steps, extra={"/api/usage/budget": budget, "/api/usage/classes": classes})
+            "out.noFunctions=['loadLearning','drawLearning','learningDo'].filter(n=>typeof window[n]==='function');")
+        result = _render(self.engine, steps)
         self.assertEqual(result["err"], "")
         out = result["out"]
         self.assertNotIn("learning", out["views"])
@@ -620,8 +528,6 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertEqual(out["shown"], ["general"], "a Learning view remembered from before opens General")
         self.assertEqual(out["remembered"], "general")
         self.assertEqual(out["noFunctions"], [], "the panel's code is gone")
-        self.assertEqual(out["rows"], [["Learning from your work and feedback", "Background", "2", "80k", "50k",
-                                        "2k", "$0.25"]])
 
     def test_display_says_which_languages_pictures_are_read_in(self) -> None:
         """Display: each language supported or not yet; one not yet downloaded on its own, or
@@ -718,7 +624,7 @@ class SettingsViewsTests(unittest.TestCase):
         self.assertEqual(out["placeholder"], "搜索姓名、机构、标签…")
         # No Learning view (the user, 2026-11-23: "现在不需要有个explicit的学习面板了").
         # (头像 on the Overview since 2026-12-03.)
-        self.assertEqual(out["views"], ["通用", "显示", "功能", "隐私", "快捷键", "账号", "用量", "其他"])
+        self.assertEqual(out["views"], ["通用", "显示", "用量", "隐私", "快捷键", "账号"])
         self.assertIn("显示语言", out["labels"])
         self.assertEqual(out["lang"], "zh-CN")
 

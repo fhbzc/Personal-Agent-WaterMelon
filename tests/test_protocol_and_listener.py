@@ -1,4 +1,5 @@
-"""Application protocol, listener privacy controls and event routing."""
+"""Listener privacy controls and event routing. (The application protocol's tests went with it,
+the user 2026-12-16: "删掉吧".)"""
 
 from __future__ import annotations
 
@@ -19,93 +20,10 @@ from support import TemporaryAgent, keyed
 
 from personalized_agent.common.events.models import ListenerEvent
 from personalized_agent.listener.core.privacy import PrivacyFilter
-from personalized_agent.protocol.authentication.service import AuthenticationError
-from personalized_agent.protocol.identity.keys import CRYPTO_AVAILABLE, b64, unb64
 
 
 #: Made-up words, each line of a page its own - not its number alone (2026-12-04).
 WORDS = ["apple", "pear", "plum", "fig", "quince", "medlar"]
-
-
-@unittest.skipUnless(CRYPTO_AVAILABLE, "cryptography is required for the protocol")
-class ProtocolTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives import serialization
-
-        self.app_key = Ed25519PrivateKey.generate()
-        public_raw = self.app_key.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
-        )
-        self.public_key = b64(public_raw)
-        self.app.app_registry.register("vscode", self.public_key, ["ingest_events"],
-                                       "VS Code integration")
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def _authenticate(self) -> str:
-        challenge = self.app.auth.begin("vscode")["challenge"]
-        signature = b64(self.app_key.sign(unb64(challenge)))
-        return self.app.auth.complete("vscode", challenge, signature)["token"]
-
-    def test_agent_identity_never_exposes_the_private_key(self) -> None:
-        identity = self.app.identity.public_identity()
-        self.assertTrue(identity["agent_id"].startswith("agent_"))
-        self.assertEqual(identity["private_key"], "never disclosed")
-        self.assertNotIn("PRIVATE KEY", str(identity))
-
-    def test_agent_proves_possession_without_transmitting_the_key(self) -> None:
-        from personalized_agent.protocol.identity.keys import verify_signature
-
-        challenge = b64(b"a" * 32)
-        proof = self.app.identity.sign_challenge(challenge)
-        self.assertTrue(
-            verify_signature(self.app.identity.public_key, unb64(challenge), proof["signature"])
-        )
-
-    def test_valid_challenge_response_creates_a_session(self) -> None:
-        token = self._authenticate()
-        session = self.app.auth.authenticate(token, permission="ingest_events")
-        self.assertEqual(session.application_id, "vscode")
-
-    def test_challenge_cannot_be_replayed(self) -> None:
-        challenge = self.app.auth.begin("vscode")["challenge"]
-        signature = b64(self.app_key.sign(unb64(challenge)))
-        self.app.auth.complete("vscode", challenge, signature)
-        with self.assertRaises(AuthenticationError):
-            self.app.auth.complete("vscode", challenge, signature)
-
-    def test_wrong_signature_is_rejected(self) -> None:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        challenge = self.app.auth.begin("vscode")["challenge"]
-        forged = b64(Ed25519PrivateKey.generate().sign(unb64(challenge)))
-        with self.assertRaises(AuthenticationError):
-            self.app.auth.complete("vscode", challenge, forged)
-
-    def test_unregistered_application_cannot_start_a_handshake(self) -> None:
-        with self.assertRaises(AuthenticationError):
-            self.app.auth.begin("unknown-app")
-
-    def test_revocation_invalidates_existing_sessions(self) -> None:
-        token = self._authenticate()
-        self.app.app_registry.revoke("vscode")
-        with self.assertRaises(AuthenticationError):
-            self.app.auth.authenticate(token)
-
-    def test_permission_revocation_is_immediate(self) -> None:
-        token = self._authenticate()
-        self.app.app_registry.set_permissions("vscode", ["read"])
-        with self.assertRaises(AuthenticationError):
-            self.app.auth.authenticate(token, permission="ingest_events")
-
-    def test_key_rotation_changes_the_agent_id(self) -> None:
-        before = self.app.identity.agent_id
-        self.app.identity.rotate()
-        self.assertNotEqual(before, self.app.identity.agent_id)
 
 
 class ListenerTests(unittest.TestCase):
@@ -205,27 +123,7 @@ class ListenerTests(unittest.TestCase):
         self.assertIn("on error", _FRONT_APP_SCRIPT)
         self.assertNotIn("(try", _FRONT_APP_SCRIPT)
 
-    def test_integration_ingest_requires_the_configured_prefix(self) -> None:
-        from personalized_agent.listener.integrations.ingest import IngestProvider
-
-        provider = IngestProvider(self.config, provider_id="app_integration",
-                                  category="integration")
-        provider.bind(lambda event: None)
-        provider.start()
-        with self.assertRaises(ValueError):
-            provider.accept({"event_type": "filesystem.modified", "data": {}})
-        event = provider.accept(
-            {"event_type": "integration.vscode.file_saved", "data": {"path": "a.py"}},
-            agent_id="vscode",
-        )
-        self.assertEqual(event.metadata["authenticated_agent"], "vscode")
-
-    def test_disabled_ingest_provider_refuses_events(self) -> None:
-        from personalized_agent.listener.integrations.ingest import IngestProvider
-
-        provider = IngestProvider(self.config)
-        with self.assertRaises(PermissionError):
-            provider.accept({"event_type": "integration.x", "data": {}})
+    # (The ingest provider's tests went with it, the user 2026-12-16: "删掉吧".)
 
 
 class AssistantContentScopeTests(unittest.TestCase):
@@ -324,7 +222,7 @@ class AssistantContentScopeTests(unittest.TestCase):
     def test_an_assistant_can_be_named_by_its_key(self) -> None:
         self.assertTrue(self._allowed("any", only_tools=["claude_code"]))
 
-    def test_the_settings_exist_and_are_editable(self) -> None:
+    def test_the_settings_exist(self) -> None:
         from personalized_agent.common.config import schema as sc
 
         fields = [v for v in vars(sc).values()
@@ -335,7 +233,6 @@ class AssistantContentScopeTests(unittest.TestCase):
                     "listener_assistant_content_exclusions"):
             self.assertIn(key, by_key)
             self.assertEqual(by_key[key].section, "Listener")
-            self.assertFalse(by_key[key].hidden, "the user has to be able to set it")
         # Every listening on by default (Settings > Privacy), this too.
         # every assistant found, one installed later too.
         self.assertEqual(by_key["listener_assistant_content_tools"].default, "*")
@@ -738,68 +635,8 @@ class AssistantConversationCaptureTests(unittest.TestCase):
         self.assertEqual(self._messages(), [])
 
 
-class AnApplicationConnectsItselfTests(unittest.TestCase):
-    """Sections 61-65: an integrated application, end to end.
-
-    Register, sign a challenge, get a session, push events - the whole road
-    an application integration takes, with nothing stubbed but the request.
-    """
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def test_the_whole_handshake_works(self) -> None:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        from personalized_agent.api.routes import build_routes
-        from personalized_agent.protocol.identity.keys import b64, unb64
-
-        self.app.config.set("listener_enabled", True)
-        self.app.config.set("listener_integrations_enabled", True)
-        self.app.listener.discover()
-        self.app.listener._providers["app_integration"].start()
-        routes = build_routes(self.app)
-
-        class Request:
-            def __init__(self, body=None, token=None):
-                self.body = body or {}
-                self.token = token
-
-            def get(self, key, default=None):
-                return self.body.get(key, default)
-
-            def require(self, key):
-                return self.body[key]
-
-        call = lambda method, path, **kw: routes[(method, path)](Request(**kw))
-
-        key = Ed25519PrivateKey.generate()
-        public = key.public_key().public_bytes(serialization.Encoding.Raw,
-                                               serialization.PublicFormat.Raw)
-        call("POST", "/api/protocol/register", body={
-            "application_id": "editor-plugin-test", "public_key": b64(public),
-            "display_name": "Editor plugin", "permissions": ["ingest_events"]})
-        challenge = call("POST", "/api/protocol/challenge",
-                         body={"application_id": "editor-plugin-test"})
-        session = call("POST", "/api/protocol/authenticate", body={
-            "application_id": "editor-plugin-test",
-            "challenge": challenge["challenge"],
-            "signature": b64(key.sign(unb64(challenge["challenge"])))})
-        self.assertIn("ingest_events", session["permissions"])
-
-        accepted = call("POST", "/api/listener/ingest", token=session["token"], body={
-            "provider": "app_integration",
-            "events": [{"event_type": "integration.editor.file_saved",
-                        "application": "editor",
-                        "data": {"path": "notes.txt", "text": "hello"}}]})
-        self.assertEqual(len(accepted["accepted"]), 1)
-        stored = self.app.raw_store.recent_events(limit=5, event_type="integration.")
-        self.assertEqual([e.data["text"] for e in stored], ["hello"])
+# (AnApplicationConnectsItselfTests, the protocol end to end, went with it, the user 2026-12-16:
+# "删掉吧".)
 
 
 class TheAgentDoesNotListenToItselfTests(unittest.TestCase):

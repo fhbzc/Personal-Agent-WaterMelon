@@ -29,7 +29,6 @@ It lies with the agent's database - where no way may read.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -50,7 +49,7 @@ FOLDER = "debug_as_of"
 #: were written: a row with any of them after the cutoff is not copied.
 TABLES: Dict[str, Sequence[str]] = {
     "states": ("starts_at", "ends_at", "created_at"),
-    "state_tasks": (),                  # its words, below (`_LATE_TASK`)
+    # (The old task grouping's state_tasks, no more: nothing reads them - the user, 2026-12-15: "删掉可以的".)
     "experience_stages": ("created_at", "updated_at"),
     "learn_units": (),
     "learn_folders": (),
@@ -65,12 +64,8 @@ TABLES: Dict[str, Sequence[str]] = {
 #: Of these, only the user's own: not the stages of the agent's runs.
 WHERE = {"experience_stages": "scope = 'live'"}
 #: Taken out when no longer kept at all, by their id.
-BY_ID = ("states", "state_tasks", "experience_stages", "learn_units", "learn_cases",
+BY_ID = ("states", "experience_stages", "learn_units", "learn_cases",
          "learn_judgments", "learn_reasons", "learn_terms")
-#: A PROJECT REWRITTEN AFTER THE CUTOFF keeps only the folders it is worked
-#: in - what tells the folders left out of a way (leave_out.project_folders)
-#: - and none of its words.
-_LATE_TASK = ("updated_at", "summary_at", "rebuilt_at")
 
 _lock = threading.Lock()
 
@@ -184,7 +179,6 @@ def make(live: Any, path: Path, cutoff: datetime) -> None:
                     f'SELECT rowid, {", ".join(stamps)} FROM main."{table}"')
                     if _after(row[1:], cutoff)]
                 conn.executemany(f'DELETE FROM main."{table}" WHERE rowid = ?', late)
-        _late_tasks(conn, cutoff)
         _orphans(conn)
         conn.execute("CREATE TABLE as_of (cutoff TEXT NOT NULL, made_at TEXT NOT NULL)")
         conn.execute("INSERT INTO as_of (cutoff, made_at) VALUES (?, ?)",
@@ -235,24 +229,6 @@ def _shared_columns(conn: sqlite3.Connection, table: str,
 
 def _after(values: Sequence[Any], cutoff: datetime) -> bool:
     return any((moment := when(value)) is not None and moment > cutoff for value in values)
-
-
-def _late_tasks(conn: sqlite3.Connection, cutoff: datetime) -> None:
-    names = [row[1] for row in conn.execute('PRAGMA main.table_info("state_tasks")')]
-    stamps = [one for one in _LATE_TASK if one in names]
-    if not stamps or "described" not in names:
-        return
-    late = []
-    for row in conn.execute(f'SELECT rowid, described, {", ".join(stamps)} FROM main.state_tasks'):
-        if not _after(row[2:], cutoff):
-            continue
-        try:
-            said = json.loads(row[1] or "{}")
-        except (TypeError, ValueError):
-            said = {}
-        folders = said.get("directories") if isinstance(said, dict) else None
-        late.append((json.dumps({"directories": folders or []}), row[0]))
-    conn.executemany("UPDATE main.state_tasks SET described = ? WHERE rowid = ?", late)
 
 
 def _orphans(conn: sqlite3.Connection) -> None:

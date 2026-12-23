@@ -181,7 +181,11 @@ window.createChatNavigation = function ({ api, onOpen }) {
     };
     look();
   }
-  const mobile = window.matchMedia("(max-width: 700px)");
+  // THE CHAT'S OWN WINDOW (chat_pop.html): its list beside the conversation however narrow, open or shut as it was left -
+  // never the narrow screen's drawer over the window, its head and its ✕ under it (the user, 2026-12-15: "这个expand侧边栏
+  // 怎么都不能点叉了，expand 侧边栏是一个可以一直保留的状态呀").
+  const mobile = document.body.classList.contains("chat-pop")
+    ? { matches: false, addEventListener() {} } : window.matchMedia("(max-width: 700px)");
   const route = () => new URLSearchParams(location.search);
   const state = { conversations: [], conversation: null, topics: [], editing: "",
     // A new chat started under a topic: put there once its first message made it.

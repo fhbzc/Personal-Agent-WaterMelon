@@ -12,7 +12,6 @@ from unittest import mock
 from support import TemporaryAgent
 
 from personalized_agent.agent import information_queue as iq
-from personalized_agent.agent.talk_style import TalkStyle
 
 
 def _when(text: str) -> datetime:
@@ -258,25 +257,6 @@ class InTheChatTests(_Base):
 
     def test_nothing_held_nothing_said(self) -> None:
         self.assertEqual(self.queue.for_the_chat(), "")
-
-
-class TalkStyleTests(unittest.TestCase):
-    def test_read_again_only_when_enough_is_new_and_not_too_soon(self) -> None:
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        app = agent.app
-        style = TalkStyle(app.db, SimpleNamespace(), app.config)
-        self.assertEqual(style.note(), "")
-        self.assertFalse(style._due(), "nothing written yet")
-        ident = app.conversations.create()
-        for n in range(25):
-            app.conversations.add_message(ident, "user", f"short one {n}")
-        self.assertTrue(style._due())
-        app.config.set("talk_style", "Short, mixes Chinese and English.", internal=True)
-        app.config.set("talk_style_through", 25, internal=True)
-        app.config.set("talk_style_at", datetime.now(timezone.utc).isoformat(), internal=True)
-        self.assertFalse(style._due(), "read just now")
-        self.assertIn("mixes Chinese and English", style.note())
 
 
 if __name__ == "__main__":

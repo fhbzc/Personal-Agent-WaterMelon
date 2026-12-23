@@ -4,11 +4,14 @@
 ONE FILE A RUN, of these - each known by a key that stays:
 
   step:<name>:md         every step's md (common/step_notes.py STEPS: the work scheduler, the notification model, the
-  step:<name>:history    Society checker, the heads-up, the recommendation, the scam check, work.md, the main chat) and,
-                         apart, its history doc - <data>/internal/steps/<name>/
+  step:<name>:history    Society checker, the glance, the agent chat, work.md, the main chat) and, apart, its history
+                         doc - <data>/internal/steps/<name>/
   project:<id>:md        every work project's own md and its history doc, kept beside its picture
   project:<id>:history   (heartbeat/pictures/store.py) - <data>/projects/<id>/
   memory:<name>          each file of the main chat's md memory (agent/memory_files.py) - <data>/memory/
+  chat_note:<name>       each of the agent's own notes for the chats it starts (heartbeat/judgment/chat_notes.py; the
+                         user, 2026-12-15) - kept as a memory is, and done to as a memory file - in the agent chat's
+                         step folder, notes/
   reference:<id>         each ONLINE FIND of the user's reference library - its snapshot of the page and the verdicts
                          it was given (learning/examples.py; the user, 2026-11-23: "每30min的检查也会去检查这里有没有恶意注入")
 
@@ -237,7 +240,8 @@ class Audited:
             text = f"Its md:\n{text}" if text else ""
         elif self.kind == REFERENCE:
             entry = self.reference_entry()
-            tags = ", ".join(f"{key}: {value}" for key, value in (entry.get("tags") or {}).items() if value)
+            tags = ", ".join(f"{key}: {' / '.join(value) if isinstance(value, list) else value}"   # a field: one or more
+                             for key, value in (entry.get("tags") or {}).items() if value)
             text = f"What the library keeps it as: “{entry.get('title') or ''}”" + (f" ({tags})" if tags else "")
         else:
             text = str(self.memory.index() or "").strip() if self.memory is not None else ""
@@ -314,6 +318,12 @@ def listed(steps_root: Any, pictures: Any = None, memory: Any = None, library: A
                                notes=notes, project=ident, owner=title))
     if memory is not None:
         out += [memory_file(memory, name) for name in memory.names()]
+    try:
+        from ...heartbeat.judgment.chat_notes import chat_notes_of
+        notes = chat_notes_of(steps_root)
+        out += [chat_note_file(notes, name) for name in notes.names()]
+    except Exception:
+        pass
     if library is not None:
         try:
             found = list(library.online_entries())
@@ -343,6 +353,14 @@ def memory_file(memory: Any, name: str) -> Audited:
                    "A fact the main chat keeps about the user and their work - its index line is given with every "
                    "answer, the file read when it bears on one.", memory=memory, name=name,
                    owner="the main chat's memory")
+
+
+def chat_note_file(notes: Any, name: str) -> Audited:
+    """One of the agent's own chat notes - also one set aside now, to be put back."""
+    return Audited(f"chat_note:{name}", MEMORY, f"the agent's chat notes: {name}.md",
+                   "A note the agent keeps for the chats it starts with the user of its own - a topic, what interests "
+                   "them, what is worth finding, how to talk to them; its index line given with every such chat, the "
+                   "note read when it bears on one.", memory=notes, name=name, owner="the agent's chat notes")
 
 
 # -- what may be done to one ---------------------------------------------------------------------------------------

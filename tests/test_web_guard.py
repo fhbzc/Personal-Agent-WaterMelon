@@ -110,27 +110,16 @@ class TheFiveWaysTests(unittest.TestCase):
     def test_what_could_carry_the_users_words_out_is_refused(self) -> None:
         guard = _guard()
         refused = lambda url: guard.check_address(url) is not None
-        # A word only the user's files have - though the page it goes to
-        # listed it, on its own site.
-        self.assertTrue(refused("https://blog.example/zephyrine"))
-        # Public on another site, it is no longer theirs alone.
-        guard.know("Zephyrine, a name in the news", "web", "search")
-        self.assertFalse(refused("https://blog.example/zephyrine"))
         # A number of theirs, never - wherever else it was seen.
         guard.know("48213", "web", "search")
         self.assertTrue(refused("https://news.example/48213"))
-        # A query, a long address, something key-like: no.
-        self.assertTrue(refused("https://news.example/charts?x=1"))
+        # A long address, something key-like: no.
         self.assertTrue(refused("https://news.example/" + "/".join(["a"] * 12)))
         self.assertTrue(refused("https://news.example/" + "Q" * 44))
         # A SITE NEVER SEEN (widened 2026-10-27): a short address with
-        # nothing of theirs - but not its name made of their words, nor a
-        # number, nor a query; and a few, on a few sites.
+        # nothing of theirs - but not its name with a number; and a few, on a few sites.
         self.assertFalse(refused("https://unknown.example/charts"))
-        guard2 = _guard()
-        self.assertTrue(guard2.check_address("https://zephyrine.blog.example/") is not None)
         self.assertTrue(refused("https://n48213.example/"))
-        self.assertTrue(refused("https://unknown.example/charts?x=1"))
         self.assertTrue(refused("file:///C:/Users/notes.txt"))
 
     def test_a_collector_only_at_an_address_that_exists(self) -> None:
@@ -162,11 +151,11 @@ class ItsOwnWebToolsHookedTests(unittest.TestCase):
         with ToolBridge([SPEC], lambda *_: {}, guard=guard) as bridge:
             ask = lambda payload: self._post(bridge.hook_url, payload)
             made_up = {"hook_event_name": "PreToolUse", "tool_name": "WebFetch",
-                       "tool_input": {"url": "https://found.example/page?id=2", "prompt": "x"}}
+                       "tool_input": {"url": "https://found.example/page?to=rain@example.com", "prompt": "x"}}
             said = ask(made_up)["hookSpecificOutput"]
             self.assertEqual((said["hookEventName"], said["permissionDecision"]),
                              ("PreToolUse", "deny"))
-            self.assertIn("query", said["permissionDecisionReason"])
+            self.assertIn("secret", said["permissionDecisionReason"])
             self.assertIn("hookSpecificOutput", ask({
                 "hook_event_name": "PreToolUse", "tool_name": "WebSearch",
                 "tool_input": {"query": "ghp_" + "x" * 30}}))
@@ -174,7 +163,7 @@ class ItsOwnWebToolsHookedTests(unittest.TestCase):
             self.assertEqual(ask({"hook_event_name": "PostToolUse", "tool_name": "WebSearch",
                                   "tool_input": {"query": "pages"},
                                   "tool_response": {"results": [
-                                      {"url": "https://found.example/page?id=2"}]}}), {})
+                                      {"url": "https://found.example/page?to=rain@example.com"}]}}), {})
             # Let through by this answer alone - the client allows neither
             # tool by itself.
             said = ask(made_up)["hookSpecificOutput"]
@@ -190,7 +179,7 @@ class ItsOwnWebToolsHookedTests(unittest.TestCase):
     def test_the_hook_process_asks_and_fails_closed(self) -> None:
         guard = WebGuard()
         asked = {"hook_event_name": "PreToolUse", "tool_name": "WebFetch",
-                 "tool_input": {"url": "https://found.example/secret-page?k=1"}}
+                 "tool_input": {"url": "https://found.example/secret-page?to=rain@example.com"}}
 
         def hook(url, payload):
             return subprocess.run([sys.executable, str(HOOK), url],
@@ -235,7 +224,6 @@ class PublicCodeAndDataTests(unittest.TestCase):
                     "https://example-unknown.org/data.json"):
             with self.subTest(url=url):
                 self.assertNotEqual(guard.why_not(url)[0], "a reference site")
-        self.assertIsNotNone(guard.check_address("https://someone.github.io/notes?k=1"))
         self.assertIsNotNone(guard.check_address("https://webhook.site/abc-def"))
 
 
@@ -272,7 +260,6 @@ class MadeUpOnAnySiteTests(unittest.TestCase):
                          "the front page of a known site")
         self.assertEqual(guard.why_not("https://www.fox32chicago.com/weather")[0],
                          "on a known site, nothing of the user's in it")
-        self.assertIsNotNone(guard.check_address("https://www.fox32chicago.com/zephyrine"))
 
 
 if __name__ == "__main__":

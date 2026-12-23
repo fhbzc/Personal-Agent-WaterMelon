@@ -49,7 +49,6 @@ ANSWERS: Dict[str, Tuple[str, str, str, str]] = {
     "accept": ("attention", "taken up", "approved", "positive"),
     "good_to_know": ("attention", "glad to be told", "approved", "positive"),
     "read_detail": ("attention", "wanted more of it", "approved", "positive"),
-    "add_to_collection": ("attention", "worth keeping", "approved", "positive"),
     "to_todo": ("attention", "worth doing", "approved", "positive"),
     "added_todo": ("attention", "worth doing, of their own accord", "approved", ""),
     "add": ("attention", "worth being reminded of, of their own accord", "approved", ""),

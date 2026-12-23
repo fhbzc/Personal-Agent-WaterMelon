@@ -157,7 +157,7 @@ class FindingWhomToAskTests(_Base):
         self.assertIn('people_for(f"a work: {project or self.id}")', inspect.getsource(runner))
         from personalized_agent.agent.work_stage.stage import HOW_YOU_WORK
         self.assertIn("asking.md (read_asking_rules", HOW_YOU_WORK)
-        self.assertNotIn("most", HOW_YOU_WORK[HOW_YOU_WORK.index("ASKING SOMEONE"):HOW_YOU_WORK.index("THE USER'S CALENDAR")]
+        self.assertNotIn("most", HOW_YOU_WORK[HOW_YOU_WORK.index("PEOPLE WHO CAN HELP"):HOW_YOU_WORK.index("THE USER'S CALENDAR")]
                          .replace("how many", ""), "no number set on asking")
         from personalized_agent.agent.chat_writes import STEPS_WRITTEN
         self.assertIn("asking", STEPS_WRITTEN)

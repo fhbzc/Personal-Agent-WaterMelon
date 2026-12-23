@@ -36,6 +36,8 @@ for line in sys.stdin:
         out.write(line)
     if asked.get("op") == "focus":
         print(json.dumps({"focused": len(asked.get("titles") or [])}), flush=True)
+    elif asked.get("op") == "browse":
+        print(json.dumps({"browsed": True}), flush=True)
     elif "fail" in asked.get("url", ""):
         print(json.dumps({"error": "RuntimeError: no WebView2 here"}), flush=True)
     else:
@@ -90,6 +92,18 @@ class TheHostTests(unittest.TestCase):
         [asked] = [json.loads(line) for line in self.kept.read_text("utf-8").splitlines()]
         self.assertEqual(asked, {"op": "focus", "titles": ["Waiting notifications"]})
         self.assertEqual(ph.focus_panel({"Nothing open"}), 0, "no WebView2 window here: none")
+
+    def test_a_link_pressed_in_a_panel_is_opened_by_the_host_in_front(self) -> None:
+        """2026-12-14: "我点击这个链接之后，他进了网页，但是那个网页没有自动获取焦点" - opened where the click was."""
+        host = self._host()
+        self.assertTrue(host.start())
+        self.assertTrue(host.browse("https://example.org/a"))
+        [asked] = [json.loads(line) for line in self.kept.read_text("utf-8").splitlines()]
+        self.assertEqual(asked, {"op": "browse", "url": "https://example.org/a"})
+        with mock.patch("webbrowser.open", return_value=True) as opened:
+            self.assertFalse(ph.browse_from_here("file:///C:/x.txt"), "a web address only")
+            self.assertTrue(ph.browse_from_here("https://example.org/b"))
+        opened.assert_called_once_with("https://example.org/b")
 
     def test_slow_the_first_time_started_again_once(self) -> None:
         """2026-11-17: "现在怎么没有sidebar了" - once it did not say it was ready in time; and what it wrote was lost."""

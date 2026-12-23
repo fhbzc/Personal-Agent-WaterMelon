@@ -1,6 +1,6 @@
 """THE QUICK WAY ALONE, WITH ITS MONITOR (the user, 2026-10-31).
 
-The thorough way - a builder and a reviewer - is switched off for now: the
+The thorough way - a builder and a reviewer - went (2026-12-16: "thorough 可以都删掉"): the
 user's own work is done the quick way, with no way to choose, no word in
 the plan's one call of which way, nothing said of the work being too big,
 and no "Continue thoroughly". And the quick way has a MONITOR: when the
@@ -19,7 +19,7 @@ from test_delegate import PLAN, _Models as _Planner
 from test_work_quick import _Quick
 
 from personalized_agent.agent.work import runner as rn
-from personalized_agent.agent.work.delegate import PLAN_PROMPT, PLAN_PROMPT_QUICK, plan_of
+from personalized_agent.agent.work.delegate import PLAN_PROMPT_QUICK, plan_of
 
 REMIND = "Sign the email GIRAFFEPLUM, as the user always does"
 
@@ -58,7 +58,6 @@ class _Base(unittest.TestCase):
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
         self.app = self.agent.app
-        self.app.work.thorough_open = False        # as the application has it
         self.unit = {"id": "task-quick2", "name": "Email to Ada", "kind": "task", "why": ""}
 
     def tearDown(self) -> None:
@@ -73,30 +72,31 @@ class _Base(unittest.TestCase):
         self.fail("the run did not end")
 
 
-class TheThoroughWaySwitchedOffTests(_Base):
+class TheThoroughWayGoneTests(_Base):
 
-    def test_off_in_the_application(self) -> None:
-        self.assertFalse(rn.THOROUGH_OPEN)
+    def test_gone_from_the_application(self) -> None:
+        self.assertFalse(hasattr(rn, "THOROUGH_OPEN"))
+        self.assertFalse(hasattr(rn, "FULL"))
+        self.assertFalse(hasattr(self.app.work, "thorough"))
 
     def test_every_piece_of_work_the_quick_way(self) -> None:
         models = _Watched()
         self.app.work.models = models
-        said = self.app.work.start(self.unit, "write Ada an email", way="full")
+        said = self.app.work.start(self.unit, "write Ada an email")
         self.assertEqual(said["way"], rn.QUICK)
         run = self._wait()
         self.assertEqual(run["plan"]["way"], rn.QUICK)
         # Nothing said of a way it is too big for.
         self.assertNotIn("TOO BIG FOR THE QUICK WAY", models.quick[0].system)
         self.assertNotIn('"thorough"', models.quick[0].system)
+        self.assertNotIn("{too_big}", models.quick[0].system)
         self.assertIn("A MONITOR WATCHES YOUR WORK", models.quick[0].system)
-        self.assertIn("switched off", self.app.work.thorough(run["id"], self.unit)["error"])
 
     def test_the_plans_one_call_says_nothing_of_a_way(self) -> None:
         self.assertNotIn('"way"', PLAN_PROMPT_QUICK)
         self.assertNotIn("THE WAY", PLAN_PROMPT_QUICK)
         self.assertNotIn('With "full"', PLAN_PROMPT_QUICK)
         self.assertIn('"questions"', PLAN_PROMPT_QUICK)
-        self.assertIn('"way"', PLAN_PROMPT, "kept, for the thorough way open again")
         self.app.models = _Planner(dict(PLAN, way="full", way_why="code to build"))
         seen = []
         invoke = self.app.models.invoke
@@ -104,12 +104,12 @@ class TheThoroughWaySwitchedOffTests(_Base):
             request, role)
         draft = self.app.drafts.create(text="Write Ada a note", collect=False)
         self.app.drafts.collect_and_plan(draft["id"])
-        plans = [one for one in seen if one.system in (PLAN_PROMPT, PLAN_PROMPT_QUICK)]
+        plans = [one for one in seen if one.system == PLAN_PROMPT_QUICK]
         self.assertEqual(len(plans), 1, "one call, as before")
         self.assertEqual(plans[0].system, PLAN_PROMPT_QUICK)
         plan = self.app.drafts.get(draft["id"])["plan"]
         self.assertEqual((plan["way"], plan["way_why"]), ("quick", ""))
-        self.assertEqual(plan_of(dict(PLAN, way="full"), thorough=False)["way"], "quick")
+        self.assertEqual(plan_of(dict(PLAN, way="full"))["way"], "quick")
 
 
 class TheMonitorTests(_Base):
@@ -117,7 +117,7 @@ class TheMonitorTests(_Base):
     def test_it_looks_up_and_reminds_never_stopping_the_work(self) -> None:
         models = _Watched()
         self.app.work.models = models
-        self.app.work.start(self.unit, "write Ada an email", way="quick")
+        self.app.work.start(self.unit, "write Ada an email")
         run = self._wait()
         self.assertEqual(run["status"], rn.DONE, run["log"][-6:])
         self.assertGreaterEqual(len(models.monitor), 1, "it looked")
@@ -150,7 +150,7 @@ class TheMonitorTests(_Base):
     def test_it_reads_what_the_agent_wrote_and_compares_the_tone(self) -> None:
         models = _Watched()
         self.app.work.models = models
-        self.app.work.start(self.unit, "write Ada an email", way="quick")
+        self.app.work.start(self.unit, "write Ada an email")
         self._wait()
         shown = models.monitor[0].messages[0]["content"]
         self.assertIn("WHAT IT WROTE:", shown, "the draft, whole")
@@ -170,20 +170,14 @@ class TheMonitorTests(_Base):
         models = _Watched(slow=6.0, patient=False)
         self.app.work.models = models
         began = time.monotonic()
-        self.app.work.start(self.unit, "write Ada an email", way="quick")
+        self.app.work.start(self.unit, "write Ada an email")
         run = self._wait()
         self.assertEqual(run["status"], rn.DONE, run["log"][-6:])
         self.assertLess(time.monotonic() - began, 5.0, "not waited for")
         later = json.dumps([one.messages for one in models.quick[1:]], ensure_ascii=False)
         self.assertNotIn(REMIND, later, "a look not done is not waited for")
 
-    def test_not_for_the_thorough_way(self) -> None:
-        self.app.work.thorough_open = True
-        models = _Watched()
-        self.app.work.models = models
-        self.app.work.start(self.unit, "write Ada an email", way="full")
-        self._wait()
-        self.assertEqual(models.monitor, [])
+    # (Not for the thorough way - went with it, 2026-12-16: "thorough 可以都删掉".)
 
     def test_the_monitors_calls_are_the_users_own_work(self) -> None:
         from personalized_agent.common import modules

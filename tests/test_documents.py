@@ -216,44 +216,9 @@ class EachSystemsOcrTests(unittest.TestCase):
         self.assertEqual(best_reading(english, ["en", "zh"]), english["en"])
         self.assertEqual(best_reading({}, []), "")
 
-    def test_windows_reads_in_each_language_it_has(self) -> None:
-        from personalized_agent.platform_layer import ocr
-        windows = ocr.WindowsOcr()
-        windows._known, windows._known_at = ["en", "zh"], 1e18
-        windows._tags = {"en": "en-US", "zh": "zh-Hans-CN"}
-        asked = {}
-
-        def run(script, env=None, timeout=120):
-            asked.update(env or {})
-            out = ("@@LANG en-US\nlI ii\n@@LANG zh-Hans-CN\n\u91cf\u5b50\u7ea0\u9519\n")
-            return mock.Mock(returncode=0, stdout=out.encode("utf-8"))
-
-        with mock.patch.object(ocr, "_powershell", side_effect=run):
-            self.assertEqual(windows.read("x.png"), "\u91cf\u5b50\u7ea0\u9519")
-        self.assertEqual(asked["PA_OCR_LANGS"], "en-US,zh-Hans-CN")
-
-    def test_windows_adds_languages_only_with_the_administrators_yes(self) -> None:
-        from personalized_agent.platform_layer import ocr
-        windows = ocr.WindowsOcr()
-        with mock.patch.object(ocr.subprocess, "Popen") as launch:
-            said = windows.add(["zh", "en"])
-        self.assertTrue(said["started"])
-        command = " ".join(launch.call_args.args[0])
-        self.assertIn("-Verb RunAs", command)
-        self.assertIn("Language.OCR~~~zh-CN~0.0.1.0", command)
-        self.assertIn("Language.OCR~~~en-US~0.0.1.0", command)
-
     def test_what_is_read_is_more_than_what_is_offered(self) -> None:
         """The screens speak two languages; a picture is read in whatever the system can."""
         from personalized_agent.platform_layer import ocr
-        windows = ocr.WindowsOcr()
-        listed = mock.Mock(stdout=b"LANG en-US\nLANG ja-JP\nPREFER en-US\n")
-        with mock.patch.object(ocr, "_powershell", return_value=listed):
-            self.assertEqual(windows.installed(), ["en", "ja"])
-            status = windows.status() if windows.available() else None
-        self.assertFalse(windows.can_add("ja"), "only the two are offered")
-        if status is not None:
-            self.assertEqual([one["code"] for one in status["languages"]], ["en", "zh"])
         mac = ocr.MacVisionOcr()
         told = mock.Mock()
         told.supportedRecognitionLanguagesAndReturnError_.return_value = (

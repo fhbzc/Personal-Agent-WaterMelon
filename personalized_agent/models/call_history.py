@@ -13,6 +13,10 @@ debugger data" (`debugger_enabled`), turns this off with the rest of what it col
 
 KEPT FOR KEEP_DAYS, AND NO MORE THAN MOST_BYTES: the oldest days go first. A call too big to keep
 whole (a long piece of work) is kept with its messages cut at MOST_CHARS, and says so.
+
+THE REFLECTION'S CALLS KEPT FOR GOOD (KEPT_FOR_GOOD; the user, 2026-12-16: "我要evaluate" - "就在debugger永久保存就
+行"): every call of a reflection run - what it found, planned and wrote, its wander and its search analysis - and of a
+new work's cold start, never let go with their day, nor counted in MOST_BYTES.
 """
 
 from __future__ import annotations
@@ -37,6 +41,14 @@ MOST_BYTES = 1_500_000_000
 MOST_CHARS = 2_000_000
 #: The folder under the data folder.
 FOLDER = "model_calls"
+#: The tasks whose calls are kept for good: the reflection's, each named reflection_... (the new one's too, 2026-12-20:
+#: "你要注意reflection的token统计放到新的里"), the old one's search shortening, a work's cold start (agent/work/cold_start.py).
+KEPT_FOR_GOOD = ("reflection_", "search_tuning", "work_cold_start")
+
+
+def kept_for_good(path: Path) -> bool:
+    """A kept call's file that is never let go."""
+    return path.name.startswith(KEPT_FOR_GOOD)
 
 
 def _text_of(content: Any) -> Any:
@@ -50,6 +62,28 @@ def _text_of(content: Any) -> Any:
                 out.append(part)
         return out
     return content
+
+
+def _tool_calls(response: Any) -> Dict[str, Any]:
+    """THE TOOLS THE CALL RAN ITSELF, KEPT WITH IT (the user, 2026-12-13: "我觉得可以只在debugger里记" - the main chat, the
+    work monitor, the work step and the screen's steps run their tools inside Claude Code, and how often they searched
+    was nowhere): each as the bridge kept it (models/providers/mcp_bridge.py - its name, arguments, result as the model
+    was given it, error), in the order run - {"tool_calls": [...]}, nothing when it ran none. Past MOST_CHARS the rest
+    are said by name and arguments alone ("tool_calls_cut")."""
+    ran = [one for one in list(getattr(response, "tool_exchanges", None) or []) if isinstance(one, dict)]
+    if not ran:
+        return {}
+    out: List[Dict[str, Any]] = []
+    room, cut = MOST_CHARS, False
+    for one in ran:
+        size = len(json.dumps(one, ensure_ascii=False, default=str))
+        if size <= room:
+            out.append(one)
+            room -= size
+        else:
+            cut = True
+            out.append({key: one.get(key) for key in ("name", "arguments") if key in one})
+    return {"tool_calls": out, **({"tool_calls_cut": True} if cut else {})}
 
 
 class CallHistory:
@@ -111,6 +145,7 @@ class CallHistory:
                           if usage is not None else {}),
                 "cost": cost, "latency_ms": round(float(latency_ms or 0), 1),
             }
+            record.update(_tool_calls(response))
             day = self.folder / now.strftime("%Y-%m-%d")
             name = re.sub(r"[^A-Za-z0-9_.-]+", "_", record["task"])[:60]
             target = day / f"{name}.{record['id']}.json.gz"
@@ -146,20 +181,40 @@ class CallHistory:
         oldest = (now - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
         for one in list(days):
             if one.name < oldest:
-                shutil.rmtree(one, ignore_errors=True)
-                gone.append(one.name)
+                if self._let_go(one):
+                    gone.append(one.name)
                 days.remove(one)
-        sizes = {one: sum(f.stat().st_size for f in one.iterdir() if f.is_file()) for one in days}
+        sizes = {one: sum(f.stat().st_size for f in one.iterdir() if f.is_file() and not kept_for_good(f))
+                 for one in days}
         total = sum(sizes.values())
         for one in days[:-1]:                    # never the day being written
             if total <= MOST_BYTES:
                 break
             total -= sizes[one]
-            shutil.rmtree(one, ignore_errors=True)
-            gone.append(one.name)
+            if self._let_go(one):
+                gone.append(one.name)
         if gone:
             log.info("model calls kept for testing: let go of %s", ", ".join(gone))
         return gone
+
+
+    @staticmethod
+    def _let_go(day: Path) -> bool:
+        """A day's calls let go - those kept for good left, and the day's folder with them. Whether any was let go."""
+        let_go = False
+        for one in list(day.iterdir()):
+            if one.is_file() and kept_for_good(one):
+                continue
+            if one.is_dir():
+                shutil.rmtree(one, ignore_errors=True)
+            else:
+                one.unlink(missing_ok=True)
+            let_go = True
+        try:
+            day.rmdir()                          # only when nothing is left in it
+        except OSError:
+            pass
+        return let_go
 
 
 def read(path: Any) -> Dict[str, Any]:
@@ -168,4 +223,4 @@ def read(path: Any) -> Dict[str, Any]:
         return json.load(handle)
 
 
-__all__ = ["CallHistory", "FOLDER", "KEEP_DAYS", "MOST_BYTES", "MOST_CHARS", "read"]
+__all__ = ["CallHistory", "FOLDER", "KEEP_DAYS", "MOST_BYTES", "MOST_CHARS", "KEPT_FOR_GOOD", "kept_for_good", "read"]

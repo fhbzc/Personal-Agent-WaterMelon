@@ -1,8 +1,9 @@
 """A CARD'S OWN QUICK REPLIES (the user, 2026-11-24, of a "Heads up" about a work's question waiting that offered "Got
-it / Remind me later / Not needed": "这个快速回复也不对"). The call that writes a card writes its replies too; a card
-about a work's question still waiting - linked by the question's id - carries that question's own answers, each
-answering it; replies [] - no buttons; a card from before (none) keeps the side panel's generic words. Everything here
-is made up; the models are fakes."""
+it / Remind me later / Not needed": "这个快速回复也不对"). A card about a work's question still waiting - linked by the
+question's id - carries that question's own answers, each answering it. Words only said are gone (the user,
+2026-12-13: "这些的快速回复是不是都没用了"; "把原来通知模型那个要写快速回复的prompt删掉"): neither model writes them, what
+one writes is not read, and the panel draws only buttons that do something. Everything here is made up; the models are
+fakes."""
 
 from __future__ import annotations
 
@@ -103,11 +104,15 @@ class NotificationModelCardsTests(_Base):
         self.assertEqual(len(self.told), 1, record)
         return self.told[0]["metadata"], record
 
-    def test_the_models_replies_reach_the_cards_quick(self) -> None:
-        meta, record = self.told_now(self.report(), replies=["Looks good", "Not right", "Looks good", ""])
-        self.assertEqual(meta["quick"], [{"label": "Looks good"}, {"label": "Not right"}], "said, no path, no twice")
-        self.assertEqual(record["decided"][0]["replies"], [{"label": "Looks good"}, {"label": "Not right"}])
+    def test_the_model_is_not_asked_for_replies_and_any_written_are_not_read(self) -> None:
+        meta, record = self.told_now(self.report(), replies=["Looks good", "Not right"])
+        self.assertNotIn("quick", meta)
+        self.assertNotIn("replies", record["decided"][0])
         self.assertNotIn("about_question", meta)
+        prompt = next(request.system for request, _role in self.model.asked if request.task == "notify_model")
+        self.assertNotIn('"replies"', prompt)
+        self.assertNotIn("QUICK REPLIES", prompt)
+        self.assertIn('"question": when the card is about one of the QUESTIONS WAITING', prompt, "the question kept")
 
     def test_a_card_about_an_open_question_carries_its_answers(self) -> None:
         self.hold("ap_q1")
@@ -134,16 +139,12 @@ class NotificationModelCardsTests(_Base):
         self.hold("ap_q4", status="approved")
         meta, record = self.told_now(self.report(), question="ap_q4", replies=["Thanks"])
         self.assertEqual(record["decided"][0]["question"], "", "only a question shown to it, by id")
-        self.assertEqual(meta["quick"], [{"label": "Thanks"}])
-
-    def test_replies_empty_no_buttons(self) -> None:
-        meta, _record = self.told_now(self.report(), replies=[])
-        self.assertEqual(meta["quick"], [])
+        self.assertNotIn("quick", meta)
 
     def test_no_replies_written_keeps_the_generic_words(self) -> None:
         meta, record = self.told_now(self.report())
         self.assertNotIn("quick", meta, "the side panel's generic words")
-        self.assertIsNone(record["decided"][0]["replies"])
+        self.assertNotIn("replies", record["decided"][0])
 
 
 class HeadsUpCardsTests(_Base):
@@ -179,15 +180,17 @@ class HeadsUpCardsTests(_Base):
         things to remind of - twelve cards in a day about one; they reach the user through the notification model
         and the approvals."""
         self.hold("ap_h1")
-        meta = self.heads_up(replies=["Got it", "Remind me later"])
-        self.assertEqual(meta["quick"], [{"label": "Got it"}, {"label": "Remind me later"}])
+        meta = self.heads_up()
+        self.assertNotIn("quick", meta)
         given = json.loads(self.models.asked[0].messages[0]["content"])
         self.assertNotIn("questions_waiting", given)
         self.assertNotIn("questions_waiting", self.models.asked[0].system)
 
-    def test_a_heads_up_with_its_own_replies(self) -> None:
+    def test_a_heads_up_is_not_asked_for_replies_and_any_written_are_not_read(self) -> None:
         meta = self.heads_up(replies=["Fixed it", "Not a problem"])
-        self.assertEqual(meta["quick"], [{"label": "Fixed it"}, {"label": "Not a problem"}])
+        self.assertNotIn("quick", meta)
+        self.assertNotIn("replies", self.models.asked[0].system)
+        self.assertNotIn("QUICK REPLIES", self.models.asked[0].system)
 
     def test_a_heads_up_with_none_keeps_the_generic_words(self) -> None:
         self.assertNotIn("quick", self.heads_up())
@@ -224,12 +227,13 @@ class ThePanelDrawsThemTests(unittest.TestCase):
         return subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,
                               encoding="utf-8").stdout
 
-    def test_a_reply_with_no_path_is_said_as_a_note(self) -> None:
+    def test_a_reply_with_no_path_is_not_drawn(self) -> None:
         html = self.draw({"id": "n1", "title": "A made-up card", "quick": [{"label": "Fixed it"}]})
-        self.assertIn('data-quick-note="n1"', html)
-        self.assertIn("Fixed it", html)
-        self.assertNotIn("data-quick-path", html)
-        self.assertNotIn("Got it", html)
+        self.assertEqual(html.strip(), "")
+        both = self.draw({"id": "n5", "quick": [{"label": "Fixed it"}, {"label": CHOICES[0], "path": "/api/approvals/decide",
+                                                                        "body": {"key": "held:h1"}}]})
+        self.assertNotIn("Fixed it", both)
+        self.assertIn(CHOICES[0], both, "those that do something stay")
 
     def test_a_reply_with_a_path_posts_it(self) -> None:
         html = self.draw({"id": "n2", "quick": [{"label": CHOICES[0], "path": "/api/approvals/decide",
@@ -239,7 +243,10 @@ class ThePanelDrawsThemTests(unittest.TestCase):
 
     def test_none_and_old(self) -> None:
         self.assertEqual(self.draw({"id": "n3", "quick": []}).strip(), "")
-        self.assertIn("Got it", self.draw({"id": "n4"}))
+        self.assertEqual(self.draw({"id": "n4"}).strip(), "", "no generic words in their place")
+        approval = self.draw({"id": "n6", "approval": {"key": "ap_1"}})
+        self.assertIn("Approve", approval)
+        self.assertNotIn("Remind me later", approval)
 
 
 if __name__ == "__main__":

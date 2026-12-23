@@ -2213,92 +2213,11 @@ class TheStateHeartbeatPanelRendersTests(unittest.TestCase):
         self.assertEqual(out["all"], ["Judges a change by using it", "Writes long letters"])
         self.assertIn("No principle was active in the last day", out["day"])
 
-    def test_stages_are_placed_by_dependency_not_by_time(self) -> None:
-        # Three attempts at one card a chain, the last a month after the
-        # second; a fourth, at another card, depends on the first. Evenly
-        # spaced columns.
-        graph = {"unit": {"id": "u", "name": "Work"}, "tasks": [],
-                 "cards": [{"id": "a", "title": "A", "status": "working",
-                            "depth": 0, "level": "root"},
-                           {"id": "b", "title": "B", "status": "working",
-                            "depth": 1, "level": "deliverable", "parent_id": "a"}],
-                 "stages": [
-                     {"id": "s1", "card_id": "a", "kind": "plan", "summary": "",
-                      "began": "2026-09-01T10:00:00"},
-                     {"id": "s2", "card_id": "a", "kind": "execution", "summary": "",
-                      "began": "2026-09-01T10:05:00"},
-                     {"id": "s3", "card_id": "a", "kind": "evaluation", "summary": "",
-                      "began": "2026-10-01T10:00:00"},
-                     {"id": "s4", "card_id": "b", "kind": "execution", "summary": "",
-                      "began": "2026-09-01T10:06:00"}],
-                 "edges": [{"source": "s4", "target": "s1", "kind": "depends_on"}]}
-        verdict = self._in_the_page(
-            "let err=window.__err||'';let xs={};try{"
-            "document.getElementById('xp-graph').innerHTML=xpGraphSvg(graph);"
-            "document.querySelectorAll('#xp-graph [data-xp-stage]').forEach((g)=>{"
-            "xs[g.dataset.xpStage]=Number(g.querySelector('circle').getAttribute('cx'));});"
-            "}catch(e){err=String(e&&e.stack?e.stack:e);}"
-            "document.title=JSON.stringify({err:err,xs:xs});",
-            {"graph": graph})
-        self.assertEqual(verdict["err"], "", verdict["err"])
-        xs = verdict["xs"]
-        self.assertGreater(xs["s2"], xs["s1"])
-        self.assertEqual(xs["s2"] - xs["s1"], xs["s3"] - xs["s2"])
-        self.assertEqual(xs["s4"], xs["s2"])
+    # (Stages placed by dependency, not by time, in the drawing of the agents' work - xpGraphSvg - went with that drawing
+    # and the thorough way, 2026-12-16: "thorough 可以都删掉".)
 
-    def test_a_stage_card_says_what_it_shows_about_the_user(self) -> None:
-        graph = {"unit": {"id": "u", "name": "Work"}, "tasks": [], "threads": [],
-                 "edges": [],
-                 "stages": [{"id": "s1", "thread_id": "", "kind": "evaluation",
-                             "summary": "checked the slides [r1]", "began": "2026-09-01",
-                             "deliverable": {"type": "slides", "excerpt": "the deck"},
-                             "work": {"references": [{"id": "r1", "kind": "file",
-                                                      "location": "C:/talks/deck.pptx",
-                                                      "what": "the deck"}],
-                                      "input": [{"what": "the talk's audience",
-                                                 "from": "user",
-                                                 "location": "C:/talks/brief.md",
-                                                 "copies": {"text": "C:/kept/brief.txt"}}],
-                                      "decision": {"about": "how many ideas a slide",
-                                                   "chose": "one", "by": "agent"},
-                                      "output": {"what": "a twelve-slide deck",
-                                                 "specification": [
-                                                     {"requirement": "one idea a slide",
-                                                      "source": "the user said: 'one idea'"}],
-                                                 "design": "the deck feeds the talk",
-                                                 "references_note": "",
-                                                 "rationale": {"why": "so it reads from the back",
-                                                               "from": "inferred"}}},
-                             "natures": [{"id": "rec_1", "kind": "work",
-                                          "title": "Judges a slide by one idea on it",
-                                          "pattern": "Slides carry one idea"}]}]}
-        verdict = self._in_the_page(
-            "let err=window.__err||'';let said='';try{"
-            "experienceState.graph=graph;xpShowStage('s1','unit');"
-            "const cite=document.querySelector('#xp-stage [data-xp-cite=r1]');"
-            "window.citeFound=Boolean(cite);"
-            "if(cite)cite.click();"
-            "window.flashed=Boolean(document.querySelector('#xp-stage [data-xp-ref-id=r1].xp-ref-flash'));"
-            + "said=document.getElementById('xp-stage').textContent"
-            ".split(String.fromCharCode(10)).map((x)=>x.trim()).filter(Boolean).join(' ');"
-            "}catch(e){err=String(e&&e.stack?e.stack:e);}"
-            "document.title=JSON.stringify({err:err,said:said,"
-            "cite:window.citeFound,flashed:window.flashed});",
-            {"graph": graph})
-        self.assertEqual(verdict["err"], "", verdict["err"])
-        # [r1] in the summary is a link to r1, and following it marks it.
-        self.assertTrue(verdict["cite"], "the summary's [r1] is not a link")
-        self.assertTrue(verdict["flashed"], "following [r1] did not reach r1")
-        for shown in ("What it shows about you (1)", "r1", "C:/talks/deck.pptx", "Judges a slide by one idea on it",
-                      "In the pattern: Slides carry one idea",
-                      "Input", "the talk's audience", "C:/talks/brief.md",
-                      "C:/kept/brief.txt", "Decision made by the agent",
-                      "Output: a twelve-slide deck", "Specification",
-                      "the user said: 'one idea'", "Design:", "the deck feeds the talk",
-                      "Rationale inferred", "so it reads from the back",
-                      "Example (slides): the deck"):
-            self.assertIn(shown, verdict["said"])
-
+    # (A stage card in one project's tree saying what it shows about the user went with that tree's "unit" view,
+    # 2026-12-15: "删掉吧，work 运行也别读这个了".)
 
     def test_where_the_work_is_stays_open_through_a_redraw(self) -> None:
         """The panel redraws every second or two; a section the reader

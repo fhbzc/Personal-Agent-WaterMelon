@@ -13,10 +13,9 @@ what happened, when, which project or task, and the source id it came from. NO K
 RECORD: `read_conceived` refuses one, and the world lays none without it (PlayWorld._lay_keepsake).
 
 ITS DESIGN BASIS IS THE STATE HEARTBEAT'S TASK DESCRIPTION (the user, 2026-11-24: "能不能让play画图用state heartbeat的task
-description作为design基础，然后允许他搜相关文件"): a moment is A TASK of the state heartbeat (`moments_between`: each task
-begun) or the work done for one (`world_moments`: its project's story steps, the deliverables handed over for it) -
-told to the conceiving and painting calls WITH THAT TASK'S DESCRIPTION (`describe_task`: its title, what it is, its
-summary, its line, its kind, its minutes, a short part of its to-do), and with THE NAMES OF ITS RELATED FILES (found
+description作为design基础，然后允许他搜相关文件"): a moment is A TASK of the record (the Play digest's, agent/playdigest.py,
+since the old task grouping and its readers here went - 2026-12-15) or the work done for one (`world_moments`: its project's story steps, the deliverables handed over for it) -
+told to the conceiving and painting calls WITH THAT TASK'S DESCRIPTION (the digest's `described`), and with THE NAMES OF ITS RELATED FILES (found
 by code in the task's folders - PlayWorld._keepsake_files; the painting call the first lines of a few of them too).
 The heartbeat's raw states, the calendar, their chat messages and the moods of the stretches are no longer moments
 (their sources are kept in SOURCES only so that the keepsakes made from them before still load).
@@ -114,9 +113,6 @@ SOURCES = ("task", "story", "deliverable", "state", "calendar", "mood", "chat",
 MOMENT_SOURCES = ("task", "story", "deliverable", "milestone")
 #: What a moment keeps in the library and the world (its description and its files are told to the calls only).
 MOMENT_KEPT = ("id", "source", "source_id", "when", "what", "project", "task")
-#: A TASK'S DESCRIPTION AS IT IS TOLD (describe_task): each field at most so long; its to-do at most TODO_TOLD in all.
-DESCRIBED_MOST = {"title": 100, "what_it_is": 300, "line": 300, "summary": 600}
-TODO_TOLD = 600
 #: ITS RELATED FILES (PlayWorld._keepsake_files): told to the conceiving call by name, at most FILES_CONCEIVE a task for
 #: at most FILE_TASKS_MOST tasks; to the painting call at most FILES_PAINT by name, the first lines of at most
 #: FIRST_LINES_FILES of them, FIRST_LINES_MOST characters each.
@@ -217,103 +213,6 @@ def kept_moment(one: Dict[str, Any]) -> Dict[str, Any]:
     """A moment as the library and the world keep it - its own fields (MOMENT_KEPT), never its task's description,
     its folders nor its files' names (told to the calls only): a keepsake's moment the same shape as before."""
     return {k: one[k] for k in MOMENT_KEPT if one.get(k)}
-
-
-def describe_task(said: Any) -> Dict[str, Any]:
-    """A STATE HEARTBEAT TASK'S DESCRIPTION, AS A KEEPSAKE'S DESIGN STARTS FROM IT (the user, 2026-11-24: "用state heartbeat
-    的task description作为design基础"): from its `described` (heartbeat/states/project_round.py) - its title, what it is
-    (its line, in the language shown), its summary, its line (in English) where that says something else, its kind
-    (work or leisure), the minutes it took, and A SHORT PART OF ITS TO-DO (its steps, done ones marked; TODO_TOLD
-    characters in all) - each field bounded. Never its folders (`directories`: code looks in them, the model is told
-    only the files' names), nor its to-do's log. {} with no title."""
-    if not isinstance(said, dict):
-        return {}
-    out: Dict[str, Any] = {}
-    for key, most in DESCRIBED_MOST.items():
-        text = _short(said.get(key) or (said.get("line_display") if key == "what_it_is" else ""), most)
-        if text and text not in out.values():
-            out[key] = text
-    if not out.get("title"):
-        return {}
-    if str(said.get("kind") or "") in ("work", "leisure"):
-        out["kind"] = str(said["kind"])
-    try:
-        minutes = round(float(said.get("minutes") or 0))
-        if minutes > 0:
-            out["minutes"] = minutes
-    except (TypeError, ValueError):
-        pass
-    steps: List[str] = []
-    told = 0
-    for step in said.get("todo") or []:
-        text = _short(step.get("text") if isinstance(step, dict) else step, 200)
-        if not text:
-            continue
-        line = ("[done] " if isinstance(step, dict) and step.get("done") else "") + text
-        if told + len(line) > TODO_TOLD:
-            break
-        steps.append(line)
-        told += len(line) + 2
-    if steps:
-        out["to_do"] = steps
-    return out
-
-
-def _directories(said: Any) -> List[str]:
-    """The folders a task was seen in (its `directories`) - for code to look for its files in, never told."""
-    found = said.get("directories") if isinstance(said, dict) else None
-    return [str(one)[:400] for one in found or [] if isinstance(one, str) and one.strip()][:5]
-
-
-def task_descriptions(db: Any, task_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
-    """EACH TASK'S DESCRIPTION, BY ITS ID (state_tasks), read only: {id: {"described": describe_task(...), "directories":
-    [...]}} - the story's steps and the deliverables of a task given what their task is (PlayWorld._keepsakes)."""
-    ids = [str(one) for one in dict.fromkeys(task_ids or []) if str(one or "").strip()][:200]
-    if not ids:
-        return {}
-    try:
-        rows = list(db.query(f"SELECT id, described FROM state_tasks WHERE id IN ({','.join('?' * len(ids))})",
-                             tuple(ids)))
-    except Exception:
-        return {}
-    out: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        try:
-            said = json.loads(row["described"] or "{}")
-        except ValueError:
-            continue
-        described = describe_task(said)
-        if described:
-            out[str(row["id"])] = {"described": described, "directories": _directories(said)}
-    return out
-
-
-def moments_between(db: Any, since: str, until: str, most: int = 60) -> List[Dict[str, Any]]:
-    """THE MOMENTS OF THEIR RECORD BETWEEN TWO TIMES: EACH STATE HEARTBEAT TASK BEGUN THEN (a stage of their life), WITH
-    ITS DESCRIPTION (the user, 2026-11-24: "用state heartbeat的task description作为design基础" - `describe_task`, as
-    "described") and the folders it was seen in ("directories", for code to find its files in) - each with its source
-    id, "task:<its id>" as before. No longer the heartbeat's raw states, their calendar, nor their chat messages. Read
-    only."""
-    try:
-        rows = list(db.query("SELECT id, described, created_at FROM state_tasks WHERE created_at >= ? AND created_at < ? "
-                             "ORDER BY created_at LIMIT 40", (since, until)))
-    except Exception:
-        return []
-    out: List[Dict[str, Any]] = []
-    for one in rows:
-        try:
-            said = json.loads(one["described"] or "{}")
-        except ValueError:
-            continue
-        title = _short(said.get("title"), 100) if isinstance(said, dict) else ""
-        if title:
-            what = title + (f" - {_short(said.get('summary'), 180)}" if said.get("summary") else "")
-            made = moment("task", str(one["id"]), str(one["created_at"] or ""), f"began {what}", title, str(one["id"]))
-            if made:
-                made["described"] = describe_task(said)
-                made["directories"] = _directories(said)
-                out.append(made)
-    return out[:most]
 
 
 def world_moments(world: Dict[str, Any], important: Iterable[Dict[str, Any]], since: str, until: str) -> List[Dict[str, Any]]:
@@ -572,7 +471,7 @@ sentence>", "significance": <1-10>, "zone": "<a place's id>"}}]}} - an empty lis
 FIND_SYSTEM = """You find the paintings a keepsake of a small world that pictures someone's life will be designed \
 from (the user: "基于这些联想搜索至少2张图，以这个为基础做设计" - "现在所有的物品设计，不管大件小件都只找画"). Its moment is \
 given ("moment") and the associations made from it ("associations"). SEARCH THE WEB for at least {least} and at most \
-{most} REAL PICTURES - not only famous paintings (the user, 2026-11-24: "我说的画不只是艺术名著，也包括网络素材"): \
+{most} REAL PICTURES - not only famous paintings: \
 paintings, illustrations, prints, watercolours, pixel art, game and concept art, posters, icons, design and \
 illustration sites' work, a fitting photograph of a real scene or object - whatever shows the association best; never \
 something made up - each matching one of the associations (its subject, its scene). For each say its real title (or \
@@ -600,8 +499,7 @@ world is made after it.
 的内容是什么，为什么这么画，和它为什么会让你惊喜合并"): the design idea, what is in the picture, why it is drawn so - tied to \
 the moment, its task and the paintings it came from (name them briefly) - and why it may surprise them; at most 4 \
 sentences, no list, no "from its poem".
-"moment_line" is THE MOMENT IT KEEPS, SAID FOR ITS CARD (the user, 2026-11-24, of a card that showed the task's raw \
-record - "这段也要model重写，语言什么都不对，而且也是很散乱"): one short plain sentence of what they did or what happened \
+"moment_line" is THE MOMENT IT KEEPS, SAID FOR ITS CARD: one short plain sentence of what they did or what happened \
 then, as a person would say it - no file paths, no ids, no "began", no copied task wording. WRITTEN TO FIT, NEVER CUT \
 (the user: "你重写的时候让他用200字以内之类描述，这样就不会truncate"): "moment_line" under 200 characters (Chinese: under \
 80), "idea" under 600 characters (Chinese: under 250), "why" under 200 - each a whole sentence that ends.
@@ -622,8 +520,7 @@ pixels_across: a digit 0-9 for a palette colour, . for none>", ...as many rows a
 words>", "why": "<to them, at most 2 sentences>"}}"""
 
 PIECE_NOTE = """
-THIS GREAT PIECE IS A KEEPSAKE (the user, 2026-11-24: "每个object都有一个agent设计的图片，然后要求每个object都严格和user的某个阶段/\
-行为/deliverable/纪念意义的场景对应"): it stands for ONE MOMENT of their life ("work": the moment). You painted that moment \
+THIS GREAT PIECE IS A KEEPSAKE: it stands for ONE MOMENT of their life ("work": the moment). You painted that moment \
 first ("your_painting": its picture, and its SVG) - BUILD THIS PIECE FROM THE PAINTING: its palette, its shapes, its \
 feeling, in the world's pixel style."""
 
@@ -878,12 +775,11 @@ CARD_WORDS = {"moment_what": 300, "moment_project": 120, "keepsake_idea": 700, "
 
 __all__ = ["TASK_KEEPSAKE_CONCEIVE", "TASK_KEEPSAKE_PAINT", "TASK_KEEPSAKE_PIXELS", "TASK_KEEPSAKE_LOOK", "TASKS",
            "KEEPSAKES_FILE", "ROOM_MOST", "LAND_MOST", "GROWTH_MOST", "DAY_MOST", "STRUCTURE_MOST", "DECOR_MOST",
-           "structure_of", "hold_plain", "moment", "moments_between", "world_moments", "load_library", "keep_library",
+           "structure_of", "hold_plain", "moment", "world_moments", "load_library", "keep_library",
            "new_id", "day_counts", "conceive_system", "paint_system", "pixels_system", "piece_system", "LOOK_SYSTEM", "OBJECT_WORDS", "object_size",
            "read_conceived", "within_caps", "TASK_KEEPSAKE_FIND", "find_system", "read_found",
            "scores_of", "keep_scores", "bar_of", "BAR_SHARE", "BAR_DAYS", "BAR_WARM_DAYS", "BAR_KEPT_DAYS", "BAR_START",
            "BAR_LEAST", "HALF_MADE_DIR", "HALF_MADE_TRIES", "keep_half_made", "half_made", "half_made_of", "drop_half_made",
            "object_failure",
            "read_design", "associations_of", "PAINTINGS_LEAST", "read_painting", "render_painting", "read_pixels", "pixels_picture",
-           "keep_picture", "card_words", "CARD_WORDS", "MOMENT_SOURCES", "MOMENT_KEPT", "kept_moment", "describe_task",
-           "task_descriptions"]
+           "keep_picture", "card_words", "CARD_WORDS", "MOMENT_SOURCES", "MOMENT_KEPT", "kept_moment"]

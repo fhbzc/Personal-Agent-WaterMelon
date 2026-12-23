@@ -370,11 +370,11 @@ class TheCommandTests(unittest.TestCase):
         colon read as its kind; none chosen yet, every call as Claude Code keeps it."""
         from personalized_agent.common import children
         # The heartbeat's, as the user chose them (2026-11-24: "可以的").
-        self.assertEqual({k: cc.CACHE_TTL_BY_TASK.get(k) for k in ("heartbeat:step_state", "heartbeat:step_notify",
+        self.assertEqual({k: cc.CACHE_TTL_BY_TASK.get(k) for k in ("heartbeat:step_state",
                                                                     "heartbeat:step_people", "state_heartbeat")},
                          # none, by the replay of every call since v4-light (2026-11-27) - the three steps with
                          # the record moved into each one's message (heartbeat.py RECORD_OPENS)
-                         {"heartbeat:step_state": cc.CACHE_OFF, "heartbeat:step_notify": cc.CACHE_OFF,
+                         {"heartbeat:step_state": cc.CACHE_OFF,
                           "heartbeat:step_people": cc.CACHE_OFF, "state_heartbeat": cc.CACHE_OFF})
         # BY THE REPLAY (the user, 2026-11-27: "你其它cache可以按现在的改"): made once - none; read again within
         # minutes - five minutes; a room's design and its look, 5-60 minutes apart - an hour.
@@ -385,6 +385,8 @@ class TheCommandTests(unittest.TestCase):
                            # the work's calls, five minutes (the user, 2026-12-02: "可以") - the urgent reviewer too
                            ("work_session", "5m"), ("work_session_urgent", "5m"),
                            ("work_session_urgent_reviewer", "5m"), ("work_monitor", "5m"), ("work_step", "5m"),
+                           # a work's own run and its privacy check too (the user, 2026-12-22: "是的，改成5分钟")
+                           ("work_run", "5m"), ("work_privacy_check", "5m"),
                            # the chat too (2026-12-02: "那你改成5min吧"); its follow-up left at the hour
                            ("agent_instruction", "5m"), ("chat_after_answer", None)):
             self.assertEqual(cc.CACHE_TTL_BY_TASK.get(task), want, task)
@@ -405,9 +407,10 @@ class TheCommandTests(unittest.TestCase):
                            # a new room's design: an hour, its own kind's before its cause's (2026-11-27)
                            ("play_world_room:new", ("1h", None)), ("play_world_room:redrawn", ("5m", None)),
                            ("heartbeat:step_people", (None, "1")),
+                           # a work's own run, five minutes (the user, 2026-12-22: "是的，改成5分钟")
+                           ("work_run", ("5m", None)),
                            # Any other kind: Claude Code's own hour - the 5-minute default was undone (the chat's
                            # turns minutes apart read the conversation back from the hour's cache).
-                           ("work_run", (None, None)),
                            ("chat_after_answer", (None, None)),
                            ("chat_fast", (None, None)),
                            # Play's (2026-11-24: "1-5都做吧"): a room and its look five minutes, whatever their cause;
@@ -617,19 +620,21 @@ class TheRunRunsTheToolsTests(unittest.TestCase):
             native = 0
 
             def invoke(self, request, role=""):
-                first = request.messages[0]["content"]
-                first = first if isinstance(first, str) else json.dumps(first)
-                if ("You review a work agent" not in (request.system or "")
-                        and "WORK ONE ROUND" in first and request.tool_runner
-                        and request.tools):
+                # The quick agent's turn. (A round of the thorough way's, with its reviewer, went with it,
+                # 2026-12-16: "thorough 可以都删掉".)
+                last = request.messages[-1]["content"]
+                if ("on your own" in (request.system or "") and isinstance(last, str)
+                        and "WRITE THE README" not in last and "BEFORE YOU START THIS WORK" not in last
+                        and request.tool_runner and request.tools):
                     self.asked.append(request)
                     self.native += 1
+                    self.turns += 1
                     said = request.tool_runner("write_file",
                                                {"path": "notes.md", "content": "hello"})
                     refused = request.tool_runner("not_offered", {})
                     if request.on_usage:
                         request.on_usage(ModelUsage(input_tokens=50, output_tokens=3))
-                    reply = self._reply(json.dumps(self._summary(first)))
+                    reply = self._reply(json.dumps({"done": True, "report": self.report, "next": ""}))
                     reply.usage = SimpleNamespace(input_tokens=100, output_tokens=7)
                     reply.tool_exchanges = [
                         {"name": "write_file", "arguments": {"path": "notes.md"},

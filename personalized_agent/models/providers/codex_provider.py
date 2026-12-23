@@ -104,8 +104,9 @@ _PROBING = threading.Lock()
 #: on 2026-10-01. It is a list to choose from, not a statement of what the
 #: account may use: the installed client's own catalog comes first, and
 #: whether a model may be used is the client's answer (accepts_model_id).
+#: NO "DEFAULT" TO CHOOSE (the user, 2026-12-21: "两边都去掉 default，只能选具体型号" - Claude Code's list had none, and
+#: Codex's default did not say which model it was): one kept from before is the catalog's first (`named`).
 MODELS: List[ModelDescriptor] = [
-    ModelDescriptor("default", "Codex default model"),
     ModelDescriptor("gpt-6-astra", "GPT-6 Astra"),
     ModelDescriptor("gpt-6.1-sol", "GPT-6.1 Sol"),
     ModelDescriptor("gpt-6.1-terra", "GPT-6.1 Terra"),
@@ -643,7 +644,7 @@ class CodexProvider(ModelProvider):
             payload = json.loads(self._model_cache_path().read_text(encoding="utf-8"))
             rows = payload.get("models") if isinstance(payload, dict) else None
             if isinstance(rows, list):
-                models = [MODELS[0]]
+                models: List[ModelDescriptor] = []
                 seen = {"default"}
                 for row in rows:
                     if not isinstance(row, dict) or row.get("visibility") != "list":
@@ -653,7 +654,7 @@ class CodexProvider(ModelProvider):
                         continue
                     models.append(self._descriptor(model_id, row.get("display_name"), row))
                     seen.add(model_id)
-                if len(models) > 1:
+                if models:
                     self._cached_models = models
                     return list(models)
         except (OSError, ValueError):
@@ -796,7 +797,7 @@ class CodexProvider(ModelProvider):
                 "name": "personalized_agent", "title": APP_NAME,
                 "version": __version__}})
             send({"method": "initialized", "params": {}})
-            models = [MODELS[0]]
+            models: List[ModelDescriptor] = []
             seen = {"default"}
             cursors: set = set()
             cursor: Optional[str] = None
@@ -828,7 +829,7 @@ class CodexProvider(ModelProvider):
                                        "application could not follow.")
                 cursors.add(cursor)
                 request_id += 1
-            if len(models) == 1:
+            if not models:
                 raise RuntimeError("Codex listed no models to choose from. Check "
                                    "your Codex sign-in.")
             self._model_cache_stamp = self._cache_stamp()
@@ -1199,9 +1200,8 @@ class CodexProvider(ModelProvider):
             "--sandbox", "read-only",
         ]
         if model == "default":
-            # The user's configuration is not loaded (`_own_tools_off`); the
-            # model it names is still the one "default" means.
-            model = self._configured_model() or model
+            # One kept from before there was no "default" to choose (`named`).
+            model = self.named(model)
         if model != "default":
             command.extend(["--model", model])
         effort = request.reasoning_effort
@@ -1399,6 +1399,16 @@ class CodexProvider(ModelProvider):
 
     def _configured_model(self) -> Optional[str]:
         return self._configured("model")
+
+    def named(self, model: str) -> str:
+        """"DEFAULT" BY ITS NAME (the user, 2026-12-21: "现在选着 default 的，改成 Codex 目录里排第一的那个"): the model the
+        user's Codex configuration names, else the first of Codex's own catalog - read from its cache, no process
+        started. "default" still when neither is here (Codex not installed): Codex's own choice then."""
+        if model != "default":
+            return model
+        listed = self.list_models()
+        first = "" if listed == list(MODELS) else next((one.id for one in listed if one.id != "default"), "")
+        return self._configured_model() or first or model
 
     #: Pictures given to one call, at most: the latest.
     MOST_PICTURES = 4

@@ -44,7 +44,8 @@ DONE_AS = {
     "todo_suggest_done": ("Suggested a to-do is done", ("why", "id")),
     "todo_suggest_remove": ("Suggested taking a to-do off", ("why", "id")),
     "assign_work": ("Handed over as work", ("title", "instruction")),
-    "run_command": ("Ran a command", ("command", "why", "card")),
+    # A command is not said here (the user, 2026-12-21: "所有命令都不显示。要看跑过什么命令，就去 Debugger 里看"):
+    # while it runs the waiting line says "Running a command", and the Debugger keeps each one.
     "lesson_add": ("Remembered", ("rule", "user_said", "about")),
     "memory_write": ("Remembered", ("description", "name")),
     "memory_forget": ("Forgotten", ("name",)),

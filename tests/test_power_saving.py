@@ -188,7 +188,9 @@ class ThePageSleepsTests(unittest.TestCase):
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertLess(notes.index("var SIDE_SLEEPERS = [];"), notes.index("sideEvery(sideReadSweep"),
                         "made before the first look is")
-        for look in ("sideEvery(sideReadSweep, SIDE_READ_TICK_MS, true);", "sideEvery(sideUnusedTick, SIDE_UNUSED_TICK_MS);",
+        # (sideUnusedTick went with the chat that opened by itself, 2026-12-14.)
+        self.assertNotIn("sideUnusedTick", notes)
+        for look in ("sideEvery(sideReadSweep, SIDE_READ_TICK_MS, true);",
                      "sideEvery(sideFront, SIDE_FRONT_MS, true);",
                      "sideEvery(() => { if (!document.hidden) sideTasksLoad(); }, SIDE_TASKS_LOOK_MS, true);",
                      "sideEvery(() => { if (!document.hidden) { loadNotes(); sideActionsLoad(); } }, NOTES_LOOK_MS, true);"):

@@ -20,6 +20,7 @@ is already open.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -2043,12 +2044,112 @@ def open_the_page(url: str, profile: Path) -> bool:
         if sys.platform == "win32":
             flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        subprocess.Popen(command(program, url, Path(profile), PAGE_SIZE), close_fds=True,
+        # MAXIMIZED (the user, 2026-12-15: "打开的时候默认全屏" - "我说的就是最大化"; then "好像是先打开，然后变得最大化的"):
+        # the place the browser kept for it from the last time said maximized first - it opens as that says, over
+        # the flag - then asked of the browser, and made so once the window is there (`maximize_the_page`). The size
+        # it is first shown at, before it is maximized, the room's own too - kept or asked here: nothing to see grow.
+        room = _room_in_dips()
+        kept_maximized(Path(profile), room)
+        size, position = PAGE_SIZE, None
+        if room and room[2] - room[0] > 200 and room[3] - room[1] > 200:
+            size, position = (room[2] - room[0], room[3] - room[1]), (room[0], room[1])
+        subprocess.Popen(command(program, url, Path(profile), size, position) + ["--start-maximized"], close_fds=True,
                          creationflags=flags, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except Exception:
         log.warning("could not open the page in a window of its own", exc_info=True)
+        return False
+
+
+def _room_in_dips() -> Optional[Tuple[int, int, int, int]]:
+    """The room for windows of the screen the pointer is on (`_cursor_work_area`), in the browser's own units - its
+    pixels at 96 dots per inch: what it keeps a window's place in. None where it cannot be told."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    user32 = ctypes.windll.user32
+    before = None
+    try:
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        before = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))     # PER_MONITOR_AWARE_V2
+        (left, top, right, bottom), dpi = _cursor_work_area()
+    except Exception:
+        log.debug("the room for windows could not be told", exc_info=True)
+        return None
+    finally:
+        if before:
+            try:
+                user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(before))
+            except Exception:
+                pass
+    scale = 96.0 / max(1, dpi)
+    return tuple(int(round(one * scale)) for one in (left, top, right, bottom))
+
+
+def kept_maximized(profile: Path, room: Optional[Tuple[int, int, int, int]] = None) -> bool:
+    """THE PAGE'S PROFILE'S KEPT PLACE SAID MAXIMIZED, AND AS LARGE AS THE ROOM (Chrome's and Edge's "Preferences":
+    browser.app_window_placement, one an app address, and browser.window_placement). The browser shows the window at
+    its kept size first and maximizes it after (the user, 2026-12-15: "好像是先打开，然后变得最大化的" - 1940 pixels wide
+    on a room of 1448, then maximized 141 ms later): with that size the room's own (`room`, in the browser's units -
+    `_room_in_dips` when not given), what comes first is already where it ends, its frame aside. Its own profile alone,
+    while no window of it is open (the browser writes the file as it goes). Whether anything was changed."""
+    path = Path(profile) / "Default" / "Preferences"
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    browser_part = kept.get("browser") if isinstance(kept, dict) else None
+    if not isinstance(browser_part, dict):
+        return False
+    room = room or _room_in_dips()
+    wanted: Dict[str, Any] = {"maximized": True}
+    if room and room[2] - room[0] > 200 and room[3] - room[1] > 200:
+        wanted.update(left=room[0], top=room[1], right=room[2], bottom=room[3], work_area_left=room[0],
+                      work_area_top=room[1], work_area_right=room[2], work_area_bottom=room[3])
+    changed = []
+
+    def said(place: Any, depth: int = 0) -> None:
+        if not isinstance(place, dict) or depth > 6:
+            return
+        if "maximized" in place and "left" in place:
+            if any(place.get(key) != value for key, value in wanted.items()):
+                place.update(wanted)
+                changed.append(1)
+            return
+        for name, inner in place.items():
+            if name != "DevToolsApp":
+                said(inner, depth + 1)
+    said(browser_part.get("app_window_placement"))
+    said({"one": browser_part.get("window_placement")})
+    if not changed:
+        return False
+    try:
+        from ..common.atomic import replace_atomically
+        made = path.with_name(path.name + ".agent-new")
+        made.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+        replace_atomically(made, path)
+        return True
+    except Exception:
+        log.debug("the page's kept place could not be said maximized", exc_info=True)
+        return False
+
+
+def maximize_the_page() -> bool:
+    """THE PAGE'S WINDOW JUST OPENED, MAXIMIZED - Windows: it fills the room for windows, which the side panel's own
+    strip is not part of while it is pinned (it holds that strip as the screen's edge), so nothing of it is under
+    the panel. Only as it is opened - brought back, it stays as the user left it. Whether it was."""
+    if _no_windows_here() or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        handle = _windows_page()
+        if handle is None:
+            return False
+        ctypes.windll.user32.ShowWindow(handle, 3)    # SW_MAXIMIZE
+        return True
+    except Exception:
+        log.debug("the page's window could not be maximized", exc_info=True)
         return False
 
 
@@ -2080,4 +2181,4 @@ def open_page(url: str, profile: Path, size: Tuple[int, int] = SIZE) -> None:
 
 
 __all__ = ["browser", "command", "open_window", "open_page", "set_native_opener", "SIZE",
-           "PROFILE", "close_the_page"]
+           "PROFILE", "close_the_page", "maximize_the_page"]

@@ -239,30 +239,34 @@ class ADebuggerWayInItsOwnProcessTests(_Base):
 
     def test_starting_while_its_process_gets_ready_and_the_others_not_kept_waiting(self) -> None:
         # The full way took two minutes to start: its last run, ended, was
-        # shown meanwhile, and a second Start came back "already going".
+        # shown meanwhile, and a second Start came back "already going". (The full way went with the thorough way,
+        # 2026-12-16: "thorough 可以都删掉"; another project's way is the one beside it here.)
         import threading
         gate = threading.Event()
         launched = []
+        other_bench = Path(self.agent.dir) / "bench_two"
+        other_bench.mkdir()
+        other = self.projects.create("Coffee notes", "plain", "", str(other_bench))["project"]
 
         def slow(kind, unit, args):
             launched.append(unit["id"])
-            if unit["id"].endswith(":full"):
+            if unit["id"].startswith(self.project["id"] + ":"):
                 gate.wait(30)
             return {"run": "r-" + unit["id"]}
         self.work._launch = slow
         self.work._room_for = lambda head=False: ""
         said = {}
         first = threading.Thread(target=lambda: said.update(self.projects.start(
-            self.project["id"], "full", instruction="Write a short note about tea")))
+            self.project["id"], "single", instruction="Write a short note about tea")))
         first.start()
         self.assertTrue(_wait(lambda: len(launched) == 1, seconds=20))
         unit_id = launched[0]
         self.assertEqual(self.work.waiting_of(unit_id)["starting"], True)
-        again = self.projects.start(self.project["id"], "full", instruction="again")
+        again = self.projects.start(self.project["id"], "single", instruction="again")
         self.assertIn("starting", again.get("error", ""))
-        beside = self.projects.start(self.project["id"], "noctx", instruction="Write a note")
+        beside = self.projects.start(other["id"], "single", instruction="Write a note")
         self.assertFalse(beside.get("error"), beside)
-        self.assertEqual(len(launched), 2, "started while the full way was getting ready")
+        self.assertEqual(len(launched), 2, "started while the first way was getting ready")
         gate.set()
         first.join(30)
         self.assertEqual(said.get("run"), "r-" + unit_id)

@@ -4,7 +4,6 @@ Activators' tests went with it. Everything here is made up."""
 
 from __future__ import annotations
 
-import json
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -26,25 +25,6 @@ class SignalsTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.agent.cleanup()
-
-    def test_a_project_only_glanced_at_before_is_not_new_work(self) -> None:
-        """The user, 2026-11-07: read a minute at a time on three days, never a window's main work,
-        it was "never worked on before" - its own states say when it was."""
-        db = self.signals.db
-        midnight = datetime(2026, 3, 11, tzinfo=timezone.utc).astimezone().replace(
-            hour=0, minute=0, second=0, microsecond=0)
-        for ident, starts in (("s-old", (midnight - timedelta(days=1, hours=3)).isoformat()),
-                              ("s-today", (midnight + timedelta(hours=9)).isoformat())):
-            db.execute("INSERT INTO states (id, title, detail, source, about, starts_at, ends_at, "
-                       "status, created_at, updated_at, metadata) VALUES (?, 'Tidewell', '', 'agent', "
-                       "'user', ?, '', 'active', ?, ?, '{}')", (ident, starts, starts, starts))
-        for ident, members in (("p-glanced", ["s-old", "s-today"]), ("p-fresh", ["s-today"])):
-            db.execute("INSERT INTO state_tasks (id, number, members, described, created_at, "
-                       "updated_at) VALUES (?, 1, ?, '{}', ?, ?)",
-                       (ident, json.dumps(members), midnight.isoformat(), midnight.isoformat()))
-        self.assertEqual(self.signals._days_since("p-glanced", midnight), 2.0)
-        self.assertEqual(self.signals._days_since("p-fresh", midnight), -1.0)
-        self.assertEqual(self.signals._days_since("p-nowhere", midnight), -1.0)
 
     def test_back_after_an_absence(self) -> None:
         now = datetime.now(timezone.utc)
@@ -142,14 +122,12 @@ class SignalsTests(unittest.TestCase):
                 continue
             for n in range(8):                   # 09:00 to 11:00, a break after an hour
                 windows.append(Window(start=day + timedelta(minutes=15 * n), main="writing",
-                                      since_break_min=15.0 * ((n % 4) + 1), project="Garden book",
-                                      project_id="project_garden"))
+                                      since_break_min=15.0 * ((n % 4) + 1)))
         self.signals.store.add(windows)
         said = self.signals.habits(local)
         if said["habit_days"] >= 3:
             self.assertEqual(said["usual_start_hour"], 9.0)
             self.assertEqual(said["usual_stretch_minutes"], 60.0)
-            self.assertIn("Garden book", [one["project"] for one in said["projects_this_week"]])
 
     def test_the_work_stretch_and_the_steps_away_are_habits_too(self) -> None:
         from personalized_agent.heartbeat.activity.types import AWAY
@@ -243,8 +221,7 @@ class TheUsersDayTests(unittest.TestCase):
         morning = datetime(2026, 3, 3, 7, 0).astimezone()
         now = {"present": False, "away_minutes": 300.0, "sleep_least_minutes": 240.0,
                "day": "2026-03-02", "date": "2026-03-03", "back_after_minutes": 0.0,
-               "worked_today_minutes": 600.0, "mode": "away", "project_id": "",
-               "project_dwell_minutes": 0.0, "activity": "away", "at": morning.isoformat()}
+               "worked_today_minutes": 600.0, "mode": "away", "activity": "away", "at": morning.isoformat()}
         self.assertIn("day_ended", self.signals._events_of(now))
         self.assertNotIn("day_ended", self.signals._events_of(now), "once")
         self.assertNotIn("day_ended", self.signals._events_of(
@@ -266,130 +243,8 @@ class TheUsersDayTests(unittest.TestCase):
         self.assertEqual(began, (today + timedelta(hours=9)).astimezone())
 
 
-class AVideoInFocusTests(unittest.TestCase):
-    """The user, 2026-11-06: which window is on top says what they are at, not what an assistant
-    is doing in a folder."""
-
-    NOW = datetime(2026, 3, 11, 18, 10, tzinfo=timezone.utc)
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.made = self.agent.app.activity_signals
-        self.rows = 0
-
-    def _focus(self, seconds_ago, title, application="firefox.exe") -> None:
-        self.rows += 1
-        self.made.db.execute(
-            "INSERT INTO raw_events (id, event_type, source, timestamp, application, data, metadata, "
-            "processed) VALUES (?, 'application.focused', 'test', ?, ?, ?, '{}', 0)",
-            (f"e{self.rows}", (self.NOW - timedelta(seconds=seconds_ago)).isoformat(), application,
-             json.dumps({"window_title": title})))
-
-    def test_watching_for_a_while(self) -> None:
-        self._focus(120, "notes.txt - Notepad", "notepad.exe")
-        self._focus(40, "Tide tables explained - YouTube")
-        self.assertTrue(self.made._watching(self.NOW))
-
-    def test_a_glance_is_not_watching(self) -> None:
-        self._focus(120, "notes.txt - Notepad", "notepad.exe")
-        self._focus(10, "Tide tables explained - YouTube")
-        self.assertFalse(self.made._watching(self.NOW))
-
-    def test_one_video_after_another_is_one_stretch(self) -> None:
-        self._focus(120, "notes.txt - Notepad", "notepad.exe")
-        self._focus(50, "Tide tables explained - YouTube")
-        self._focus(5, "Spring tides - YouTube")
-        self.assertTrue(self.made._watching(self.NOW))
-
-    def test_back_at_work_it_is_over(self) -> None:
-        self._focus(300, "Tide tables explained - YouTube")
-        self._focus(10, "notes.txt - Notepad", "notepad.exe")
-        self.assertFalse(self.made._watching(self.NOW))
-
-    def test_nothing_seen_is_not_watching(self) -> None:
-        self.assertFalse(self.made._watching(self.NOW))
-
-    def _placed(self, paths_say="harbour") -> SimpleNamespace:
-        live = SimpleNamespace(start=self.NOW - timedelta(minutes=5), minutes=5, project_id="", project="")
-        self.made._labelling = {"started_in": {}, "matcher": None, "index": None}
-        with mock.patch.object(self.made, "_place_by_paths", return_value=(paths_say, "Harbour")) as paths, \
-                mock.patch.object(self.made, "_place_by_words", return_value=("", "")) as words:
-            self.made._place_live(live, [], self.NOW, self.NOW)
-        live.asked = (paths.called, words.called)
-        return live
-
-    def test_the_paths_stand_aside(self) -> None:
-        self._focus(40, "Tide tables explained - YouTube")
-        live = self._placed()
-        self.assertEqual((live.project_id, live.asked), ("", (False, False)))
-
-    def test_elsewhere_the_paths_speak(self) -> None:
-        self._focus(40, "notes.txt - Notepad", "notepad.exe")
-        live = self._placed()
-        self.assertEqual((live.project_id, live.asked), ("harbour", (True, False)))
-
-    def test_the_words_on_the_screen_place_nothing_under_way(self) -> None:
-        self._focus(40, "notes.txt - Notepad", "notepad.exe")
-        self.assertEqual((self._placed(paths_say="").project_id), "")
-
-
-class WhatAWindowTeachesTests(unittest.TestCase):
-    """The user, 2026-11-06: of what is in a window, the model says what belongs to which."""
-
-    START = datetime(2026, 3, 11, 17, 15, tzinfo=timezone.utc)
-
-    def _index(self):
-        from personalized_agent.heartbeat.activity.projects import ProjectIndex
-        a, b = self.START.isoformat(), (self.START + timedelta(minutes=15)).isoformat()
-        rows = {"state_projects": [{"id": "p1", "name": "Harbour", "tasks": '["t1"]'}],
-                "state_tasks": [{"id": "t1", "members": '["s1"]', "described": "{}", "archived_at": ""}],
-                "FROM states": [
-                    {"id": "s1", "title": "Survey", "detail": "", "starts_at": a, "ends_at": b,
-                     "metadata": json.dumps({"sources": ["WindowsTerminal.exe window 'Tide work'"]})},
-                    {"id": "s2", "title": "The week", "detail": "", "starts_at": a, "ends_at": b,
-                     "metadata": json.dumps({"sources": [
-                         "firefox.exe window 'Calendar - Week of March 9 \u2014 Mozilla Firefox'",
-                         "https://example.org/watch/1"]})},
-                    {"id": "s3", "title": "Old", "detail": "", "starts_at": a, "ends_at": b,
-                     "metadata": "{}"}]}
-        db = SimpleNamespace(query=lambda sql, _args=(): next(
-            found for key, found in rows.items() if key in sql))
-        return ProjectIndex(db, self.START, self.START + timedelta(minutes=15))
-
-    def test_what_only_another_state_names_teaches_nothing_of_this_one(self) -> None:
-        window = SimpleNamespace(start=self.START, minutes=15)
-        items = {"t:tide work": 300.0, "t:calendar - week of march 9 — mozilla firefox": 500.0,
-                 "t:unnamed": 30.0,
-                 "h:example.org": 30.0}
-        self.assertEqual(self._index().taught(window, "p1", items),
-                         {"t:tide work": 300.0, "t:unnamed": 30.0, "h:example.org": 30.0})
-
-    def test_a_window_elsewhere_is_as_it_was(self) -> None:
-        window = SimpleNamespace(start=self.START + timedelta(hours=3), minutes=15)
-        items = {"t:calendar - week of march 9": 500.0}
-        self.assertEqual(self._index().taught(window, "p1", items), items)
-
-    def test_what_a_source_names(self) -> None:
-        from personalized_agent.heartbeat.activity.operations import named_in
-        self.assertEqual(named_in("firefox.exe window 'Tides \u2014 Mozilla Firefox'"), {"t:tides — mozilla firefox"})
-        self.assertEqual(named_in("https://example.org/watch/1"), set())
-        said = named_in("C:\\Survey\\scripts\\fetch.py")
-        self.assertLessEqual({"f:c:/survey/scripts/fetch.py", "d:survey/scripts", "p:fetch.py"}, said)
-        self.assertEqual(named_in(""), {"f:"})
-
-
-class PlacedByWordsTests(unittest.TestCase):
-    """THE USER, 2026-11-03: the events are in every language - a window is
-    placed by the words it shares with each piece of work, not by an English
-    model of meanings."""
-
-    def test_words_in_any_language(self) -> None:
-        from personalized_agent.heartbeat.activity.signals import words_of
-        self.assertEqual(words_of("Raised beds - drainage plan"),
-                         {"raised", "beds", "drainage", "plan"})
-        self.assertTrue({"菜园", "园排", "排水"} <= words_of("菜园排水计划"))
-        self.assertNotIn("google", words_of("Google Chrome"), "a program's name says nothing")
+# (A video in focus, what a window teaches of its project and placing by words went with the old task grouping -
+# the user, 2026-12-15: "删掉可以的".)
 
 
 class ScatteredIsTheirOwnTests(unittest.TestCase):

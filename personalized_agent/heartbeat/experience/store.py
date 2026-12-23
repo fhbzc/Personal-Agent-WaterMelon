@@ -61,14 +61,9 @@ NATURE_SAID = ("work", "personal", "both")
 MEDIA = ("email", "message", "code", "document", "figure", "slides",
          "data", "form", "meeting", "setup", "other")
 
-#: How long the user's description of a project they made may be.
-DESCRIPTION_CHARS = 4000
 
-
-def description_of(held: Optional[Dict[str, Any]]) -> str:
-    """The user's own description of a project they made - never what
-    reading its folders says it is for."""
-    return str(((held or {}).get("summary") or {}).get("description") or "")
+# (description_of - the user's own description of a project they made of their folders - went: nothing wrote one
+# any more and Work stopped reading it, 2026-12-15: "删掉吧，work 运行也别读这个了".)
 
 
 def model_task(scope: str, part: str = "") -> str:
@@ -212,91 +207,11 @@ class ExperienceStore:
                 (self.scope, *wanted))
         return [self._stage(row) for row in rows]
 
-    def stage_count(self, task_ids: Optional[Iterable[str]] = None) -> int:
-        """How many stages `stages(task_ids)` would return, counted by the
-        database: the panel asks for the counts every few seconds while
-        something is learned, and parsing every stage's JSON to count them
-        was most of what that cost."""
-        if task_ids is None:
-            rows = self.db.query("SELECT COUNT(*) AS n FROM experience_stages "
-                                 "WHERE scope = ?", (self.scope,))
-        else:
-            wanted = [str(one) for one in task_ids]
-            if not wanted:
-                return 0
-            holes = ", ".join("?" for _ in wanted)
-            rows = self.db.query(
-                f"SELECT COUNT(*) AS n FROM experience_stages WHERE scope = ? "
-                f"AND task_id IN ({holes})", (self.scope, *wanted))
-        return int(rows[0]["n"]) if rows else 0
-
-    def correct_stage(self, stage_id: str, fields: Dict[str, Any],
-                      why: str) -> None:
-        """A stage corrected in place - its id kept - with the reason noted."""
-        current = self.stage(stage_id)
-        if current is None:
-            return
-        notes = dict(current.get("notes") or {})
-        notes.setdefault("corrections", []).append(
-            {"at": now(), "why": why[:500], "fields": sorted(fields)})
-        allowed = {"summary", "kind", "medium", "thread_id", "evaluation",
-                   "deliverable", "card_id"}
-        sets, values = [], []
-        for name, value in fields.items():
-            if name not in allowed:
-                continue
-            sets.append(f"{name} = ?")
-            values.append(json.dumps(value, ensure_ascii=False)
-                          if isinstance(value, (dict, list)) else str(value))
-        sets += ["notes = ?", "updated_at = ?"]
-        values += [json.dumps(notes, ensure_ascii=False), now()]
-        self.db.execute(
-            f"UPDATE experience_stages SET {', '.join(sets)} WHERE id = ?",
-            (*values, stage_id))
-        # What it says changed: what it is found by changes with it.
-        corrected = self.stage(stage_id)
-        if corrected is not None:
-            from .index import StageIndex
-            StageIndex(self.db, self.scope).add(
-                corrected, self.card(corrected["card_id"])
-                if corrected.get("card_id") else None)
-
-    def move_stages(self, stage_ids: Sequence[str], task_id: str) -> None:
-        """Stages follow their states into another task, ids kept."""
-        for one in stage_ids:
-            self.db.execute(
-                "UPDATE experience_stages SET task_id = ?, updated_at = ? "
-                "WHERE id = ?", (task_id, now(), one))
-
-    # -- learning, per project ----------------------------------------------
-    def learning(self, unit_id: str) -> Dict[str, Any]:
-        rows = self.db.query("SELECT * FROM experience_learning WHERE unit_id = ?",
-                             (unit_id,))
-        if not rows:
-            return {"unit_id": unit_id, "until": "", "done": 0, "learned_at": "",
-                    "calls": 0, "tokens_in": 0, "tokens_out": 0, "counted_since": ""}
-        return dict(rows[0])
-
-    def save_learning(self, unit_id: str, **fields: Any) -> None:
-        """Where a unit's learning stands. `spent` - {calls, tokens_in,
-        tokens_out} - is ADDED to what it has cost so far."""
-        held = self.learning(unit_id)
-        spent = fields.pop("spent", None) or {}
-        for name in ("calls", "tokens_in", "tokens_out"):
-            held[name] = int(held.get(name) or 0) + int(spent.get(name) or 0)
-        if spent and not held.get("counted_since"):
-            held["counted_since"] = now()
-        held.update({k: v for k, v in fields.items() if k in held})
-        self.db.execute(
-            "INSERT INTO experience_learning (unit_id, until, done, learned_at, "
-            "calls, tokens_in, tokens_out, counted_since) VALUES (?, ?, ?, ?, ?, "
-            "?, ?, ?) ON CONFLICT(unit_id) DO UPDATE SET until = excluded.until, "
-            "done = excluded.done, learned_at = excluded.learned_at, calls = "
-            "excluded.calls, tokens_in = excluded.tokens_in, tokens_out = "
-            "excluded.tokens_out, counted_since = excluded.counted_since",
-            (unit_id, str(held["until"]), int(bool(held["done"])),
-             str(held["learned_at"]), int(held["calls"]), int(held["tokens_in"]),
-             int(held["tokens_out"]), str(held["counted_since"])))
+    # (Counting stages for the old Work page, correcting a stage the stage writer named, and each project's
+    # learning record went with that page and the writer, 2026-12-15: "你检查一下能不能删". The tables stay.
+    # And move_stages, move_cards, drop_join_edges and forget_unit - stages and cards following their states into
+    # another task, a join's edges undone, a removed project's stages forgotten - nothing called any of them:
+    # "删掉吧，work 运行也别读这个了".)
 
     # -- cards --------------------------------------------------------------
     @staticmethod
@@ -374,12 +289,6 @@ class ExperienceStore:
             f"UPDATE experience_cards SET {', '.join(sets)}, updated_at = ? "
             f"WHERE id = ?", (*values, now(), card_id))
 
-    def move_cards(self, task_from: str, task_to: str) -> None:
-        """A task's cards follow its work into another task, ids kept."""
-        self.db.execute(
-            "UPDATE experience_cards SET task_id = ?, updated_at = ? WHERE "
-            "scope = ? AND task_id = ?", (task_to, now(), self.scope, task_from))
-
     # -- threads ----------------------------------------------------------
 
     def threads(self, task_ids: Iterable[str]) -> List[Dict[str, Any]]:
@@ -422,30 +331,8 @@ class ExperienceStore:
             f"(source IN ({holes}) OR target IN ({holes}))",
             (self.scope, *wanted, *wanted))]
 
-    def drop_join_edges(self, project_id: str, stage_ids: Sequence[str]) -> int:
-        """The edges joins into a project made that touch these stages."""
-        wanted = [str(one) for one in stage_ids]
-        if not wanted:
-            return 0
-        holes = ", ".join("?" for _ in wanted)
-        where = (f"scope = ? AND reason LIKE ? AND (source IN ({holes}) OR "
-                 f"target IN ({holes}))")
-        values = (self.scope, f"join:{project_id}:%", *wanted, *wanted)
-        rows = self.db.query(f"SELECT COUNT(*) AS c FROM experience_edges "
-                             f"WHERE {where}", values)
-        self.db.execute(f"DELETE FROM experience_edges WHERE {where}", values)
-        return int(rows[0]["c"]) if rows else 0
-
     # -- marks: where a task's stages are written up to -------------------
-    def mark(self, task_id: str) -> Dict[str, Any]:
-        rows = self.db.query(
-            "SELECT * FROM experience_marks WHERE task_id = ? AND scope = ?",
-            (task_id, self.scope))
-        if not rows:
-            return {"states_seen": [], "open_tail": []}
-        return {"states_seen": _loads(rows[0]["states_seen"], []),
-                "open_tail": _loads(rows[0]["open_tail"], [])}
-
+    # (Reading a task's mark went with the stage writer that read it, 2026-12-15: "你检查一下能不能删".)
     def set_mark(self, task_id: str, states_seen: Sequence[str],
                  open_tail: Sequence[str]) -> None:
         self.db.execute(
@@ -457,21 +344,8 @@ class ExperienceStore:
              json.dumps(list(dict.fromkeys(open_tail))), now()))
 
     # -- nature links -------------------------------------------------------
-    def natures_of(self, state_ids: Iterable[str]) -> Dict[str, List[str]]:
-        """For each state, the nature records written from it."""
-        wanted = [str(one) for one in state_ids]
-        out: Dict[str, List[str]] = {}
-        for start in range(0, len(wanted), 400):
-            chunk = wanted[start:start + 400]
-            if not chunk:
-                continue
-            holes = ", ".join("?" for _ in chunk)
-            for row in self.db.query(
-                    f"SELECT state_id, record_id FROM nature_links WHERE "
-                    f"state_id IN ({holes})", tuple(chunk)):
-                out.setdefault(row["state_id"], []).append(row["record_id"])
-        return out
-
+    # (natures_of - the nature records linked to states, read by the experience retriever alone - went with it,
+    # 2026-12-16: "都删掉". The links stay.)
     def link_count(self) -> int:
         rows = self.db.query("SELECT COUNT(*) AS c FROM nature_links")
         return int(rows[0]["c"]) if rows else 0
@@ -539,162 +413,15 @@ class ExperienceStore:
         unit_id = new_id("work")
         return self.set_workspace(unit_id, "", "work", name.strip())
 
-    def create_project(self, name: str, paths: Sequence[str],
-                       description: str = "") -> Dict[str, Any]:
-        """A project the user makes of one folder or several - with what it
-        is for, in their words, as its goal."""
-        unit_id = new_id("proj")
-        held = self.set_workspace(unit_id, paths[0], "chosen", name)
-        self.set_paths(unit_id, paths)
-        if description.strip():
-            # THE USER'S DESCRIPTION is kept in a key of its own: the goal
-            # beside it is what reading the folders later says the project
-            # is for, and is rewritten each time - the description never.
-            words = description.strip()[:DESCRIPTION_CHARS]
-            self.db.execute(
-                "UPDATE experience_workspaces SET summary = ? WHERE unit_id = ?",
-                (json.dumps({"title": name, "goal": words, "description": words},
-                            ensure_ascii=False), self._key(unit_id)))
-        return self.workspace(unit_id) or held
-
-    def set_description(self, unit_id: str, description: str,
-                        name: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """The user's description of a project they made, changed in their
-        own words - and, if given, its name. None for no such project."""
-        held = self.workspace(unit_id)
-        if held is None:
-            return None
-        summary = dict(held.get("summary") or {})
-        summary["description"] = str(description or "").strip()[:DESCRIPTION_CHARS]
-        self.db.execute(
-            "UPDATE experience_workspaces SET summary = ?, name = ?, updated_at = ? "
-            "WHERE unit_id = ?",
-            (json.dumps(summary, ensure_ascii=False),
-             str(name).strip() if name is not None and str(name).strip() else held["name"],
-             now(), self._key(unit_id)))
-        return self.workspace(unit_id)
-
-    def keep_descriptions(self) -> int:
-        """THE DESCRIPTIONS OF PROJECTS MADE BEFORE THEY HAD A PLACE OF THEIR
-        OWN: a project the user made kept what they said it is for only as
-        its goal - the field reading its folders rewrites. Copied, once, to
-        its own key while the goal still holds it. How many were copied."""
-        copied = 0
-        for one in self.workspaces(origin="chosen"):
-            summary = one.get("summary") or {}
-            if not str(one["unit_id"]).startswith("proj_") or "description" in summary:
-                continue
-            summary = dict(summary, description=str(summary.get("goal") or "")
-                           .strip()[:DESCRIPTION_CHARS])
-            self.db.execute("UPDATE experience_workspaces SET summary = ? WHERE unit_id = ?",
-                            (json.dumps(summary, ensure_ascii=False),
-                             self._key(one["unit_id"])))
-            copied += 1
-        return copied
-
-    def set_paths(self, unit_id: str, paths: Sequence[str],
-                  name: Optional[str] = None) -> None:
-        """A project's folders - changed, it is read again from the start."""
-        held = self.workspace(unit_id)
-        if held is None:
-            return
-        paths = [str(one) for one in paths if str(one).strip()]
-        changed = sorted(paths) != sorted(held["paths"])
-        self.db.execute(
-            "UPDATE experience_workspaces SET paths = ?, path = ?, name = ?, "
-            "processed_until = ?, processing_until = ?, updated_at = ? "
-            "WHERE unit_id = ?",
-            (json.dumps(paths, ensure_ascii=False), paths[0] if paths else held["path"],
-             name if name is not None else held["name"],
-             "" if changed else held["processed_until"],
-             "" if changed else (held.get("processing_until") or ""), now(),
-             self._key(unit_id)))
-
-    # -- what the stage writer was given --------------------------------------------
-    #: How many of a unit's prompts are kept.
-    PROMPTS_KEPT = 6
-
-    def save_prompt(self, unit_id: str, kind: str, system: str,
-                    messages: List[Dict[str, Any]], answer: str,
-                    written_by: Optional[Dict[str, Any]] = None,
-                    calls: int = 1) -> None:
-        self.db.execute(
-            "INSERT INTO experience_prompts (id, unit_id, kind, system, messages, "
-            "answer, calls, written_by, created_at, scope) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id("prompt"), unit_id, kind, system,
-             json.dumps(messages, ensure_ascii=False, default=str), answer or "",
-             int(calls), json.dumps(written_by or {}), now(), self.scope))
-        old = self.db.query("SELECT id FROM experience_prompts WHERE unit_id = ? "
-                            "AND scope = ? ORDER BY created_at DESC",
-                            (unit_id, self.scope))[self.PROMPTS_KEPT:]
-        for row in old:
-            self.db.execute("DELETE FROM experience_prompts WHERE id = ?", (row["id"],))
-
-    def prompt_index(self) -> List[Dict[str, Any]]:
-        """Every prompt kept, without its text: what to list before one is
-        opened - a workspace pass's can run to hundreds of kilobytes."""
-        return [dict(row) for row in self.db.query(
-            "SELECT id, unit_id, kind, calls, written_by, created_at, "
-            "length(system) + length(messages) + length(answer) AS size "
-            "FROM experience_prompts WHERE scope = ? ORDER BY created_at DESC",
-            (self.scope,))]
-
-    def prompt(self, prompt_id: str) -> Optional[Dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM experience_prompts WHERE id = ?",
-                             (prompt_id,))
-        if not rows:
-            return None
-        row = dict(rows[0])
-        row["messages"] = _loads(row.get("messages"), [])
-        row["written_by"] = _loads(row.get("written_by"), {})
-        return row
-
-    def prompts(self, unit_id: str) -> List[Dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM experience_prompts WHERE unit_id = ? "
-                             "AND scope = ? ORDER BY created_at DESC",
-                             (unit_id, self.scope))
-        out = []
-        for row in rows:
-            row = dict(row)
-            row["messages"] = _loads(row.get("messages"), [])
-            row["written_by"] = _loads(row.get("written_by"), {})
-            out.append(row)
-        return out
+    # (A project the user made of their folders - made, described, given its folders, its descriptions kept,
+    # processed and its processing cutoff - and the prompts the stage writer was given went, 2026-12-15:
+    # "你检查一下能不能删", after "我现在没有work 页面了，删掉". The tables and their columns stay.)
 
     # -- natures a stage showed ---------------------------------------------------
-    def link_stage_nature(self, stage_id: str, record_id: str) -> None:
-        self.db.execute("INSERT OR IGNORE INTO stage_natures (stage_id, record_id, "
-                        "created_at) VALUES (?, ?, ?)", (stage_id, record_id, now()))
-
-    def natures_of_stages(self, stage_ids: Iterable[str]) -> Dict[str, List[str]]:
-        ids = list(stage_ids)
-        out: Dict[str, List[str]] = {}
-        for start in range(0, len(ids), 400):
-            chunk = ids[start:start + 400]
-            holes = ", ".join("?" for _ in chunk)
-            for row in self.db.query(f"SELECT stage_id, record_id FROM stage_natures "
-                                     f"WHERE stage_id IN ({holes})", tuple(chunk)):
-                out.setdefault(row["stage_id"], []).append(row["record_id"])
-        return out
-
-    def stages_without_natures(self, most: int = 200) -> List[Dict[str, Any]]:
-        """Stages whose natures have not been written: not linked to any, and
-        not marked as read for them (a stage that showed nothing is marked)."""
-        rows = self.db.query(
-            "SELECT * FROM experience_stages WHERE scope = ? AND id NOT IN "
-            "(SELECT stage_id FROM stage_natures) ORDER BY began LIMIT ?",
-            (self.scope, most * 3))
-        out = [self._stage(row) for row in rows]
-        return [one for one in out if not (one.get("notes") or {}).get("natured")][:most]
-
-    def mark_natured(self, stage_id: str) -> None:
-        stage = self.stage(stage_id)
-        if stage is None:
-            return
-        notes = dict(stage.get("notes") or {}, natured=now())
-        self.db.execute("UPDATE experience_stages SET notes = ? WHERE id = ?",
-                        (json.dumps(notes, ensure_ascii=False), stage_id))
+    # (link_stage_nature and mark_natured - a stage linked to a nature written from it, and marked as read for its
+    # natures - went with the writing of natures from stages, 2026-12-15: "删掉吧，work 运行也别读这个了". The links
+    # already made are read as before.)
+    # (natures_of_stages, which read those links for the experience retriever alone, went with it, 2026-12-16: "都删掉".)
 
     def workspace(self, unit_id: str) -> Optional[Dict[str, Any]]:
         found = [one for one in self.workspaces() if one["unit_id"] == unit_id]
@@ -715,28 +442,6 @@ class ExperienceStore:
             "END, updated_at = excluded.updated_at",
             (self._key(unit_id), self.scope, path, origin, name, stamp, stamp))
         return self.workspace(unit_id) or {}
-
-    def set_processed(self, unit_id: str, until: str,
-                      summary: Optional[Dict[str, Any]] = None) -> None:
-        if summary:
-            # What reading the folders found replaces the summary - never
-            # the user's own description, which is theirs.
-            held = (self.workspace(unit_id) or {}).get("summary") or {}
-            if "description" in held:
-                summary = dict(summary, description=held["description"])
-            self.db.execute("UPDATE experience_workspaces SET processed_until = ?, "
-                            "summary = ?, updated_at = ? WHERE unit_id = ?",
-                            (until, json.dumps(summary, ensure_ascii=False), now(),
-                             self._key(unit_id)))
-        else:
-            self.db.execute("UPDATE experience_workspaces SET processed_until = ?, "
-                            "updated_at = ? WHERE unit_id = ?",
-                            (until, now(), self._key(unit_id)))
-
-    def set_processing(self, unit_id: str, until: str) -> None:
-        """The cutoff of a run under way - "" when it has finished."""
-        self.db.execute("UPDATE experience_workspaces SET processing_until = ? "
-                        "WHERE unit_id = ?", (until, self._key(unit_id)))
 
     def clear(self) -> Dict[str, int]:
         """Everything this scope holds, gone - for the Build now test, which
@@ -760,62 +465,6 @@ class ExperienceStore:
             gone[table] = self.db.execute(f"DELETE FROM {table} WHERE scope = ?",
                                           (self.scope,)).rowcount
         terms_written()
-        return gone
-
-    def forget_unit(self, unit_id: str, task_ids: Sequence[str]) -> Dict[str, int]:
-        """A project the user removed: its stages and cards, the edges and
-        terms of them, their links to natures, its marks, threads, learning,
-        folders and prompts - gone. THE NATURES STAY, and the patterns and
-        principles over them: one may rest on other projects too, and what
-        it says of the user is still true. Only a stage leads to one no more."""
-        gone: Dict[str, int] = {}
-        ids = [str(one) for one in task_ids if str(one)] or [unit_id]
-
-        def chunks(values: List[str]):
-            for start in range(0, len(values), 400):
-                chunk = values[start:start + 400]
-                yield chunk, ", ".join("?" for _ in chunk)
-        stages: List[str] = []
-        for chunk, holes in chunks(ids):
-            stages += [row["id"] for row in self.db.query(
-                f"SELECT id FROM experience_stages WHERE scope = ? AND task_id "
-                f"IN ({holes})", (self.scope, *chunk))]
-        cards = [row["id"] for row in self.db.query(
-            "SELECT id FROM experience_cards WHERE scope = ? AND unit_id = ?",
-            (self.scope, unit_id))]
-        for chunk, holes in chunks(ids):
-            cards += [row["id"] for row in self.db.query(
-                f"SELECT id FROM experience_cards WHERE scope = ? AND task_id "
-                f"IN ({holes})", (self.scope, *chunk))]
-        cards = list(dict.fromkeys(cards))
-        from .index import terms_written
-        terms_written()
-        for table, column, values in (
-                ("stage_natures", "stage_id", stages),
-                ("stage_terms", "stage_id", stages),
-                ("experience_edges", "source", stages + cards),
-                ("experience_edges", "target", stages + cards),
-                ("experience_stages", "id", stages),
-                ("experience_cards", "id", cards),
-                ("experience_threads", "task_id", ids),
-                ("experience_marks", "task_id", ids)):
-            scoped = table not in ("stage_natures",)
-            for chunk, holes in chunks(values):
-                gone[table] = gone.get(table, 0) + self.db.execute(
-                    f"DELETE FROM {table} WHERE {column} IN ({holes})"
-                    + (" AND scope = ?" if scoped else ""),
-                    (*chunk, *((self.scope,) if scoped else ()))).rowcount
-        terms_written()
-        if self.scope == LIVE:
-            gone["experience_learning"] = self.db.execute(
-                "DELETE FROM experience_learning WHERE unit_id = ?",
-                (unit_id,)).rowcount
-        gone["experience_workspaces"] = self.db.execute(
-            "DELETE FROM experience_workspaces WHERE unit_id = ?",
-            (self._key(unit_id),)).rowcount
-        gone["experience_prompts"] = self.db.execute(
-            "DELETE FROM experience_prompts WHERE scope = ? AND unit_id = ?",
-            (self.scope, unit_id)).rowcount
         return gone
 
     def mark_delegated(self, unit_id: str, source: str = "delegate",

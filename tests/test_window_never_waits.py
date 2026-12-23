@@ -180,7 +180,7 @@ class TheStallIsSaidTests(unittest.TestCase):
 class TheOldWechatRowsGoInBatchesTests(unittest.TestCase):
     def make(self, rows: int):
         conn = sqlite3.connect(":memory:", check_same_thread=False)
-        for table in WechatStore.PRUNED + ("listener_wechat_conversations",):
+        for table in WechatStore.PRUNED + ("listener_wechat_messages", "listener_wechat_conversations"):
             more = ", conversation_id TEXT" if table == "listener_wechat_messages" else ""
             conn.execute(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, last_seen_at TEXT{more})")
             conn.executemany(f"INSERT INTO {table} (id, last_seen_at) VALUES (?, ?)",
@@ -200,13 +200,13 @@ class TheOldWechatRowsGoInBatchesTests(unittest.TestCase):
     def test_each_write_takes_a_batch_and_lets_go(self) -> None:
         conn, db, writes = self.make(5)
         said = WechatStore.prune(SimpleNamespace(PRUNED=WechatStore.PRUNED, PRUNE_BATCH=2), db, "2026-06-01", batch=2)
-        self.assertEqual(said, {"wechat_messages": 5, "wechat_captures": 5})
-        self.assertGreaterEqual(len(writes), 6 * 3)
+        self.assertEqual(said, {"wechat_captures": 5})
+        self.assertGreaterEqual(len(writes), 4 * 3)
         for table in WechatStore.PRUNED:
-            left = conn.execute(f"SELECT id FROM {table}").fetchall()
-            self.assertEqual(left, [("new",)] if table == "listener_wechat_messages" else [])
-        # A conversation one of whose messages is left stays.
-        self.assertEqual(conn.execute("SELECT id FROM listener_wechat_conversations").fetchall(), [("kept",)])
+            self.assertEqual(conn.execute(f"SELECT id FROM {table}").fetchall(), [])
+        # THE MESSAGES AND THE CONVERSATIONS KEPT FOR GOOD (2026-12-15), however old.
+        self.assertEqual(len(conn.execute("SELECT id FROM listener_wechat_messages").fetchall()), 6)
+        self.assertEqual(len(conn.execute("SELECT id FROM listener_wechat_conversations").fetchall()), 6)
 
     def test_closing_leaves_the_rest_for_the_next_time(self) -> None:
         conn, db, writes = self.make(5)

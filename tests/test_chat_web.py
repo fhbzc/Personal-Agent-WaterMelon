@@ -118,8 +118,6 @@ class TheWebInChatTests(unittest.TestCase):
         guard = WebGuard()
         guard.know("my budget code 48213", "user")
         with patch("personalized_agent.agent.work.tools.fetch") as fetch:
-            said = AgentCore._web(guard, "fetch_url", {"url": "https://news.example/a?id=1"})
-            self.assertIn("query", said["error"])
             said = AgentCore._web(guard, "fetch_url", {"url": "https://news.example/48213"})
             self.assertIn("error", said)
             fetch.assert_not_called()

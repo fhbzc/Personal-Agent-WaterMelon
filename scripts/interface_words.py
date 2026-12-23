@@ -229,6 +229,26 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+#: A STRING GIVEN TO CODE, NEVER SHOWN (2026-12-16: "small secondary chat-quick-reply", ":scope > .followups" were
+#: taken for words): an element's classes, or a selector it is looked up by.
+_CODE_TAKES = re.compile(r"(?:\.className\s*\+?=|\.classList\.(?:add|remove|toggle|contains|replace)\(|"
+                         r"\.querySelector(?:All)?\(|\.closest\(|\.matches\()\s*$")
+
+
+def _as_code(line: str, pieces: List[Any]) -> bool:
+    """Whether the literal on `line` (its first piece) is handed to an element's classes or a selector."""
+    first = next((one for one in pieces if isinstance(one, str) and one), "")
+    if not first:
+        return False
+    for quote in "\"'`":
+        at = line.find(quote + first)
+        while at >= 0:
+            if _CODE_TAKES.search(line[:at]):
+                return True
+            at = line.find(quote + first, at + 1)
+    return False
+
+
 def source_texts() -> Dict[str, str]:
     """Every text the page's sources can show: {text: where it is}."""
     seen: Dict[str, str] = {}
@@ -240,7 +260,10 @@ def source_texts() -> Dict[str, str]:
 
     for name in SCRIPTS:
         source = (WEB / name).read_text(encoding="utf-8")
+        lines = source.splitlines()
         for _kind, pieces, line in literals(source):
+            if _as_code(lines[line - 1] if 0 < line <= len(lines) else "", pieces):
+                continue
             for text in texts_of(pieces):
                 add(text, f"{name}:{line}")
     for name in PAGES:

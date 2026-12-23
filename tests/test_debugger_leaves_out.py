@@ -40,23 +40,15 @@ class TheRecordsTests(unittest.TestCase):
             "'active', ?, ?, ?)",
             (ident, title, AT, AT, AT, json.dumps({"sources": list(files)})))
 
-    def _task(self, ident: str, title: str, members: list) -> None:
-        self.db.execute(
-            "INSERT INTO state_tasks (id, number, members, described, created_at, updated_at) "
-            "VALUES (?, 1, ?, ?, ?, ?)",
-            (ident, json.dumps(members), json.dumps({"title": title, "summary": title}), AT, AT))
-
     def test_what_rests_on_a_folder_left_out_is_not_given(self) -> None:
         self._state("s1", "Fixed the pruning script", f"{ORCHARD}/prune.py")
         self._state("s2", "Wrote the harvest plan", f"{ORCHARD}/plan.md", f"{LETTERS}/a.txt")
         self._state("s3", "Answered a letter from the bakery", f"{LETTERS}/bakery.txt")
-        self._task("t1", "The orchard scripts", ["s1", "s2"])
-        self._task("t2", "Letters", ["s3"])
         out = LeaveOut([ORCHARD])
         found = {one["id"] for one in context_search.records(self.db, out)}
-        self.assertEqual(found, {"s3", "t2"}, "half or more of its places there: out whole")
+        self.assertEqual(found, {"s3"}, "half or more of its places there: out whole")
         everything = {one["id"] for one in context_search.records(self.db)}
-        self.assertEqual(everything, {"s1", "s2", "s3", "t1", "t2"}, "no leave-out: all of it")
+        self.assertEqual(everything, {"s1", "s2", "s3"}, "no leave-out: all of it")
 
     def test_of_the_rest_the_words_that_name_one_are_taken_out(self) -> None:
         self._state("s1", "Letters, and a look at orchard_tools/notes.md",
@@ -79,27 +71,8 @@ class TheRecordsTests(unittest.TestCase):
         found = {one["id"] for one in context_search.records(self.db, LeaveOut([ORCHARD]))}
         self.assertEqual(found, {"s1"}, "a project's own row, by the folders it is worked in")
 
-    def test_what_was_learned_of_such_a_project_is_left_out_whole(self) -> None:
-        self.db.execute(
-            "INSERT INTO state_tasks (id, number, members, described, created_at, updated_at) "
-            "VALUES ('p-orchard', 1, '[]', ?, ?, ?)",
-            (json.dumps({"directories": [ORCHARD.replace("-", "_")]}), AT, AT))
-
-        class _Store:
-            db = self.db
-
-            def units(self):
-                return [{"id": "work:o", "kind": "work", "key": "p-orchard", "folders": []},
-                        {"id": "work:l", "kind": "work", "key": "p-letters", "folders": []}]
-
-            def cases(self):
-                return [{"id": "C-1", "unit_id": "work:o", "locations": []},
-                        {"id": "C-2", "unit_id": "work:l", "locations": []}]
-
-            def judgments(self):
-                return [{"id": "J-1", "case_id": "C-1", "refs": []}]
-        cases, judgments = LeaveOut([ORCHARD]).parts_out(_Store())
-        self.assertEqual((cases, judgments), ({"C-1"}, {"J-1"}))
+    # (What was learned of a project of the old task grouping, left out whole by its folders, went with that
+    # grouping - 2026-12-15.)
 
 
 class TheWordsTests(unittest.TestCase):

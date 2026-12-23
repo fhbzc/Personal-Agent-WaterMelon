@@ -34,9 +34,11 @@ def _blocks() -> List[Tuple[str, str, str]]:
 def run(ctx: Any) -> Dict[str, Any]:
     if getattr(ctx, "data_dir", None) is None:
         return {"taken_out": [], "note": "no data folder here"}
-    from ..common.step_notes import StepNotes, steps_root
+    from ..common.step_notes import StepNotes, step_of, steps_root
     taken, kept = [], []
     for step, mark, block in _blocks():
+        if step_of(step) is None:
+            continue                             # a step gone since (the recommendation's, 2026-12-15: m0019)
         notes = StepNotes(step, steps_root(ctx.data_dir))
         text = notes.md()
         if mark not in text:

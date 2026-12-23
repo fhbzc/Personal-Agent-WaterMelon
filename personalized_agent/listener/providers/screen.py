@@ -39,7 +39,7 @@ import time
 import types
 from typing import Any, Dict, List, Optional, Tuple
 
-from ...common.events.models import ListenerEvent, new_id, parse_iso
+from ...common.events.models import ListenerEvent, iso, new_id, parse_iso, utcnow
 from ...common import web_covered
 from ...common.titles import same_title
 from ...platform_layer import get_platform
@@ -256,6 +256,12 @@ class ScreenProvider(ListenerProvider):
         #: readings taken in one at a time.
         self._later: Any = None
         self._taking = threading.RLock()
+        #: PAGES READ BY OCR (page_ocr.py): their pictures waiting, the visit in front ((page, visit) or None), and
+        #: each visit's sitting - what its pictures said, not yet written.
+        self._pictured: Any = None
+        self._ocr_visit: Optional[Tuple[tuple, str]] = None
+        self._ocr_sittings: Dict[str, dict] = {}
+        self._ocr_no_picture = 0
         self._seen: "collections.OrderedDict[int, Tuple[float, set, set]]" = \
             collections.OrderedDict()
         #: What has been read in the window in front and not yet reported:
@@ -304,6 +310,9 @@ class ScreenProvider(ListenerProvider):
         self._thread = threading.Thread(target=self._loop, name="listener-screen",
                                         daemon=True)
         self._thread.start()
+        folder = self._pictures_folder()
+        if folder is not None and folder.is_dir() and any(folder.glob("*.png")):
+            self._pictures()          # what still waited when the agent closed, read now
 
     def stop(self) -> None:
         self._stop.set()
@@ -318,6 +327,14 @@ class ScreenProvider(ListenerProvider):
             # The pictures were never kept: what still waits goes with them.
             self._later.stop()
             self._later = None
+        if self._pictured is not None:
+            # Pages' pictures still waiting kept on disk, read when the agent starts again; what was read written.
+            self._pictured.stop()
+            self._pictured = None
+        self._ocr_visit = None
+        with self._taking:
+            for visit in list(self._ocr_sittings):
+                self._report_ocr(visit)
         # Whatever was being gathered is what the user was reading when the
         # agent was closed, which is the part of their day most likely to
         # matter to them.
@@ -470,10 +487,12 @@ class ScreenProvider(ListenerProvider):
                 or not recording(self.config)):
             self._gathering = None
             self._pace.forget()
+            self._end_ocr_visit()
             return
         if not self._somebody_is_here():
             # Not read while away: what changed meanwhile is read on return.
             self._pace.forget()
+            self._end_ocr_visit()
             return
         reading = self._read_the_front()
         if reading is None:
@@ -497,6 +516,11 @@ class ScreenProvider(ListenerProvider):
             # picture's alone.
             self._waiting_room().put(reading)
             return
+        if getattr(reading, "ocr_wanted", False):
+            # A PAGE SLOW TO SAY WHAT IS IN VIEW: ITS PICTURE NOW, ITS WORDS LATER (page_ocr.py).
+            self._picture_the_page(reading)
+            return
+        self._end_ocr_visit()
         self._take(reading)
 
     def _take(self, reading: Any) -> None:
@@ -631,6 +655,146 @@ class ScreenProvider(ListenerProvider):
                                 'unresolved_text': '', 'captured_at': waiting.captured_at})
         if done is not None:
             self._take(done)
+
+    # -- pages read by OCR (page_ocr.py) ------------------------------------
+    def _pictures_folder(self) -> Any:
+        data_dir = getattr(self.config, "data_dir", None)
+        if not data_dir:
+            return None          # a test's settings: in memory only
+        from pathlib import Path
+        return Path(data_dir) / "cache" / "page_ocr"
+
+    def _pictures(self) -> Any:
+        if self._pictured is None:
+            from .page_ocr import PageOcr
+            self._pictured = PageOcr(self._ocr_read, folder=self._pictures_folder())
+        return self._pictured
+
+    def _end_ocr_visit(self) -> None:
+        visit, self._ocr_visit = self._ocr_visit, None
+        if visit is not None and self._pictured is not None:
+            self._pictured.end_visit(visit[1])
+
+    def _picture_the_page(self, reading: Any) -> None:
+        """A reading of a page whose words are to be read from its picture (window_text.py `ocr_wanted`): its window
+        drawn by itself, put to wait - its whole text kept with its visit."""
+        from ...common.privacy_folders import why_not_read, window_not_to_read
+        from .screenshot import note_text
+        from .page_ocr import visit_key
+        whole = str(getattr(reading, "whole", "") or "")
+        # A page full of words: not photographed for the screenshot provider's want of them.
+        note_text(reading.application or "", reading.title or "", len(whole))
+        page = self._page_of(reading)
+        if self._ocr_visit is None or self._ocr_visit[0] != page:
+            self._end_ocr_visit()
+            self.flush_what_is_gathered()          # the sitting of the window before ends
+            self._ocr_visit = (page, visit_key(reading.handle, str(page[-1])))
+        visit = self._ocr_visit[1]
+        image_of = getattr(self.platform.activity, "window_image", None)
+        image = None
+        if callable(image_of) and not why_not_read(self.config) and not window_not_to_read(
+                reading.application or "", reading.title or "", self.config):
+            try:
+                image = image_of(reading.handle)
+            except Exception:
+                log.debug("the page's window could not be pictured", exc_info=True)
+        with self._taking:
+            sitting = self._ocr_sittings.get(visit)
+            if sitting is None:
+                sitting = self._ocr_sittings[visit] = self._a_sitting(
+                    {"handle": reading.handle, "application": reading.application, "title": reading.title,
+                     "capture_scope": getattr(reading, "capture_scope", "")})
+            sitting["whole"] = whole
+            sitting["title"] = reading.title
+            sitting["milliseconds"] += reading.milliseconds
+        if image is None:
+            self._ocr_no_picture += 1
+            return
+        self._pictures().put(visit, image, {
+            "handle": int(reading.handle or 0), "application": reading.application or "",
+            "title": reading.title or "", "capture_scope": getattr(reading, "capture_scope", ""),
+            "captured_at": iso(utcnow())})
+
+    @staticmethod
+    def _a_sitting(meta: Dict[str, Any]) -> dict:
+        return {"handle": int(meta.get("handle") or 0), "application": str(meta.get("application") or ""),
+                "title": str(meta.get("title") or ""), "capture_scope": str(meta.get("capture_scope") or ""),
+                "lines": [], "seen": set(), "since": None, "since_at": 0.0, "readings": 0,
+                "milliseconds": 0.0, "whole": "", "in_view": "", "held": 0}
+
+    def _ocr_read(self, visit: str, meta: Optional[Dict[str, Any]], lines: Optional[List[str]]) -> None:
+        """A picture of a visit read (`lines`, None when it could not be) - or (`meta` None) the visit over and
+        nothing of it waiting: written. On the pictures' own thread."""
+        from .deferred_ocr import _hold
+        with self._taking:
+            if meta is None:
+                self._report_ocr(visit)
+                self._ocr_sittings.pop(visit, None)
+                return
+            sitting = self._ocr_sittings.get(visit)
+            if sitting is None:              # left from before the agent started again
+                sitting = self._ocr_sittings[visit] = self._a_sitting(meta)
+            sitting["readings"] += 1
+            if not lines:
+                return
+            text = "\n".join(lines)
+            sitting["in_view"] = text
+            shown = types.SimpleNamespace(application=sitting["application"], title=sitting["title"],
+                                          handle=sitting["handle"], text=text)
+            # WHAT THIS PICTURE ADDS TO THE VISIT: its pieces not read on it already (A+B, then B+C: C).
+            pieces = [one for one in pieces_of(text, self.WORTH_A_LINE) if one[3] not in sitting["seen"]]
+            sitting["seen"].update(one[3] for one in pieces)
+            fresh = self._without_the_furniture(shown, pieces) if pieces else ""
+            if not fresh:
+                self._unchanged += 1
+            else:
+                self._gathered += 1
+                if sitting["since"] is None:
+                    sitting["since"] = str(meta.get("captured_at") or "") or iso(utcnow())
+                    sitting["since_at"] = time.time()
+                    sitting["held"] = sitting["held"] or id(sitting)
+                    _hold(sitting["held"], parse_iso(sitting["since"]) or utcnow())
+                sitting["lines"].append(fresh)
+            gathered = sum(len(line) for line in sitting["lines"])
+            if sitting["lines"] and (gathered >= self.ENOUGH_TO_REPORT
+                                     or time.time() - sitting["since_at"] >= self.HOLD_AT_MOST_SECONDS):
+                self._report_ocr(visit)
+
+    def _report_ocr(self, visit: str) -> None:
+        """What a visit's pictures said, written as one sitting of the moment its first was taken."""
+        from .deferred_ocr import _release
+        sitting = self._ocr_sittings.get(visit)
+        if sitting is None:
+            return
+        lines, sitting["lines"] = sitting["lines"], []
+        since, sitting["since"] = sitting["since"], None
+        if sitting["held"]:
+            _release(sitting["held"])
+            sitting["held"] = 0
+        body = self._trimmed("\n".join(lines))
+        if not body.strip():
+            return
+        whole = str(sitting.get("whole") or "")
+        whole = whole if len(whole) > len(body) else ""
+        in_view = str(sitting.get("in_view") or "")[:MOST_IN_VIEW]
+        in_view = in_view if whole and in_view.strip() and in_view.strip() != body.strip() else ""
+        self._recorded += 1
+        when = parse_iso(since or "")
+        self.emit(ListenerEvent(
+            event_type="screen.text", source=self.provider_id,
+            application=sitting["application"] or None,
+            data={"application": sitting["application"], "window_title": sitting["title"],
+                  "handle": int(sitting.get("handle") or 0), "text": body, "characters": len(body),
+                  "readings": sitting["readings"],
+                  "over_seconds": round(max(0.0, time.time() - (sitting["since_at"] or time.time())), 1),
+                  "how": "ocr", "milliseconds": round(sitting["milliseconds"], 1),
+                  "capture_scope": sitting.get("capture_scope", ""),
+                  **({"full_text": whole} if whole else {}),
+                  **({"in_view": in_view} if in_view else {})},
+            metadata={"platform": getattr(self.platform, "name", "")},
+            **({"timestamp": when} if when is not None else {})))
+        sitting["readings"] = 0
+        sitting["milliseconds"] = 0.0
 
     # -- gathering ---------------------------------------------------------
     def _gather(self, reading: Any, fresh: str) -> None:
@@ -1042,6 +1206,9 @@ class ScreenProvider(ListenerProvider):
             # WeChat's pictures waiting for their words (deferred_ocr.py).
             "wechat_words_later": (self._later.status() if self._later is not None
                                    else {"waiting": 0}),
+            # Pages slow to say what is in view, read from their pictures (page_ocr.py).
+            "pages_read_by_ocr": dict(self._pictured.status() if self._pictured is not None
+                                      else {"waiting": 0}, not_pictured=self._ocr_no_picture),
             "focus_check_seconds": self.FOCUS_CHECK_SECONDS,
             "last_error": self._why_not() or self.last_error,
             "reader": (self.platform.activity.window_text_status()

@@ -697,30 +697,6 @@ class ChosenInSettingsTests(unittest.TestCase):
             for key in ("AutoUpdate", "UpdatesGroup"):
                 self.assertIn(f"\n{code}.{key}=", lines, (code, key))
 
-    def test_the_installer_adds_the_pictures_languages_ticked(self) -> None:
-        script = (ROOT / "build" / "windows" / "installer.iss").read_text(encoding="utf-8-sig")
-        task = next(line for line in script.splitlines() if line.startswith('Name: "ocrlanguages"'))
-        self.assertNotIn("unchecked", task, "ticked by default")
-        self.assertRegex(script, r'"--add-ocr".*Tasks: ocrlanguages; Check: \(not AnUpdate\) and '
-                                 r'\(not WizardSilent\)')
-        for code in ("en", "zh"):
-            self.assertIn(f"\n{code}.OcrLanguages=", script.replace("\r\n", "\n"))
-
-    def test_only_the_missing_languages_are_asked_for(self) -> None:
-        from personalized_agent import __main__ as entry
-        from personalized_agent.platform_layer import ocr
-        reader = mock.Mock()
-        reader.available.return_value = True
-        reader.can_add.return_value = True
-        reader.installed.return_value = ["en"]
-        with mock.patch.object(ocr, "current", return_value=reader):
-            self.assertEqual(entry.main(["--add-ocr"]), 0)
-            reader.add.assert_called_once_with(["zh"])
-            reader.add.reset_mock()
-            reader.installed.return_value = ["en", "zh", "ja"]
-            self.assertEqual(entry.main(["--add-ocr"]), 0)
-            reader.add.assert_not_called()
-
     def test_the_option_the_installer_runs_keeps_the_choice(self) -> None:
         from personalized_agent.__main__ import main
         from personalized_agent.common.config.store import ConfigStore

@@ -2,9 +2,6 @@
 id: heartbeat
 title: The heartbeat - how the agent follows your day
 summary: Every 15 minutes or so the agent reads what was on your screen and writes down what you were doing as short "states", with the promises, requests, waits and deadlines in them and the people involved. Everything else the agent does by itself starts from these. It is always on, and it never reads what your privacy settings keep out.
-places:
-  - main:settings|#heartbeat-settings-card
-  - main:settings|#privacy-card
 settings: [heartbeat_interval_seconds]
 ---
 ## What it does
@@ -23,14 +20,14 @@ These notes are what the rest of the agent works from: the list of things (see "
 
 ## When it runs
 
-- Every heartbeat interval. You can change how often in Settings > General > **Heartbeats** ("Agent heartbeat, every (minutes)"). Shorter means the agent notices sooner but spends more.
+- Every heartbeat interval - every 15 minutes.
 - A window with nothing new in it is not sent to the model at all.
 - **While you are away** (the screen locked or idle), rounds are held. What came in meanwhile - for example mail arriving in an open inbox - is read in one go when you are back, or at most every 4 hours.
 - Being at the desk or away is never written down as something you did.
 
 ## What it costs
 
-The heartbeat is the agent's base and cannot be turned off in Settings > Functions; its tokens are counted there under **Heartbeat (screen and reminders)**. Reading the screen is the largest part of what the agent spends when nobody is talking to it.
+The heartbeat is the agent's base and cannot be turned off in Settings > Usage; its tokens are counted there under **Heartbeat (screen and reminders)**. Reading the screen is the largest part of what the agent spends when nobody is talking to it.
 
 ## What it never reads
 
@@ -42,4 +39,4 @@ See "Privacy folders and private mode" for how to set these, and "Settings, Priv
 
 ## The browser extension's part
 
-With the browser extension installed, the pages you read - a mail thread, a conversation with an AI assistant, an article's main text after you stay on it a little - are passed to the app as they are read, and the heartbeat reads them with the rest. The extension never reads a box before you send it, and never a private window or a finance site. What it kept is listed in Settings > Privacy > **Kept from your browser**, where you can delete it.
+With the browser extension installed, the pages you read - a mail thread, a conversation with an AI assistant, an article's main text after you stay on it a little - are passed to the app as they are read, and the heartbeat reads them with the rest. The extension never reads a box before you send it, and never a private window or a finance site.

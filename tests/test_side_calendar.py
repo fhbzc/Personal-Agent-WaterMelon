@@ -170,9 +170,10 @@ class TheRailTabTests(unittest.TestCase):
     def test_a_tab_of_its_own_in_the_small_panel_read_as_it_opens(self) -> None:
         notes = self.notes
         self.assertIn('ongoing: "Work", calendar: "Calendar",', notes)
-        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "collections", "ongoing", "calendar", "task"]);',
+        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "ongoing", "calendar", "task"]);',
                       notes)
-        self.assertIn("    calendar: '<rect", notes, "its own icon")
+        # A clock's face since 2026-12-22 ("这个logo (日历)的换一个，看起来和work还有panel太像了").
+        self.assertIn("    calendar: '<circle", notes, "its own icon")
         drawer = notes[notes.index("async function sideDrawer(which)"):notes.index("/* -- WHAT WAITS FOR THE USER'S CLICK")]
         self.assertIn('if (which === "calendar") sideCalendarBox();', drawer, "its box made before it is picked")
         self.assertIn('if (which === "calendar") sideCalendarList();', drawer)

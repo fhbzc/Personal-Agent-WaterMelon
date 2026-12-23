@@ -5,8 +5,12 @@ BOTH BEGIN AT ONCE, AND ONE ANSWER IS SHOWN (the user, 2026-11-22: "快慢两个
 taken up at the same moment by a small model given only the last few messages and no tools, and by
 the full agent, with all it knows and all its tools. When the quick voice can answer it alone (its
 "full_agent": "stop"), the full agent's turn is called off and the quick reply is the answer;
-otherwise the quick reply is never shown, and the full agent's answer is. The user only ever sees
-one. Until it is known which, nothing is shown - the page says it is thinking, and for how long.
+otherwise the full agent's is. Until it is known which, nothing is shown - the page says what is being
+done, and for how long.
+
+THE QUICK WORDS FIRST, TILL THE ANSWER TAKES THEIR PLACE (the user, 2026-12-17, an answer of 72 s whose quick reply was there
+after six: "可以先显示它，完整答案好了再替换" - "可以"; since 2026-11-22 it was never shown): the full agent going on, what the
+quick voice can already say stands on the thinking line ("quick" in the turn's state) - kept nowhere, gone with the answer.
 
 ONLY THE FULL AGENT ACTS. The quick model has no tools at all, so a lesson, a notification or a
 to-do has one author and nothing is done twice. Its one power is to say the full agent need not go
@@ -26,12 +30,9 @@ both - and the quick voice's answer to one waits for that word on what was sent 
 waiting: answered together. Else - its matter already being answered - right after it; a matter of its own, after all of
 them, the quick voice's own answer to it too.
 
-THE QUICK VOICE FIRST WHEN THE FULL AGENT'S CACHE IS COLD (the user, 2026-11-29: "可以的" - "离上一轮大模型回答不到 5 分钟
-（缓存还热）：照旧并行 ... 超过 5 分钟：先等快模型"): begun at once, the full agent's turn reads its conversation from the cache
-for cents; begun after five minutes it may write it all again (~$1, measured on the side panel's Opus turns), wasted
-when the quick voice answers alone. So, its last turn longer than WARM_SECONDS ago (`_warm` - this application's own
-count, and the live session's record, agent/core/live_chat.py), it begins only once the quick voice says it must: a few
-seconds more for those, nothing spent for the rest.
+BOTH AT ONCE, ALWAYS (the user, 2026-12-17: "现在小模型和大模型还是并行开始好了，小模型够就cancel大模型那个"): the full
+agent begins beside the quick voice, and the quick voice's "stop" calls it off. The rule of 2026-11-29 - the quick voice
+first when the full agent's cache was cold - is gone ("不要开关，删掉这部分").
 
 AFTER THE FULL AGENT'S ANSWER, IN THE BACKGROUND (the user, 2026-11-22, the redesign's section 13): what the user said
 is written where it belongs - a project's change log, a step's history doc or md (feedback on a piece of work at
@@ -118,8 +119,8 @@ QUICK_RULES = """
 RIGHT NOW YOU ARE THE QUICK VOICE. For this one reply you have \
 no tools, and you see only the last few messages: nothing of the user's memory, work, contacts, \
 calendar or files. The FULL AGENT - you, with all of that and every tool - has begun on the \
-message at the same moment as you. ONE ANSWER IS SHOWN: yours only when you stop it; otherwise the \
-full agent's, and yours is never seen. \
+message at the same moment as you. ONE ANSWER STAYS: yours only when you stop it; otherwise the \
+full agent's, which takes the place of yours once it is written. \
 With its tools the full agent can search the user's to-dos, projects and tasks, what they were \
 doing at a time and the web, and can read and write their files and set \
 calendar entries, reminders, notifications, to-dos and what to remember. Whenever the answer \
@@ -138,17 +139,18 @@ done; anything about the user, their work, their past messages or anything attac
 wrongly loses what the user asked for; running needlessly costs little.
 
 "reply": one to three short sentences, as yourself.
-- WHAT YOU CANNOT DO AND THE FULL AGENT CAN, SAY IT WILL DO (the user, 2026-11-18: "快速agent对自己不能handle, 但是完整agent \
-可以handle的事情，要说等完整agent做"): anything a tool below does, or anything that needs what you cannot see, is not \
-yours to refuse - say the full agent is doing it and to wait for it below, and leave it running ("full_agent": "run").
+- WHAT YOU CANNOT DO AND THE FULL AGENT CAN, SAY IT WILL DO: anything a tool below does, or anything that needs what you cannot see, is not \
+yours to refuse - leave it running ("full_agent": "run"), with "reply" empty: the page itself says that it is being done.
 - Never say the agent cannot do what one of the full agent's tools below does: it can, after you.
 - Asked to do something ON THEIR SCREEN - fill this in, click that, open it, type there - that is the user's word to \
-take it (the user, 2026-11-18: "你填这个job application" was answered "我现在没法直接操作你的浏览器"): say the agent is \
+take it (never "I can't operate your browser right now"): say the agent is \
 taking their screen to do it; never that it cannot, never that they must first allow it.
 - Never say the agent lacks their information, files or past: you cannot see them; the full agent looks.
 - Never state anything about the user's data, schedule, contacts, files or past: you cannot know it.
 - Never say something is done: you can do nothing here. Say it is being handled.
-- When the full agent runs, your reply is never shown - a few words are enough."""
+- WHEN THE FULL AGENT RUNS, your reply is shown only till its answer takes its place: say what you can already answer, \
+as far as you know it; with nothing to say but that it is being looked at or done, leave "reply" empty. No quick replies \
+then. To the user you are one agent: never speak of a full agent or a quick voice."""
 
 #: EVERY TOOL OF THE FULL AGENT, KNOWN (the user, 2026-11-18: "快速回复也要知道他有这个能力（快速回复会知道所有的能力
 #: 和description，只是不能调用)" - asked to fill a form on the screen, the quick voice said the agent could not
@@ -200,11 +202,9 @@ says or asks, and it is never a yes to it. Do not repeat that answer.]"""
 #: answer itself, not a call of its own.
 VISUAL_NOTE = """
 
-[This chat is shown in a side panel with a PICTURE PANEL - a small screen at its top. To show the user a \
-picture, use it: the block below opens the picture panel and draws your picture there (never draw a chart in \
-words, as text art, or as a link to an image). The user can draw on what is in the picture panel - a mark, a \
-box, words - and what they marked comes back to you with their message, "[On the picture ..., I marked: ...]"; a \
-picture they drew on is sent with their message. Only when a picture \
+[This chat is shown in a side panel. To show the user a CHART OF NUMBERS OR FACTS, use the block below: it is drawn \
+in the chat, under your words (never draw a chart in words, as text art, or as a link to an image; any other picture - \
+a diagram, a sketch - is a ```svg block, as your rules say). Only when a chart \
 would make the answer clearer than words - numbers to compare, a change over time, a day's schedule, a \
 few things side by side - end your answer with exactly one block, after your words:
 ```view
@@ -214,16 +214,7 @@ few things side by side - end your answer with exactly one block, after your wor
 four, each as many values as "x" has labels) and optionally "unit"; "table" with "columns" and "rows" (at \
 most 20); "timeline" with "items": [{"when": "...", "what": "...", "note": "..."}] in order; "stat" with \
 "value", "label" and optionally "note" (one number that is the answer). Only numbers and facts you found \
-with your tools or the user gave - never made up. No block when words are enough; never more than one.
-Give each picture you draw a short "name". You may name the user's pictures too: "names": {"<small screen picture \
-id>": "<name>"} in any block, or {"kind": "name", "page": "<id>", "name": "<name>"} alone. NEVER CHANGE A PICTURE IN \
-PLACE, the user's or yours: to show something ON a picture already in the panel - the user's whiteboard or screenshot \
-("small screen picture p..." in their message) or one of yours - use {"kind": "marks", "page": "<its id or name>", \
-"name": "<a name for your copy>", "marks": [...]} with any of {"shape": "box" or "ellipse", "at": [x0, y0, x1, y1]}, \
-{"shape": "arrow" or "line", "from": [x, y], "to": [x, y]}, {"shape": "text", "at": [x, y], "text": "..."}, {"shape": "pen", "points": \
-[[x, y], ...]} - each place a fraction of the picture's width and height, 0 to 1 from its top left. A copy of the \
-picture is made with your marks on it, in your own colour, put first and shown; the picture itself stays as it was. \
-To redraw a picture of yours, draw it again under a new name: a new picture, the earlier one kept.]"""
+with your tools or the user gave - never made up. No block when words are enough; never more than one.]"""
 
 FULL_NOTE = """
 
@@ -299,7 +290,7 @@ def _with_pictures(text: str, pictures: Optional[List[Dict[str, str]]]) -> Any:
 
 #: Lines put in the chat by the application in the user's place - not their words (a work's hand-over, a screen card
 #: approved after its turn): drawn as a grey note, and never learned from as the user's (chat_digest, chat_writes).
-NOT_THE_USERS = ("work_handover", "screen_approved", "command_approved")
+NOT_THE_USERS = ("work_handover", "screen_approved", "command_approved", "browser_approved")
 
 
 def said_by(message: Dict[str, Any]) -> str:
@@ -326,8 +317,6 @@ class TwoSpeed:
         self._working: set = set()
         #: First sent, first kept (the route takes a message's place as it arrives).
         self.places = chat_queue.Places()
-        #: When the full agent's last turn of each conversation began (time.time) - whether its cache is warm (`_warm`).
-        self._full_at: Dict[str, float] = {}
         #: Each conversation at work: the turns it answers now - each tool told to them (`tool_step`).
         self._doing: Dict[str, List[str]] = {}
         #: TOLD THE MOMENT A TURN MOVES (the side panel, pushed - api/side_events.py): `on_change(turn)`, its
@@ -337,8 +326,6 @@ class TwoSpeed:
         #: THE INFORMATION QUEUE (agent/information_queue.py): `held_note()`, what is held, for the full agent
         #: answering the side panel; `on_told(ids)`, those its reply named as told.
         self.held_note: Optional[Callable[[], str]] = None
-        #: HOW THE USER TALKS (agent/talk_style.py): said to both answering in the side panel.
-        self.style_note: Optional[Callable[[], str]] = None
         self.on_told: Optional[Callable[[List[str]], None]] = None
         #: The links of those a reply named as told (information_queue `links_told`) - every one kept in the reply.
         self.links_of_told: Optional[Callable[[List[str]], List[str]]] = None
@@ -476,9 +463,7 @@ class TwoSpeed:
         except Exception:                          # the panel asks again
             log.debug("the turn's change could not be told", exc_info=True)
 
-    @property
-    def on(self) -> bool:
-        return bool(self.config.get("chat_two_speed", True))
+    # (QUICK REPLIES ALWAYS ON - the user, 2026-12-20, of the switch "Quick reply in Chat": "好的" to "去掉开关，一直开着".)
 
     # -- a message ---------------------------------------------------------------------------
     def send(self, text: str, conversation_id: Optional[str] = None,
@@ -521,7 +506,21 @@ class TwoSpeed:
         with self._lock:
             if self._open.get(conversation_id):
                 metadata["queued"] = True              # not answered should the app close (`resume_unanswered`)
+        # WHAT CAME BEFORE IT, read before it is written: what the words of its look-up are written from.
+        try:
+            from .search.query_words import before_of
+            before = before_of(self.conversations.stretch(conversation_id, limit=4, said_only=True))
+        except Exception:
+            before = ""
         user = self.conversations.add_message(conversation_id, "user", text, metadata=metadata)
+        # THE RECORDS PICKED BY CODE FOR IT, LOOKED UP NOW (agent/search/related.py; the user, 2026-12-15): once, on a
+        # thread of its own, its words written by the small model from it and what came before (2026-12-21) - taken by
+        # the full agent (agent_core `_related`). The quick voice is given none: it cannot wait for the words.
+        try:
+            from .search import related
+            related.begin(text, "chat", conversation=conversation_id, before=before)
+        except Exception:
+            log.debug("the records picked by code could not be looked up", exc_info=True)
         # OFFERED, NOT SENT (QUICK_SCREEN_NOTE): the picture kept aside - looked at only when asked for.
         offer = {**offered, "message_id": user["id"], "text": text, "looked": False} \
             if offered and offered.get("pictures") else None
@@ -530,11 +529,6 @@ class TwoSpeed:
                 self.on_picture(user["id"], seen, text)
             except Exception:
                 log.debug("the picture that went with the message could not be kept", exc_info=True)
-        if visual and callable(self.style_note):
-            try:
-                front = front + (self.style_note() or "")
-            except Exception:
-                log.debug("how the user talks could not be read", exc_info=True)
         if visual:
             front = front + REPLIES_NOTE                # the quick voice and the full agent both end with them
         # WHAT IS HELD TO BE TOLD, for the full agent only (never the small model): it answers whenever there is.
@@ -573,7 +567,8 @@ class TwoSpeed:
                # done by the screen worker from its brief - a turn by itself.
                "direct": direct,
                "key": stoppable["key"], "said": [(user["id"], text)], "notes": notes, "screen": screen,
-               "origin": metadata["origin"], "at": user["created_at"], "files": described, "about": dict(about or {})}
+               "origin": metadata["origin"], "at": user["created_at"], "files": described, "about": dict(about or {}),
+               "conversation_id": conversation_id}
         stoppable["job"] = job
         job["quick_heard"] = not alone                  # (not asked: there is no word of it to wait for)
         above = self._enter(conversation_id, job)
@@ -589,11 +584,8 @@ class TwoSpeed:
                     "queued": True, "started": time.time()}
         if metadata.get("queued"):                     # what was above it answered meanwhile
             self._taken_up([user["id"]])
-        # BOTH AT ONCE while its cache is warm: the full agent begins now, beside the quick voice - nothing of it shown
-        # till it is the answer. Cold (2026-11-29): after the quick voice, only if it says it must.
-        first = not alone or self._warm(conversation_id)
-        if first:
-            self._begin(conversation_id, job, hidden=alone)
+        # BOTH AT ONCE: the full agent begins now, beside the quick voice - nothing of it shown till it is the answer.
+        self._begin(conversation_id, job, hidden=alone)
         answered = {"conversation_id": conversation_id, "answer": "", "layer": "", "message_id": "", "turn": turn,
                     "started": time.time() - (time.monotonic() - began)}
         if alone:
@@ -606,8 +598,6 @@ class TwoSpeed:
             # THE QUICK VOICE ALONE: its "stop" - and the full agent called off, which it is only while it has done
             # nothing (agent/core/turn_control.py). Else its reply is never shown.
             if said["reply"] and not said["run"] and self._alone(conversation_id, job):
-                if not first:
-                    log.info("the quick voice answered alone: the full agent was never begun (its cache cold)")
                 kept = self._kept_quick(conversation_id, job, said["reply"])
                 answered.update(answer=said["reply"], layer="fast", message_id=kept["message_id"], turn="",
                                 took_seconds=kept["took_seconds"])
@@ -615,9 +605,9 @@ class TwoSpeed:
             elif job.get("into") is not None:           # what was sent after it goes with it: answered there, as one
                 answered.update(turn="", merged=True)
             else:
-                if not first:
-                    self._begin(conversation_id, job)            # its cache cold: begun now, shown as it comes
-                # THE FULL AGENT'S ANSWER, AND ONLY IT: what it wrote so far comes out now, the rest as it is written.
+                # THE FULL AGENT'S ANSWER: what it wrote so far comes out now, the rest as it is written - the quick
+                # voice's words till then.
+                self._quick_first(job, said["reply"])
                 control.show()
                 self._shown(turn)
         answered["picture"] = (offer.get("shown") or {}) if offer is not None and offer.get("looked") else {}
@@ -681,7 +671,8 @@ class TwoSpeed:
         """The quick voice asked - never raises: failing, the full agent answers."""
         said: Dict[str, Any] = {"reply": "", "run": True}
         try:
-            said = self._quick(text, earlier, described, front + (QUICK_SCREEN_NOTE if offer is not None else ""), seen)
+            said = self._quick(text, earlier, described, front + (QUICK_SCREEN_NOTE if offer is not None else ""),
+                               seen)
             if said.get("look"):
                 # THE SCREEN NEEDED: THE FULL AGENT'S (the user, 2026-11-25, on the quick voice asked a second
                 # time with the picture, stuck for minutes - "可以的"): not asked again - the full agent, going
@@ -773,6 +764,7 @@ class TwoSpeed:
         reply = said["reply"] if said["reply"] and not said["run"] else ""
         with self._lock:
             job["quick_reply"], job["quick_heard"] = reply, True
+            job["quick_words"] = said["reply"] if said["run"] else ""      # shown once its turn comes (`_full_turn`)
             begun = job["phase"] == "running"
             beside = begun and not job["ready"] and job["into"] is None
             self._settled(self._open.get(conversation_id) or [], job)
@@ -785,6 +777,7 @@ class TwoSpeed:
             if reply and self._alone(conversation_id, job):
                 self._done_quick(conversation_id, job, reply)
             else:
+                self._quick_first(job, job["quick_words"])
                 job["control"].show()
                 self._shown(job["turn"])
         elif not begun:
@@ -894,6 +887,7 @@ class TwoSpeed:
         first = next(index for index, one in enumerate(rows) if one is jobs[0])
         jobs.sort(key=lambda one: str(one.get("at") or ""))
         one_job = chat_queue.as_one(jobs)
+        one_job["quick_words"] = ""                     # said of one of them alone
         one_job.update(at=jobs[0].get("at") or "", joins=max(joins, one_job["joins"]))
         rows[first] = one_job
         rows[:] = [one for one in rows if one is one_job or not any(one is other for other in jobs)]
@@ -1033,6 +1027,14 @@ class TwoSpeed:
         self._kick(conversation_id)                     # what waited for it
         return {"stopped": True, "turn": job["turn"], "message_id": found["message_id"], "keys": list(job["keys"])}
 
+    def _quick_first(self, job: Dict[str, Any], words: str) -> None:
+        """THE QUICK VOICE'S WORDS, SHOWN TILL THE ANSWER IS THERE (the user, 2026-12-17): with the turn's state while it
+        runs - never a message of the conversation."""
+        with self._lock:
+            held = self._turns.get(job["turn"])
+            if words and held is not None and held.get("state") == "running":
+                held["quick"] = words
+
     def _shown(self, turn: str) -> None:
         """Its answer is the one shown: the page told of it from now on."""
         with self._lock:
@@ -1084,7 +1086,7 @@ class TwoSpeed:
         """A CLIENT MADE READY FOR THE QUICK VOICE (models/manager.py `prepare`; the user, 2026-11-24): its call's
         command, with no message yet - True when one was made ready (Claude Code: a process started and waiting)."""
         prepare = getattr(self.models, "prepare", None)
-        if not callable(prepare) or not self.on:
+        if not callable(prepare):
             return False
         try:
             ready = bool(prepare(self._quick_request([{"role": "user", "content": "(ready)"}]), role="fast_reply"))
@@ -1145,8 +1147,9 @@ class TwoSpeed:
         parsed = read.data
         if parsed.get("look") is True and not seen:
             return {"reply": "", "run": True, "look": True}
-        return {"reply": str(parsed.get("reply") or "").strip(),
-                "run": str(parsed.get("full_agent") or "run").strip().lower() != "stop"}
+        quick = {"reply": str(parsed.get("reply") or "").strip(),
+                 "run": str(parsed.get("full_agent") or "run").strip().lower() != "stop"}
+        return quick
 
     # -- the full agent ----------------------------------------------------------------------
     #: How old a message left unanswered may be, to be answered once the app is back.
@@ -1211,23 +1214,6 @@ class TwoSpeed:
     #: How many of a conversation's last messages are looked through for those left unanswered.
     RESUME_LOOKED = 30
 
-    #: The full agent's cache taken to be warm this long after its last turn began (the user, 2026-11-29).
-    WARM_SECONDS = 300.0
-
-    def _warm(self, conversation_id: str) -> bool:
-        """WHETHER THE FULL AGENT'S CACHE IS WARM FOR THIS CONVERSATION: a turn of it begun within WARM_SECONDS - by this
-        application's own count, or by its live session's record (a restart between)."""
-        import time as _time
-        at = float(self._full_at.get(conversation_id) or 0.0)
-        live = getattr(self.agent, "live_chat", None)
-        if live is not None:
-            try:
-                if live.applies(conversation_id):
-                    at = max(at, float((live._state(conversation_id).session or {}).get("at") or 0.0))
-            except Exception:
-                log.debug("the live session's last turn could not be read", exc_info=True)
-        return _time.time() - at < self.WARM_SECONDS
-
     def _begin(self, conversation_id: str, job: Dict[str, Any], hidden: bool = False) -> None:
         """The full agent's turn begun - or waiting behind the one at work. `hidden`: not yet known to be the answer
         shown - nothing of it told to the page till it is (`_shown`)."""
@@ -1261,15 +1247,14 @@ class TwoSpeed:
 
     def _take(self, conversation_id: str) -> Optional[Dict[str, Any]]:
         """THE NEXT TURN OF A CONVERSATION, its messages as one - the first that waits and those that go with it. One whose
-        quick voice is still out: begun beside it while the cache is warm, else waited for. None: nothing to do now."""
-        warm = self._warm(conversation_id)
+        quick voice is still out: begun beside it. None: nothing to do now."""
         together = None
         with self._lock:
             rows = self._open.get(conversation_id) or []
             first = next((one for one in rows if one["phase"] != "running"), None)
             if first is not None:
                 self._settled(rows, first)              # nothing above it now: the quick voice's word is enough
-            if first is None or not (first["ready"] or warm):
+            if first is None:
                 self._working.discard(conversation_id)
                 return None
             jobs = [one for one in rows if one["phase"] != "running" and one["group"] == first["group"]]
@@ -1341,13 +1326,15 @@ class TwoSpeed:
         if not jobs:
             return
         control = jobs[0].get("control") if len(jobs) == 1 else None
-        self._full_at[conversation_id] = time.time()
         with self._lock:                         # the turns its tools are told to (`tool_step`)
             self._doing[conversation_id] = [one["turn"] for one in jobs]
             for one in jobs:
                 one["heard"] = True              # its session hears it: told if it is taken back
         began = min([float(one["began"]) for one in jobs if one.get("began")] or [time.monotonic()])
         last = jobs[-1]["turn"]
+        if len(jobs) == 1 and jobs[0].get("quick_words"):      # it waited: what the quick voice said of it meanwhile
+            self._quick_first(jobs[0], jobs[0]["quick_words"])
+            self._changed(last)
         mark = self._mark()
         after: Optional[Dict[str, Any]] = None              # what the post-answer call is given (`_after_answer`)
 
@@ -1514,22 +1501,30 @@ class TwoSpeed:
     def tool_step(self, name: str, arguments: Dict[str, Any]) -> None:
         """A TOOL BEGUN BY THE FULL AGENT (agent_core.on_tool_step; the user, 2026-11-23: "chat里的这个thinking, 能给更多的
         信息吗（比如find_tools, searching什么之类的)"): kept on each turn running now, with what it is about - a name, a
-        query, a file's or a page's name - for its thinking line (GET /api/chat/turn "steps")."""
+        query, a file's name, a page's site - for its thinking line (GET /api/chat/turn "steps"), the page told at once. The
+        client's own tools too (agent_core `on_tool_begun`; the user, 2026-12-17: seventeen look-ups on the web, the line
+        saying "Thinking… 44s" alone); no name: those under way are done, it thinks."""
         about = ""
-        for key in ("name", "query", "q", "path", "url", "words", "text", "title", "project", "command"):
+        for key in ("name", "query", "q", "path", "file_path", "url", "words", "text", "title", "project", "command"):
             value = (arguments or {}).get(key)
             if isinstance(value, str) and value.strip():
                 about = value.strip()
-                if key in ("path", "url"):
+                if key == "url":
+                    about = re.sub(r"^(?:[a-z]+://)?(?:www\.)?", "", about, flags=re.I).split("/", 1)[0] or about
+                elif key in ("path", "file_path"):
                     about = about.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or about
                 break
         step = {"tool": str(name or ""), "about": " ".join(about.split())[:80], "at": time.time()}
+        moved = []
         with self._lock:
             for turns in self._doing.values():
                 for turn in turns:
                     held = self._turns.get(turn)
                     if held is not None and held.get("state") == "running":
                         held["steps"] = (list(held.get("steps") or []) + [step])[-self.MOST_STEPS:]
+                        moved.append(turn)
+        for turn in moved:
+            self._changed(turn)
 
     def state(self, turn: str) -> Dict[str, Any]:
         """How a full turn stands: "running" with "text" so far and "started" (when it began, in seconds since the

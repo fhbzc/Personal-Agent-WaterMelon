@@ -189,8 +189,7 @@ EACH TASK ITS PART ("parts"): where it lies in the grid ("cell": [column, row, c
 its kind ({open_kinds} in the open; {indoor_kinds} under a roof - a hall of the one building, never a house apart; \
 "mode" open: none under a roof; indoor: all), its outline ({part_shapes}), why there. EACH PART AS LARGE AS ITS \
 WORK, never crowded: about 36 tiles to begin with and 9 more for each of its task's cards. Parts may touch but not \
-overlap. ITS PARTS ALONG ONE WAY, AS THEY WERE LIVED (the user, 2026-11-20: "跟着箭头/路牌走能够带user重走user在时序上 \
-对这些project的经历"): the task begun first at the ground's way in, each next one further along its main way, the one \
+overlap. ITS PARTS ALONG ONE WAY, AS THEY WERE LIVED: the task begun first at the ground's way in, each next one further along its main way, the one \
 worked on now at its end - arrows and numbered signs are laid along it. \
 THE HALLS UNDER A ROOF ARE THE ROOMS OF ONE BUILDING, side by side in a row in the order given: each says \
 "open_to_next": true (a door through the wall it shares with the next room) or false (the wall closed - a room of \

@@ -67,16 +67,11 @@ class TheRecordsTests(unittest.TestCase):
         self._state("s1", "Released the tools", f"{ORCHARD})")
         self.assertEqual(self._found(ORCHARD), set())
 
-    def test_a_stage_by_its_own_references_and_work(self) -> None:
+    def test_no_stage_among_the_records(self) -> None:
+        """Stages are no longer searched here (the cleanup of 2026-12-16 - b9f8c51b): the states alone."""
         self._stage("g1", "Fixed the planner", {"input": [{"what": "the ask", "location": ""}]},
                     {"references": [{"location": f"{ORCHARD} @ e4a90f2c1d7b", "what": "the commit"}]})
-        self._stage("g2", "Talked the design through",
-                    {"input": [{"what": "the talk", "location": f"conversation session {SESSION[:8]}, "
-                                                                "2026-01-05T10:00Z"}]}, {})
-        self._stage("g3", "Wrote the letters", {}, {"references": [
-            {"location": "/home/sam/letters/a.md", "what": "the letter"}]})
-        self.assertEqual(self._found(ORCHARD, sessions=[SESSION]), {"g3"})
-        self.assertEqual(self._found(), {"g1", "g2", "g3"}, "no leave-out: all of it")
+        self.assertEqual(self._found(), set())
 
 
 if __name__ == "__main__":

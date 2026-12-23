@@ -14,7 +14,7 @@ entry's project stands and its own md and history doc: for each entry ONE decisi
     merge_notice    about the same thing as an earlier notice (a follow-up in its card's thread) or one waiting for
                     the report (merged into it)
 
-The words the user reads - each title, what is said, why, the card's quick replies - in their language; the decisions
+The words the user reads - each title, what is said, why - in their language; the decisions
 in English. An entry the answer does not decide is decided by the code from its own hints (`fallback`), and says so.
 A card about a question of the work still waiting names it by its id (`question`): its own answers go on the card
 (common/card_replies.py; the user, 2026-11-24: "这个快速回复也不对").
@@ -26,11 +26,12 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ...common.card_replies import REPLIES_RULE, said_replies
 from ...common.languages import in_display, in_english
+from ...common.card_replies import QUESTION_RULE
 from ...common.step_notes import OWN_EDITS_RULE
 from ...models import answers as _answers
 from ...models.base import ModelRequest
+from .. import installed_tool as _installed
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,8 @@ DECISIONS = ("now", "report", "drop", "at_time", "merge_reminder", "merge_notice
 #: Entries in one call at most - the rest in the next batch.
 MOST_ENTRIES = 40
 MAX_OUT = 6000
+#: A GUARD, NOT A LIMIT: its rounds of looking at what is installed before it answers.
+MOST_LOOKS = 3
 #: Of each entry's words, at most.
 ENTRY_CHARS = 1500
 
@@ -70,6 +73,11 @@ waiting for the report (merged into it) ("target": its id). A later notice about
 "The same thing" is the same matter, not the same person or project: a reply due today and a meeting next month with \
 one person are two things.
 
+AN ENTRY THAT TELLS THE USER TO INSTALL OR UPDATE SOMETHING ON THIS COMPUTER (a program, a system update): look first \
+with """ + _installed.NAME + """ at what is installed now - an install in the background never shows on the \
+screen. Installed already (the version asked, or newer): "drop", saying so in "why"; installed but the computer waits \
+for a restart: tell them to restart instead.
+
 For each entry also write, in the display language: "title" - a few words, what they see first; "say" - what you tell \
 them, one or two short sentences, at most 3 short points after it each on its own line starting "- ", about 60 words \
 at most, every web link kept exactly as given - STRUCTURED TEXT: **bold** for what matters most (a deadline, a name, \
@@ -99,13 +107,13 @@ to the ferry office on both questions - open the draft to check it."
   BAD  "Done: see /agent_work/harbour/small items/2026-11-20 0930/deliverables/tides.md"
   GOOD "Harbour survey - “Summarise the tide table”: done, in tides.md."
 
-EACH CARD ITS OWN QUICK REPLIES (the buttons under it): """ + REPLIES_RULE + """ A card about a question waiting \
+""" + QUESTION_RULE + """ A card about a question waiting \
 says to answer it with the buttons or in the box under the card - never "reply in the box" with words to type.
 
 Answer with ONE JSON object only:
 {"decisions": [{"id": "<the entry's id>", "decision": "now|report|drop|at_time|merge_reminder|merge_notice", \
 "target": "<for a merge: the reminder's, the notice's or the waiting one's id; else empty>", "title": "...", \
-"say": "...", "panel": true|false, "kind": "needs_you|done|update", "why": "...", "replies": ["...", "..."], \
+"say": "...", "panel": true|false, "kind": "needs_you|done|update", "why": "...", \
 "question": "<a waiting question's id, or empty>"}], "md_edits": []}"""
 # ITS OWN md AT ITS END (the user, 2026-12-04: a light summary, a field of its answer - common/step_notes.py).
 SYSTEM += "\n\n" + OWN_EDITS_RULE
@@ -195,10 +203,10 @@ class Decider:
         self.models = models
 
     def decide(self, entries: Sequence[Dict[str, Any]], context: Dict[str, Any]) -> Dict[str, Any]:
-        """{"decisions": {entry id: {decision, target, title, say, why, by, replies, question}}, "error", "tokens_in",
-        "tokens_out", "called"} - every entry decided, by the model or, failing it, by the code (`by`). `replies`: the
-        card's quick replies the model wrote for it (None: it wrote none - the side panel's generic ones); `question`:
-        the id of a question waiting it named, one listed, else ""."""
+        """{"decisions": {entry id: {decision, target, title, say, why, by, question}}, "error", "tokens_in",
+        "tokens_out", "called"} - every entry decided, by the model or, failing it, by the code (`by`). No quick replies of
+        its own (the user, 2026-12-13: "把原来通知模型那个要写快速回复的prompt删掉"); `question`: the id of a question
+        waiting it named, one listed, else ""."""
         entries = list(entries)[:MOST_ENTRIES]
         out: Dict[str, Any] = {"decisions": {}, "error": "", "tokens_in": 0, "tokens_out": 0, "called": False}
         if not entries:
@@ -241,9 +249,6 @@ class Decider:
                 # structured text, 也没有open instruction"): no Open only when the card has the lines to copy ("> ").
                 "panel": one.get("panel") is not False or not any(
                     line.lstrip().startswith(">") for line in str(one.get("say") or "").splitlines()),
-                # ITS OWN QUICK REPLIES (the user, 2026-11-24: "这个快速回复也不对"): as the model wrote them for it, and
-                # the question waiting it is about - only one it was shown, by id.
-                "replies": said_replies(one.get("replies")) if one else None,
                 # ITS CATEGORY (common/notifications.py WORK_KINDS; the user, 2026-11-29: no "Other").
                 "kind": str(one.get("kind") or "") if str(one.get("kind") or "") in ("needs_you", "done", "update")
                 else "",
@@ -255,19 +260,45 @@ class Decider:
         from ...models.manager import ModelUnavailable
         messages: List[Dict[str, Any]] = [{"role": "user", "content": text}]
         why = ""
-        for _attempt in range(2):
-            try:
-                response = self.models.invoke(ModelRequest(
-                    messages=list(messages), system=SYSTEM, max_tokens=MAX_OUT, task=TASK,
-                    language=in_display('each "title", "say", "why" and "replies" - the user reads them')
-                    + in_english("the decisions and the ids"),
-                    metadata={"kind": "notification_model"}), role="heartbeat")
-            except ModelUnavailable as exc:
-                return None, f"the model could not be reached: {exc}"[:300]
+
+        def ask() -> Any:
+            response = self.models.invoke(ModelRequest(
+                messages=list(messages), system=SYSTEM, max_tokens=MAX_OUT, task=TASK, tools=[_installed.TOOL],
+                tool_runner=looked,
+                language=in_display('each "title", "say" and "why" - the user reads them')
+                + in_english("the decisions and the ids"),
+                metadata={"kind": "notification_model"}), role="heartbeat")
             out["called"] = True
             usage = getattr(response, "usage", None)
             out["tokens_in"] += int(getattr(usage, "input_tokens", 0) or 0)
             out["tokens_out"] += int(getattr(usage, "output_tokens", 0) or 0)
+            return response
+
+        def looked(name: str, args: Dict[str, Any]) -> Any:
+            # WHAT IS INSTALLED, LOOKED AT (agent/installed_tool.py) - read only; kept in its record.
+            said = _installed.run(dict(args or {})) if name == _installed.NAME else {"error": f"no tool {name}"}
+            out.setdefault("looked", []).append({"tool": name, "args": args, "said": said})
+            return said
+        for _attempt in range(2):
+            try:
+                response = ask()
+                # ITS LOOKS, EACH ANSWERED - at most MOST_LOOKS rounds, then told to answer.
+                for turn in range(MOST_LOOKS):
+                    calls = getattr(response, "tool_calls", None) or []
+                    if not calls:
+                        break
+                    last = turn == MOST_LOOKS - 1
+                    messages += [{"role": "assistant", "content": getattr(response, "raw_content", None)
+                                  or getattr(response, "text", "")},
+                                 {"role": "user", "content": [
+                                     {"type": "tool_result", "tool_use_id": call.id,
+                                      "content": json.dumps(looked(call.name, call.arguments or {}), ensure_ascii=False,
+                                                            default=str)} for call in calls]
+                                  + ([{"type": "text", "text": "You have looked enough: answer now with ONE JSON "
+                                                               "object only."}] if last else [])}]
+                    response = ask()
+            except ModelUnavailable as exc:
+                return None, f"the model could not be reached: {exc}"[:300]
             answer = _answers.read(response, parse=_answers.json_of, wants=("decisions",))
             if answer.ok and isinstance(answer.data.get("decisions"), list):
                 return answer.data, ""

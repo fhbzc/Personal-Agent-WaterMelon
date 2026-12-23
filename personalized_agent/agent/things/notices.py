@@ -237,6 +237,10 @@ class ThingNotices:
                 return {"ok": False, "title": title, "why": f"its repeat could not be read: {exc}"}
         timing = thing.get("timing") if isinstance(thing.get("timing"), dict) else {}
         details = {key: timing[key] for key in ("place", "link") if timing.get(key)}
+        # WHERE IT CAME FROM (the user, 2026-12-16: "source 也要记录"; common/record_sources.py)
+        from ...common.record_sources import source_link, sources_of
+        sources = sources_of(self.db, one.get("sources") or [])
+        opens = source_link(one.get("source_link"))
         event = event_times.from_timing(timing, when, recurrence) if purpose == "event_start" else {}
         task = self.scheduler.create_task(ScheduledTask(
             title=title, description=message, scheduled_at=when, execution_type="notification",
@@ -248,6 +252,8 @@ class ThingNotices:
                       "reminder" if purpose in ("before_due", "along_the_way") else "notice",
                       **({"event": "explore"} if purpose == QUIET else {}),
                       **({"details": details} if details else {}), "time": note,
+                      **({"sources": sources} if sources else {}),
+                      **({"source_link": opens} if opens else {}),
                       **({event_times.EVENT: event} if event else {})},
             timezone_name=str(note.get("zone") or "UTC"), created_by=BY_AGENT, reason=why, recurrence=recurrence))
         self._log(thing["id"], f"A notification set for {when.astimezone():%Y-%m-%d %H:%M} "

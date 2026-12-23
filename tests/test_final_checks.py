@@ -2,9 +2,10 @@
 each by a context of its own that never saw how the work was built: both
 must pass. What they find goes to a round of fixes, at most CHECK_FIXES for
 each; one still failing after them ends the run saying which. A check that
-could not open the work has not passed. Every way of the Work debugger is
-checked so - the single model too - and every run of the user's own work;
-each check is a kind of its own in the token charts."""
+could not open the work has not passed. The Work debugger's single model is
+checked so, and every run of the user's own work - the quick way, by its
+privacy check; each check is a kind of its own in the token charts. (The
+builder fixing on its card went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
 
 from __future__ import annotations
 
@@ -28,17 +29,19 @@ FAIL = {"passed": False, "checked": ["opened notes.md"],
 BLIND = {"passed": True, "checked": [], "problems": []}
 
 
-class _Fixing(_TwoAgents):
-    """The two agents, fixing on the card they made: once accepted it is no
-    longer listed open, and the rounds of fixes are on it."""
+class _HandsItOver(_TwoAgents):
+    """As _TwoAgents, its notes.md handed over once written: what reaches the user is what is handed over - nothing
+    handed over, nothing checked (the user, 2026-12-22: "没有交卡片就不审查")."""
 
-    def _summary(self, first):
-        said = super()._summary(first)
-        if said.get("card"):
-            self.card = said["card"]
-        else:
-            said["card"] = getattr(self, "card", "")
-        return said
+    def invoke(self, request, role=""):
+        from personalized_agent.models.base import ToolCall
+        said = str(request.messages[-1].get("content"))       # its tool's answer: in a tool_result of the user's
+        if "on your own" in (request.system or "") and "tool_result" in said and '"written"' in said:
+            self.asked.append(request)
+            return self._reply("", [ToolCall(id=f"h{self.turns}", name="hand_over",
+                                             arguments={"kind": "file", "title": "The notes", "path": "notes.md",
+                                                        "how": "1. Open notes.md.", "check": "Its one line."})])
+        return super().invoke(request, role)
 
 
 class _Checked:
@@ -87,16 +90,17 @@ class TheChecksOfARunTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("the run did not end")
 
-    def test_both_pass_and_each_is_a_kind_of_its_own(self) -> None:
-        models = _Checked(_Fixing())
+    def test_it_passes_and_is_a_kind_of_its_own(self) -> None:
+        models = _Checked(_HandsItOver())
         run = self._run(models)
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         checks = run["plan"]["final_checks"]
-        self.assertTrue(checks["quality"]["passed"])
         self.assertTrue(checks["privacy"]["passed"])
-        # Each asked once, in a context of its own: what the user asked and
-        # where the work is - not what its builder claims of it.
-        for kind in ("quality", "privacy"):
+        # The user's own work, done the quick way: its privacy check alone.
+        self.assertEqual(models.checks["quality"], [])
+        # Asked once, in a context of its own: what the user asked and
+        # where the work is - not what the agent claims of it.
+        for kind in ("privacy",):
             self.assertEqual(len(models.checks[kind]), 1)
             request = models.checks[kind][0]
             # One question: what it answers is added after it.
@@ -111,7 +115,7 @@ class TheChecksOfARunTests(unittest.TestCase):
             self.assertNotIn("write_file", names)
         # The run's chart: who made each call, the checks by their names.
         whos = {one["who"] for one in run["calls"]}
-        self.assertTrue({"quality check", "privacy check"} <= whos, whos)
+        self.assertIn("privacy check", whos)
         # The privacy check looks for what is sent away and left behind.
         system = models.checks["privacy"][0].system
         for words in ("SENT AWAY", "LEFT ON THE COMPUTER", "THE USER'S PRIVATE INFORMATION",
@@ -119,20 +123,17 @@ class TheChecksOfARunTests(unittest.TestCase):
             self.assertIn(words, system)
 
     def test_what_one_finds_is_fixed_and_both_look_again(self) -> None:
-        models = _Checked(_Fixing(), privacy=[FAIL, PASS])
+        models = _Checked(_HandsItOver(), privacy=[FAIL, PASS])
         run = self._run(models)
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         self.assertEqual(run["plan"]["check_fixes"], {"privacy": 1})
         self.assertEqual(len(models.checks["privacy"]), 2)
-        self.assertEqual(len(models.checks["quality"]), 2)
-        # The builder was given what the privacy check found.
-        builder = [json.dumps(r.messages, default=str) for r in models.inner.asked
-                   if "You review a work agent" not in (r.system or "")]
-        self.assertTrue(any("[privacy check] the note names the user's street address" in one
-                            for one in builder))
+        # The agent was given what the privacy check found, to fix.
+        told = [json.dumps(r.messages, default=str) for r in models.inner.asked]
+        self.assertTrue(any("the note names the user's street address" in one for one in told))
 
     def test_one_still_failing_ends_the_run_saying_which(self) -> None:
-        models = _Checked(_Fixing(), privacy=[FAIL])
+        models = _Checked(_HandsItOver(), privacy=[FAIL])
         run = self._run(models)
         self.assertEqual(run["status"], CHECK_FAILED, run["log"][-6:])
         self.assertEqual(run["plan"]["check_fixes"]["privacy"], CHECK_FIXES)
@@ -146,12 +147,12 @@ class TheChecksOfARunTests(unittest.TestCase):
         self.assertTrue(run["continuable"])
 
     def test_a_check_that_opened_nothing_has_not_passed(self) -> None:
-        models = _Checked(_Fixing(), quality=[BLIND])
+        models = _Checked(_HandsItOver(), privacy=[BLIND])
         run = self._run(models)
         self.assertEqual(run["status"], CHECK_FAILED, run["log"][-6:])
-        self.assertIn("the quality check did not pass", run["final"]["reason"])
+        self.assertIn("the privacy check did not pass", run["final"]["reason"])
         self.assertIn("could not open or try the work", run["final"]["reason"])
-        self.assertFalse(run["plan"]["final_checks"]["quality"]["passed"])
+        self.assertFalse(run["plan"]["final_checks"]["privacy"]["passed"])
 
 
 class TheSingleModelIsCheckedTooTests(_DebuggerBase):

@@ -36,6 +36,10 @@ log = logging.getLogger(__name__)
 #: The clients that keep a conversation of their own and are given it once (each its own way: claude_live.py,
 #: codex_provider.py, antigravity_provider.py).
 LIVE_PROVIDERS = ("claude_code", "codex", "antigravity")
+#: HOW LONG THE CHAT'S SESSION IS KEPT IDLE - carried on, or resumed, within it (the user, 2026-12-17: "claude cli 会话
+#: 一直不关，你能不能也一直不关" - "好的" to an hour, as long as the hour's cache that its turns write keeps them; past
+#: it, begun again from the opening, cheaper than writing back a whole long conversation). The work's: five minutes.
+CHAT_IDLE_SECONDS = 60 * 60.0
 #: Where what a conversation's session heard is kept, in the database's kv table.
 KEPT = "live_chat.{0}"
 
@@ -202,7 +206,7 @@ class LiveChat:
             resume = dict(state.session) if state.session else None
         return {"key": self.key(conversation_id), "system": system, "opening": opening,
                 "opening_pictures": pictures_in(history), "since": since, "window": int(window),
-                "on_given": given, "resume": resume, "on_session": session}
+                "on_given": given, "resume": resume, "on_session": session, "idle": CHAT_IDLE_SECONDS}
 
     def answered(self, conversation_id: str, message_id: str) -> None:
         """Its answer kept in the store: the process said it, so it has heard it."""

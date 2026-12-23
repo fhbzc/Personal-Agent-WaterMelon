@@ -1,12 +1,12 @@
-"""Whether a reference can be opened, and the backstop that keeps the copies
+"""Whether a reference is a local path, and the backstop that keeps the copies
 of references from filling the disk.
 
 A reference's copies - its text, the raw file, its picture - are kept when
-the state it belongs to is written (see materials.py). Whether the original
-can be opened as well is said here: "local" (a file on this computer),
-"public" (a page needing no sign-in, as far as can be told), "sign-in" (a
-service behind the user's account) or "screen-only" (seen, with nowhere to
-open it).
+the state it belongs to is written (see materials.py).
+
+(access_of - whether an agent could open a reference: "local", "public", "sign-in" or "screen-only" - and the
+services behind a sign-in it knew went: only the pinning down of a stage's references asked it, and that went,
+2026-12-15: "删掉吧，work 运行也别读这个了".)
 """
 
 from __future__ import annotations
@@ -16,57 +16,12 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
-
-#: Services behind the user's account: a page on one cannot be opened by an
-#: agent without signing in, whatever its address says.
-SIGN_IN_HOSTS = (
-    "docs.google.com", "drive.google.com", "mail.google.com",
-    "calendar.google.com", "slides.google.com", "overleaf.com",
-    "outlook.office.com", "outlook.live.com", "office.com", "sharepoint.com",
-    "onedrive.live.com", "dropbox.com", "notion.so", "slack.com",
-    "app.slack.com", "teams.microsoft.com", "figma.com", "canva.com",
-    "miro.com", "chatgpt.com", "claude.ai", "linkedin.com", "web.whatsapp.com",
-    "wx.qq.com", "openreview.net/group", "openreview.net/forum?id=",
-)
-
-#: A service named in words rather than by its address - "Google Slides:
-#: 'the deck'", "ChatGPT conversation '...'" - is behind a sign-in too.
-SIGN_IN_NAMES = ("google", "gmail", "overleaf", "openreview", "chatgpt",
-                 "claude.ai", "slack", "outlook", "teams", "notion", "dropbox",
-                 "onedrive", "sharepoint", "figma", "canva", "wechat", "微信",
-                 "linkedin", "whatsapp", "icloud")
-
-#: Kinds of reference that are an account's however they are written.
-SIGN_IN_KINDS = ("email", "message")
 
 _LOCAL = re.compile(r"^(?:[A-Za-z]:[\\/]|/|~[\\/]|\\\\)")
 
 
 def is_local(location: str) -> bool:
     return bool(_LOCAL.match(location.strip()))
-
-
-def access_of(reference: Dict[str, Any]) -> str:
-    """Whether an agent could open this reference itself."""
-    location = str(reference.get("location") or "").strip()
-    if is_local(location) and Path(location).exists():
-        return "local"
-    if is_local(location):
-        return "screen-only"              # a path that is not on this computer
-    if location.startswith(("http://", "https://")):
-        low = location.lower()
-        if any(host in low for host in SIGN_IN_HOSTS):
-            return "sign-in"
-        host = urlparse(location).hostname or ""
-        if host in ("localhost", "127.0.0.1"):
-            return "sign-in"              # the user's own running service
-        return "public"
-    if str(reference.get("kind") or "") in SIGN_IN_KINDS:
-        return "sign-in"
-    if any(name in location.lower() for name in SIGN_IN_NAMES):
-        return "sign-in"
-    return "screen-only"
 
 
 def collect_garbage(db: Any, root: Optional[Path], keep_days: int,

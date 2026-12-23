@@ -59,9 +59,11 @@ class ChatProjectTests(unittest.TestCase):
             reopened.close()
 
     def test_history_endpoints_include_all_chats_and_all_messages(self):
+        # The chat's own (made_by "chat", 2026-12-15: "chat里只认chat创建的会话"); one made elsewhere not listed.
         for index in range(35):
-            self.store.create(str(index))
-        conversation = self.store.create()
+            self.store.create(str(index), made_by="chat")
+        self.store.create("A card's")
+        conversation = self.store.create(made_by="chat")
         for index in range(65):
             self.store.add_message(conversation, "user", f"Message {index}")
         self.assertEqual(len(self.call("GET", "/api/conversations")["conversations"]), 36)
@@ -133,6 +135,8 @@ class LegacyDatabaseTests(unittest.TestCase):
                 conn.execute("ALTER TABLE conversations DROP COLUMN folder")
                 # And pinning, later again (the chat's list, 2026-10-16).
                 conn.execute("ALTER TABLE conversations DROP COLUMN pinned_at")
+                # And who made it, later again (2026-12-15).
+                conn.execute("ALTER TABLE conversations DROP COLUMN made_by")
                 conn.execute("INSERT INTO conversations VALUES ('legacy', '2020-01-01', 'Old chat')")
             conn.close()
             db = Database(path)
@@ -459,7 +463,8 @@ class ChatNavigationUiTests(unittest.TestCase):
         return json.loads(html.unescape(title.group(1)))
 
     def test_both_pages_support_history_and_responsive_navigation(self):
-        for filename in ("index.html", "chat.html"):
+        # The main window's Chat tab is gone (the user, 2026-12-15: "main panel里的chat panel删去"): the window's alone.
+        for filename in ("chat.html",):
             for mobile in (False, True):
                 with self.subTest(page=filename, mobile=mobile):
                     report = self._run(filename, mobile)
@@ -474,8 +479,8 @@ class ChatNavigationUiTests(unittest.TestCase):
                                       if "getFullYear" not in one], [])
 
     def test_a_reopened_conversation_brings_its_follow_ups_back_to_the_margin(self):
-        # In the Chat tab and in the conversation window alike.
-        for filename in ("index.html", "chat.html"):
+        # The main window's Chat tab is gone (the user, 2026-12-15: "main panel里的chat panel删去"): the window's alone.
+        for filename in ("chat.html",):
             with self.subTest(page=filename):
                 report = self._run(filename, mobile=False)
                 self.assertNotIn("error", report, report)
@@ -484,7 +489,8 @@ class ChatNavigationUiTests(unittest.TestCase):
                 self.assertTrue(report["atWords"], "the card is not at the height of its words")
 
     def test_and_under_the_reply_where_there_is_no_room(self):
-        for filename in ("index.html", "chat.html"):
+        # The main window's Chat tab is gone (the user, 2026-12-15: "main panel里的chat panel删去"): the window's alone.
+        for filename in ("chat.html",):
             with self.subTest(page=filename):
                 report = self._run(filename, mobile=True)
                 self.assertNotIn("error", report, report)

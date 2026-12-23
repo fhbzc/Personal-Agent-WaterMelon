@@ -26,21 +26,33 @@
   body.chat-pop .chat-workspace { height: 100%; min-height: 0; display: flex; flex-direction: column; }
   /* ITS SESSIONS ON THE LEFT (the user, 2026-12-06: "我的意思是不同的session" - "conversations 在左边"): the list of
      conversations (chat-navigation.js) as the main window's Chat tab has it - its edge dragged for its width, ☰ to put
-     it away and back. Narrow (the page's own rule under 700 px): over the conversation, its height the window's. */
+     it away and back. Narrow too: beside the conversation, as it was left - not the narrow screen's drawer over the whole
+     window, its head and ✕ under it (the user, 2026-12-15: "expand 侧边栏是一个可以一直保留的状态呀"; chat-navigation.js). */
   @media (max-width: 700px) {
-    body.chat-pop .chat-layout, body.chat-pop .chat-layout.has-sidebar { height: 100%; }
+    body.chat-pop .chat-layout { height: 100%; min-height: 0; }
+    body.chat-pop .chat-layout.has-sidebar { height: 100%; min-height: 0;
+      grid-template-columns: min(var(--chat-sidebar-width, 248px), 60%) minmax(0, 1fr); }
+    body.chat-pop .chat-layout.has-sidebar.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+    body.chat-pop .chat-sidebar { position: relative; inset: auto; width: auto; height: auto; z-index: auto;
+      border-radius: 12px; padding: 10px; }
+    body.chat-pop .chat-sidebar-grip { display: block; }
+    body.chat-pop .chat-sidebar-backdrop { display: none; }
   }
   /* ITS WIDTH'S LINE ON THE LIST'S OWN EDGE, room on both sides of it (the user, 2026-12-06: "chat panel里这个resize也没有
      对齐中线"): the conversation beside it has no edge of its own here, so the list's is the line seen. */
   body.chat-pop .chat-sidebar-grip { right: -8px; width: 14px; }
   body.chat-pop .chat-sidebar-grip::after { left: 6px; }
-  /* PRESSED, AS LARGE AS THE SCREEN - PRESSED AGAIN, AS IT WAS (chat_pop.js; the user, 2026-12-06: "这个chat 的header点击
-     可以最大化/最小化"). */
+  /* PRESSED, FOLDED TO ITSELF - PRESSED AGAIN, AS IT WAS (chat_pop.js; the user, 2026-12-15: "点击Header只切换最小化, 最大化
+     有一个专门按钮"). */
   .chat-pop-head { transition: background 120ms ease; }
-  .chat-pop-head:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+  /* Over one of its buttons, only the button lit (the user, 2026-12-15: "鼠标放到按钮上的时候，header就不需要高亮"). */
+  .chat-pop-head:hover:not(:has(button:hover)) { background: color-mix(in srgb, var(--ink) 5%, transparent); }
   /* A hand over it (a press makes it larger); the cross only while it is moved (the user, 2026-12-06: "点击header的时候
      是手形，只有移动的时候才是那个十字鼠标"). */
   body.chat-pop-moving, body.chat-pop-moving * { cursor: move !important; }
+  /* FOLDED TO ITS HEAD (chat_pop.js; the user, 2026-12-15: "点击Header只切换最小化"): no line under it, no edges to size it. */
+  body.chat-pop-folded .chat-pop-head { border-bottom: 0; }
+  body.chat-pop-folded .pop-edge { display: none; }
   /* THE SYSTEM'S OWN WINDOW (a Mac's) OR A BROWSER'S TAB (?frame=os, chat_pop.js): its own bar moves, sizes and shuts it. */
   body.chat-pop-os .chat-pop-head, body.chat-pop-os .pop-edge { display: none; }
   /* Its edges and corners, each a thin strip that sizes the window - as the project's window's. */
@@ -59,6 +71,8 @@
 </head>
 <body class="chat-pop" data-chat-list="flat">
 <div class="chat-pop-head" id="chat-pop-head"><span class="chat-pop-title" id="chat-pop-title">Chat</span>
+  <button type="button" class="small secondary" id="chat-pop-max" aria-pressed="false" aria-label="Maximize"
+    title="Maximize">☐</button>
   <button type="button" class="small secondary" id="chat-pop-close" aria-label="Close" title="Close">✕</button></div>
 <div class="chat-only">
   <div class="chat-layout">

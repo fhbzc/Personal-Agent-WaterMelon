@@ -73,7 +73,7 @@ class _Case(unittest.TestCase):
 
     def start(self, model):
         self.app.work.models = model
-        started = self.app.work.start(self.unit, "review the tide table", way="quick")
+        started = self.app.work.start(self.unit, "review the tide table")
         self.assertNotIn("error", started, started)
         return started["run"]
 
@@ -173,8 +173,9 @@ class WhatIsProgressTests(unittest.TestCase):
     def test_the_rule_in_both_ways(self) -> None:
         from pathlib import Path
         source = (Path(runner.__file__)).read_text(encoding="utf-8")
-        self.assertIn('return self._paused_for_answer(waiting, "its last round made no progress")', source)
-        self.assertIn('"waiting for answer": WAITING_ANSWER,', source)
+        # (The thorough way's - its last round with no progress - went with it, 2026-12-16: "thorough 可以都删掉".)
+        self.assertIn('return self._paused_for_answer(waiting, "it said it can do nothing more until answered"',
+                      source)
         self.assertIn(WAITING_ANSWER, runner.CONTINUABLE)
         self.assertNotIn(WAITING_ANSWER, runner.GOES_BACK)
         self.assertIn('"until_answered"', runner.ALONE_SYSTEM)

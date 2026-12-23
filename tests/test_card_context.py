@@ -7,8 +7,8 @@
 - "我的work agent是不是允许close calender event (或者chat之类的), 不能直接删，只能close ... 所有的calender都以自己的为准":
   calendar_read / calendar_add / calendar_close for the chat, the work and the small batch; a closed event kept, not
   reminded about, opened again by the user; a session's add or close past its reviewer, never held for a click.
-- "找不到你上网找呀": a small item that needs the user, with nothing in the library, still gets its web search; a
-  "none" said without one is not taken.
+- "找不到你上网找呀": a "none found" said without a web search is not taken - though nothing waits for a reference since
+  2026-12-13 ("但是不强制检查"): no follow-up call, no item held for one.
 
 Everyone and everything here is made up; the models and the web are faked."""
 
@@ -527,8 +527,8 @@ class TheCalendarToolsTests(unittest.TestCase):
         self.assertIn("calendar_close", calls[-1].messages[0]["content"])
 
 
-# == 3. a reference always looked for online ===========================================================================
-class AReferenceAlwaysLookedForOnlineTests(ws._Stage):
+# == 3. a reference looked for online, held for nothing ============================================================
+class AReferenceLookedForOnlineTests(ws._Stage):
 
     def setUp(self) -> None:
         super().setUp()
@@ -538,49 +538,24 @@ class AReferenceAlwaysLookedForOnlineTests(ws._Stage):
         self.items = [{"todo": "td-a", "project": "p1", "project_title": "Harbour",
                        "text": "Offer the ferry office two meeting times"}]
 
-    def test_a_needs_the_user_item_with_none_in_the_library_gets_its_web_search_kept_online(self) -> None:
-        tools = wr._FakeTools()
-        model = wr._Steps(
-            wr._said(json.dumps({"items": [{"id": "td-a", "result": "needs the user", "why": "the times are theirs",
-                                            "where": "", "references": [], "no_reference_why": "no reference found"}]})),
-            wr._said("", [ToolCall(id="f1", name="web_search", arguments={"query": "short reply offering times"})]),
-            wr._said("", [ToolCall(id="f2", name="fetch_url", arguments={"url": wr.PAGE["url"]})]),
-            wr._said(json.dumps({"items": [{"id": "td-a", "search": "short reply offering times",
-                                            "url": wr.PAGE["url"], "title": wr.PAGE["title"], "verdict": "fits",
-                                            "why": "a short reply to an office", "borrows": "its four parts",
-                                            "tags": wr.TAGS}]})))
-        out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
-                                                                               library=self.library)
-        self.assertEqual([one.task for one in model.asked][1:], ["work_small_reference"] * 3,
-                         "the follow-up made for an item that needs the user")
-        self.assertIn("no reference found", model.asked[1].messages[0]["content"], "why the library's did not fit")
-        result = out["results"][0]
-        self.assertEqual(result["result"], "needs the user")
-        self.assertEqual([one["source"] for one in result["references"]["used"]], ["online"])
-        self.assertEqual([one["where"] for one in self.library.online_entries()], [wr.PAGE["url"]],
-                         "kept as an online find")
-
-    def test_none_with_no_search_is_not_taken(self) -> None:
+    def test_none_with_no_search_is_not_taken_and_the_item_is_not_held(self) -> None:
         tools = wr._FakeTools()
         model = wr._Steps(
             wr._said(json.dumps({"items": [{"id": "td-a", "result": "draft ready", "why": "drafted", "where": "",
-                                            "references": [], "no_reference_why": "nothing like it"}]})),
-            wr._said(json.dumps({"items": [{"id": "td-a", "none_why": "nothing like it exists"}]})))
+                                            "references": [], "no_reference_why": "nothing like it"}]})))
         out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
                                                                                library=self.library)
         result = out["results"][0]
-        self.assertEqual(tools.searched, [], "it never searched")
-        self.assertNotIn("none", result["references"], "a reason none was found, said without looking: not taken")
-        self.assertEqual(result["references"]["library_why"], "nothing like it")
-        self.assertEqual(result["result"], "needs the user")
-        self.assertIn("no reference was judged", result["why"])
+        self.assertEqual(len(model.asked), 1, "no follow-up call")
+        self.assertEqual(result["result"], "draft ready", "never held for want of a reference")
+        self.assertEqual(result["references"]["used"], [])
 
-    def test_the_sessions_gate_holds_the_same(self) -> None:
+    def test_the_sessions_judge_takes_no_none_without_a_search(self) -> None:
         from personalized_agent.agent.work_stage import references as refs
         book = {}
         judge = refs.ReferenceJudge(book, SimpleNamespace(searched=[], guard=None), Path(self.agent.dir), lambda: None)
         self.assertIn("search the web first", judge({"none_found": "nothing like it"})["error"])
-        self.assertEqual(refs.ready(book), "no reference was judged yet")
+        self.assertNotIn("none", book)
 
 
 if __name__ == "__main__":

@@ -23,8 +23,8 @@
 <!-- THE CHAT IN THE SIDE PANEL (the user, 2026-11-16): what is said here, under the waiting ones - kept apart
      from what is drawn again, so a word being written is never lost. -->
 <div id="side-chat-log" class="side-chat-log" aria-live="polite" data-view="chat"></div>
-<!-- THE NOTIFICATIONS, PULLED DOWN OVER THE CHAT (notes.js sideNotesOpen; the user, 2026-12-06: "notification作为sidepanel上
-     一个下拉框"): their cards and what was said of them, a log of their own - put into the part under the panel's head. -->
+<!-- THE NOTIFICATIONS' HISTORY (notes.js sideNotesOpen): their cards and what was said of them, a log of their own -
+     put into the box the watermelon opens (#side-notes-body). -->
 <div id="side-notes-log" class="side-chat-log side-notes-log" aria-live="polite" data-view="notes"></div>
 <!-- THE PICTURE BESIDE THE ANSWER (side-visual.js): opened only when an answer has one. -->
 <!-- THE SECOND LAYER, LEFT OF THE CHAT (notes.js sideDrawer; the user, 2026-11-16: "允许我再展开一层sidebar（放在原先sidebar
@@ -33,21 +33,26 @@
 <aside id="side-visual" class="side-visual" hidden>
   <div class="side-visual-head"><strong id="side-drawer-title"></strong>
     <button type="button" class="report-drawer-close" id="side-visual-close" aria-label="Close">×</button></div>
-  <div id="side-visual-body" class="side-visual-body" data-drawer="picture"></div>
   <div id="side-drawer-images" class="side-visual-body side-drawer-images" data-drawer="images" hidden></div>
   <div id="side-drawer-told" class="side-visual-body side-drawer-told" data-drawer="told" hidden></div>
   <!-- THE INSTRUCTIONS, OUT TO THE LEFT OF THE PANEL, JOINED TO IT (notes.js sideHandedPane). -->
   <div id="side-drawer-handed" class="side-visual-body side-drawer-handed" data-drawer="handed" hidden></div>
   <!-- WHAT WAITS FOR YOUR CLICK (notes.js sideActionsDraw; the user, 2026-11-22: "sidebar上专门有个小panel ... 里面是pending的
        按钮请求 (给出context和原因)"): every sign-in, purchase and the like the agent asks - approved or declined here alone. -->
-  <!-- WHAT WAS COLLECTED (notes.js sideCollectionsDraw; the user, 2026-11-22: "每个message都可以add to collection, 侧边栏有个
-       collections按钮"): the newest first, each with its link - beside the Approvals tab; with what the app's Collections
-       tab had (gone, item 13): a search, Remove, and its groups. -->
-  <div id="side-drawer-collections" class="side-visual-body side-drawer-collections" data-drawer="collections" hidden></div>
 </aside>
+<!-- RIGHT ABOVE THE CHAT'S BOX, NO ROOM OF ITS OWN: the notifications' history waits here till the panel is drawn,
+     then is moved into the chat's place (renderNotes: a view over the whole chat). What pops is a message at the
+     chat's end (notes.js sidePopNext). -->
+<div id="side-notes-anchor" class="side-notes-anchor">
+  <!-- NO HEAD OF ITS OWN (the user, 2026-12-18: "我说的整个notifications 都不要"): shut by the watermelon pressed again,
+       Esc, or a message sent (notes.js sideNotesDropStart, sideSend). -->
+  <div id="side-notes-history" class="side-notes-history" role="dialog" aria-label="Notifications" hidden>
+    <div class="side-notes-body" id="side-notes-body"></div>
+  </div>
+</div>
 <form id="side-compose" class="side-compose" autocomplete="off">
   <!-- ONE CHAT (the user, 2026-12-06: "你把notification和instruction panel取消，就留一个chat"): no views to choose - the
-       notifications pulled down from the panel's head (notes.js sideNotesOpen), what is typed said in the chat. -->
+       notifications' history opened from the watermelon (notes.js sideNotesOpen), what is typed said in the chat. -->
   <!-- SENT WHILE WHAT IS ABOVE IT IS NOT ANSWERED YET (notes.js sideQueueDraw): each waiting its turn, dimmed, with its x -
        moved to the chat's end, under its last line. -->
   <div id="side-queue" class="side-queue" hidden></div>
@@ -60,15 +65,15 @@
   <div id="side-files" class="side-files" hidden></div>
   <!-- "+" ON THE BOX'S OWN LINE (the user, 2026-11-16: "这个+ 放在chat同一行"). -->
   <button type="button" id="side-attach" class="side-tool" title="Add a file or picture" aria-label="Add a file or picture">+</button>
-  <!-- A CHAT OF ITS OWN, IN A WINDOW OF ITS OWN (notes.js; ui/desktop.py chat_pop; the user, 2026-12-06: "加一个按钮打开chat" -
-       "一个新的、分开的对话"): a tab above the box at the panel's right, left of the chat's scrollbar (styles.css, notes.js sideBarWidth;
-       2026-12-08: "放在side panel的右边" - "还在输入框上面，只是不要像之前一样挡住右侧的拉动条"). -->
-  <button type="button" id="side-chat-pop" class="side-tool side-chat-pop" title="Open a chat of its own in a window"
-    aria-label="Open a chat of its own in a window"><!-- AS LARGE AS THE WORK TAB'S BRIEFCASE (the user, 2026-12-07: "这个里面的
-    图案太小了，要和work panel的图案一样大"): one bubble over the same 3-21 x 4-20 of the grid, the same 2 wide line - the
-    arrow beside it, which had squeezed it to 14 x 13, gone. --><svg viewBox="0 0 24 24" width="16" height="16"
-    aria-hidden="true"><path d="M5 4.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-4.5 3.5v-3.5H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
-    fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+  <!-- THE NOTIFICATIONS' WATERMELON, WHERE THE CHAT WINDOW'S BUTTON WAS (notes.js sidePopQueue, sideNotesOpen; the user,
+       2026-12-13: "右下角变成一个西瓜的logo, 有notification的时候从logo里弹出来 ... 我点击西瓜logo, 会弹出现在的notification
+       channel"): each notification pops from it for a minute; pressed, their history. Its number: those popped while
+       the user was away from the computer, till the history is opened. Above the box at the panel's right, left of the
+       chat's scrollbar, as that button stood (styles.css, notes.js sideBarWidth; 2026-12-08: "不要像之前一样挡住右侧的拉动条").
+       THE CHAT WINDOW'S BUTTON ("Open a chat of its own in a window") is in the rail now, above Main panel (sideGrip). -->
+  <button type="button" id="side-notes-logo" class="side-tool side-notes-logo" title="Notifications" aria-label="Notifications"
+    aria-expanded="false" aria-controls="side-notes-history"><img src="/api/avatar/icon.png?size=80" alt="" draggable="false"><span
+    class="side-notes-logo-count" id="side-notes-logo-count" hidden></span></button>
   <input type="file" id="side-file" multiple hidden>
   <textarea id="side-input" rows="1" placeholder="Message your agent"></textarea>
   <button type="submit" class="small" id="side-send">Send</button>
@@ -87,7 +92,6 @@
 <script src="/goto.js"></script>
 <script src="/sign-in-link.js"></script>
 <script src="/side-visual.js"></script>
-<script src="/side-board.js"></script>
 <script src="/play-sound.js"></script>
 <script src="/play-regions.js"></script>
 <script src="/play-sky.js"></script>

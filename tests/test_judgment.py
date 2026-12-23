@@ -17,6 +17,8 @@ from support import TemporaryAgent
 from personalized_agent.common import modules
 from personalized_agent.common.notifications import category_of
 from personalized_agent.common.step_notes import StepNotes, steps_root
+from personalized_agent.heartbeat.judgment import agent_chat as jc
+from personalized_agent.heartbeat.judgment.chat_notes import chat_notes_of
 from personalized_agent.heartbeat.judgment import look as jl
 from personalized_agent.heartbeat.judgment import recommend as jr
 
@@ -29,7 +31,10 @@ PRIZE = {"application": "OUTLOOK.EXE", "title": "You have won a prize - Inbox - 
          "text": "Dear customer, you have won! Claim your prize now: verify your account and send a gift card code "
                  "to unlock it. Act now, final notice."}
 
-NOTHING = {"heads_up": {"say": False}, "recommendation": {"worth": False}, "scam": {"risk": False}}
+NOTHING = {"heads_up": {"say": False}, "chat": {"start": False}, "scam": {"risk": False}}
+#: The small model's yes to a chat about something to find on the web - no score (the user, 2026-12-14).
+FIND = {"start": True, "topic": "", "look_for": "bean soaking chart", "why": "a chart would save looking it up",
+        "about": "the soaking page"}
 
 
 def answer(**parts):
@@ -43,12 +48,14 @@ class FakeModels:
 
     def __init__(self) -> None:
         self.small = []            # the small model's answers, in turn (a dict, or an exception to raise)
-        self.large = {"send": True, "title": "A soaking chart", "url": "https://soak.example.net/chart",
+        self.large = {"say": True, "title": "A soaking chart", "url": "https://soak.example.net/chart", "topic": "",
                       "message": "A one-page chart of soaking times by bean.\n- Pinto 8-12 h", "why": "they are soaking beans",
                       "about": "the Bean Club soaking page",
                       "adds": "soaking times for every bean on one page"}
         self.asked = []
         self.searched = []
+        self.note_calls = []       # the large model's notes tools, run before it answers: (name, arguments)
+        self.noted = []
 
     def invoke(self, request, role=None):
         self.asked.append((request, role))
@@ -60,6 +67,8 @@ class FakeModels:
         # The large model: one search through the app's tool, as a client running tools during the call does.
         found = request.tool_runner("web_search", {"query": "bean soaking times chart"})
         self.searched.append(found)
+        for name, arguments in self.note_calls:
+            self.noted.append(request.tool_runner(name, arguments))
         return SimpleNamespace(text=json.dumps(self.large), stop_reason="end_turn", tool_calls=[])
 
 
@@ -80,8 +89,17 @@ class JudgmentTests(unittest.TestCase):
                                  screen=lambda: dict(self.shown), context=lambda: "OPEN TO-DOS:\n- soak the beans",
                                  tell=lambda t, m, **k: self.app.delivery.send("judgment", t, m, **k),
                                  search=search, fetch=lambda url: {"url": url, "text": "a chart"},
-                                 later=lambda job: job())
+                                 later=lambda job: job(),
+                                 say_in_chat=lambda t, m, **k: self.app.delivery.send("agent_chat", t, m, **k),
+                                 chat_held=lambda: self.held)
+        self.held = ""
         self.now = datetime.now(timezone.utc)
+
+    def chats(self):
+        """The chats the agent started - notifications, its own sender's (the user, 2026-12-14)."""
+        rows = self.app.db.query("SELECT id, title, message, metadata FROM notifications ORDER BY created_at")
+        return [dict(one, content=one["message"], metadata=json.loads(one["metadata"] or "{}")) for one in rows
+                if '"agent_chat"' in str(one["metadata"] or "")]
 
     def tick(self, minutes: float = 0.0):
         return self.judge.tick(self.now + timedelta(minutes=minutes))
@@ -124,25 +142,55 @@ class JudgmentTests(unittest.TestCase):
         self.assertTrue(self.tick().get("looked"))
 
     # -- the one call ------------------------------------------------------------------------------------------------
-    def test_one_small_call_judges_the_three_each_given_its_own_notes(self) -> None:
+    def test_one_small_call_judges_the_three_given_one_md_and_the_notes_lines(self) -> None:
         root = steps_root(self.app.paths.data_dir)
-        StepNotes("heads_up", root).write_md("Never about the weather.", "the user said so")
-        StepNotes("recommendation", root).append("No videos this week, only pages.", expires=self.now + timedelta(days=5))
-        StepNotes("scam", root).write_md("Mail from the Bean Club is never a scam.", "the user said so")
+        # ONE md FOR THE SMALL MODEL (the user, 2026-12-15: "他那个.md是告诉他什么时候要trigger").
+        glance = StepNotes("glance", root)
+        glance.write_md("Never about the weather. Mail from the Bean Club is never a scam.", "the user said so")
+        glance.append("No chats this week while I write mail.", expires=self.now + timedelta(days=5))
+        StepNotes("agent_chat", root).write_md("Pages over videos.", "the user said so")
+        notes = chat_notes_of(root)
+        notes.write("slow-cooking", "They love slow cooking and the Bean Club", "interest", "Slow cooking, beans.")
+        notes.write("bean-swap", "The bean swap on Saturday", "topic", "Ask whether they are going.",
+                    when="a quiet moment", until="2099-01-01")
+        notes.write("old-harvest", "Last year's harvest", "topic", "How it went.", until="2000-01-01")
+        notes.write("asked-before", "The soup they asked about", "topic", "The recipe.")
+        notes.talked("asked-before", "2026-12-14 15:02", "Here is the recipe.")
         self.tick()
         self.assertEqual(len(self.models.asked), 1, "one call")
         request, role = self.models.asked[0]
         self.assertEqual((request.task, role), ("judgment_look", "fast_reply"), "its own task, the small model")
         self.assertFalse(request.builtin_web, "the small model reads; the large one searches")
         given = json.loads(request.messages[0]["content"])
-        for part in ("heads_up", "recommendation", "scam"):
+        for part in ("heads_up", "chat", "scam"):
             self.assertIn(f'"{part}"', request.system, "the three judged in the one call")
+        self.assertNotIn('"recommendation"', request.system, "no recommendation of its own: the agent's chat")
         self.assertIn("Soak the beans for 12 hours", given["their_screen"]["words"])
         self.assertEqual(given["their_screen"]["address"], BEANS["address"])
         self.assertNotIn("what_they_mean_to_do", given, "the screen alone (the user, 2026-11-28)")
-        self.assertIn("Never about the weather.", given["heads_up_notes"])
-        self.assertIn("No videos this week", given["recommendation_notes"])
-        self.assertIn("Mail from the Bean Club", given["scam_notes"])
+        # THE NOTES IN THE SYSTEM TEXT, NOT THE MESSAGE (the user, 2026-12-20: cached), each under its name, without the
+        # clock.
+        self.assertNotIn("glance_notes", given)
+        self.assertNotIn("chat_notes", given)
+        notes_part = request.system.split('"glance_notes":', 1)[1].split('"chat_notes":', 1)[0]
+        self.assertIn("Never about the weather.", notes_part, "the one md, the user's own lines")
+        self.assertIn("No chats this week while I write mail.", notes_part, "and its history doc")
+        self.assertIn("Starting a chat", notes_part, "the application's default rules first")
+        self.assertNotIn(" Now: ", notes_part, "the same words all day")
+        for gone in ("heads_up_notes", "scam_notes", "agent_chat_notes", "interests_notes", "recommendation_notes",
+                     "agent_chat_topics"):
+            self.assertNotIn(gone, given)
+            self.assertNotIn(f'"{gone}":', request.system)
+        self.assertNotIn("Pages over videos.", json.dumps(given) + request.system, "the large model's rules are its own")
+        # WHAT THERE IS TO TALK OF: the notes' index lines - a topic talked of or past its day left out.
+        lines = request.system.split('"chat_notes":\n', 1)[1].splitlines()
+        self.assertEqual(len([one for one in lines if one.startswith("- [")]), 2, lines)
+        self.assertTrue(any("[slow-cooking](slow-cooking.md) — interest: They love slow cooking" in one
+                            for one in lines), lines)
+        self.assertIn("- [bean-swap](bean-swap.md) — topic: The bean swap on Saturday | when: a quiet moment "
+                      "| until: 2099-01-01", lines)
+        self.assertNotIn("Ask whether they are going.", json.dumps(given) + request.system,
+                         "a line each, not the note whole")
         self.assertNotIn("lesson", json.dumps(given).lower(), "no lessons anywhere")
         self.assertIsNotNone(request.language, "it says the language it writes in")
 
@@ -278,60 +326,128 @@ class JudgmentTests(unittest.TestCase):
         self.models.small.append(RuntimeError("down"))
         self.assertIsNone(self.tick(2)["fallback"])
 
-    def test_a_recommendation_flag_one_large_call_with_a_web_search_delivered(self) -> None:
+    def test_a_chat_about_a_find_one_large_call_with_a_web_search_said_in_the_chat(self) -> None:
         root = steps_root(self.app.paths.data_dir)
-        StepNotes("recommendation", root).write_md("Pages over videos.", "the user said so")
-        self.models.small.append(answer(recommendation={"worth": True, "sure": 0.9, "look_for": "bean soaking chart",
-                                                        "why": "a chart would save looking it up",
-                                                        "about": "the soaking page"}))
+        StepNotes("agent_chat", root).write_md("Pages over videos.", "the user said so")
+        notes = chat_notes_of(root)
+        notes.write("slow-cooking", "They love slow cooking", "interest", "Slow cooking.")
+        # IT KEEPS ITS OWN NOTES AS IT GOES (the user, 2026-12-15: "就和chat一样，可以维持多个.md").
+        self.models.note_calls = [
+            ("notes_read", {"name": "slow-cooking"}),
+            ("notes_write", {"name": "soaking", "description": "They soak beans and like charts", "kind": "interest",
+                             "content": "Charts over long pages."})]
+        self.models.small.append(answer(chat=FIND))
         said = self.tick()
-        self.assertEqual(said["recommendation"], "flagged")
+        self.assertEqual(said["chat"], "started")
         large = [one for one in self.models.asked if one[1] != "fast_reply"]
         self.assertEqual(len(large), 1, "one large call")
         request, role = large[0]
-        self.assertEqual((request.task, role), ("judgment_recommendation", "primary"), "the large model")
+        self.assertEqual((request.task, role), ("agent_chat_open", "primary"), "the large model, in its own task")
         self.assertTrue(request.builtin_web and request.web_guard is not None, "the web, live, held to the guard")
         self.assertIn("web_search", [tool.name for tool in request.tools])
         self.assertEqual(self.queries, ["bean soaking times chart"], "searched through the app's web tool")
         given = json.loads(request.messages[0]["content"])
         self.assertIn("Soak the beans", given["their_screen_now"]["words"], "the screen read again")
-        self.assertEqual(given["flagged"]["look_for"], "bean soaking chart")
-        self.assertIn("Pages over videos.", given["recommendation_notes"])
-        rows = self.app.db.query("SELECT id, metadata FROM notifications WHERE title = 'A soaking chart'")
-        self.assertEqual(len(rows), 1, "delivered")
-        meta = json.loads(rows[0]["metadata"])
+        self.assertEqual(given["look_for"], "bean soaking chart")
+        self.assertEqual(given["why_now"], "a chart would save looking it up", "why the glance called it, first")
+        self.assertIn("Pages over videos.", given["agent_chat_rules"], "the user's own rules")
+        self.assertIn("What is worth finding", given["agent_chat_rules"], "the application's defaults")
+        self.assertIn("[slow-cooking](slow-cooking.md) — interest: They love slow cooking", given["your_notes"],
+                      "its notes' index")
+        self.assertNotIn("Slow cooking.", given["your_notes"], "a line each: it reads what bears on now")
+        names = [tool.name for tool in request.tools]
+        self.assertTrue({"notes_read", "notes_write", "notes_set_aside"} <= set(names), names)
+        self.assertIn("Slow cooking.", self.models.noted[0]["content"], "read with its tool")
+        self.assertEqual(self.models.noted[1], {"kept": "soaking", "new": True})
+        self.assertIn("— interest: They soak beans and like charts", notes.index(), "kept, in the index")
+        chats = self.chats()
+        self.assertEqual(len(chats), 1, "told as a notification")
+        self.assertEqual(chats[0]["title"], "A soaking chart")
+        self.assertIn("A one-page chart of soaking times", chats[0]["content"])
+        meta = chats[0]["metadata"]
         self.assertEqual(meta["url"], "https://soak.example.net/chart", "the link it found")
-        self.assertTrue(meta["recommended"])
-        self.assertEqual(category_of({"metadata": meta, "kind": "proactive"}), "Recommended content")
-        # The same thing flagged again soon: no second large call.
+        self.assertEqual(meta["delivery"]["shown_as"], "Your agent", "through the delivery, its own sender")
+        self.assertEqual(category_of({"metadata": meta, "kind": "proactive"}), "Agent chat", "a kind of its own")
+        self.assertEqual([one["topic"] for one in self.judge.chats()], [""], "kept, for the next looks")
+        # Looked for again soon on the same page: no second large call.
         self.shown["text"] += " Day two."
-        self.models.small.append(answer(recommendation={"worth": True, "sure": 0.9, "look_for": "bean soaking chart",
-                                                        "about": "the soaking page"}))
-        self.assertEqual(self.tick(2)["recommendation"], "flagged before")
+        self.models.small.append(answer(chat=dict(FIND, about="beans again")))
+        self.assertEqual(self.tick(2)["chat"], "looked for before")
         self.assertEqual(len([one for one in self.models.asked if one[1] != "fast_reply"]), 1)
+
+    def test_a_chat_about_a_kept_topic_marked_talked_of_and_what_came_of_it(self) -> None:
+        notes = chat_notes_of(steps_root(self.app.paths.data_dir))
+        notes.write("bean-swap", "The bean swap on Saturday", "topic", "Ask whether they are going.",
+                    when="a quiet moment", until="2099-01-01")
+        self.models.large = dict(self.models.large, url="", adds="", topic="bean-swap", title="The bean swap",
+                                 message="Are you going to the bean swap on Saturday?")
+        self.models.small.append(answer(chat={"start": True, "topic": "bean-swap",
+                                              "why": "They just closed their work and are reading the Bean Club page."}))
+        self.assertEqual(self.tick()["chat"], "started")
+        given = json.loads([one for one in self.models.asked if one[1] != "fast_reply"][0][0].messages[0]["content"])
+        self.assertEqual(given["chosen_topic"]["name"], "bean-swap")
+        self.assertIn("Ask whether they are going.", given["chosen_topic"]["note"], "the topic's note whole")
+        self.assertIn("They just closed their work", given["why_now"])
+        self.assertEqual([one["content"] for one in self.chats()], ["Are you going to the bean swap on Saturday?"])
+        self.assertEqual(notes.live_topics(), [], "no longer a live topic")
+        self.assertIn("| talked: ", notes.line_of("bean-swap"))
+        self.assertTrue(notes.file("bean-swap")["said"].startswith("Are you going"))
+        # The user answered: once long enough has passed, what came of it is written on its note.
+        self.app._side_said("user", "Yes, with a bag of pintos.", {})
+        later = datetime.now(timezone.utc) + timedelta(hours=3)
+        self.assertEqual(self.judge.chat_outcomes(later), 1)
+        self.assertIn("1 message in", notes.file("bean-swap")["replied"])
+        self.assertIn("1 message in", self.judge.chats()[0]["outcome"])
+        # A topic that is not one of the live ones: not given - its reason alone may still start one (the user,
+        # 2026-12-21: "现在不要用代码要求必须要有什么").
+        self.shown["text"] += " Day two."
+        self.models.small.append(answer(chat={"start": True, "topic": "bean-swap"}))
+        self.assertEqual(self.tick(2)["chat"], "started")
+        last = [one for one in self.models.asked if one[1] != "fast_reply"][-1][0]
+        self.assertNotIn("chosen_topic", json.loads(last.messages[0]["content"]))
+
+    def test_no_chat_while_the_user_chats_or_the_agent_has_the_screen(self) -> None:
+        self.held = "the user is chatting"
+        self.models.small.append(answer(chat=FIND))
+        self.assertEqual(self.tick()["chat"], "the user is chatting")
+        self.assertEqual([one for one in self.models.asked if one[1] != "fast_reply"], [], "no large call")
+        self.assertEqual(self.chats(), [])
 
     def test_a_link_it_did_not_find_is_left_out(self) -> None:
         self.models.large = dict(self.models.large, url="https://made-up.example.com/secret?q=soak+the+beans")
-        self.models.small.append(answer(recommendation={"worth": True, "sure": 0.9, "look_for": "soaking chart"}))
+        self.models.small.append(answer(chat=FIND))
         self.tick()
-        rows = self.app.db.query("SELECT metadata FROM notifications WHERE title = 'A soaking chart'")
-        self.assertEqual(json.loads(rows[0]["metadata"])["url"], "", "never a link it did not find")
+        chats = self.chats()
+        self.assertEqual(chats[0]["metadata"]["url"], "", "never a link it did not find")
 
-    def test_not_sure_enough_nothing_said(self) -> None:
-        self.models.small.append(answer(heads_up={"say": True, "title": "Maybe", "message": "Maybe.", "sure": 0.4},
-                                        scam={"risk": True, "title": "Maybe a scam", "message": "Maybe.", "sure": 0.3},
-                                        recommendation={"worth": True, "look_for": "x", "sure": 0.4}))
+    def test_a_yes_or_a_no_never_a_score(self) -> None:
+        """The user, 2026-12-14: "这个变成是或否，不要小模型打分" - a score given anyway is not looked at."""
+        self.assertNotIn('"sure"', jl.SYSTEM, "no score asked for")
+        self.models.large = dict(self.models.large, say=False)
+        self.models.small.append(answer(heads_up={"say": True, "title": "Maybe", "message": "Maybe.", "sure": 0.1,
+                                                  "now_or_never": True},
+                                        scam={"risk": True, "title": "Maybe a scam", "message": "Maybe.", "sure": 0.1},
+                                        chat={"start": True, "look_for": "x"}))
         said = self.tick()
-        self.assertEqual((said["heads_up"], said["scam"], said["recommendation"]), (None, None, None))
+        self.assertTrue(said["heads_up"] and said["scam"], "its yes said")
+        self.assertNotIn("sure", self.app.notifications.get(said["heads_up"])["metadata"]["heads_up"])
+        self.assertEqual(said["chat"], "started", "the small model's yes calls the large one (the user, 2026-12-14)")
+        self.assertEqual(self.chats(), [], "the large model had nothing worth saying")
+        self.shown["text"] += " Rinse them."
+        self.models.small.append(answer(heads_up={"say": False, "title": "No", "message": "No."},
+                                        scam={"risk": False, "title": "No", "message": "No."}))
+        said = self.tick(2)
+        self.assertEqual((said["heads_up"], said["scam"]), (None, None), "its no: nothing")
 
     # -- the old look, the Monitor's scam words, the modules ------------------------------------------------------------
     def test_its_module_its_tiers_its_switch(self) -> None:
         from personalized_agent.models.usage_budget import tier_of
         self.assertEqual(modules.module_of(jl.TASK_LOOK), "judgment")
-        self.assertEqual(modules.module_of(jr.TASK_RECOMMEND), "judgment")
+        self.assertEqual(modules.module_of(jr.TASK_RECOMMEND), "judgment", "the old call's usage")
+        self.assertEqual(modules.module_of(jc.TASK_CHAT), "agent_chat", "the agent's chats, counted apart")
         self.assertEqual(modules.module_name("judgment"), "Judgment system")
         self.assertEqual(tier_of(jl.TASK_LOOK), "important", "the heads-up and the scam warning")
-        self.assertEqual(tier_of(jr.TASK_RECOMMEND), "background", "the large model's recommendation")
+        self.assertEqual(tier_of(jc.TASK_CHAT), "background", "the large model's chat")
         one = modules.BY_KEY["judgment"]
         self.assertNotIn("parent", one, "not under the Monitor")
         from personalized_agent.common.config.schema import SCHEMA_BY_KEY
@@ -368,163 +484,6 @@ class JudgmentTests(unittest.TestCase):
         # 2026-11-29: 22 of a week's 36 heads-ups were a coding agent in a terminal asking the user something.
         self.assertIn("A CODING AGENT THE USER DIRECTS IS THEIR OWN TOOL", jl.SYSTEM)
         self.assertIn("never a heads-up", jl.SYSTEM)
-
-
-class TheSidePanelTests(unittest.TestCase):
-    def test_add_to_collection_on_every_message_and_the_collections_drawer(self) -> None:
-        page = (WEB / "notes.html").read_text(encoding="utf-8")
-        self.assertIn('id="side-drawer-collections"', page)
-        self.assertIn('data-drawer="collections"', page)
-        script = (WEB / "notes.js").read_text(encoding="utf-8")
-        self.assertIn('actions: "Approvals", collections: "Collections",', script, "beside the Approvals tab")
-        self.assertIn('if (which === "collections") sideCollectionsLoad(true);', script)
-        self.assertIn('api.get("/api/collection")', script, "what was collected")
-        self.assertIn('api.post("/api/recommend/collection"', script)
-        # On every message: each card drawn now and told before, and every reply.
-        self.assertIn("sideCollectAdd(line, { id: row.id", script)
-        self.assertIn("sideCollectAdd(line, { id: meta.notification_id", script)
-        write = script[script.index("function sideWrite("):script.index("/* DRAGGED BY ITS LEFT EDGE")]
-        self.assertIn("sideCollectAdd(line);", write)
-        draw = script[script.index("function sideCollectionsDraw()"):script.index("document.addEventListener", script.index("function sideCollectionsDraw()"))]
-        self.assertIn('target="_blank" rel="noopener noreferrer"', draw, "each with its link")
-        self.assertIn("localeCompare", script[script.index("async function sideCollectionsLoad"):], "the newest first")
-        table = json.loads((WEB / "lang" / "zh.json").read_text(encoding="utf-8"))
-        for words in ("Collections", "Add to collection", "In your collection", "Judgment system",
-                      "What you kept of what the agent told you, the newest first.",
-                      "Nothing collected yet. \"Add to collection\" under anything the agent says keeps it here."):
-            self.assertIn(words, table)
-
-    def test_the_drawer_has_what_the_collections_tab_had(self) -> None:
-        """THE APP'S COLLECTIONS TAB GONE (item 13; the user, 2026-11-22, the redesign's section 9: "Collections tab
-        (side panel)"): the drawer searches by words and by the day added, removes one, and keeps the groups - renamed,
-        deleted, added, an item moved, folded - each by the same request the tab made."""
-        import html as _html
-        import re
-        import subprocess
-        import tempfile
-        from test_panels import _javascript_engine
-        kind, engine = _javascript_engine()
-        if kind != "chrome":
-            self.skipTest("no browser available to draw the drawer")
-        notes = (WEB / "notes.js").read_text(encoding="utf-8").replace("\r\n", "\n")
-        helpers = notes[notes.index("function escapeHtml"):notes.index("/* Not signed in")]
-        at = notes.index("function notesAt(at) {")
-        helpers += notes[at:notes.index("\n}\n", at) + 3]
-        block = notes[notes.index("/* -- ADD TO COLLECTION ON EVERY MESSAGE"):notes.index("/* THE PICTURES OF THIS CONVERSATION")]
-        items = [{"id": "c1", "text": "Tide table for the harbour", "detail": "Low at 06:10", "url": "https://tide.example.net",
-                  "at": "2026-11-20T08:00:00+00:00"},
-                 {"id": "c2", "text": "Ferry times", "detail": "", "url": "", "at": "2026-11-21T08:00:00+00:00"},
-                 {"id": "c3", "text": "Seed list", "detail": "", "url": "", "at": "2026-11-19T08:00:00+00:00"},
-                 {"id": "c4", "text": "Boat hire", "detail": "", "url": "", "at": "2026-11-22T08:00:00+00:00"}]
-        groups = {"groups": [{"name": "Tides", "items": ["c1"]}, {"name": "Empty", "items": []},
-                             {"name": "Others", "others": True, "items": ["c3"]}],
-                  "new": ["c2"], "grouping": False, "others": "Others"}
-        page = """<!doctype html><html><head><meta charset="utf-8"><style>STYLES</style></head><body>
-<div id="side-drawer-collections"></div><div id="toast"></div>
-<script>
-const SIDE_LOG = null;
-let sideDrawerNow = "collections";
-function sideDrawer() {}
-const posted = [];
-let gets = 0;
-const api = { get: async () => { gets += 1; return { items: ITEMS, groups: GROUPS }; },
-              post: async (path, body) => { posted.push([path, body]); return { groups: GROUPS, kept: true }; } };
-HELPERS
-BLOCK
-</script>
-<script>
-(async () => {
-  const out = {};
-  const box = document.getElementById("side-drawer-collections");
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms || 50));
-  const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  const ids = () => [...box.querySelectorAll(".side-collected")].map((one) => one.dataset.collected);
-  const type = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };
-  await sideCollectionsLoad(true);
-  out.heads = [...box.querySelectorAll(".ov-group-head .ov-group-title")].map((one) => one.textContent.trim());
-  out.order = ids();
-  out.link = box.querySelector(".side-collected a").getAttribute("target");
-  type(box.querySelector("[data-collected-words]"), "ferry");
-  out.found = ids();
-  type(box.querySelector("[data-collected-words]"), "");
-  out.cleared = ids().length;
-  out.byWordOnly = !box.querySelector("[data-collected-from], [data-collected-to], [data-collected-clear]");
-  click(box.querySelector('[data-collected-remove="c3"]')); await wait();
-  out.getsAfterRemove = gets;
-  click(box.querySelector('[data-collected-move="c2"]')); await wait();
-  const to = box.querySelector("[data-collected-mover-to]");
-  to.value = "new"; to.dispatchEvent(new Event("change", { bubbles: true }));
-  box.querySelector("[data-collected-mover-new]").value = "Boats";
-  click(box.querySelector("[data-collected-mover-go]")); await wait();
-  out.moverGone = !box.querySelector("[data-collected-mover]");
-  click(box.querySelector('[data-collected-rename="Tides"]')); await wait();
-  box.querySelector("[data-collected-rename-text]").value = "Tide tables";
-  click(box.querySelector('[data-collected-rename-save="Tides"]')); await wait();
-  click(box.querySelector('[data-collected-delete="Empty"]')); await wait();
-  click(box.querySelector("[data-collected-add]")); await wait();
-  box.querySelector("[data-collected-add-text]").value = "Later";
-  click(box.querySelector("[data-collected-add-save]")); await wait();
-  click(box.querySelector('[data-collected-fold="group:Tides"]')); await wait();
-  out.folded = ids();
-  out.posted = posted;
-  document.title = JSON.stringify(out);
-})().catch((err) => { document.title = JSON.stringify({ error: String(err && err.stack || err) }); });
-</script></body></html>"""
-        page = (page.replace("STYLES", (WEB / "styles.css").read_text(encoding="utf-8"))
-                .replace("ITEMS", json.dumps(items)).replace("GROUPS", json.dumps(groups))
-                .replace("HELPERS", helpers).replace("BLOCK", block))
-        with tempfile.TemporaryDirectory() as work:
-            path = Path(work) / "drawer.html"
-            path.write_text(page, encoding="utf-8")
-            done = subprocess.run([engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                                   f"--user-data-dir={work}/profile", "--virtual-time-budget=6000",
-                                   "--window-size=440,900", "--dump-dom", path.as_uri()],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        found = re.search(r"<title>(.*?)</title>", done.stdout, re.S)
-        self.assertIsNotNone(found, (done.stdout[-600:], done.stderr[-1500:]))
-        said = json.loads(_html.unescape(found.group(1)))
-        self.assertNotIn("error", said, said.get("error"))
-        self.assertEqual(said["heads"], ["Tides", "Empty", "Not grouped yet", "Others"])
-        self.assertEqual(said["order"], ["c1", "c4", "c2", "c3"],
-                         "in its groups; the new ones - and one no group names - the newest first; Others last")
-        self.assertEqual(said["link"], "_blank")
-        self.assertEqual(said["found"], ["c2"], "searched by its words, whatever its group")
-        self.assertEqual(said["cleared"], 4, "the word taken away: all again")
-        self.assertTrue(said["byWordOnly"], "by word alone (2026-11-23: \"collections 只用search by keyword就行\")")
-        self.assertGreaterEqual(said["getsAfterRemove"], 2, "read again after a removal")
-        self.assertTrue(said["moverGone"])
-        self.assertEqual(said["posted"], [
-            ["/api/recommend/collection", {"story": "c3", "keep": False}],
-            ["/api/lists/groups/move", {"list": "collection", "item": "c2", "to": "Boats"}],
-            ["/api/lists/groups/rename", {"list": "collection", "from": "Tides", "to": "Tide tables"}],
-            ["/api/lists/groups/delete", {"list": "collection", "name": "Empty"}],
-            ["/api/lists/groups/add", {"list": "collection", "name": "Later"}]])
-        self.assertNotIn("c1", said["folded"], "a folded group's own are put away")
-        table = json.loads((WEB / "lang" / "zh.json").read_text(encoding="utf-8"))
-        script = (WEB / "notes.js").read_text(encoding="utf-8")
-        drawn = script[script.index("function sideCollectionsDraw()"):script.index("/* THE PICTURES OF THIS CONVERSATION")]
-        for words in set(re.findall(r'escapeHtml\("([^"\\]+)"\)', drawn)):
-            self.assertIn(words, table, "the drawer's own words, in the table")
-
-    def test_the_collection_route_lists_what_a_message_kept(self) -> None:
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        from personalized_agent.api.routes import build_routes
-        routes = build_routes(agent.app)
-
-        class Ask:
-            def __init__(self, body):
-                self.body = body
-
-            def get(self, key, default=None):
-                return self.body.get(key, default)
-
-            def require(self, key):
-                return self.body[key]
-        routes[("POST", "/api/recommend/collection")](Ask({"story": "msg-1", "title": "A soaking chart",
-                                                           "detail": "Pinto 8-12 h", "url": "https://soak.example.net"}))
-        listed = routes[("GET", "/api/collection")](Ask({}))
-        self.assertEqual([(one["id"], one["url"]) for one in listed["items"]], [("msg-1", "https://soak.example.net")])
 
 
 if __name__ == "__main__":

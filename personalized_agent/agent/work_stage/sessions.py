@@ -190,9 +190,10 @@ class WorkSessions:
         words = RESUME_WORDS
         try:
             from ..work.runner import restart_words
-            run = getattr(getattr(self.engine, "work", None), "run", None)
+            work = getattr(self.engine, "work", None)
+            run = getattr(work, "run", None)
             if callable(run):
-                words = restart_words(RESUME_WORDS, run(str(session.get("run") or "")))
+                words = restart_words(RESUME_WORDS, run(str(session.get("run") or "")), getattr(work, "db", None))
         except Exception:
             log.debug("what a cut-off run was given could not be read", exc_info=True)
         said = self.engine.carry_on(dict(session), words, bool(session.get("urgent")))

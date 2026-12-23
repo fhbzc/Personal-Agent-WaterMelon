@@ -75,39 +75,15 @@ class ThePageTests(unittest.TestCase):
                           "no dot from a line drawn")
         self.assertIn(".side-unread-line", (WEB / "styles.css").read_text(encoding="utf-8"))
 
-    def test_back_to_notifications_after_twenty_minutes_unused_with_the_panel_out(self) -> None:
+    def test_never_opened_by_itself_after_the_chat_is_unused(self) -> None:
+        """Till 2026-12-13 the notifications were pulled down by themselves after 20 minutes of the chat unused. Their
+        pull-down is gone (the user, 2026-12-13: "我现在要把notification panel去掉"): each pops from the watermelon as it
+        comes, so nothing counts the chat's time unused, nor opens them - and the count's log has no route."""
         page = (WEB / "notes.js").read_text(encoding="utf-8")
-        self.assertIn("SIDE_UNUSED_MS = 20 * 60 * 1000", page)
-        body = page[page.index("async function sideUnusedTick"):page.index("sideEvery(sideUnusedTick")]
-        self.assertIn("if (!sideUnusedCounting) return;", body)
-        counting = page[page.index("function sideUnusedNow"):page.index("function sideUnusedSettle")]
-        self.assertIn("!sidePanelAway()", counting, "only with the panel out")
-        # PULLED DOWN BY ITSELF, AND THAT CAN BE TURNED OFF (the user, 2026-12-06: "也有自动展开功能（可以关掉）").
-        self.assertIn("sideNotesDrop.auto && !sideNotesDrop.open", counting)
-        # NOT AT THE COMPUTER OR NOT, NOR THE POINTER PASSING (the user, 2026-12-03: "要不不要这个设定吧"; "仅仅是鼠标移动到
-        # sidebar上不停止自动切换notification计时").
-        self.assertNotIn('api.get("/api/side/idle")', body)
-        self.assertIn('["pointerdown", "wheel", "keydown", "input"].forEach', page)
-        # WHAT SET IT BACK, AND EACH TURN, IN A DEBUGGER BUILD'S LOG ONLY ("想确认到底是哪一下清零的...这个可以的").
-        say = page[page.index("function sideUnusedSay"):page.index("async function sideUnusedTick")]
-        self.assertIn("SIDE_TRAIL_ON !== true) return;", say)
-        self.assertIn("sideUnusedSay(`turned to Notifications", body)
-        # PUT AWAY AND BROUGHT BACK, THE COUNT KEPT, THE TIME AWAY NOT COUNTED ("collapose/extend 侧边栏，不取消计时，只是
-        # collapose状态的时间不计入计时") - side_unused_count.js runs it.
-        import shutil
-        import subprocess
-        if shutil.which("node"):
-            done = subprocess.run(["node", str(Path(__file__).resolve().parent / "side_unused_count.js"),
-                                   str(WEB / "notes.js")], capture_output=True, text=True, encoding="utf-8", timeout=60)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(done.stdout.split(), ["kept", "across:", "true", "set", "back", "by", "a", "press:", "true"])
-        routes = (WEB.parent / "routes.py").read_text(encoding="utf-8")
-        self.assertIn('routes.pop(("POST", "/api/side/unused_trail"), None)', routes)
-        self.assertIn("sideAutoTurn()", body, "seen to turn (2026-12-03: 自动切回要加个动画)")
-        self.assertIn("side-notes-dropping", (WEB / "styles.css").read_text(encoding="utf-8"))
-        turn = page[page.index("function sideAutoTurn"):page.index("sideEvery(sideUnusedTick")]
-        self.assertIn('sideNotesOpen(true, "the chat unused")', turn)
-        self.assertIn("side-input", body, "never with words not sent")
+        for gone in ("SIDE_UNUSED_MS", "sideUnusedTick", "sideAutoTurn", "sideUnusedSay", "pa.sideNotesAuto"):
+            self.assertNotIn(gone, page)
+        self.assertNotIn("side-notes-dropping", (WEB / "styles.css").read_text(encoding="utf-8"))
+        self.assertNotIn("/api/side/unused_trail", (WEB.parent / "routes.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

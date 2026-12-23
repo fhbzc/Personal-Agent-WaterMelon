@@ -33,7 +33,8 @@ class TheDefaultsTests(unittest.TestCase):
         given = notes.context()
         self.assertLess(given.index("default rules"), given.index("Never at night."))
         self.assertIn("the user's own, over the defaults", given)
-        self.assertIn("the user's own lasting rules > the application's default rules", given)
+        self.assertIn("the user's own lasting rules > what the reflection learned", given)
+        self.assertIn("> the application's default rules", given)
 
     def test_each_default_file_is_a_steps_md(self) -> None:
         from personalized_agent.common.step_notes import STEPS
@@ -52,26 +53,31 @@ class TheDefaultsTests(unittest.TestCase):
         ctx = SimpleNamespace(data_dir=self.data)
         self.assertFalse(m10.run(ctx)["written"])
         self.assertFalse(m11.run(ctx)["written"])
-        self.assertEqual(StepNotes("recommendation", steps_root(self.data)).md(), "")
+        self.assertFalse((steps_root(self.data) / "recommendation" / "recommendation.md").exists())
 
     def test_what_they_wrote_taken_back_out_unless_changed(self) -> None:
         from personalized_agent.migrations import m0010_recommendation_rules as m10
         from personalized_agent.migrations import m0011_thing_notification_rules as m11
         from personalized_agent.migrations import m0014_defaults_out_of_users_md as m14
+        from personalized_agent.migrations import m0019_chat_notes as m19
+        from personalized_agent.heartbeat.judgment.chat_notes import chat_notes_of
         root = steps_root(self.data)
-        StepNotes("recommendation", root).write_md(m10.RULES + "\nPages over videos.", "as m0010 wrote it")
+        # The recommendation's md, a step no more (2026-12-15): left to m0019, which leaves m0010's block out.
+        (root / "recommendation").mkdir(parents=True)
+        (root / "recommendation" / "recommendation.md").write_text(m10.RULES + "\nPages over videos.", encoding="utf-8")
         StepNotes("notification_model", root).write_md(m11.NOTIFY_RULES, "as m0011 wrote it, nothing of theirs")
         changed = m11.WORK_RULES.replace("a week for a paper", "two weeks for a paper")
         StepNotes("work_scheduler", root).write_md(changed, "changed since by the user")
         said = m14.run(SimpleNamespace(data_dir=self.data))
-        self.assertEqual(sorted(said["taken_out"]), ["notification_model", "recommendation"])
+        self.assertEqual(sorted(said["taken_out"]), ["notification_model"])
         self.assertEqual(said["changed_so_kept"], ["work_scheduler"])
-        self.assertEqual(StepNotes("recommendation", root).md(), "Pages over videos.", "theirs kept")
         self.assertEqual(StepNotes("notification_model", root).md(), "")
         self.assertIn("two weeks for a paper", StepNotes("work_scheduler", root).md(), "changed: the user's own now")
-        self.assertTrue(StepNotes("recommendation", root).md_history()[-1]["kept"], "the version before kept")
+        self.assertTrue(StepNotes("notification_model", root).md_history()[-1]["kept"], "the version before kept")
         again = m14.run(SimpleNamespace(data_dir=self.data))
         self.assertEqual(again["taken_out"], [], "once")
+        m19.run(SimpleNamespace(data_dir=self.data))
+        self.assertEqual(chat_notes_of(root).file("what-to-find")["content"], "Pages over videos.", "theirs kept")
 
 
 class _Store:

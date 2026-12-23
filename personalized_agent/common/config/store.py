@@ -263,6 +263,8 @@ class ConfigStore:
     #: ``listener_website_integrations_enabled`` switched what the browser
     #: extension reported; the extension was removed, so it switches nothing.
     RETIRED = ("listener_only_what_is_on_screen",
+               # No chat shortcut: the chat is the side panel, at its keys (the user, 2026-12-22).
+               "shortcut_open_chat",
                "listener_website_integrations_enabled",
                # Delegate work is always there: not a setting (the user, 2026-10-14).
                "delegate_in_explorer", "delegate_beside_selection",
@@ -273,7 +275,17 @@ class ConfigStore:
                # "默认值改成5秒。不要作为用户设置（删掉这个），就写死").
                "listener_screen_interval_seconds",
                # A coding assistant's turn is kept whole (the user, 2026-12-02: "claude的回复和我的打的话要全读").
-               "listener_assistant_max_chars")
+               "listener_assistant_max_chars",
+               # Other applications pushing events in went with the application protocol (the user,
+               # 2026-12-16: "删掉吧"), and the switch for them with it.
+               "listener_integrations_enabled",
+               # Where a mail or an event the agent makes is opened is found from what the user uses, never set
+               # (the user, 2026-12-20: "那就都auto好了，直接删掉" - agent/work/handed.py `where`).
+               "mail_app", "mail_account", "calendar_app",
+               # The small screen's cut-out shortcut went with the small screen (2026-12-21).
+               "shortcut_board_snip",
+               # The lessons' own switch went with the lessons engine (the user, 2026-12-21: "删掉吧").
+               "module_learning_enabled")
 
     def _save(self) -> None:
         # THE WRITE AND THE MOVE UNDER THE LOCK, not only the reading of the

@@ -1,6 +1,5 @@
 """The report's asks (the user, 2026-11-22): what was done looked for further back than the thing; every unanswered
-ask a weak no - an important one asked at most twice more, then "unconfirmed" and never asked again; a reminder for
-the user alone set, not held; each event in the chat with where it came from and what the agent made for it.
+ask a weak no - an important one asked at most twice more, then "unconfirmed" and never asked again; each event in the chat with where it came from and what the agent made for it.
 Everything here is made up.
 
 THE DAY'S PLAN'S PARTS WENT WITH IT (the user, 2026-11-23: "好的" to deleting the old daily agenda): its checks
@@ -95,58 +94,13 @@ class QuickInTheChatTests(unittest.TestCase):
         self.assertIn('data-side-answer="${escapeHtml(how)}"', notes)
         self.assertIn('"/api/report/event/answer"', notes)
         self.assertIn("Open what it handed you", notes)
-        self.assertIn("const SIDE_REACTIONS_SHOWN = false;", notes)
-        self.assertIn('${(row.ownReplies.length && !row.answered) || sideReportWhole(row) || (typeof sideItemsAnswered === "function" && sideItemsAnswered(row, kind)) ? "" : '
-                      'sideCardQuickHtml(row, kind)}', notes)
-        self.assertIn('"Recommended content": ["Useful", "Read it already", "Not interested", "More like this"]', notes)
+        self.assertNotIn("sideReact", notes, "the emoji and the thumbs, taken out whole (2026-12-17)")
+        self.assertIn('${sideReportWhole(row) ? "" : sideCardQuickHtml(row, kind)}', notes)
+        # Words only said are gone (the user, 2026-12-13: "这些的快速回复是不是都没用了").
+        self.assertNotIn("const SIDE_QUICK", notes)
         from personalized_agent.agent import reports
         import inspect
         self.assertIn('extras["asks"]', inspect.getsource(reports.Report._chat_groups))
-
-
-class OwnReminderTests(_Base):
-    def test_a_held_reminder_for_the_user_is_set(self) -> None:
-        carried = []
-        self.app.approvals.carriers["project_set_reminder"] = lambda payload: carried.append(payload)
-        self.app.approvals.hold("project_round", "project_set_reminder", "Harbour permit: remind of the form at 09:30",
-                                {"args": {"at_local": "2099-01-01 09:30"}})
-        self.app.approvals._own_reminders()
-        self.assertEqual(len(carried), 1)
-        self.assertEqual([one for one in self.app.approvals.items() if one["source"] == "held"], [])
-        # (What a step of task_plan.py closed went with it - the user, 2026-11-23: "old的删去".)
-
-    def test_the_real_carrier_gives_the_calendar_a_description(self) -> None:
-        """The user, 2026-11-24: "有bug" - schedule_task refused every held reminder ("a task needs a description")."""
-        asked = []
-        self.app.agent.tools.call = lambda name, args: asked.append(args) or {"task_id": "t1"}  # schedule_task, as the carrier asks it (2026-11-28)
-        self.app.approvals.hold("project_round", "project_set_reminder", "Harbour permit: remind of the form at 09:30",
-                                {"title": "Harbour permit: the form", "args": {"at_local": "2099-01-01 09:30"}})
-        self.app.approvals._own_reminders()
-        self.assertEqual(len(asked), 1)
-        self.assertEqual(asked[0]["title"], "Harbour permit: the form")
-        self.assertTrue(asked[0]["description"].strip(), "a description, never empty")
-        self.assertEqual([one for one in self.app.approvals.items() if one["source"] == "held"], [])
-
-    def test_one_the_calendar_has_already_is_let_go_of_not_kept_waiting(self) -> None:
-        """The user, 2026-11-27: "如果自动加提醒时发现有重复，就不需要审批直接作为done" - one refused as the same at every
-        look stayed open for a week, and the agent kept asking about it."""
-        self.app.agent.tools.call = lambda name, args: {
-            "error": "already on the calendar as “The harbour walk at 6:00”", "same_as": "task_walk"}
-        held = self.app.approvals.hold("project_round", "project_set_reminder", "Harbour walk: remind of it at 17:15",
-                                       {"title": "Harbour walk", "args": {"at_local": "2099-01-01 17:15"}})
-        let_go = self.app.approvals._own_reminders()
-        row = self.app.db.query_one("SELECT status FROM approvals_held WHERE id = ?", (held,))
-        self.assertEqual(row["status"], "done_already")
-        self.assertEqual([one["ref"] for one in let_go], [held])
-        self.assertIn("The harbour walk at 6:00", let_go[0]["why"], "where it is already")
-
-    def test_one_that_failed_otherwise_still_waits(self) -> None:
-        self.app.agent.tools.call = lambda name, args: {"error": "the calendar could not be written"}  # schedule_task, as the carrier asks it (2026-11-28)
-        held = self.app.approvals.hold("project_round", "project_set_reminder", "Harbour walk: remind of it at 17:15",
-                                       {"title": "Harbour walk", "args": {"at_local": "2099-01-01 17:15"}})
-        self.assertEqual(self.app.approvals._own_reminders(), [])
-        row = self.app.db.query_one("SELECT status FROM approvals_held WHERE id = ?", (held,))
-        self.assertEqual(row["status"], "open", "tried again at the next look")
 
 
 class TheWorkApprovesOrDeclinesTests(_Base):
@@ -157,8 +111,8 @@ class TheWorkApprovesOrDeclinesTests(_Base):
         super().setUp()
         from personalized_agent.agent.work.tools import WorkTools
         self.carried = []
-        self.app.approvals.carriers["project_set_reminder"] = lambda payload: self.carried.append(payload)
-        self.held = self.app.approvals.hold("project_round", "project_set_reminder", "Harbour walk: remind at 17:15",
+        self.app.approvals.carriers["add_a_calendar_reminder"] = lambda payload: self.carried.append(payload)
+        self.held = self.app.approvals.hold("trigger", "add_a_calendar_reminder", "Harbour walk: remind at 17:15",
                                             {"args": {"at_local": "2099-01-01 17:15"}}, why="held by its review")
         self.tools = WorkTools(self.app.runtime)
         self.tools.approvals_queue = self.app.approvals

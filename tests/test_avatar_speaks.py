@@ -24,12 +24,14 @@ class _Base(unittest.TestCase):
 
 
 class TheAgentSaysSoTests(_Base):
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_as_a_reply_is_written(self) -> None:
         told = []
         self.app.agent._reply_so_far("t1", "Hello", told.append)
         self.assertEqual(told, ["Hello"])
         self.assertEqual(self.spoken, [agent_core.STREAM_SECONDS])
 
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_not_at_every_word(self) -> None:
         for text in ("H", "He", "Hel", "Hell"):
             self.app.agent._reply_so_far("t1", text, lambda _text: None)
@@ -63,6 +65,7 @@ class TheAgentSaysSoTests(_Base):
         self.app.agent.handle_message("hello")
         self.assertEqual(len(self.spoken), 1)
 
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_the_full_reply_as_it_came_is_not_said_twice(self) -> None:
         real = self.app.agent.run_instruction
 

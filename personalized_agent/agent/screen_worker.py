@@ -55,7 +55,9 @@ screen; look up what the brief left out (memory_read, search_context, read_file,
 
 WHEN IT IS DONE, OR YOU CANNOT GO ON: give the screen back (screen_control_stop), then write your report TO THE USER, \
 short, in their language: what you did; what you saw that matters (a result, a number, what a page said); what is \
-left, and why. It is shown in their chat.{extension}"""
+left, and why. It is shown in their chat.
+
+{used_rule}{extension}"""
 
 OPENING = """THE BRIEF:
 {brief}
@@ -79,6 +81,8 @@ class ScreenWorker:
         self.recent = recent
         self.extension = extension or (lambda: "")
         self.record = record or (lambda name, arguments, outcome: None)
+        #: Where what it used of what it looked up is kept (common/used_results.py) - the app's database.
+        self.db: Any = None
 
     # -- its tools ----------------------------------------------------------------------------------------------------
     def specs(self) -> List[Any]:
@@ -158,7 +162,10 @@ class ScreenWorker:
             extension = str(self.extension() or "")
         except Exception:
             log.debug("the extension's state could not be read for the screen worker", exc_info=True)
-        system = SYSTEM.format(rules=RULES, extension=extension)
+        from ..common.used_results import REPORT_RULE, RefBook
+        system = SYSTEM.format(rules=RULES, extension=extension, used_rule=REPORT_RULE)
+        # EACH RESULT OF A LOOK-UP NUMBERED FOR THIS TIME ON THE SCREEN (common/used_results.py; the user, 2026-12-14).
+        refs = RefBook()
         screen = {key: value for key, value in (first or {}).items() if key not in ("_pictures", "_screen_picture")}
         opening = OPENING.format(brief=brief.strip() or "(none - the card's words only)", why=why or "-",
                                  recent=self._recent_text() or "(none)",
@@ -177,7 +184,7 @@ class ScreenWorker:
         def runner(name: str, arguments: Dict[str, Any]) -> Any:
             if str((arguments or {}).get("say") or "").strip():
                 says.append(" ".join(str(arguments["say"]).split())[:200])
-            return self.run_tool(name, arguments)
+            return refs.tag(name, self.run_tool(name, arguments), arguments)
         after_back = 0
         try:
             for _ in range(ROUNDS):
@@ -227,7 +234,12 @@ class ScreenWorker:
                 self.control.stop(trouble or "the screen worker ended")
                 given_back = True
         taken_back = bool(getattr(self.control, "taken_by_user", False))
-        report = answer.strip()
+        # WHAT IT USED, taken off its report and kept (common/used_results.py).
+        from ..common.used_results import keep as keep_used, take_used_line
+        report, used = take_used_line(answer.strip())
+        # USED OR NOT (the user, 2026-12-15: "没用上也要写，只是是空的内容而已"): its searches logged whatever it named -
+        # `keep` writes nothing when it looked nothing up.
+        keep_used(self.db, "screen", refs, used)
         if not report and says:
             # STOPPED BEFORE ITS REPORT: its steps, as it said them to the user
             from ..common.interface_words import fill

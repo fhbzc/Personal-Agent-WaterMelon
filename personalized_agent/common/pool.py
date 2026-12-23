@@ -20,8 +20,8 @@ one each - not all four to the runs of work while the rest wait. Between
 kinds with as many going, to the one that matters more (PRIORITY) - so
 with room for only one, priority alone decides. What the user started
 matters most - a run of their work, a project they pressed Start or Update
-on - then what keeps the Overview up to date (the grouping of states), and
-last the learning updated by itself.
+on - then what keeps the Overview up to date (the grouping of states), then
+the daily reflection (agent/reflection/), and last the learning updated by itself.
 Nothing going is ever stopped for it: this decides only who starts next. A
 waiter that stops asking is forgotten after WAITER_FORGOTTEN seconds.
 """
@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 log = logging.getLogger(__name__)
 
 #: How much each kind matters: the lower, the sooner it is given a place.
-PRIORITY = {"work": 0, "learning": 1, "grouping": 2, "auto learning": 4}
+PRIORITY = {"work": 0, "learning": 1, "grouping": 2, "reflection": 3, "auto learning": 4}
 #: A kind not listed waits behind every listed one.
 PRIORITY_OTHER = 5
 #: A waiter not heard from in this long is no longer waiting.

@@ -123,6 +123,21 @@ class WorkActivity:
         """THE NOTIFICATION MODEL DECIDED ABOUT A WORK'S ENTRY (agent/notify_model/service.py `_run`): its activity."""
         decision = str((decided or {}).get("decision") or "")
         told = told_of(decision, said)
+        # A WORK'S QUESTION HAS ITS CARD ALREADY (app.ask_from_work; the user, 2026-12-23: "为什么这里跳出来2个" - "好"):
+        # the decision told on that card - how and when it was told, the notification model's words - not a second card.
+        # Its title stays the question's, the words it is answered by.
+        question = str(entry.get("question") or "")
+        if question:
+            with self._lock:
+                had = next((one for one in reversed(self._read())
+                            if one.get("question") == question and not one.get("removed_at")), None)
+            if had is not None:
+                return self.update(str(had["id"]), entry=str(entry.get("id") or ""), decision=decision, told=told,
+                                   say=str((decided or {}).get("say") or "")[:1500],
+                                   not_told_why=_clip((said or {}).get("why"), 300) if told == TOLD_NOT else "",
+                                   notification=str((said or {}).get("notification") or ""),
+                                   report_at=report_at.isoformat() if told == TOLD_REPORT and report_at is not None
+                                   else "")
         chat_work = entry.get("chat_work") if isinstance(entry.get("chat_work"), dict) else {}
         return self.add({
             "work": _clip(entry.get("work_title") or entry.get("project_title") or entry.get("title"), 200),

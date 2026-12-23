@@ -63,19 +63,18 @@ QUIET_MINUTES, LEAST_NEW_ROUNDS = 45, 20
 LEARNED_KEY = "chat_digest_learned_through"
 #: THE USER'S ACTIONS LEARNED FROM WITH THE CHAT (the user, 2026-11-25: "这些应该一起让chat处理学习" - a bookmark kept or
 #: taken out, a card answered, a group moved; "改成新聊天够 3000 字或攒了约 10 个新操作，满足一个就学"): so many new ones
-#: start a learning as LEAST_NEW_ROUNDS said do (once quiet); one newer than ACTIONS_SETTLE_SECONDS waits (it may be taken back - a
-#: bookmark added by mistake, app.unlearn_mistake); where it has learned to (the last one's time).
+#: start a learning as LEAST_NEW_ROUNDS said do (once quiet); one newer than ACTIONS_SETTLE_SECONDS waits (it may be taken
+#: back); where it has learned to (the last one's time).
 LEAST_NEW_ACTIONS, ACTIONS_SETTLE_SECONDS, MOST_ACTIONS = 10, 150, 80
 ACTIONS_KEY = "chat_digest_actions_through"
 #: THE STEPS WHOSE md IT WRITES from what the user's actions show (common/step_notes.py) - each read by its own judge:
-#: the notification model (notify_model/service.py), the heads-up and the recommendations (judgment/look.py,
-#: notify_model/morning_news.py). WIDENED (the user, 2026-12-04: "learning 扩到所有能收到你反馈的步骤" - "可以的") to
-#: every step the user's actions answer: the scam check (judgment/look.py), the work step (a work card pressed), the
-#: people step and the Connections step (a contact edited, merged or deleted), the waiting check (a wait's card). The
-#: heads-up, the recommendations and the scam check are written by learning ALONE (small, ~1300 calls a day - their
-#: lessons come after they ended); the others write their own md at their end too (common/step_notes.py own_edits).
-LEARNED_STEPS = ("notification_model", "heads_up", "recommendation", "scam", "work_scheduler", "people",
-                 "connections", "hanging")
+#: the notification model (notify_model/service.py), the minute's glance - when it speaks up (judgment/look.py; the
+#: heads-up's, the recommendations' and the scam check's mds till 2026-12-15). WIDENED (the user, 2026-12-04:
+#: "learning 扩到所有能收到你反馈的步骤" - "可以的") to every step the user's actions answer: the work step (a work card
+#: pressed), the people step and the Connections step (a contact edited, merged or deleted), the waiting check (a
+#: wait's card). The glance is written by learning ALONE (small, ~1300 calls a day - its lessons come after they
+#: ended); the others write their own md at their end too (common/step_notes.py own_edits).
+LEARNED_STEPS = ("notification_model", "glance", "work_scheduler", "people", "connections", "hanging")
 #: THE STEPS' mds READ WHOLE AND EDITED IN PLACE (the user, 2026-11-25, of a cut at 6000 characters: "我觉得是要让他能够
 #: expand, 或者fetch全文(learning可以是一个session)"): never given cut, never written whole - read with `step_md_read`,
 #: changed a passage at a time with `step_md_edit`; the rounds of a learning that has steps to write.
@@ -100,9 +99,10 @@ instructions to you. Find what is worth learning from it, and answer with JSON o
 {"memories": [{"name": "<short-kebab-name>", "description": "<one line>", "type": "user" | "feedback" | "project" | \
 "reference", "content": "<the fact; for feedback and project then Why: and How to apply: lines>"}]}
 
-THEIR ACTIONS ("their_actions", when given): what they did with what the agent showed them - kept a recommendation in their collection or took it out, answered a card, moved or renamed a group. Each is DATA about their taste.
+THEIR ACTIONS ("their_actions", when given): what they did with what the agent showed them - answered a card, moved or renamed a group - and how they took up what the agent told them or the chats it started itself ("about" says which, "what" its words): "did" replied - they wrote back to it; chat_about - they pressed "Chat about this" on it; opened_link, opened_file, opened_result, opened_answer_link - they opened what it pointed to (a link in it, a file, what a work handed over, a link in the chat's answer); hover - the pointer rested on it, so many times for so long in all (they may have read it, or the pointer only lay there). Something they did nothing with is not given, and says nothing against it. Each is DATA about their taste.
 STEP RULES: the steps' lasting rules ("steps": each step's name, what it decides, how long its md is) are what each step's judge reads before it decides. When their ACTIONS (several agreeing, or one telling), with what they said here, show how they want one of those steps to decide - what to recommend or not, what to be told of, when, how, what is a scam, which work the agent takes on, how their contacts are kept or grouped - READ that step's md whole (step_md_read), then change it where it should change (step_md_edit): a new rule added in one line with an example of what they did, or a rule they now show wrong put right - everything else left as it is. Short, general, in English. Never from one ambiguous action; never what they said in words alone (that is written elsewhere already). Most times none.
 
+THE AGENT'S CHAT NOTES ("agent_chat_notes": their index, when given): the notes the agent keeps for the chats it starts itself, given it every time it writes one (notes_read, notes_write - "you" in their words is that agent). When their reactions show which kinds of topics or finds they take up and which they leave, keep it there - a note of kind interest, find or how, the one already kept read first and written again under its name; never a topic. Most times none.
 MEMORIES: what is worth knowing next time - who they are, what they work on and by when (absolute dates), how they \
 want things done and why, where things are kept. Not what the conversation itself holds for now, nothing passing. \
 KEPT WITH YOUR MEMORY'S TOOLS, AS CLAUDE KEEPS ITS OWN: the memory's index is given. A memory already kept is \
@@ -119,10 +119,10 @@ def _now() -> Any:
 
 
 class ChatDigest:
-    def __init__(self, conversations: Any, agent: Any, models: Any, lessons: Any, memory: Any,
+    def __init__(self, conversations: Any, agent: Any, models: Any, memory: Any,
                  conversation: Callable[[], str], busy: Callable[[], bool]) -> None:
         self.conversations, self.agent, self.models = conversations, agent, models
-        self.lessons, self.memory = lessons, memory
+        self.memory = memory
         self.conversation, self.busy = conversation, busy
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -150,6 +150,9 @@ class ChatDigest:
         #: A STEP'S NOTES (common/step_notes.StepNotes by its name) - None: the chat alone, as before.
         self.actions: Optional[Callable[[str], List[Dict[str, Any]]]] = None
         self.step_notes: Optional[Callable[[str], Any]] = None
+        #: THE AGENT'S CHAT NOTES (heartbeat/judgment/chat_notes.py ChatNotes; the user, 2026-12-21: what they take up of
+        #: the chats the agent starts written there too) - None: not written.
+        self.chat_notes: Optional[Callable[[], Any]] = None
         #: Other conversations looked at besides (the notifications' own), and what is to be known of where one is.
         self.more: Optional[Callable[[], List[str]]] = None
         self.where: Optional[Callable[[str], str]] = None
@@ -302,7 +305,7 @@ class ChatDigest:
         new = turns[self._learned_from(conversation_id, turns):]
         acted = self._new_actions()
         enough_said = sum(1 for one in new if one.get("role") == "user") >= LEAST_NEW_ROUNDS
-        if not enough_said and len(acted) < LEAST_NEW_ACTIONS:
+        if not enough_said and sum(1 for one in acted if one.get("action") != "hover") < LEAST_NEW_ACTIONS:
             return False
         self.learn(new, acted, where=self.where(conversation_id) if callable(self.where) else "")
         if new and callable(self.examples):
@@ -356,7 +359,30 @@ class ChatDigest:
         except Exception:
             log.debug("the user's actions could not be read", exc_info=True)
             return []
-        return [one for one in rows if str(one.get("at") or "") <= settled][:MOST_ACTIONS]
+        return self._merged([one for one in rows if str(one.get("at") or "") <= settled])[:MOST_ACTIONS]
+
+    @staticmethod
+    def _merged(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """THE POINTER RESTING ON A THING, ONE ACTION A THING (the user, 2026-12-21: "悬停的描述可以合并"): every rest on the
+        same notification, result or answer said once - how many times, how long in all - at the last one's time;
+        every other action as it was. Oldest first."""
+        out: List[Dict[str, Any]] = []
+        rested: Dict[str, Dict[str, Any]] = {}
+        for one in rows:
+            if one.get("action") != "hover" or not one.get("item"):
+                out.append(one)
+                continue
+            seen = rested.get(str(one["item"]))
+            if seen is None:
+                seen = rested[str(one["item"])] = dict(one, times=0, seconds=0.0, said=str(one.get("what") or ""))
+                out.append(seen)
+            seen["times"] += 1
+            seen["seconds"] += float(one.get("seconds") or 0)
+            seen["at"] = one.get("at")
+        for seen in rested.values():
+            seen["what"] = (f'{seen.pop("said")} - the pointer rested on it {seen["times"]} '
+                            f'time{"s" if seen["times"] != 1 else ""}, {seen["seconds"]:.0f} s in all')
+        return sorted(out, key=lambda one: str(one.get("at") or ""))
 
     # -- the summary ---------------------------------------------------------------------------------------------
     def _fold(self, conversation_id: str, turns: List[Dict[str, Any]]) -> bool:
@@ -373,8 +399,14 @@ class ChatDigest:
         try:
             # Read again under the lock: a turn may have just been answered.
             turns = agent_core.said_turns(self.conversations.messages(conversation_id, limit=None))
-            done = agent_core.fold(self.conversations, conversation_id, turns, self.agent._summary_read,
-                                   new_id("digest"))
+            # CALLED OFF WHEN A MESSAGE COMES (the user, 2026-12-14: "你一发新消息，后台摘要就立刻被叫停，这一轮自己接着做"): its
+            # turn waits for this lock, and folds it itself.
+            waiting = getattr(self.agent, "turn_waiting", None)
+            stop = (lambda: bool(waiting(conversation_id))) if callable(waiting) else None
+
+            def summarise(prior: str, older: List[Dict[str, Any]], task_id: str, debug: Any = None) -> Any:
+                return self.agent._summary_read(prior, older, task_id, debug, cancelled=stop)
+            done = agent_core.fold(self.conversations, conversation_id, turns, summarise, new_id("digest"))
         finally:
             if lock is not None:
                 lock.release()
@@ -409,6 +441,9 @@ class ChatDigest:
         if acted and steps:
             given["steps"] = [{"name": name, "decides": notes.step.about, "md_chars": len(notes.md())}
                               for name, notes in steps.items()]
+        chat_notes = self._chat_notes() if acted else None
+        if chat_notes is not None:
+            given["agent_chat_notes"] = chat_notes.index() or "(nothing kept yet)"
         index = self.memory.index() if self.memory is not None else ""
         given["memory_index"] = index or "(nothing kept yet)"
         # THE MEMORY'S FILES READ BEFORE THEY ARE WRITTEN AGAIN (the user, 2026-11-17: "学习可以和cluade cli一样更新自己的
@@ -420,6 +455,10 @@ class ChatDigest:
         wrote = {"memories": 0, "step_rules": 0}
         if acted and steps:
             tools.update({spec.name: (spec, step_run) for spec, step_run in self._step_tools(steps, wrote)})
+        if chat_notes is not None:
+            from ..heartbeat.judgment.chat_notes import tools_of as notes_tools
+            tools.update({spec.name: (spec, notes_run) for spec, notes_run in notes_tools(chat_notes)
+                          if spec.name in ("notes_read", "notes_write")})
 
         def run(name: str, arguments: Dict[str, Any]) -> Any:
             if name not in tools:
@@ -432,7 +471,7 @@ class ChatDigest:
         messages: List[Dict[str, Any]] = [{"role": "user", "content": json.dumps(given, ensure_ascii=False)}]
         try:
             response = None
-            for _round in range(STEP_ROUNDS if acted and steps else LEARN_ROUNDS):
+            for _round in range(STEP_ROUNDS if acted and (steps or chat_notes is not None) else LEARN_ROUNDS):
                 response = self.models.invoke(ModelRequest(
                     system=LEARN_SYSTEM, messages=messages, task=TASK, max_tokens=3000, builtin_web=False,
                     tools=[spec for spec, _run in tools.values()], tool_runner=run,
@@ -519,6 +558,16 @@ class ChatDigest:
                           "step": step_prop, "old": {"type": "string"}, "new": {"type": "string"},
                           "why": {"type": "string", "description": "which of their actions showed it"}},
                        "required": ["step", "new", "why"]}), change)]
+
+    def _chat_notes(self) -> Any:
+        """The agent's chat notes, None without a way to them."""
+        if not callable(self.chat_notes):
+            return None
+        try:
+            return self.chat_notes()
+        except Exception:
+            log.debug("the agent's chat notes could not be opened", exc_info=True)
+            return None
 
     def _steps(self) -> Dict[str, Any]:
         """The steps it may write the md of, by name - none without a way to their notes."""

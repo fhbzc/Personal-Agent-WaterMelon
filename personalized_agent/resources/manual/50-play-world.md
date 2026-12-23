@@ -5,7 +5,6 @@ summary: Play is a small pixel world the agent draws from your days, to walk in 
 places:
   - side|#side-play-open
   - side|[data-play-power]
-  - main:settings|#modules-card
 settings: [module_play_world_enabled, play_language]
 ---
 ## What it is
@@ -31,11 +30,11 @@ The first time, you may see only your home, with a line saying the world outside
 
 ## What it costs, and how to stop it
 
-Growing the world asks the large model (reading your days, designing places and keepsakes, translating its words). These tokens are counted under **Play** in Settings > Functions. When tokens run low, growing pauses by itself and the corner says when it should start again.
+Growing the world asks the large model (reading your days, designing places and keepsakes, translating its words). These tokens are counted under **Play** in Settings > Usage. When tokens run low, growing pauses by itself and the corner says when it should start again.
 
 There are two separate switches:
 
-- **Stop the growing**: Settings > Functions, untick **Play**. The world stays as it is and you can still walk in it, but no model is asked for it.
+- **Stop the growing**: Settings > Usage, untick **Play**. The world stays as it is and you can still walk in it, but no model is asked for it.
 - **Turn the view off**: the power button (⏻) in the Play view's corner. The view goes dark - nothing is loaded, drawn or played, which saves memory. Press the same button to turn it on again. This does not stop the growing; only the switch in Settings does.
 
 ## Language

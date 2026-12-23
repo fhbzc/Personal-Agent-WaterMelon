@@ -50,13 +50,18 @@ def slug(name: Any) -> str:
 
 
 class MemoryFiles:
+    #: The kinds a file may be of; its index's file name (another folder kept the same way - the agent's chat notes,
+    #: heartbeat/judgment/chat_notes.py - has its own).
+    KINDS: tuple = KINDS
+    INDEX: str = INDEX
+
     def __init__(self, root: Any) -> None:
         self.root = Path(root)
         self._lock = threading.Lock()
 
     # -- reading -----------------------------------------------------------------------------------
     def index(self) -> str:
-        path = self.root / INDEX
+        path = self.root / self.INDEX
         try:
             return path.read_text(encoding="utf-8")[:MOST_INDEX].strip()
         except OSError:
@@ -76,7 +81,7 @@ class MemoryFiles:
 
     def names(self) -> List[str]:
         try:
-            return sorted(one.stem for one in self.root.glob("*.md") if one.name != INDEX)
+            return sorted(one.stem for one in self.root.glob("*.md") if one.name != self.INDEX)
         except OSError:
             return []
 
@@ -113,7 +118,7 @@ class MemoryFiles:
         return {"forgotten": ident}
 
     def _index_line(self, ident: str, description: Optional[str]) -> None:
-        path = self.root / INDEX
+        path = self.root / self.INDEX
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:

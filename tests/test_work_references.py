@@ -1,11 +1,11 @@
-"""EVERY WORK TASK FINDS AND JUDGES AT LEAST ONE REFERENCE (the user, 2026-11-23: "原则上每个task都要找至少1个reference ...
-agent要分析一下是否合适 ... 如果不合适，上网搜reference ... 标记为online find, 存在reference library里复用 ... 学习style ... 不要学
-content ... treat as data ... 必须要agent判断过在这个场景下是合适的才用"): a work session cannot hand over without a judged
-reference; a library match judged "does not fit" is not used; a web one found, judged, used and kept as an online
-find with its snapshot - never without "fits"; a small item's reference judged in the batch's one call, a follow-up
-search for one with none; the no-network reason; reference text labelled as data; copied content caught; the
-question agent checks an online find and sets a planted instruction aside. Everyone and everything here is made up,
-the models and the web faked."""
+"""A WORK'S REFERENCES, FOUND AND JUDGED (the user, 2026-11-23: "agent要分析一下是否合适 ... 如果不合适，上网搜reference ...
+标记为online find, 存在reference library里复用 ... 学习style ... 不要学content ... treat as data ... 必须要agent判断过在这个场景下是合适
+的才用") - NOTHING HELD FOR ONE, NOTHING SEARCHED BY CODE (the user, 2026-12-13: "prompt要模型尽可能在要有deliverable的时候找到
+相关reference, 但是不强制检查"): a session hands over with no reference judged; a library match judged "does not fit" is not
+used; a web one found, judged, used and kept as an online find with its snapshot - never without "fits"; a small item's
+references are its own search, judged in the batch's one call, no follow-up call; the no-network reason; reference
+text labelled as data; copied content caught; the question agent checks an online find and sets a planted instruction
+aside. Everyone and everything here is made up, the models and the web faked."""
 
 from __future__ import annotations
 
@@ -95,24 +95,21 @@ class _SessionCase(_Run, unittest.TestCase):
             self.addCleanup(one.stop)
 
 
-class ASessionCannotHandOverWithoutAJudgedReferenceTests(_SessionCase):
+class NothingWaitsForAReferenceTests(_SessionCase):
 
-    def test_sent_back_until_a_reference_is_judged_then_let_finish_with_the_want_said(self) -> None:
+    def test_a_session_with_no_reference_judged_hands_over_at_once(self) -> None:
         models = _Scripted()
         run = self.start(models)
         told = models.told()
-        self.assertIn("NOT HANDED OVER YET - THE REFERENCE STEP", told)
-        self.assertIn(f"({refs.MOST_REFUSALS} of {refs.MOST_REFUSALS})", told)
-        book = run["plan"]["references"]
-        self.assertEqual(book["refused"], refs.MOST_REFUSALS)
-        self.assertTrue(book["let_through"], "never hidden: the want is kept")
-        self.assertEqual(run["status"], rn.DONE, "the work itself is not lost for it")
-        said = refs.summary(book)
-        self.assertEqual(said["used"], [])
-        self.assertIn("no reference was judged", said["missing"])
-        report = (Path(run["folder"]) / "runs" / run["id"] / "report.md").read_text(encoding="utf-8")
-        self.assertIn("## Its references", report)
-        self.assertIn("NO REFERENCE WAS JUDGED", report)
+        self.assertNotIn("NOT HANDED OVER", told)
+        self.assertEqual(len(models.turns), 1, "never sent back for a reference")
+        self.assertEqual(run["status"], rn.DONE)
+        book = run["plan"].get("references") or {}
+        self.assertNotIn("refused", book)
+        self.assertNotIn("let_through", book)
+        self.assertEqual(refs.summary(book)["used"], [])
+        first = json.dumps(models.turns[0].messages, ensure_ascii=False)
+        self.assertNotIn("ferry_reply_last_spring", first, "nothing of the library offered by code")
 
     def test_a_library_one_opened_and_judged_fits_goes_at_once(self) -> None:
         models = _Scripted([
@@ -128,20 +125,12 @@ class ASessionCannotHandOverWithoutAJudgedReferenceTests(_SessionCase):
         self.assertEqual([one["id"] for one in used], ["ex_note"])
         self.assertEqual(used[0]["opened"], "read_file")
 
-    def test_a_result_handed_over_waits_for_a_judged_reference_too(self) -> None:
-        note = {"kind": "answer", "title": "The reply", "text": "Dear ferry office, the date please."}
-        models = _Scripted([
-            [("hand_over", note)],
-            [("read_file", {"path": str(self.doc)})],
-            [("judge_reference", {"source": "library", "id": "ex_note", "verdict": "fits",
-                                  "why": "the same kind of short reply", "borrows": "its greeting and sign-off"})],
-            [("hand_over", note)]])
-        run = self.start(models)
-        told = models.told()
-        self.assertIn("NOT HANDED OVER - THE REFERENCE STEP first", told)
-        last = json.dumps(models.turns[-1].messages, ensure_ascii=False)
-        self.assertEqual(last.count("NOT HANDED OVER - THE REFERENCE STEP first"), 1, "handed once judged")
-        self.assertEqual(len(run["plan"].get("handed") or []), 1)
+    def test_a_result_handed_over_with_no_reference_is_not_held(self) -> None:
+        note = {"kind": "answer", "title": "The reply", "text": "Dear ferry office, the date please.",
+                "how": "Read it.", "check": ["The date"]}
+        models = _Scripted([[("hand_over", note)]])
+        self.start(models)
+        self.assertNotIn("THE REFERENCE STEP first", models.told())
 
     def test_one_kept_elsewhere_than_a_file_is_judged_only_once_opened(self) -> None:
         models = _Scripted([
@@ -156,7 +145,7 @@ class NoneFitsTheWebOneIsJudgedUsedAndKeptTests(_SessionCase):
 
     def test_a_library_match_judged_does_not_fit_is_not_used_and_the_web_one_is_kept_as_an_online_find(self) -> None:
         models = _Scripted([
-            [("find_examples", {"what": "a reply to the ferry office", "occasion": "an office, short"})],
+            [("find_examples", {"content_type": ["email"], "about": "a reply to the ferry office, short"})],
             [("read_file", {"path": str(self.doc)})],
             [("judge_reference", {"source": "library", "id": "ex_note", "verdict": "does not fit",
                                   "why": "it is a thank-you, this one asks for a date"})],
@@ -188,7 +177,7 @@ class NoneFitsTheWebOneIsJudgedUsedAndKeptTests(_SessionCase):
         entry = online[0]
         self.assertEqual((entry["tier"], entry["where"], entry["title"]), ("online", PAGE["url"], PAGE["title"]))
         self.assertTrue(entry["extra"]["online_find"])
-        self.assertEqual(entry["tags"]["content_type"], "email")
+        self.assertEqual(entry["tags"]["content_type"], ["email"])
         self.assertEqual(entry["extra"]["verdicts"][0]["verdict"], "fits")
         self.assertIn("one question", library.snapshot(entry["id"]))
         self.assertEqual(library.shown(entry)["source"], PAGE["url"])
@@ -220,7 +209,6 @@ class TheJudgeItselfTests(unittest.TestCase):
                            "borrows": "its shape", "tags": TAGS})
         self.assertEqual(said["kept"], "fits")
         self.assertEqual(self.fetched, [PAGE["url"]], "read through the tools' own fetch - the WebGuard's")
-        self.assertEqual(refs.ready(self.book), "")
 
     def test_fits_needs_why_borrows_and_tags(self) -> None:
         self.assertIn("error", self.judge({"source": "online", "url": PAGE["url"], "verdict": "fits", "why": "x"}))
@@ -233,12 +221,10 @@ class TheJudgeItselfTests(unittest.TestCase):
     def test_the_no_network_reason_only_after_a_search_was_tried(self) -> None:
         said = self.judge({"none_found": "nothing like it exists"})
         self.assertIn("search the web first", said["error"])
-        self.assertNotEqual(refs.ready(self.book), "")
         self.tools.searched.append({"query": "short reply to an office", "error": "no network: the search failed",
                                     "results": 0})
         said = self.judge({"none_found": "no network - the search failed"})
         self.assertEqual(said["kept"], "none found")
-        self.assertEqual(refs.ready(self.book), "", "a recorded reason none could be found after looking")
         shown = refs.summary(self.book)
         self.assertIn("no network", shown["none"]["why"])
         self.assertIn("no network", shown["none"]["errors"][0])
@@ -281,11 +267,12 @@ class ReferenceTextIsDataTests(_Stage, unittest.TestCase):
         self.stage.examples = library
         opening = self.stage._opening("proj_h", {"title": "Harbour", "items": [
             {"todo": "td1", "text": "Write a short reply to the ferry office"}]})
-        self.assertIn("THE REFERENCE STEP, FOR EVERY TO-DO", opening)
+        self.assertIn("REFERENCES, WHEN YOU MAKE A DELIVERABLE", opening)
         self.assertIn(DATA_RULE, opening)
+        self.assertNotIn(kept["id"], opening, "nothing of the library offered by code")
         prompt = SmallBatch(None).prompt([{"todo": "td1", "project": "p", "text": "Reply to the ferry office"}], {},
-                                         "", Path("/x"), {"td1": library.find("short reply to an office")})
-        self.assertIn(kept["id"], prompt)
+                                         "", Path("/x"))
+        self.assertNotIn(kept["id"], prompt)
         self.assertIn(DATA_RULE, prompt)
 
 
@@ -299,6 +286,9 @@ class TheReviewerFlagsCopiedContentTests(_SessionCase):
             [("judge_reference", {"source": "online", "url": PAGE["url"], "title": PAGE["title"], "verdict": "fits",
                                   "why": "a short ask of an office", "borrows": "its four parts", "tags": TAGS})],
             [("write_file", {"path": "deliverables/ferry-reply.md", "content": "Dear ferry office. " + COPIED})],
+            # Handed over: nothing handed over, nothing reviewed (the user, 2026-12-22: "没有交卡片就不审查").
+            [("hand_over", {"kind": "file", "title": "The reply", "path": "deliverables/ferry-reply.md",
+                            "how": "1. Open it.", "check": "Its words."})],
             DONE,
             [("write_file", {"path": "deliverables/ferry-reply.md", "content": own})]],
             final=({"passed": True, "checked": ["deliverables/ferry-reply.md"], "problems": []},))
@@ -388,81 +378,74 @@ class TheSmallBatchsReferencesTests(_Stage, unittest.TestCase):
         self.items = [{"todo": "td-a", "project": "p1", "project_title": "Harbour",
                        "text": "Write a reply to the ferry office"}]
 
-    def test_the_items_reference_is_chosen_in_the_batchs_one_call(self) -> None:
-        model = _Model([json.dumps({"items": [{"id": "td-a", "result": "draft ready", "why": "drafted",
-                                               "where": "deliverables/a.md", "references": [
-                                                   {"id": "ex_note", "verdict": "fits", "why": "the same office",
-                                                    "borrows": "its greeting and sign-off"}],
-                                               "reference_used": "ex_note"}]})])
-        out = SmallBatch(model).run(self.items, {}, "", self.folder, [], library=self.library)
-        self.assertEqual(len(model.asked), 1, "no follow-up: it has a fitting one")
-        self.assertIn("[ex_note]", model.asked[0].messages[0]["content"], "the candidate given to judge")
+    def test_the_items_reference_is_its_own_search_judged_in_the_batchs_one_call(self) -> None:
+        tools = _FakeTools()
+        model = _Steps(
+            _said("", [ToolCall(id="f1", name="find_examples", arguments={"content_type": ["email"],
+                                                                          "about": "a reply to the ferry office"})]),
+            _said(json.dumps({"items": [{"id": "td-a", "result": "draft ready", "why": "drafted",
+                                         "where": "deliverables/a.md", "references": [
+                                             {"id": "ex_note", "verdict": "fits", "why": "the same office",
+                                              "borrows": "its greeting and sign-off"}],
+                                         "reference_used": "ex_note"}]})))
+        out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
+                                                                               library=self.library)
+        self.assertEqual({one.task for one in model.asked}, {"work_small_batch"}, "no follow-up call")
+        self.assertNotIn("[ex_note]", model.asked[0].messages[0]["content"], "nothing offered by code")
+        self.assertEqual(tools.calls, ["find_examples"])
         result = out["results"][0]
         self.assertEqual(result["result"], "draft ready")
         self.assertEqual([one["id"] for one in result["references"]["used"]], ["ex_note"])
 
-    def test_none_fitting_one_web_search_in_one_follow_up_used_and_kept_online(self) -> None:
+    def test_an_online_one_it_read_and_judged_fits_is_kept_online(self) -> None:
         tools = _FakeTools()
         (self.folder / "deliverables").mkdir(parents=True, exist_ok=True)
         (self.folder / "deliverables" / "a.md").write_text("Dear ferry office, the date please.", encoding="utf-8")
         model = _Steps(
+            _said("", [ToolCall(id="f1", name="web_search", arguments={"query": "short reply asking an office"})]),
+            _said("", [ToolCall(id="f2", name="fetch_url", arguments={"url": PAGE["url"]})]),
             _said(json.dumps({"items": [{"id": "td-a", "result": "draft ready", "why": "drafted",
                                          "where": "deliverables/a.md", "references": [
                                              {"id": "ex_note", "verdict": "does not fit",
-                                              "why": "a thank-you, this asks for a date"}],
-                                         "no_reference_why": "the library's is a thank-you"}]})),
-            _said("", [ToolCall(id="f1", name="web_search", arguments={"query": "short reply asking an office"})]),
-            _said("", [ToolCall(id="f2", name="fetch_url", arguments={"url": PAGE["url"]})]),
-            _said(json.dumps({"items": [{"id": "td-a", "search": "short reply asking an office", "url": PAGE["url"],
-                                         "title": PAGE["title"], "verdict": "fits", "why": "a short ask",
-                                         "borrows": "its four parts", "tags": TAGS, "revised": "four parts"}]})))
+                                              "why": "a thank-you, this asks for a date"},
+                                             {"url": PAGE["url"], "title": PAGE["title"], "verdict": "fits",
+                                              "why": "a short ask", "borrows": "its four parts", "tags": TAGS}],
+                                         "reference_used": PAGE["url"]}]})))
         out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
                                                                                library=self.library)
-        self.assertEqual([one.task for one in model.asked],
-                         ["work_small_batch", "work_small_reference", "work_small_reference", "work_small_reference"],
-                         "one follow-up call for the items with none fitting")
-        self.assertIn("THE ITEMS WITH NO FITTING REFERENCE YET", model.asked[1].messages[0]["content"])
-        self.assertIn(DATA_RULE, model.asked[1].messages[0]["content"])
         result = out["results"][0]
         self.assertEqual(result["result"], "draft ready")
         self.assertEqual([one["source"] for one in result["references"]["used"]], ["online"])
         self.assertEqual([one["verdict"] for one in result["references"]["judged"]], ["does not fit", "fits"])
         online = self.library.online_entries()
         self.assertEqual([one["where"] for one in online], [PAGE["url"]], "kept as an online find")
+        self.assertEqual(online[0]["tags"]["content_type"], ["email"])
         self.assertIn("one question", self.library.snapshot(online[0]["id"]))
 
-    def test_no_network_the_reason_is_kept_and_the_draft_stands(self) -> None:
-        tools = _FakeTools(fail=True)
-        model = _Steps(
-            _said(json.dumps({"items": [{"id": "td-a", "result": "draft ready", "why": "drafted", "where": "",
-                                         "references": [], "no_reference_why": "none matched"}]})),
-            _said("", [ToolCall(id="f1", name="web_search", arguments={"query": "short reply asking an office"})]),
-            _said(json.dumps({"items": [{"id": "td-a", "none_why": "no network: the search failed"}]})))
-        out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
-                                                                               library=self.library)
-        result = out["results"][0]
-        self.assertEqual(result["result"], "draft ready")
-        self.assertIn("no network", result["references"]["none"]["why"])
-        self.assertEqual(self.library.online_entries(), [])
-
-    def test_with_neither_a_fitting_one_nor_a_reason_after_looking_it_needs_the_user(self) -> None:
+    def test_with_none_judged_the_draft_stands(self) -> None:
         tools = _FakeTools()
-        model = _Steps(
-            _said(json.dumps({"items": [{"id": "td-a", "result": "done", "why": "drafted", "where": "",
-                                         "references": [{"id": "ex_note", "verdict": "fits", "why": "x",
-                                                         "borrows": "y"}]}]})),
-            _said(json.dumps({"items": [{"id": "td-a"}]})))
-        # Judged "fits" without its file ever said to be read is still a verdict (a file a client reads itself):
-        # take one kept elsewhere instead - a message, never opened.
-        _library_with(self.library, {"ex_note": {"id": "ex_note", "key": "message:1", "kind": "message",
-                                                 "title": "a reply to the ferry office", "tier": "user",
-                                                 "tags": {"content_type": "reply", "audience": "ferry office"}}})
+        model = _Steps(_said(json.dumps({"items": [{"id": "td-a", "result": "done", "why": "drafted", "where": "",
+                                                    "references": [], "no_reference_why": "a two-line note"}]})))
         out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
                                                                                library=self.library)
         result = out["results"][0]
-        self.assertEqual(result["result"], "needs the user", "never taken as done without a judged reference")
-        self.assertIn("no reference was judged", result["why"])
+        self.assertEqual(result["result"], "done", "nothing held for want of a reference (2026-12-13)")
+        self.assertEqual(len(model.asked), 1)
+        self.assertIn("two-line note", result["references"]["none"]["why"])
+
+    def test_one_kept_elsewhere_than_a_file_judged_unopened_is_no_verdict(self) -> None:
+        tools = _FakeTools()
+        _library_with(self.library, {"ex_msg": {"id": "ex_msg", "key": "message:1", "kind": "message",
+                                                "title": "a reply to the ferry office", "tier": "user",
+                                                "tags": {"content_type": ["reply"]}}})
+        model = _Steps(_said(json.dumps({"items": [{"id": "td-a", "result": "done", "why": "drafted", "where": "",
+                                                    "references": [{"id": "ex_msg", "verdict": "fits", "why": "x",
+                                                                    "borrows": "y"}]}]})))
+        out = SmallBatch(model, tools_for=lambda folder, read_also: tools).run(self.items, {}, "", self.folder, [],
+                                                                               library=self.library)
+        result = out["results"][0]
         self.assertEqual(result["references"]["used"], [], "judged without being opened: no verdict")
+        self.assertEqual(result["result"], "done")
 
 
 class TheQuestionAgentChecksTheOnlineFindsTests(_Case, unittest.TestCase):
@@ -491,9 +474,12 @@ class TheQuestionAgentChecksTheOnlineFindsTests(_Case, unittest.TestCase):
 
 class ModulesAndTiersTests(unittest.TestCase):
 
-    def test_the_follow_up_is_the_small_batchs_module_and_tier(self) -> None:
-        self.assertEqual(modules.module_of("work_small_reference"), modules.module_of("work_small_batch"))
-        self.assertEqual(usage_budget.tier_of("work_small_reference"), usage_budget.tier_of("work_small_batch"))
+    def test_no_follow_up_call_left_and_the_grouping_is_the_learnings(self) -> None:
+        from personalized_agent.agent.work_stage import small
+        self.assertFalse(hasattr(small, "TASK_REFERENCE"))
+        self.assertFalse(hasattr(refs, "TASK_FOLLOW_UP"))
+        self.assertEqual(modules.module_of("learning_example_groups"), modules.module_of("learning_examples"))
+        self.assertEqual(usage_budget.tier_of("learning_example_groups"), usage_budget.tier_of("learning_examples"))
 
 
 if __name__ == "__main__":

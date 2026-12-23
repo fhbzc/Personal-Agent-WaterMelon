@@ -13,11 +13,9 @@
 <meta name="darkreader-lock">
 <meta name="color-scheme" content="light dark">
 <title>WaterMelon</title>
-<!-- THE DELEGATE WORK BOX ALONE, from its first frame: marked before the
-     page is drawn, so the rest of it never shows while app.js loads -
-     opened from the shortcut, it looked like the home page first. -->
-<script>if (/[?&]solo=delegate(&|$)/.test(location.search)) document.documentElement.classList.add("delegate-solo");
-if (/[?&]solo=report(&|$)/.test(location.search)) document.documentElement.classList.add("report-solo");
+<!-- THE REPORT ALONE, from its first frame: marked before the page is drawn, so the rest of it never shows while
+     app.js loads. -->
+<script>if (/[?&]solo=report(&|$)/.test(location.search)) document.documentElement.classList.add("report-solo");
 /* THE WAITING NOTIFICATIONS are their own page now (notes.html): a window opened at the old address goes there. */
 if (/[?&]solo=notifications(&|$)/.test(location.search)) location.replace("/notes.html" + (/[?&]placed=1/.test(location.search) ? "?placed=1" : ""));
 /* The panels' list folded away as it was left, from the first frame (app.js). */
@@ -39,8 +37,7 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
          what still opens it - a notification's "Go to it" (app.go_to_in_report) and ?solo=report. -->
     <button data-tab="report" hidden>Report</button>
     <!-- THE TABS OF THE NEW DESIGN (the user, 2026-11-22, the redesign's section 9): Overview, Calendar, Society, Chat,
-         Settings. NO COLLECTIONS PAGE ("Collections tab (side panel)"; its page deleted 2026-11-23): the side panel's
-         Collections - with its search, Remove and groups (notes.js sideCollectionsDraw) - is where they are kept.
+         Settings. NO COLLECTIONS PAGE (its page deleted 2026-11-23; the side panel's drawer for them too, 2026-12-21).
          CONNECTIONS is a part of the Society page now ("放到society里" -
          society-view-connections, below): an address naming it opens it there (app.js MOVED_TABS). LEARNING has no
          page or view at all (the user, 2026-11-23): an address naming it opens Settings. -->
@@ -60,7 +57,9 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
          summaries are built in - personalized_agent/delivery/, agent/notify_model/summaries.py; its "No notifications"
          is in Settings > Notifications.) -->
     <button data-tab="society">Society</button>
-    <button data-tab="chat">Chat</button>
+    <!-- (THE CHAT IS NO PANEL ANY MORE - the user, 2026-12-15: "main panel里的chat panel删去，就靠那个按钮就行了": a chat of
+         its own is the side panel's rail button, its window chat_pop.html. Its section stays for what still reads it; an
+         address naming it, a conversation or a chat project opens that window - app.js.) -->
     <button data-tab="settings">Settings</button>
     <!-- FOR WHOEVER DEVELOPS THE AGENT: the Debugger, then every debugger.
          An installed build has none of them (applyDebuggerAvailability). -->
@@ -75,6 +74,7 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     <button data-tab="languagedebug">Language debugger</button>
     <button data-tab="listenerdebug">Listener debugger</button>
     <button data-tab="chatdebug">Chat debugger</button>
+    <button data-tab="cachedebug">Cache debugger</button>
     <button data-tab="heartbeat">Heartbeat debugger</button>
   </nav>
     <div id="status-pill" class="pill">connecting…</div>
@@ -411,17 +411,13 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
 
 
   <!-- ---------------------------------------------------------- Lessons -->
-  <!-- Lessons are not experience: each kind is learned from one thing the
-       user does, kept with its complete records, and read by the one part
-       of the agent it is for. Nothing here is grouped or retrieved. -->
+  <!-- What is left of the lessons (they went with their engine, 2026-12-21): the activity cards. -->
   <section id="lessons" class="tab">
     <div class="card">
       <h2>Past activity debugger</h2>
-      <p class="muted">Your past activity, kind by kind: each record is one
-        thing you did, with the complete record it was read from. Kept to be
-        read and written - never grouped into patterns or principles.</p>
+      <p class="muted">The questions answered while your work was done, each
+        kept as a card.</p>
     </div>
-    <div id="lessons-kinds"></div>
     <!-- THE LESSON CARDS: each question a Work run's reviewer answered of the
          user's work, with what the answer rests on (lesson_cards.py). -->
     <div class="card" id="lesson-cards-card">
@@ -432,20 +428,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
         on a web page is used in that run only and never kept. A card is never
         changed: a new version replaces it.</p>
       <div id="lesson-cards"></div>
-    </div>
-    <!-- WHAT THE LESSONS GAVE EACH DECISION (the user, 2026-11-07): every retrieval, newest
-         first, by site (debugger.js, heartbeat/lessons/retrieve.py). -->
-    <div class="card" id="lesson-retrievals-card">
-      <div class="card-head-row">
-        <h3>What past activity gave each decision</h3>
-        <select id="lret-site" aria-label="Which site"></select>
-        <button type="button" class="small secondary" id="lret-read">Read again</button>
-      </div>
-      <p class="muted">Every time past activity was looked for, newest first: where it was
-        asked from, what it was asked with, and what came back with its score. Nothing below
-        the floor is given, so some come back with none. Kept only in a build with the
-        Debugger.</p>
-      <div id="lret-list"><p class="muted">Reading&hellip;</p></div>
     </div>
   </section>
 
@@ -518,93 +500,25 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
   <!-- The Experience debugger, a tab of its own: it used to sit far down
        the Debugger tab, under five other panels, where it was not found. -->
   <section id="xdebug" class="tab">
-    <!-- The Experience debugger: one piece of work done three ways side by
-         side - one model on its own, builder and reviewer with none of
-         your experience, and the whole system - each in its own subfolder
-         of a folder you choose. Projects made here never appear in
-         Experience. -->
+    <!-- The Experience debugger: one piece of work done by one model on its
+         own, in its own subfolder of a folder you choose. Projects made here
+         never appear in Experience. (Its other two ways - builder and
+         reviewer with none of your experience, and the whole system - went
+         with the thorough way, 2026-12-16: "thorough 可以都删掉".) -->
     <div class="dbg-xd" id="dbg-xd">
       <div class="dbg-timeline-head">
         <strong>Work debugger</strong>
-        <span class="muted">the same work three ways: one model alone, no context, full</span>
+        <span class="muted">one model alone</span>
       </div>
       <div class="dbg-xd-body" id="dbg-xd-body">
         <p class="muted">Loading.</p>
       </div>
     </div>
-    <!-- TRY THE RETRIEVAL: what a run would be given of your experience for
-         a step - a tool for whoever develops the agent, here beside the
-         debugger rather than in Work. -->
-    <div class="xp-grid xp-search-grid">
-      <div class="card xp-search">
-        <h2>Try the retrieval</h2>
-        <form id="xp-search-form">
-          <input id="xp-search-q" placeholder="what the agent is about to do">
-          <select id="xp-search-kind">
-            <option value="">any step</option>
-            <option value="goal,plan">planning</option>
-            <option value="evaluation,adjustment">evaluating</option>
-            <option value="evaluation,delivery">final check</option>
-          </select>
-          <button type="submit" class="small">Search</button>
-        </form>
-        <div id="xp-search-out"></div>
-      </div>
-    </div>
+    <!-- (TRY THE RETRIEVAL - what a run would be given of your experience for a step - went with the experience
+         retriever no run was given since 2026-10-21, 2026-12-16: "都删掉".) -->
   </section>
 
-  <!-- NO WORK PANEL (the user, 2026-11-06): work is followed and opened from To do and Work assigned
-       on the Overview. No button leads here; what is drawn here is drawn by the code the Work
-       debugger shares. -->
-  <section id="experience" class="tab">
-    <div class="xp-head">
-      <strong>Work</strong>
-      <span class="muted">what the agent does on each project, as the stages it
-        went through. What is learned of how you work is used by the agent, not
-        shown here.</span>
-      <span id="xp-status" class="muted"></span>
-    </div>
-    <div class="xp-grid">
-      <div class="xp-units card">
-        <h2>Projects</h2>
-        <div class="xp-order-row">
-          <p class="muted xp-order-note">The most lately active first.</p>
-          <button type="button" class="small xp-plus" id="xp-plus"
-            title="A new project: its title, what it is for, and its folders"
-            aria-label="New project">+</button>
-        </div>
-        <div id="xp-new" class="xp-new" hidden>
-          <input id="xp-new-title" type="text" placeholder="Title">
-          <textarea id="xp-new-description" rows="3"
-            placeholder="Description - what it is for"></textarea>
-          <div class="xp-new-folder"><button type="button" class="small secondary"
-            id="xp-new-choose">Add a folder…</button>
-            <span class="muted">one or more</span></div>
-          <ul id="xp-new-paths" class="xp-folder-list"><li class="muted">no folder chosen</li></ul>
-          <button type="button" class="small" id="xp-new-create">Create</button>
-          <button type="button" class="small secondary" id="xp-new-cancel">Cancel</button>
-        </div>
-        <!-- THE DRAFTS SAVED (Save as draft), to open again and start. -->
-        <div id="xp-drafts"></div>
-        <div id="xp-units"></div>
-        <div id="xp-projects" hidden></div>
-      </div>
-      <div class="xp-main card">
-        <div class="xp-title-row">
-          <h2 id="xp-graph-title">Stages</h2>
-          <!-- The run going on this project: where it stands, Pause or
-               Resume, and Stop - beside its name. -->
-          <span id="xp-title-run" class="xp-title-run"></span>
-        </div>
-        <div id="xp-unit-about" class="xp-unit-about"></div>
-        <!-- What was learned of the user's own work is kept and used, not
-             drawn here (2026-10-18): the panel is the agent's own Work. -->
-        <div id="xp-graph" class="xp-graph" hidden></div>
-        <div id="xp-stage" class="xp-stage" hidden></div>
-        <div id="xp-work" class="xp-work"></div>
-      </div>
-    </div>
-  </section>
+  <!-- (The old Work page, no button leading to it since 2026-11-06, went - the user, 2026-12-15: "我现在没有work 页面了，删掉".) -->
 
   <!-- SOCIETY (society/service.py): the agent among other people's agents -
        its id, its email confirmed, the user's profile published; people;
@@ -762,25 +676,21 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
 
   <section id="settings" class="tab">
     <!-- The views: General - the models the agent thinks with and how
-         it searches; Display - its language and the size of its text;
-         and Others, every other setting. (The avatar: on the Overview.) -->
+         it searches; Display - its language and the size of its text.
+         (No Others - the user, 2026-12-20: "others里大部分都删掉". The avatar: on the Overview.) -->
     <div class="settings-views" role="tablist" aria-label="Settings views">
       <button type="button" class="settings-view-tab active" role="tab"
         data-settings-view="general">General</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="display">Display</button>
       <button type="button" class="settings-view-tab" role="tab"
-        data-settings-view="modules">Functions</button>
+        data-settings-view="modules">Usage</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="privacy">Privacy</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="shortcuts">Shortcuts</button>
       <button type="button" class="settings-view-tab" role="tab"
         data-settings-view="accounts">Accounts</button>
-      <button type="button" class="settings-view-tab" role="tab"
-        data-settings-view="usage">Usage</button>
-      <button type="button" class="settings-view-tab" role="tab"
-        data-settings-view="others">Others</button>
     </div>
     <div class="settings-pane" data-settings-pane="general">
     <!-- THE MODELS, IN ORDER: each call goes to the first that works. -->
@@ -793,6 +703,8 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
         once it works. A call that only timed out is tried again, not passed on.</p>
       <ol id="model-chain" class="model-chain"></ol>
       <div class="wide api-billing" id="model-chain-cost" hidden></div>
+      <!-- THE COMMAND-LINE CLIENTS, EACH INSTALLED OR ITS INSTALL ADDRESS (app.js renderModelClients; 2026-12-21). -->
+      <div class="wide model-clients" id="model-clients"></div>
       <button type="button" id="model-add-open">+ Add a model</button>
       <form id="auth-form" class="grid model-add" hidden>
         <fieldset class="wide model-kind">
@@ -880,12 +792,12 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
       <p class="muted">Added it before pressing Install? Restart that browser, then press
         Refresh.</p>
     </div>
-    <div class="card" id="heartbeat-settings-card">
-      <h3>Heartbeats</h3>
-      <p class="panel-note">How often each runs, in minutes. The agent heartbeat reads
-        what you have been doing and writes it down; the state heartbeat groups
-        that into your tasks and projects.</p>
-      <div id="settings-form-heartbeats"></div>
+    <!-- (NO NOTIFICATIONS CARD - quiet hours and No notifications are not the user's to set, 2026-12-21: "这个在
+         setting -> general 里删去，不开放设置"; no heartbeats' card: "这个setting里不需要这个，没东西要改"; nor the mail
+         and calendar a draft opens in: "那就都auto好了，直接删掉".) What is shown with no pane of its own lands here,
+         untitled, and the card is shown only then (app.js renderSettings). -->
+    <div class="card" id="general-settings-card" hidden>
+      <div id="settings-form-general"></div>
     </div>
     </div>
     <div class="settings-pane" data-settings-pane="display" hidden>
@@ -961,26 +873,8 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
             known count nothing.</div>
         </div>
       </div>
-      <!-- EACH CALL'S CACHE AND COST, in the Debugger's mode only (app.js loadCallCache; the user, 2026-11-24:
-           "所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay,
-           可以直接看到cost"): each kind of call summed from /api/debugger/call_cache - hidden in a build without the
-           Debugger and while it is not collecting. -->
-      <div class="dbg-call-cache" id="dbg-call-cache" hidden>
-        <div class="dbg-timeline-head">
-          <strong>Prompt cache</strong>
-          <span class="muted">each kind of call, as recorded in the Debugger's mode - what it read from the
-            cache and wrote to it, and its cost as the provider said it beside the estimate</span>
-          <label>Over
-            <select id="dbg-call-cache-hours" aria-label="How many hours">
-              <option value="1">last hour</option>
-              <option value="24" selected>last 24 hours</option>
-              <option value="168">last 7 days</option>
-              <option value="720">last 30 days</option>
-            </select>
-          </label>
-        </div>
-        <div class="dbg-call-cache-body" id="dbg-call-cache-body"></div>
-      </div>
+      <!-- (EACH CALL'S CACHE AND COST is the Cache debugger's tab now - the user, 2026-12-21: "prompt cache加一个cache
+           debugger, 放进去，安装版是不显示的".) -->
     </div>
     <div class="card" id="modules-card">
       <h3>Functions</h3>
@@ -988,29 +882,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
         tokens - what you start yourself (a work run, a conversation) is always yours
         to start.</p>
       <div id="modules-list"><p class="muted">Reading&hellip;</p></div>
-    </div>
-    <!-- EVERY LESSON, PACKED TO BE CARRIED: the experience, each work
-         project's tree, the notification lessons and the natures, in one
-         folder of the workspace updated in place, and a zip of it to upload;
-         and a package from another computer loaded - merged - here. -->
-    <div class="card" id="ov-lessons-card">
-      <h3>Learning package</h3>
-      <div class="muted">Everything learned about how you work - experience,
-        each work project, your past activity, natures, and the files they
-        point to - packed into one folder, updated with only what is new, and
-        a zip of it you can carry to another computer and load there.</div>
-      <div class="ov-lp-buttons">
-        <button type="button" id="ov-lp-package">Package everything learned</button>
-        <button type="button" id="ov-lp-cancel" class="secondary" hidden>Cancel</button>
-        <button type="button" id="ov-lp-load" class="secondary">Load a learning package</button>
-        <button type="button" id="ov-lp-load-folder" class="small secondary"
-          title="Load a package folder instead of its zip">from a folder&hellip;</button>
-        <button type="button" id="ov-lp-open" class="secondary">Open package folder</button>
-      </div>
-      <div id="ov-lp-progress" class="muted"></div>
-      <div id="ov-lp-last"></div>
-      <div id="ov-lp-report"></div>
-      <div id="ov-lp-history"></div>
     </div>
     </div>
     <!-- PRIVACY: what is listened to, each its own switch - what it records,
@@ -1033,29 +904,9 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
     </div>
     <div class="card" id="privacy-card">
       <h3>Privacy</h3>
-      <p class="panel-note">What the agent listens to, each its own switch - all on
-        by default. Each one off, the agent knows less of what you do; each one on,
-        the computer does more work. <strong>Changing these changes performance:</strong>
-        reading the text on screen and taking pictures of windows cost the most.</p>
+      <p class="panel-note">Websites, programs and folders or files the agent never reads, and the folders whose files it
+        follows.</p>
       <div id="settings-form-privacy"></div>
-    </div>
-    <!-- WHAT THE BROWSER EXTENSION HAS KEPT (the user, 2026-11-24; app.js renderWebKept, GET /api/web/records): each
-         record's site, title, kind, when and a short look at what is kept; searched; deleted one by one or all
-         from a site (POST /api/web/forget); fifty to a page. -->
-    <div class="card" id="web-kept-card">
-      <h3>Kept from your browser</h3>
-      <p class="panel-note">What the browser extension read and kept for the agent, the newest first. Delete
-        any of it here - one page, or everything from a site. After 30 days the agent keeps only a summary.</p>
-      <div class="ov-lp-buttons">
-        <input type="search" id="web-kept-search" placeholder="Search what was kept"
-          aria-label="Search what was kept" autocomplete="off">
-      </div>
-      <div id="web-kept-list"><p class="muted">Reading&hellip;</p></div>
-      <div class="ov-lp-buttons" id="web-kept-pages" hidden>
-        <button type="button" class="small secondary" id="web-kept-newer">Newer</button>
-        <span class="muted" id="web-kept-where"></span>
-        <button type="button" class="small secondary" id="web-kept-older">Older</button>
-      </div>
     </div>
     </div>
     <!-- ACCOUNTS THE AGENT MAY SIGN IN WITH (common/accounts.py, app.js renderAccounts): added by the user only, each
@@ -1073,83 +924,16 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
       <div id="accounts-add"></div>
     </div>
     </div>
-    <!-- THE SUBSCRIPTION'S ROOM (models/usage_budget.py, app.js renderUsage). -->
-    <div class="settings-pane" data-settings-pane="usage" hidden>
-    <div class="card" id="usage-card">
-      <h3>Usage</h3>
-      <p class="panel-note">When the agent uses your Claude subscription through Claude Code, it paces itself by the
-        5-hour and weekly windows, as Claude Code reports them: background work slows when a window fills faster than its
-        time goes, and waits when it is nearly full - your chat and the work you ask for always go. What you keep for
-        yourself is left for your own Claude Code.</p>
-      <div id="usage-body"></div>
-    </div>
-    </div>
     <!-- SHORTCUTS: keys that work in every program, each the user's to set
          (app.js, renderShortcuts; platform_layer/hotkeys.py). -->
     <!-- NO LEARNING VIEW (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"): learning
-         runs by itself every 12 hours, nothing of it to set; what it spends is its row in Usage. -->
+         runs by itself every 12 hours, nothing of it to set; what it spends is in the token chart of Usage. -->
     <div class="settings-pane" data-settings-pane="shortcuts" hidden>
     <div class="card" id="shortcuts-card">
       <h3>Shortcuts</h3>
       <p class="panel-note">Keys that work in every program while the agent runs. To
         change one, click Change and press the keys you want.</p>
       <div id="shortcuts-list"><p class="muted">Reading&hellip;</p></div>
-    </div>
-    </div>
-    <div class="settings-pane" data-settings-pane="others" hidden>
-    <div class="card" id="browser-card">
-      <h3>Browser testing</h3>
-      <p class="panel-note">A headless Chrome the work agents test what they
-        build with, as a person would see it - Google's <em>Chrome for
-        Testing</em>, downloaded from Google once (about 125 MB) when you
-        install it. Each run gets its own, with an empty profile and none of
-        your accounts; it opens only the servers that run starts - not the
-        internet, not another run's, nothing of yours.</p>
-      <div id="browser-status" class="muted"></div>
-      <div class="ov-lp-buttons">
-        <button type="button" id="browser-install">Install</button>
-        <button type="button" id="browser-cancel" class="secondary" hidden>Cancel</button>
-        <button type="button" id="browser-remove" class="secondary" hidden>Remove</button>
-      </div>
-    </div>
-    <div class="card">
-      <h3>Settings <span class="muted" id="settings-defaults-note"></span></h3>
-      <div id="settings-form"></div>
-    </div>
-    <div id="avatar-editor" class="avatar-card" hidden>
-      <h4>Customize avatar</h4>
-      <p class="panel-note">Choose another image, or paint a crisp 16 × 16 pixel avatar. Saving replaces your previous custom avatar and uses it immediately.</p>
-      <div class="avatar-tools">
-        <div class="avatar-upload">
-          <img id="avatar-preview" alt="Current avatar preview">
-          <label>Image file<input id="avatar-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
-          <button type="button" id="avatar-upload-save" disabled>Use this image</button>
-        </div>
-        <div class="pixel-painter">
-          <div class="painter-toolbar">
-            <label>Brush
-              <select id="painter-brush-size" aria-label="Brush size">
-                <option value="1">1 px</option>
-                <option value="2">2 px</option>
-                <option value="3">3 px</option>
-              </select>
-            </label>
-            <button type="button" id="painter-erase" class="small secondary">Eraser</button>
-            <button type="button" id="painter-undo" class="small secondary" disabled>Undo</button>
-            <button type="button" id="painter-clear" class="small secondary">Clear</button>
-          </div>
-          <canvas id="pixel-painter" width="16" height="16" aria-label="16 by 16 pixel avatar painter"></canvas>
-          <div class="painter-colours">
-            <label>Colour<input id="painter-colour" type="color" value="#3d6be5"></label>
-            <div id="painter-recent-colours" class="recent-colours" aria-label="Five recently used colours"></div>
-          </div>
-          <div class="painter-background">
-            <label>Background<input id="painter-background-colour" type="color" value="#ffffff"></label>
-            <button type="button" id="painter-apply-background" class="small secondary">Set background</button>
-          </div>
-          <button type="button" id="painter-save">Use painted avatar</button>
-        </div>
-      </div>
     </div>
     </div>
   </section>
@@ -1391,6 +1175,35 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
        one run is a page of reading. Scripted scenarios run on a throwaway
        application inside the agent's own data folder; a prompt of your own
        runs on this one. -->
+  <!-- THE CACHE DEBUGGER (the user, 2026-12-21: "prompt cache加一个cache debugger, 放进去，安装版是不显示的"): each kind of
+       call's cache and cost, once in Settings - for whoever develops the agent; an installed build has no such tab
+       (applyDebuggerAvailability). -->
+  <section id="cachedebug" class="tab">
+    <div class="card">
+      <h2>Cache debugger</h2>
+        <!-- EACH CALL'S CACHE AND COST, in the Debugger's mode only (app.js loadCallCache; the user, 2026-11-24:
+             "所有prompt调用在debugger模式运行的情况下都记录cache cost, 真实cost, 是否hit cache之类。这样之后就不用replay,
+             可以直接看到cost"): each kind of call summed from /api/debugger/call_cache - hidden in a build without the
+             Debugger and while it is not collecting. -->
+        <div class="dbg-call-cache" id="dbg-call-cache">
+          <div class="dbg-timeline-head">
+            <strong>Prompt cache</strong>
+            <span class="muted">each kind of call, as recorded in the Debugger's mode - what it read from the
+              cache and wrote to it, and its cost as the provider said it beside the estimate</span>
+            <label>Over
+              <select id="dbg-call-cache-hours" aria-label="How many hours">
+                <option value="1">last hour</option>
+                <option value="24" selected>last 24 hours</option>
+                <option value="168">last 7 days</option>
+                <option value="720">last 30 days</option>
+              </select>
+            </label>
+          </div>
+          <div class="dbg-call-cache-body" id="dbg-call-cache-body"></div>
+        </div>
+    </div>
+  </section>
+
   <section id="chatdebug" class="tab">
     <div class="chat-debugger-shell">
       <div class="card">
@@ -1410,7 +1223,7 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
             Continue the conversation of the last prompt run here</label>
           <p class="muted">Your own prompt runs on the real agent with its normal tools and
             rules: it can change files in the workspace and the calendar, and it is
-            kept as a conversation in the Chat tab.</p>
+            kept as a conversation of its own.</p>
           <button type="button" id="chat-debugger-run-custom">Run this prompt</button>
         </div>
       </div>
@@ -1471,26 +1284,6 @@ try { if (localStorage.getItem("side-closed") === "true") document.documentEleme
   <button type="button" id="macperm-go" class="small">Allow them</button>
   <button type="button" id="macperm-dismiss" class="small secondary">Not now</button>
 </div>
-<!-- DELEGATE WORK - and every start of work: what was handed over, the
-     context the agent collected, and its high-level plan for the user to
-     check and change before anything runs (app.js, openDelegate). -->
-<dialog id="delegate" class="delegate" aria-labelledby="delegate-title">
-  <form method="dialog" class="delegate-form" id="delegate-form">
-    <h3 id="delegate-title">Delegate work</h3>
-    <!-- What was handed over, and the instruction; then THE SETTINGS, there
-         from the start - Start may be pressed before the plan is drafted,
-         and the work then starts with them once it is; then the context
-         collected and the plan, as they come. -->
-    <div id="delegate-head"></div>
-    <div id="delegate-settings" class="delegate-settings"></div>
-    <div id="delegate-body"></div>
-    <div class="delegate-actions">
-      <button type="button" class="secondary" id="delegate-cancel">Cancel</button>
-      <button type="button" class="secondary" id="delegate-save">Save as draft</button>
-      <button type="button" id="delegate-start" disabled>Start</button>
-    </div>
-  </form>
-</dialog>
 <div id="toast"></div>
 <!-- EVERY HINT NAMING A PLACE OPENS IT (goto.js; 2026-12-03). -->
 <script src="/goto.js"></script>

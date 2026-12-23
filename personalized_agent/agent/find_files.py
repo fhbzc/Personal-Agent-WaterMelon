@@ -79,12 +79,26 @@ def matches(name: str, asked: str) -> bool:
     return True
 
 
+def _matched(name: str, path: Path, asked: str, over: Dict[str, Dict[str, str]]) -> bool:
+    """`matches`, by the name the search was given for the file when it was (overlay.py)."""
+    fields = over.get(str(path).replace("\\", "/")) if over else None
+    if not fields:
+        return matches(name, asked)
+    said = " ".join([fields.get("title") or Path(name).stem, fields.get("description") or "",
+                     fields.get("category") or "", fields.get("keywords") or ""])
+    return matches(said + Path(name).suffix, asked)
+
+
 def search(asked: str, *, days: float = 0, kinds: Iterable[str] = (), home: Optional[Path] = None,
            workspace: Optional[Path] = None, allowed: Optional[Callable[[Path], bool]] = None) -> Dict[str, Any]:
     """Files whose names match `asked` - newest first; `days` > 0: changed within so many days; `kinds`: only those
     places (wechat, qq, dingtalk, feishu, desktop, documents, downloads, workspace)."""
     asked = " ".join(str(asked or "").split())
     since = time.time() - float(days) * 86400 if days and float(days) > 0 else 0.0
+    # THE SEARCH'S OWN WORDS OF A FILE (agent/search/overlay.py; the user, 2026-12-14): its name for the search the
+    # title written (its own name when none), with the description, the category and the keywords - by its path.
+    from .search.overlay import of_type
+    over = of_type("file")
     wanted = {str(one).lower() for one in kinds or () if str(one).strip()}
     found: List[Dict[str, Any]] = []
     looked = 0
@@ -103,9 +117,9 @@ def search(asked: str, *, days: float = 0, kinds: Iterable[str] = (), home: Opti
                 looked += 1
                 if looked > MOST_LOOKED:
                     break
-                if asked and not matches(name, asked):
-                    continue
                 path = here / name
+                if asked and not _matched(name, path, asked, over):
+                    continue
                 try:
                     info = path.stat()
                 except OSError:

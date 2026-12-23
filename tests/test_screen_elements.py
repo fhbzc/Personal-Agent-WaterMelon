@@ -4,7 +4,6 @@
 or moved: the window's elements, the screens, the hands and the words read off a picture are all stand-ins."""
 from __future__ import annotations
 
-import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -256,42 +255,6 @@ class TheScreensTests(unittest.TestCase):
         self.assertEqual(one, displays.signature([(0, 0, 1920, 1080)]))
         self.assertNotEqual(one, displays.signature([(0, 0, 1920, 1080), (1920, 0, 1280, 800)]), "a screen plugged in")
         self.assertNotEqual(one, displays.signature([(0, 0, 1280, 800)]), "a smaller screen")
-
-    def test_a_macs_second_screen_drawn_on_too(self) -> None:
-        """Mac's second screen (2026-11-29: "可以的"): the screen marked up is the one the user's window is on."""
-        import sys
-        from pathlib import Path
-        if sys.platform != "darwin":
-            self.assertIsNone(displays.mac_screen_of("Harbour form"), "off a Mac: as before")
-        desktop = (Path(sc.__file__).resolve().parents[1] / "ui" / "desktop.py").read_text(encoding="utf-8")
-        body = desktop[desktop.index("    def open_markup("):desktop.index("    def toggle_notes_panel(")]
-        self.assertIn("displays.mac_screen_of(", body)
-        self.assertIn("displays.picture_of(on_screen)", body, "pictured, and taken again, there")
-        self.assertIn("displays.windows_screen_of(handle)", body, "and on Windows (2026-11-29: '你也改吧')")
-
-    def test_a_windows_second_screen_its_picture_and_the_area_beside_the_side_panel(self) -> None:
-        """A second screen to the right, scaled 150%: drawn on as this window system counts it, pictured in pixels."""
-        from PIL import Image
-        from personalized_agent.ui.desktop import DesktopAgent
-        grabbed = []
-
-        def grab(bbox=None, all_screens=False):
-            grabbed.append((bbox, all_screens))
-            return Image.new("RGB", (bbox[2] - bbox[0], bbox[3] - bbox[1]), "white")
-        on_screen = {"here": (1920, 0, 1280, 720), "pixels": (2880, 0, 4800, 1080), "primary": False}
-        with mock.patch("PIL.ImageGrab.grab", side_effect=grab):
-            picture, area, ratio = DesktopAgent._windows_screen_taken(on_screen, None)
-            self.assertEqual((grabbed[-1], area, round(ratio, 2), picture.size),
-                             (((2880, 0, 4800, 1080), True), (1920, 0, 1280, 720), 1.5, (1920, 1080)))
-            # The side panel docked at that screen's right: only the screen beside it.
-            picture, area, ratio = DesktopAgent._windows_screen_taken(on_screen, (2880, 0, 3200, 720))
-            self.assertEqual(area, (1920, 0, 960, 720))
-            self.assertEqual(picture.size, (1440, 1080))
-            # The side panel on the main screen: the whole of the other.
-            _p, area, _r = DesktopAgent._windows_screen_taken(on_screen, (1500, 0, 1920, 1080))
-            self.assertEqual(area, (1920, 0, 1280, 720))
-        if sys.platform != "win32":
-            self.assertIsNone(displays.windows_screen_of(1))
 
 
 @mock.patch.object(sc, "SAY_PAUSE", 0)

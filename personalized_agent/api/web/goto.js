@@ -28,7 +28,8 @@ const GOTO_PLACES = [
     words: [["Settings", "Accounts"], ["设置", "账号"], ["设置", "帐号"]] },
   { key: "shortcuts", tab: "settings", view: "shortcuts", selector: "#shortcuts-card",
     words: [["Settings", "Shortcuts"], ["设置", "快捷键"]] },
-  { key: "usage", tab: "settings", view: "usage", selector: "#usage-card",
+  // ITS CHART, ON THE USAGE VIEW (the old Usage view deleted, its Functions named Usage - the user, 2026-12-22).
+  { key: "usage", tab: "settings", view: "modules", selector: "#dbg-tokens",
     words: [["Settings", "Usage"], ["设置", "用量"]] },
 ];
 const GOTO_BY_KEY = Object.fromEntries(GOTO_PLACES.map((one) => [one.key, one]));

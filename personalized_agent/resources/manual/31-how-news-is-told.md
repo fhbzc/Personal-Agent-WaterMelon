@@ -3,9 +3,9 @@ id: how-news-is-told
 title: Told at once or kept for the report
 summary: One part of the agent, the notification model, decides for each piece of news whether you are told now, whether it waits for your next report, or whether it is not told at all. Work cards show which it chose, and quiet hours or "No notifications" keep pop-ups away.
 places:
-  - side|#side-notes-handle
-  - main:settings|#settings-form
-settings: [quiet_hours, monitor_no_notifications, task_sounds, proactive_conversation_enabled]
+  - side|#side-notes-logo
+  - main:settings|#settings-form-general
+settings: [quiet_hours, monitor_no_notifications]
 ---
 ## One place decides
 
@@ -29,12 +29,12 @@ Right before a card is sent, the agent checks whether it is still needed. A to-d
 
 ## Keeping it quiet
 
-During a meeting or a presentation, notifications are held and shown when it is over. In **Settings > Others**, under Notifications: (Others is only in the Debugger build, run from the source - not in the installed program.)
+During a meeting or a presentation, notifications are held and shown when it is over. In **Settings > General**, under Notifications:
 
 - **Quiet hours** - a daily period, for example 22:00-08:00, when nothing is delivered. What comes then waits until it ends.
 - **No notifications** - nothing pops up at all, not even a scam warning. Everything is still kept in the side panel.
-- **Sound when a task needs you or is done** - a sound from your computer when a chat task waits for you or finishes.
-- **Allow proactive messages** - whether the agent may raise something on its own in a bubble beside the avatar.
+
+Notifications are always on, and the agent may always raise something on its own in a bubble beside the avatar; there is no switch for either.
 
 ## Changing how it decides
 

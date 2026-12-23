@@ -18,6 +18,11 @@ in this computer's order - then that much JSON.
     {"type": "web-forget", "url", "keys"}  -> {"ok": true, "gone": n}
     {"type": "ask-done", "id", "answer"}   -> {"ok": true}
     and, unasked, while the line is open:  {"push": "form-read" | "form-fill" | "text-edit", "id", "order"?}
+    {"type": "take-ask"}                   -> {"ok": true, "ask"?: {"push", "id", "order"}}   (Safari's: no line open)
+
+SAFARI'S MESSAGES COME ANOTHER WAY (platform_layer/safari_extension.py): each through the application its extension
+comes in, to the agent's own API (POST /api/extension/message), answered here as the others' are. Nothing can come up
+to it unasked: it asks for the chat's ask of the page itself ("take-ask").
 
 WHAT IS READ ON THE WEB, TO THE APPLICATION AT ONCE (the user, 2026-11-23: "extension会实时把信息传给app"): the
 extension keeps this line open and sends each capture as it is made (capture.js); each is handed on to the running
@@ -181,35 +186,6 @@ def forward_front(message: Dict[str, Any], data_dir: Path, link: Optional[AppLin
     return {"sent": "", **mark}
 
 
-def kept_or_forget(kind: str, message: Dict[str, Any], data_dir: Path, link: Optional[AppLink]) -> Dict[str, Any]:
-    """THE EXTENSION'S POPUP: what was kept of this page, or its delete - asked of the application; while it is off,
-    of the queue alone."""
-    from ..heartbeat.activity import web_records
-    url = str(message.get("url") or "")
-    keys = [str(one) for one in (message.get("keys") or []) if isinstance(one, str)][:50]
-    if link is not None:
-        reached, said = link.post("/api/web/kept" if kind == "web-kept" else "/api/web/forget",
-                                  {"url": url, "keys": keys})
-        if reached:
-            if kind == "web-forget":
-                said["gone"] = int(said.get("gone") or 0) + web_records.forget_queued(data_dir, url)
-            return said
-    if kind == "web-forget":
-        return {"gone": web_records.forget_queued(data_dir, url)}
-    key = web_records.address_key(url)
-    waiting = []
-    for path in web_records.queued(data_dir):
-        try:
-            one = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if web_records.address_key(one.get("url")) == key:
-            waiting.append({"title": one.get("title", ""), "kind": one.get("kind", ""), "queued": True,
-                            "text": "\n".join(str(p.get("text") if isinstance(p, dict) else p)
-                                              for p in one.get("parts") or [])[:2000]})
-    return {"records": waiting[-10:], "app": False}
-
-
 def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
            link: Optional[AppLink] = None) -> Dict[str, Any]:
     """What one message is answered. `link`: the running application (`AppLink`), where it may be reached."""
@@ -247,7 +223,16 @@ def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
         # Off in Settings > Display (extension_fullscreen, the user 2026-12-01): never "docked" - the browser's own.
         if _settings(data_dir).get("extension_fullscreen", True) is False:
             return {"ok": True, "docked": False}
-        return {"ok": True, "docked": (Path(data_dir) / "side_panel_dock.json").exists()}
+        note = Path(data_dir) / "side_panel_dock.json"
+        if not note.exists():
+            return {"ok": True, "docked": False}
+        # ON A MAC, THE ROOM BESIDE IT (ui/desktop.py _mac_pinned_note): the browser's window made that size at once.
+        try:
+            room = json.loads(note.read_text(encoding="utf-8")).get("room")
+        except (OSError, ValueError, AttributeError):
+            room = None
+        ok = isinstance(room, list) and len(room) == 4 and all(isinstance(one, int) for one in room)
+        return {"ok": True, "docked": True, **({"room": room} if ok else {})}
     if kind == "visible":
         # AN OLDER EXTENSION'S "what can be seen" (0.0.3-0.0.8): a capture of the page's main text.
         message = {"type": "capture", "capture": {
@@ -259,8 +244,12 @@ def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
         return {"ok": True, **forward_capture(capture, data_dir, link)}
     if kind == "tab-front":
         return {"ok": True, **forward_front(message, data_dir, link)}
-    if kind in ("web-kept", "web-forget"):
-        return {"ok": True, **kept_or_forget(kind, message, data_dir, link)}
+    if kind == "take-ask":
+        # SAFARI'S WAY TO THE CHAT'S ASKS (no line kept open to hand one down unasked - `_hand_asks`): asked for.
+        from .web_forms import take_ask
+        ask = take_ask(data_dir)
+        return {"ok": True, **({"ask": {"push": ask["what"], "id": ask["id"], "order": ask.get("order") or {}}}
+                               if ask else {})}
     if kind == "ask-done":
         from .web_forms import answered
         return {"ok": answered(data_dir, str(message.get("id") or ""), message.get("answer"))}

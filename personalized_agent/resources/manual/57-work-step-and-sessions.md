@@ -4,7 +4,6 @@ title: Work step and work sessions - what the agent does for a thing
 summary: After each heartbeat, the work step decides for each thing whether it is yours, small, a job for a work session, not the agent's, or something to ask you about. Work sessions then do what you would hand a secretary, in the agent's own folder, and report each result. Anything that sends, publishes or deletes waits for your click.
 places:
   - side|#side-drawer-ongoing
-  - main:settings|#modules-card
 settings: [module_work_sessions_enabled]
 ---
 ## The work step
@@ -37,7 +36,7 @@ The order is: what you said about that one thing, then the work step's rules, th
 
 ## Turning it off
 
-Settings > Functions > untick **Work sessions**. Then nothing is worked by itself and no questions are asked - but things are still kept and sorted, and anything whose time matters still goes to your notifications.
+Settings > Usage > untick **Work sessions**. Then nothing is worked by itself and no questions are asked - but things are still kept and sorted, and anything whose time matters still goes to your notifications.
 
 ## Example
 

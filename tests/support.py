@@ -24,6 +24,8 @@ os.environ["PA_NO_SOUND"] = "1"
 # reached a "Choose..." route opened the real dialog, at whatever folder the
 # person running them had last chosen.
 os.environ["PA_NO_DIALOGS"] = "1"
+# Nor download the testing browser (runtime/browser.py `Installer.keep`) when a test starts an agent.
+os.environ["PA_NO_BROWSER_DOWNLOAD"] = "1"
 
 
 # NOR OPEN A WINDOW ON THE SCREEN OF WHOEVER RUNS THEM. A file manager on a
@@ -116,10 +118,8 @@ class TemporaryAgent:
         # THE QUESTION AGENT'S LOOK (agent/question_agent/) never behind a test's back: its tests call `look` and `run`
         # themselves (test_question_agent).
         self.app.question_agent.begin = lambda: None
-        # THE REVIEW of what the heartbeat and its triggers change on the calendar (2026-11-12) is
-        # test_outside_review's - which holds that the application sets it: the models these tests
-        # give answer the steps, not a reviewer.
-        self.app.heartbeat.reviewer = None
+        # (THE REVIEW of what the heartbeat's notifications step and its triggers changed on the calendar went with
+        # them, 2026-12-15.)
         embedder = None             # (the state heartbeat and its embedder went, 2026-11-28)
         if embedder is not None:
             embedder.ANSWER_SECONDS = 600
@@ -132,9 +132,7 @@ class TemporaryAgent:
         # THE TWO FINAL CHECKS are the tests' of them (test_final_checks):
         # the other runs' models are not asked them.
         self.app.work.final_checks = False
-        # THE THOROUGH WAY, switched off for the user for now (runner.THOROUGH_OPEN):
-        # open here, for the tests of it; test_work_quick_alone tests it off.
-        self.app.work.thorough_open = True
+        # (The thorough way, opened here for the tests of it, went, 2026-12-16: "thorough 可以都删掉".)
         self.app.executor.runtime = self.app.runtime
         # (No place of this computer's to keep the learning from: it lists none of its own any
         # more - only the user's Work projects' tasks' directories, none here: 2026-11-22.)
@@ -157,7 +155,11 @@ class TemporaryAgent:
         # NOTHING HELD BY THE INFORMATION QUEUE (agent/information_queue.py): told at once, no model asked - its own
         # tests turn it on.
         self.app.config.set("information_queue", False, internal=True)
-        self.app.config.set("notifications_enabled", True)
+        # THE WORDS OF AN AUTOMATIC SEARCH (agent/search/query_words.py) never asked of a test's models behind its back:
+        # the words are what is asked, as it is - the tests of them give a writer of their own (test_related_records,
+        # test_work_cold_start, test_delegate).
+        from personalized_agent.agent.search import related as _related
+        _related.use_writer(None)
         # Five states, which is what the grouping tests were written at:
         # a state the tests write records no window, so it counts one of
         # fifteen minutes, and a task holds more than an hour - five.
@@ -172,9 +174,9 @@ class TemporaryAgent:
         return self.app.root
 
     def cleanup(self) -> None:
-        # What would go on after the folder is gone - a list's grouping waiting its seconds, the side
-        # panel's lines - stopped first: else it ran on into a database no longer there, in another test.
-        for name in ("list_groups", "side_events", "briefing"):
+        # What would go on after the folder is gone - the side panel's lines - stopped first: else it ran on into a
+        # database no longer there, in another test.
+        for name in ("side_events", "briefing"):
             try:
                 getattr(self.app, name).stop()
             except Exception:

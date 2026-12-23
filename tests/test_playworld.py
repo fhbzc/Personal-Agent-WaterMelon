@@ -419,7 +419,7 @@ class PlacesGrowGrandTests(unittest.TestCase):
 class DrawnFromWhatTheAgentKnowsTests(unittest.TestCase):
     """2026-11-17: "建图的输入改成以 agent 的任务、状态、项目为主，并允许它画之前先搜一轮" - "A": its own records only."""
 
-    def test_its_projects_tasks_and_states_first_and_a_search_of_its_records_before_it_draws(self) -> None:
+    def test_its_states_first_and_a_search_of_its_records_before_it_draws(self) -> None:
         from support import TemporaryAgent
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
@@ -432,8 +432,8 @@ class DrawnFromWhatTheAgentKnowsTests(unittest.TestCase):
         db.execute("INSERT INTO messages (id, conversation_id, created_at, role, content) VALUES "
                    "('m1', 'c1', '2026-10-04T09:00:00', 'user', 'The census found four hundred drones')")
         lived = pw.lived_between(db, "2026-10-01", "2026-10-15")
-        self.assertLess(lived.index("THEIR PROJECTS"), lived.index("THEY SAID"), "what the agent knows first")
-        self.assertIn("Hive census", lived)
+        self.assertLess(lived.index("WHAT THEY WERE DOING"), lived.index("THEY SAID"), "what the agent knows first")
+        self.assertNotIn("Hive census", lived, "the old projects no longer (2026-12-15)")
         self.assertIn("Weighing the honey frames", lived)
         with tempfile.TemporaryDirectory() as notes:
             (Path(notes) / "orchard.md").write_text("The orchard has twelve hives by the pear trees.", encoding="utf-8")
@@ -542,67 +542,6 @@ class NotOnAGridTests(unittest.TestCase):
             self.assertGreater(len({r[1] for r in rects}), 2, "not all on a few rows")
 
 
-class EveryImportantTaskAPlaceTests(unittest.TestCase):
-    """2026-11-17: "每个重要的task都有单独的房间/房子/景色之类，里面最好有task相关的item,可以从task的素材里找"."""
-
-    def test_an_important_task_named_with_its_materials_and_given_a_place_without_a_switch(self) -> None:
-        from PIL import Image
-        from support import TemporaryAgent
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        db = agent.app.db
-        with tempfile.TemporaryDirectory() as folder:
-            picture = Path(folder) / "hive.jpg"
-            Image.new("RGB", (400, 300), (200, 160, 40)).save(picture)
-            db.execute("INSERT INTO state_tasks (id, number, members, described, created_at, updated_at) VALUES "
-                       "('t1', 1, '[\"s1\"]', ?, '2026-10-01', '2026-10-05'), "
-                       "('t2', 2, '[\"s2\"]', ?, '2026-10-01', '2026-10-05'), "
-                       "('t3', 3, '[\"s3\"]', ?, '2026-10-01', '2026-10-05'), "
-                       "('t4', 4, '[\"s4\"]', ?, '2026-10-01', '2026-10-05')",
-                       (json.dumps({"title": "Hive census", "importance": 5, "summary": "Counting bees", "minutes": 300}),
-                        json.dumps({"title": "Tidy downloads", "importance": 1, "minutes": 5}),
-                        json.dumps({"title": "Chess evenings", "kind": "leisure", "minutes": 75}),
-                        json.dumps({"title": "Quick look", "importance": 9, "minutes": 40})))
-            db.execute("INSERT INTO state_materials (state_id, event_id, kind, title, copies, created_at) VALUES "
-                       "('s1', 'e1', 'file', 'census.xlsx', '{}', '2026-10-02'), "
-                       "('s1', 'e2', 'picture', 'the north hive', ?, '2026-10-03'), "
-                       "('s1', 'e3', 'screen', 'a screen', '{}', '2026-10-03')", (json.dumps({"picture": str(picture)}),))
-            found = pw.important_tasks(db, "2026-10-01", "2026-10-15")
-            # 2026-11-17: "你理论上不要用固定的重要任务个数，只要比如总activity超过1小时就算"; "包括lesisure task 也要作为一个空间".
-            big = [one["title"] for one in found if not one.get("small")]
-            self.assertEqual(big, ["Hive census", "Chess evenings"], "an hour or more, leisure too")
-            self.assertTrue(next(one for one in found if one["title"] == "Chess evenings").get("leisure"))
-            # 2026-11-17: "对于小任务 ... 可以考虑对小任务进行grouping进行完整景观建造" - under an hour, at least 20 minutes:
-            # small, to be grouped; five minutes, nothing.
-            self.assertEqual([one["title"] for one in found if one.get("small")], ["Quick look"])
-            found = [one for one in found if not one.get("small")]
-            self.assertIn("file: census.xlsx", found[0]["materials"])
-            self.assertEqual(found[0]["pictures"][0]["path"], str(picture))
-            self.assertFalse(any("screen" in one for one in found[0]["materials"]), "never the screen's")
-            said = {"content_switch": {"switched": False},
-                    "zones": [{"kind": "study", "name": "Hive census", "why": "w", "task": "t1"},
-                              {"kind": "cafe", "name": "Not new", "why": "w"}],
-                    "items": [{"zone": "Hive census", "kind": "frame", "name": "North hive", "why": "w",
-                               "from": "picture: the north hive", "picture": "task-t1-1"}]}
-            keeper = pw.PlayWorld(Path(folder) / "w", Models(said), SimpleNamespace(get=lambda key, default=None: default),
-                                  tasks=lambda since, until: found)
-            keeper.world()
-            keeper.grow("2026-11-17T20:00:00+00:00")
-            world = keeper.load()
-            names = [one["name"] for one in world["zones"]]
-            self.assertIn("Hive census", names, "its own place, though nothing else switched")
-            self.assertNotIn("Not new", names, "no other new place without a switch")
-            place = next(one for one in world["zones"] if one["name"] == "Hive census")
-            self.assertEqual(place["task"], "t1")
-            frame = next(one for one in world["items"] if one["kind"] == "frame")
-            self.assertTrue(frame["shot"], "the task's picture in its frame's card")
-            self.assertIn("important_tasks", [a for a in keeper.models.asked if a.task == pw.TASK][-1].messages[0]["content"])
-        # As large as the task: the minutes it took and how much it holds.
-        self.assertEqual([pw.task_scale(w) for w in (60, 300, 900, 4000)], ["first", "full", "large", "estate"])
-        self.assertLess(pw.task_things(60, 1), pw.task_things(900, 10))
-        self.assertLessEqual(pw.task_things(99999, 99), pw.MOST_NEW_ITEMS)
-
-
 class DrawnOnOrFromTheStartTests(unittest.TestCase):
     """2026-11-17: "你这个重画一次不要写到代码里 ... 之前画的被删掉了，当前没有内容的时候就重画，不然就接着画"."""
 
@@ -696,63 +635,6 @@ class CaughtUpWithoutWaitingTests(unittest.TestCase):
         self.assertEqual(waits[1:3], [pw.CHAIN_SECONDS, pw.CHAIN_SECONDS], "the next part at once while behind")
         self.assertEqual(waits[3], pw.BEHIND_SECONDS, "a part that failed waits as before")
         self.assertLessEqual(pw.START_SECONDS, 30)
-
-
-class AProjectsStoryTests(unittest.TestCase):
-    """2026-11-18: "你做的建筑是要对user有纪念意义的，比如一个project, 你要让user 看到他的成果是如何一步步变好的，比如personal agent
-    一开始的demo是怎么样，后面又是怎么样这种"."""
-
-    def test_its_steps_with_its_own_pictures_of_then_set_up_in_order(self) -> None:
-        from PIL import Image
-        with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            shots = []
-            for n, colour in enumerate([(200, 40, 40), (40, 160, 220)]):
-                shot = folder / f"shot{n}.png"
-                picture = Image.new("RGB", (120, 80))
-                for x in range(120):
-                    for y in range(80):
-                        picture.putpixel((x, y), ((x * (3 + n)) % 256, (y * 5) % 256, colour[2]))
-                picture.save(shot)
-                shots.append(shot)
-
-            class Rows:
-                def query(self, sql, params=()):
-                    if "state_run_tasks" in sql:
-                        return [{"starts_at": "2026-10-03T10:00", "minutes": 300, "title": "The first demo",
-                                 "summary": "A chat box only.", "states": '["s1"]'},
-                                {"starts_at": "2026-10-25T10:00", "minutes": 500, "title": "The sidebar",
-                                 "summary": "Its own panel.", "states": '["s2"]'}]
-                    if "state_materials" in sql:
-                        shot = shots[0] if "s1" in params else shots[1]
-                        return [{"created_at": "2026-10-03", "title": "the app", "copies": json.dumps({"picture": str(shot)})}]
-                    return []
-            story = pw.project_story(Rows(), "p1", "2026-11-01")
-            self.assertEqual([one["step"] for one in story], ["2026-10-0", "2026-10-2"], "steps of about ten days")
-            self.assertEqual(story[0]["did"], ["The first demo"])
-            self.assertTrue(story[0]["pictures"] and story[1]["pictures"], "its own pictures of then")
-            self.assertEqual(pw.story_step("2026-10-15"), "2026-10-1")
-            keeper = pw.PlayWorld.__new__(pw.PlayWorld)
-            keeper.folder = folder / "world"
-            zone = {"id": "z1", "kind": "lab", "x": 0, "y": 0, "w": 16, "h": 12, "door": 8, "task": "p1"}
-            world = {"zones": [zone], "items": [], "regions": []}
-            pictures = {p["id"]: p for step in story for p in step["pictures"]}
-            said = [{"task": "p1", "step": "2026-10-2", "name": "The sidebar arrives", "why": "It grew a panel.",
-                     "picture": story[1]["pictures"][0]["id"]},
-                    {"task": "p1", "step": "2026-10-0", "name": "The first demo", "why": "A chat box, nothing more.",
-                     "picture": story[0]["pictures"][0]["id"]}]
-            self.assertEqual(keeper._lay_story(world, said, pictures, "2026-11-01"), 2)
-            first, second = world["items"]
-            self.assertEqual((first["story_step"], second["story_step"]), ("2026-10-0", "2026-10-2"), "in the story's order")
-            self.assertLess((first["y"], first["x"]), (second["y"], second["x"]), "across, then down")
-            self.assertEqual(first["kind"], "statue_of")
-            # 2026-11-18: "室内的东西的size就正常": in a room, its own size; on open ground, its picture large.
-            self.assertNotIn("scale", first, "a lab is a room")
-            self.assertTrue((keeper.folder / "pictures" / first["shot"]).is_file(), "its picture in its card")
-            self.assertEqual(keeper._lay_story(world, said, pictures, "2026-11-02"), 0, "a step set up once")
-        self.assertIn('"story": [{{"task": "<task id>", "step": "<its step>"', pw.SYSTEM)
-        source = Path(pw.__file__).read_text(encoding="utf-8")
-        self.assertIn('items_added += self._lay_story(world, said.get("story"), pictures, at)', source)
 
 
 class KnownAtAGlanceTests(unittest.TestCase):
@@ -1023,18 +905,6 @@ class SmallTasksOneSceneTests(unittest.TestCase):
             asked = json.loads(next(r for r in keeper.models.asked if r.task == pw.TASK).messages[0]["content"])
             self.assertEqual([one["id"] for one in asked["small_tasks"]], ["s0", "s1", "s2"])
             self.assertNotIn("important_tasks", asked, "none of them a place of its own")
-
-    def test_an_old_tasks_time_from_its_states(self) -> None:
-        from support import TemporaryAgent
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        db = agent.app.db
-        db.execute("INSERT INTO states (id, title, starts_at, ends_at, metadata, created_at, updated_at) VALUES "
-                   "('a', 'x', '2026-10-01T10:00:00+00:00', '2026-10-01T11:00:00+00:00', '{\"minutes\": 50}', '2026-10-01', '2026-10-01'), "
-                   "('b', 'y', '2026-10-02T10:00:00+00:00', '2026-10-02T10:30:00+00:00', '{\"minutes\": 90}', '2026-10-02', '2026-10-02'), "
-                   "('c', 'z', '2026-10-03T10:00:00+00:00', '2026-10-03T10:20:00+00:00', '{}', '2026-10-03', '2026-10-03')")
-        self.assertEqual(pw._states_minutes(db, ["a", "b", "c"]), 50 + 30 + 20, "its own minutes, held to its span")
-
 
 class AProjectsGroundTests(unittest.TestCase):
     """2026-11-18: "区域的size大小是和花时间正相关的 ... 用多个控件填满"; "地区大小代表了project花的时长 ... 地区内的复杂程度代表了
@@ -1366,20 +1236,6 @@ class AWorldMapNotRectanglesTests(unittest.TestCase):
         self.assertGreater(1 - pw.fill_of(pw.complexity_of(hour)), 0.8, "an hour's task nearly bare")
         more = dict(hour, switches=40)
         self.assertGreater(pw.complexity_of(more), pw.complexity_of(hour), "switching into it counts")
-        # Measured from the run tasks: the times the user came to it from something else.
-
-        class Rows:
-            def query(self, _sql, _params=()):
-                return [{"project_id": p, "minutes": 30, "starts_at": f"2026-11-0{d}T10:00", "places": '{"a": 1}',
-                         "resources": '[{"kind": "code", "where": "x.py"}]' if p == "A" else "[]"}
-                        for p, d in (("A", 1), ("A", 1), ("B", 2), ("A", 3), ("B", 3), ("A", 4))]
-        measured = pw.project_measures(Rows())
-        self.assertEqual(measured["A"]["switches"], 3)
-        self.assertEqual(measured["A"]["days"], 3)
-        self.assertEqual(measured["A"]["deliverables"], 1.0, "one file, however often")
-        self.assertEqual(measured["A"]["pieces"], 4)
-        source = Path(pw.__file__).read_text(encoding="utf-8")
-        self.assertIn('"measures": measures, "complexity": complexity, "fill": fill_of(complexity)', source)
 
     def test_a_great_works_places_filled_with_a_few_large_things_and_ways_to_walk(self) -> None:
         # 2026-11-18: "你要把布局补满，可以是做一个item但是那个Item很大"; "每次用一个Principal做design".
@@ -1842,18 +1698,6 @@ class TheShapeOfTheDaysTests(unittest.TestCase):
             one = pp.bounds({**district, "spread": [1, 1]})
             self.assertGreater((whole[2] - whole[0]) * (whole[3] - whole[1]), (one[2] - one[0]) * (one[3] - one[1]))
             self.assertIn("region.spread || [1, 1]", (WEB / "play-regions.js").read_text(encoding="utf-8"), "the page knows it")
-
-    def test_a_projects_days_are_all_its_run_tasks_not_its_last_states(self) -> None:
-        # 2026-11-18: a project's row lists only its last 600 states; its run tasks are kept whole.
-        from datetime import datetime, timezone
-        local = lambda y, m, d, h: datetime(y, m, d, h, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
-        rows = [{"minutes": 60, "starts_at": "2026-09-02T10:00:00+00:00", "ends_at": "2026-09-02T11:00:00+00:00"},
-                {"minutes": 120, "starts_at": "2026-10-05T10:00:00+00:00", "ends_at": "2026-10-05T12:00:00+00:00"}]
-        db = SimpleNamespace(query=lambda sql, args=(): rows if "state_run_tasks" in sql and args == ("p1",) else [])
-        days = pw._project_day_minutes(db, "p1")
-        self.assertEqual(sum(days.values()), 180)
-        self.assertEqual(sorted(days), sorted({local(2026, 9, 2, 10).strftime("%Y-%m-%d"), local(2026, 10, 5, 10).strftime("%Y-%m-%d")}))
-        self.assertEqual(pw._project_day_minutes(db, "t-not-a-project"), {})
 
     def test_the_world_follows_its_tasks_joined_into_its_ground_split_beside_it(self) -> None:
         # 2026-11-18: "如果能merge到原来的task里，就在原基础上扩建 ... 如果要split了或者create新的task, 再创建新的区域".

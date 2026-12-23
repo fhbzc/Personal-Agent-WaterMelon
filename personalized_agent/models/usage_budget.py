@@ -70,11 +70,11 @@ PACE_FROM = 0.2
 KEEP_FLOOR = 0.05
 SUMS_FOR = 60                        # the app's own use read again after this many seconds
 
-FOREGROUND = {"agent_instruction", "instruction_chat", "instruction_screen", "screen_steps", "chat_command", "chat_fast", "chat_goes_on", "chat_followup", "chat_history_summary", "work_run", "work_draft",
+FOREGROUND = {"agent_instruction", "instruction_chat", "instruction_screen", "screen_steps", "chat_command", "chat_browser", "chat_fast", "search_query", "chat_goes_on", "chat_followup", "chat_history_summary", "work_run", "work_draft",
               "work_society_send", "event_thread", "diagnostic", "model_check", "agent_follow_up"}
 IMPORTANT = {"agenda_triage", "check a deadline's thing is done already", "check a reminder is still so",
              "heartbeat_notify", "heartbeat_trigger", "trigger", "approvals_done", "agent_check", "agent_follow_up_plan",
-             "after_todo", "todo_check", "project_round", "society_reply", "society_group_reply",
+             "after_todo", "todo_check", "society_reply", "society_group_reply",
              "society_calendar_answer", "society_calendar_act", "society_group_write", "society_who_is_it", "society_rewrite", "reply_person",
              "know what the user waits for", "look for the answer the user waits for", "scheduled_task",
              "task_completion", "verification", "report_events", "report_progress", "report_merge", "report_order", "approval_letter_summary",
@@ -121,6 +121,8 @@ BACKGROUND = {"judgment_recommendation", "instruction_update",
               # THE EXAMPLE LIBRARY'S TAGS (learning/examples.py, item 9; the user, 2026-11-22: "learning (background)") -
               # held from PAUSE, though its name holds "learning".
               "learning_examples",
+              # ITS GROUPS (learning/examples.py `regroup`, 2026-12-13) - background as the tagging it follows.
+              "learning_example_groups",
               # THE SMALL BATCH'S REFERENCE FOLLOW-UP (agent/work_stage/references.py; the user, 2026-11-23): as the
               # small batch it follows - background.
               "work_small_reference",
@@ -128,7 +130,20 @@ BACKGROUND = {"judgment_recommendation", "instruction_update",
               # PAUSE, though their names hold "play"; tagged with their size ("...:large"), their own tier all the same.
               "play_world_keepsake_conceive", "play_world_keepsake_find", "play_world_keepsake_paint",
               "play_world_keepsake_pixels",
-              "play_world_keepsake_look"}
+              "play_world_keepsake_look",
+              # THE REFLECTION AND THE AGENT'S CHATS (the user, 2026-12-14) - background: held from
+              # PAUSE; a reflection held is done at a later heartbeat, a chat held is not started, a work's cold start
+              # held lets the work begin as it would have.
+              # THE NEW REFLECTION (agent/reflection/run.py, 2026-12-20): a step held is done at a later heartbeat.
+              "reflection_scenes", "reflection_week_scenes", "reflection_week", "reflection_day", "reflection_people",
+              "reflection_bring_up",
+              "reflection_sort", "reflection_sort_settle", "reflection_find", "reflection_edit", "reflection_plan",
+              "work_cold_start", "agent_chat_open",
+              "search_tuning", "search_tuning_apply",
+              # ITS RANDOM WANDER (the old reflection's wander.py, deleted 2026-12-20; the user, 2026-12-16: "v5就行") - held as the rest; a run
+              # held goes on later from where it stopped.
+              "reflection_wander_pick", "reflection_wander_translate", "reflection_wander_small",
+              "reflection_wander_review"}
 #: The heartbeat's steps ("heartbeat:step_state", "heartbeat:step_monitor", ...) and the state heartbeat's calls.
 HEARTBEAT_PARTS = ("heartbeat:", "heartbeat_", "state_heartbeat")
 OPTIONAL_PARTS = ("play", "newspaper", "reading", "co_play", "heads_up", "brief", "hang activity", "take on",
@@ -162,9 +177,9 @@ WINDOW_WORDS = {"5h": "the 5-hour limit is used up", "7d": "the weekly limit is 
 
 
 #: THE CHAT'S OWN BACKGROUND, WHAT THE USER DID NOT ASK FOR (the user, 2026-11-23): its post-answer write and its
-#: summary's folds and promotions (agent/chat_writes.py), the chat digest, how the user writes, a picture's summary -
+#: summary's folds and promotions (agent/chat_writes.py), the chat digest, a picture's summary -
 #: background even where they would be made on the chat's own thread.
-CHAT_OWN_BACKGROUND = {"chat_after_answer", "chat_steps_fold", "chat_steps_promote", "chat_digest", "talk_style",
+CHAT_OWN_BACKGROUND = {"chat_after_answer", "chat_steps_fold", "chat_steps_promote", "chat_digest",
                        "chat_picture_summary", "chat_summary_point"}
 #: The classes of what the user starts (common/modules.py CLASSES "manual") that the chat starts at their word - a
 #: work handed over from the chat, its lessons, its stages, a diagnostic: in the bar's lists (`waits`) as from the
@@ -181,7 +196,9 @@ def tier_of(task: str, from_chat: bool = False) -> str:
     task = str(task or "")
     if task in FOREGROUND or (from_chat and task not in CHAT_OWN_BACKGROUND):
         return "foreground"
-    if task in IMPORTANT or task.endswith("_review"):
+    # A task named "..._review" that is background by name (the reflection's wander's "reflection_wander_review", the
+    # user, 2026-12-16: "v5就行") is not an outside reviewer's check: background as the rest of its run.
+    if task in IMPORTANT or (task.endswith("_review") and task not in BACKGROUND):
         return "important"
     # EVERY STEP OF THE HEARTBEAT, AND THE STATE HEARTBEAT (the user, 2026-11-22: "heartbeat 的每步都是重要（包括
     # stateheartbeat)"): what the rest stands on - the states, the people, the reminders and what is done - goes on
@@ -879,7 +896,7 @@ class UsageBudget:
         return {"at": said["at"], "features": list(said["features"])}
 
     #: Classes the bar never names as waiting: it says they go on (the chat, the heartbeat) - the user, 2026-11-23.
-    NEVER_NAMED = ("manual_chat", "core", "agent_heartbeat")
+    NEVER_NAMED = ("manual_chat", "agent_heartbeat")
 
     def waits(self, level: str) -> Dict[str, Any]:
         """WHAT WAITS AT A LEVEL - FROM THE TIERS, BY THE FEATURES THEIR CALLS ARE COUNTED IN (the user, 2026-11-22: "所以什么

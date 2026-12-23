@@ -169,13 +169,15 @@ def display_instruction(config: Any) -> str:
     material suggests, so a note composed from English source material comes
     out in English however the application is configured - and the user is
     left reading half their agent in a language they did not choose.
+
+    Another language when the user asks for one, in their own words (the user, 2026-11-12: "用display language 显示，除非用户
+    另有要求"). Who said so is this note's, not the prompt's (the user, 2026-12-22).
     """
     return (f"Write everything the user will read in {name_of(display_language(config))}. "
             f"This applies to the whole of your reply, including headings, "
             f"labels and any list you write. Quoted material, file paths, "
             f"identifiers and code keep their original wording. If the user has asked, in "
-            f"their own words, for another language, write in that one instead (the user, "
-            f"2026-11-12: \"用display language 显示，除非用户另有要求\").")
+            f"their own words, for another language, write in that one instead.")
 
 
 #: The languages a record's keywords are written in, for now.
@@ -206,6 +208,10 @@ DISPLAY, INTERNAL = "display", "internal"
 #: THE CHAT'S ANSWER (the user, 2026-11-23: "chat的话除非用户给你的input是别的languagde, 否则用display laguagde"): the
 #: display language - unless the user's newest message is written in another language, then that one.
 REPLY = "reply"
+#: IN THE LANGUAGES OF WHAT IT IS ABOUT (the user, 2026-12-22: "改" - search words written in the languages of the
+#: question and the records): neither the display language nor English, but the material's own - both, where either
+#: could be (`in_material`).
+MATERIAL = "material"
 #: The whole of what the user will read.
 EVERYTHING_READ = "everything the user will read"
 
@@ -237,6 +243,7 @@ class Language:
     def __repr__(self) -> str:
         return " + ".join(f"in_language({rule[len(GIVEN):]!r}, {what!r})" if rule.startswith(GIVEN)
                           else "in_reply()" if rule == REPLY
+                          else f"in_material({what!r})" if rule == MATERIAL
                           else f"in_{'english' if rule == INTERNAL else 'display'}({what!r})"
                           for rule, what in self.parts) or "Language()"
 
@@ -275,6 +282,12 @@ class Language:
                 f"language: then answer in the language that message is written in. Headings, labels and lists "
                 f"follow the same language. Quoted material, file paths, identifiers and code keep their original "
                 f"wording. If the user asks, in their own words, for another language, write in that one.")
+        for rule, what in self.parts:                    # the material's own languages (in_material)
+            if rule == MATERIAL:
+                lines.append(
+                    f"WRITE {what.upper()} IN THE LANGUAGES OF WHAT IT IS ABOUT: the language the question and the "
+                    f"records it concerns are written in - Chinese and English both when either could be - whatever "
+                    f"the user's display language is.")
         if shown:
             line = (f"WRITE IT IN THIS LANGUAGE: {name_of(display_language(config))}. "
                     + display_instruction(config))
@@ -330,6 +343,12 @@ def in_reply() -> Language:
     return Language(((REPLY, EVERYTHING_READ),))
 
 
+def in_material(what: str) -> Language:
+    """These parts of the output in the languages of what they are about - the question's and the records' (search
+    words, matched against records written in either language; the user, 2026-12-22)."""
+    return Language(((MATERIAL, str(what)),))
+
+
 def in_english(what: str) -> Language:
     """These parts of the output in English: kept for the agent's own use."""
     return Language(((INTERNAL, str(what)),))
@@ -337,6 +356,6 @@ def in_english(what: str) -> Language:
 
 __all__ = ["LANGUAGES", "CODES", "BASE", "DEFAULT", "normalise",
            "system_language", "name_of", "label_of", "display_language",
-           "display_instruction", "PINNED_LANGUAGES", "Language", "in_display",
+           "display_instruction", "PINNED_LANGUAGES", "Language", "in_display", "in_material",
            "in_english", "in_language", "in_reply", "GIVEN", "DISPLAY", "INTERNAL", "REPLY", "EVERYTHING_READ",
            "needs_english_copy"]

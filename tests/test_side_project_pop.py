@@ -39,7 +39,6 @@ class TheProjectPopTests(unittest.TestCase):
         """The user, 2026-12-09: "你那些header只有在拖动的时候才会是十字，不然是手形"."""
         css = (WEB / "styles.css").read_text(encoding="utf-8")
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
-        app = (WEB / "app.js").read_text(encoding="utf-8")
         page = (WEB / "project_pop.html").read_text(encoding="utf-8")
         script = (WEB / "project_pop.js").read_text(encoding="utf-8")
         # The drawer's window.
@@ -54,9 +53,6 @@ class TheProjectPopTests(unittest.TestCase):
         self.assertIn('document.body.classList.add("pop-moving");', script)
         self.assertIn(".side-project-pop-head.moving { cursor: move; }", css)
         self.assertIn('head.classList.add("moving");', notes)
-        # The work dialog's title.
-        self.assertIn(".delegate:not(:modal) #delegate-title { cursor: pointer;", css)
-        self.assertIn('title.classList.add("moving");', app)
         self.assertNotIn("head { cursor: move", css + page)
 
 
@@ -182,6 +178,7 @@ class EdgesOnBothSidesOfTheLineTests(unittest.TestCase):
         desk = SimpleNamespace(PROJECT_POP_TITLE="pop", PROJECT_POP_LEAST=(240, 160), DRAWER_TITLE="drawer",
                                DRAWER_LEAST=DesktopAgent.DRAWER_LEAST, DRAWER_WIDTH=DesktopAgent.DRAWER_WIDTH,
                                DRAWER_AT=DesktopAgent.DRAWER_AT, DRAWER_SMALL_HEIGHT=DesktopAgent.DRAWER_SMALL_HEIGHT,
+                               _notes_on_a_mac=lambda: False,       # Windows' own follow (a Mac's: test_mac_drawer_window)
                                config=SimpleNamespace(set=lambda key, value, internal=False: settings.__setitem__(key, value)))
 
         def drag(titles, sides, least, let_go=None, strips=None, outside=0):

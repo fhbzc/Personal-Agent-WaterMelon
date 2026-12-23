@@ -4,14 +4,10 @@ back to its progress point)."""
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import support  # noqa: F401
@@ -116,30 +112,6 @@ class AStartingRunIsAmongTheRunsGoingTests(unittest.TestCase):
 def _function(source: str, name: str) -> str:
     start = source.index(f"function {name}(")
     return source[start:source.index("\n}\n", start) + 3]
-
-
-class ThePageShowsItTests(unittest.TestCase):
-
-    def test_the_todo_offers_nothing_to_pause_while_it_starts(self) -> None:
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node is needed")
-        source = (WEB / "app.js").read_text(encoding="utf-8")
-        script = ("function escapeHtml(s) { return String(s); }"
-                  "const workGoing = { byUnit: { w: { run: 'run_1', state: 'starting' } } };"
-                  + _function(source, "ovTodoGoing") + _function(source, "ovTodoControls")
-                  + "process.stdout.write(JSON.stringify(ovTodoControls({ unit: 'w' })));")
-        done = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                              encoding="utf-8", timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout), "")
-
-    def test_works_line_says_it(self) -> None:
-        source = (WEB / "app.js").read_text(encoding="utf-8")
-        line = _function(source, "xpDrawTitleRun")
-        self.assertIn('coming.state === "starting"', line)
-        self.assertIn("coming.activity", line)
-        self.assertIn('starting: "starting"', source[source.index("const OV_TODO_STATE"):][:200])
 
 
 if __name__ == "__main__":

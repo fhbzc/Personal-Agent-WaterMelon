@@ -50,14 +50,14 @@ class TriesTests(unittest.TestCase):
     def test_a_new_try_is_its_own_folder_and_is_shown(self) -> None:
         first = self._project()
         self.assertEqual((first["try"], first["tries"]), (1, [1]))
-        for way in ("A", "B", "C"):
-            self.assertTrue((self.chosen / "try_1" / way).is_dir())
+        # Its one way's folder (B and C went with the thorough way, 2026-12-16: "thorough 可以都删掉").
+        self.assertTrue((self.chosen / "try_1" / "A").is_dir())
         second = self._post({"action": "new_try", "id": first["id"]})["project"]
         self.assertEqual((second["try"], second["tries"]), (2, [1, 2]))
         self.assertEqual(second["id"], f"{first['id']}~2")
         self.assertEqual(Path(second["try_folder"]), self.chosen / "try_2")
         self.assertEqual({Path(v["folder"]) for v in second["variants"]},
-                         {self.chosen / "try_2" / way for way in ("A", "B", "C")})
+                         {self.chosen / "try_2" / "A"})
         # The project list shows the try chosen; another can be chosen back.
         listed = self.routes[("GET", "/api/debugger/experience/projects")](_Request({}))
         self.assertEqual(listed["projects"][0]["id"], second["id"])
@@ -87,10 +87,10 @@ class TriesTests(unittest.TestCase):
         self.assertEqual(tools.call("read_file", {"path": str(self.chosen / "input.csv")})
                          ["text"], "the user's own")
         # And the first try is as blind to the second.
-        (self.chosen / "try_2" / "B" / "later.txt").write_text("try two's")
-        unit = dp.DebugProjects(self.app.work).unit(first["id"], "noctx")
+        (self.chosen / "try_2" / "A" / "later.txt").write_text("try two's")
+        unit = dp.DebugProjects(self.app.work).unit(first["id"], "single")
         tools = WorkTools(self.app.work._runtime(unit, self.app.work.folder_of(unit)))
-        said = tools.call("read_file", {"path": str(self.chosen / "try_2" / "B" / "later.txt")})
+        said = tools.call("read_file", {"path": str(self.chosen / "try_2" / "A" / "later.txt")})
         self.assertEqual(said.get("error"), "security_violation", said)
 
     def test_and_the_operating_system_keeps_them_apart(self) -> None:
@@ -211,7 +211,7 @@ class AssistantSessionsTests(unittest.TestCase):
         projects.new_try(made["id"])
         held = Path(agent.dir) / "claude-session"
         with mock.patch.object(dp, "sessions_under", return_value=[str(held)]) as asked:
-            unit = projects.unit(f"{made['id']}~2", "full")
+            unit = projects.unit(f"{made['id']}~2", "single")
         self.assertIn(str(held), unit["debug"]["sealed"])
         self.assertIn(str((bench / "try_1").resolve()),
                       [str(Path(one).resolve()) for one in unit["debug"]["sealed"]])

@@ -129,10 +129,13 @@ def _asked(message: Any, *buttons: str) -> Any:
 
 
 def open_panel(url: str, size: Tuple[int, int] = (780, 900), title: str = TITLE,
-               keeps: bool = False, frame: Any = None, front: bool = True) -> bool:
+               keeps: bool = False, frame: Any = None, front: bool = True, like: Any = None,
+               resizable: bool = True) -> bool:
     """`url` in a panel of its own, in the middle of the screen (or at `frame`), in front -
     False where one cannot be made, for the caller to open it otherwise. `keeps`: what the page
-    stores is there the next time."""
+    stores is there the next time. `like`: a page's view whose store and pages' process this one
+    shares - the two pages then hear each other (a BroadcastChannel) and keep the same things.
+    `resizable` False: no edge of the system's own sizes it (the page's own edges do)."""
     try:
         import AppKit
         import Foundation
@@ -144,14 +147,21 @@ def open_panel(url: str, size: Tuple[int, int] = (780, 900), title: str = TITLE,
         frame = frame or ((seen.origin.x + (seen.size.width - width) / 2,
                            seen.origin.y + (seen.size.height - height) / 2), (width, height))
         style = (AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskClosable
-                 | AppKit.NSWindowStyleMaskResizable | AppKit.NSWindowStyleMaskMiniaturizable)
+                 | AppKit.NSWindowStyleMaskMiniaturizable)
+        if resizable:
+            style |= AppKit.NSWindowStyleMaskResizable
         window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             frame, style, AppKit.NSBackingStoreBuffered, False)
         window.setTitle_(title)
         window.setReleasedWhenClosed_(False)
         configuration = WebKit.WKWebViewConfiguration.alloc().init()
-        configuration.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.defaultDataStore() if keeps
-                                           else WebKit.WKWebsiteDataStore.nonPersistentDataStore())
+        if like is not None:
+            shared = like.configuration()
+            configuration.setProcessPool_(shared.processPool())
+            configuration.setWebsiteDataStore_(shared.websiteDataStore())
+        else:
+            configuration.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.defaultDataStore() if keeps
+                                               else WebKit.WKWebsiteDataStore.nonPersistentDataStore())
         view = WebKit.WKWebView.alloc().initWithFrame_configuration_(
             window.contentView().bounds(), configuration)
         view.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
@@ -169,6 +179,35 @@ def open_panel(url: str, size: Tuple[int, int] = (780, 900), title: str = TITLE,
     except Exception:
         log.warning("no panel of its own for the box - the browser instead", exc_info=True)
         return False
+
+
+def panel_in_front(title: str) -> bool:
+    """Whether the panel titled `title` is on the screen and the one in front - the keys its. On the main thread."""
+    try:
+        for one in _open:
+            if str(one[0].title()) == title:
+                window = one[0]
+                return bool(window.isVisible()) and not window.isMiniaturized() and bool(window.isKeyWindow())
+    except Exception:
+        log.debug("whether the panel is in front could not be told", exc_info=True)
+    return False
+
+
+def panel_in_sight(title: str) -> bool:
+    """WHETHER THE PANEL TITLED `title` IS SEEN - on the screen, not in the Dock, and not all of it under other windows -
+    whichever window has the keys (the user, 2026-12-19: "mac上chat panel打开之后再点不会关闭" - asked whether it was the
+    one in front, the side panel's button pressed had the keys, so it never was). On the main thread."""
+    try:
+        for one in _open:
+            if str(one[0].title()) == title:
+                window = one[0]
+                if not window.isVisible() or window.isMiniaturized():
+                    return False
+                seen = getattr(window, "occlusionState", None)
+                return True if seen is None else bool(int(seen()) & 2)     # NSWindowOcclusionStateVisible
+    except Exception:
+        log.debug("whether the panel is seen could not be told", exc_info=True)
+    return False
 
 
 def show_panel(title: str) -> bool:
@@ -414,6 +453,183 @@ def side_panel_shown(title: str) -> bool:
         return False
 
 
+#: THE SIDE PANEL'S DRAWERS IN A WINDOW OF THEIR OWN, FLOATING, ON A MAC TOO (the user, 2026-12-13: "在Mac上，好像
+#: calender/work panel什么的都不能拖动呀" - "可以，给Mac做浮动面板"): Work, Calendar, Handed... opened from the panel's
+#: rail, in one window apart from the panel - the panel's page in its drawer's form (notes.html?drawer=1), as on Windows
+#: (platform_layer/app_window.py drawer_apart_titled). Moved by its head and sized by its edges where the pointer
+#: really is (ui/desktop.py window_drag) - the system's own title bar, edges and buttons none of it. By title; and
+#: whether each is shown, as this code last left it - asked from any thread.
+_drawers: dict = {}
+_drawer_seen: dict = {}
+
+
+def _flipped(frame: Any) -> Tuple[int, int, int, int]:
+    """A frame of AppKit's (from the bottom left of the main screen, up) as (x, y, width, height) from its top left,
+    down - as the drawer's places are counted and kept (in points)."""
+    import AppKit
+    height = AppKit.NSScreen.screens()[0].frame().size.height
+    return (int(round(frame.origin.x)), int(round(height - (frame.origin.y + frame.size.height))),
+            int(round(frame.size.width)), int(round(frame.size.height)))
+
+
+def _unflipped(box: Tuple[int, int, int, int]) -> Any:
+    """(x, y, width, height) from the main screen's top left, back to a frame of AppKit's."""
+    import AppKit
+    height = AppKit.NSScreen.screens()[0].frame().size.height
+    x, y, w, h = (float(one) for one in box)
+    return ((x, height - (y + h)), (w, h))
+
+
+def make_drawer(url: str, title: str, panel_title: str) -> bool:
+    """The drawer's window made, hidden - once, after the side panel titled `panel_title`: its page shares the
+    panel's store, so the two hear each other (notes.js sideApartChannel). Whether there is one. On the main thread."""
+    if title in _drawers:
+        return True
+    panel = _side.get(panel_title)
+    if panel is None:
+        return False
+    try:
+        import AppKit
+        seen = AppKit.NSScreen.mainScreen().visibleFrame()
+        frame = ((seen.origin.x, seen.origin.y), (600.0, float(seen.size.height)))
+        if not open_panel(url, (600, 900), title, frame=frame, front=False, like=panel[1], resizable=False):
+            return False
+        found = next((one for one in _open if str(one[0].title()) == title), None)
+        if found is None:
+            return False
+        _no_title_bar(found[0], found[1])
+        found[0].setMovable_(False)                        # moved by the page's head alone (ui/desktop.py window_drag)
+        _drawers[title] = found
+        _drawer_seen[title] = False
+        return True
+    except Exception:
+        log.warning("the side panel's drawer window could not be made", exc_info=True)
+        return False
+
+
+def has_drawer(title: str) -> bool:
+    """Whether the drawer's window is made - asked from any thread."""
+    return title in _drawers
+
+
+def drawer_seen(title: str) -> bool:
+    """Whether the drawer's window is shown, as this code last left it - asked from any thread."""
+    return bool(_drawer_seen.get(title))
+
+
+def drawer_shown(title: str) -> bool:
+    """Whether the drawer's window is on the screen. On the main thread."""
+    found = _drawers.get(title)
+    try:
+        return found is not None and bool(found[0].isVisible())
+    except Exception:
+        return False
+
+
+def show_drawer(title: str, box: Tuple[int, int, int, int]) -> bool:
+    """The drawer's window at `box` (x, y, width, height from the main screen's top left, points), in front of the
+    other windows - the keys left where they are. On the main thread."""
+    found = _drawers.get(title)
+    if found is None:
+        return False
+    try:
+        window = found[0]
+        window.setFrame_display_(_unflipped(box), True)
+        window.orderFrontRegardless()
+        _drawer_seen[title] = True
+        return True
+    except Exception:
+        log.warning("the side panel's drawer window could not be shown", exc_info=True)
+        return False
+
+
+def place_drawer(title: str, box: Tuple[int, int, int, int]) -> bool:
+    """The drawer's window, shown, put at `box` (as `show_drawer`) - moved or sized. On the main thread."""
+    found = _drawers.get(title)
+    if found is None:
+        return False
+    try:
+        if not found[0].isVisible():
+            return False
+        found[0].setFrame_display_(_unflipped(box), True)
+        return True
+    except Exception:
+        log.debug("the side panel's drawer window could not be placed", exc_info=True)
+        return False
+
+
+def hide_drawer(title: str) -> bool:
+    """The drawer's window hidden, kept for `show_drawer`. Whether it was shown. On the main thread."""
+    found = _drawers.get(title)
+    _drawer_seen[title] = False
+    if found is None:
+        return False
+    try:
+        if not found[0].isVisible():
+            return False
+        found[0].orderOut_(None)
+        return True
+    except Exception:
+        log.warning("the side panel's drawer window could not be hidden", exc_info=True)
+        return False
+
+
+def drawer_box(title: str) -> Optional[Tuple[int, int, int, int]]:
+    """Where the drawer's window stands, shown - (x, y, width, height) from the main screen's top left, points - or
+    None. On the main thread."""
+    found = _drawers.get(title)
+    try:
+        if found is None or not found[0].isVisible():
+            return None
+        return _flipped(found[0].frame())
+    except Exception:
+        return None
+
+
+def panel_box(title: str) -> Optional[Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]]:
+    """(the side panel titled `title`, its screen's room for windows) - each (x, y, width, height) from the main
+    screen's top left, points - or None when it is not shown. On the main thread."""
+    import AppKit
+    found = _side.get(title)
+    try:
+        if found is None or not found[0].isVisible():
+            return None
+        window = found[0]
+        screen = window.screen() or AppKit.NSScreen.mainScreen()
+        return _flipped(window.frame()), _flipped(screen.visibleFrame())
+    except Exception:
+        return None
+
+
+def screens() -> List[Tuple[int, int, int, int]]:
+    """Every screen's room for windows - (x, y, width, height) from the main screen's top left, points."""
+    try:
+        import AppKit
+        return [_flipped(one.visibleFrame()) for one in AppKit.NSScreen.screens()]
+    except Exception:
+        return []
+
+
+def pointer() -> Optional[Tuple[int, int]]:
+    """Where the pointer is - (x, y) from the main screen's top left, points - or None."""
+    try:
+        import AppKit
+        at = AppKit.NSEvent.mouseLocation()
+        height = AppKit.NSScreen.screens()[0].frame().size.height
+        return int(round(at.x)), int(round(height - at.y))
+    except Exception:
+        return None
+
+
+def button_held() -> bool:
+    """Whether the mouse's main button is held down now."""
+    try:
+        import AppKit
+        return bool(int(AppKit.NSEvent.pressedMouseButtons()) & 1)
+    except Exception:
+        return False
+
+
 def _the_page() -> Any:
     """What is open of the page's window: (window, view, ...), or None."""
     for one in _open:
@@ -480,10 +696,32 @@ def _listen_for_the_keys() -> None:
         AppKit.NSEventMaskKeyDown, heard))
 
 
+def _fill_the_room(window: Any) -> None:
+    """THE PAGE'S WINDOW JUST OPENED, AS LARGE AS ITS SCREEN'S ROOM (the user, 2026-12-15: "打开的时候默认全屏" - "我说的
+    就是最大化"), as the green button's zoom makes it - but left of a side panel shown on that screen, which floats over
+    windows here (it holds no strip of its own, as on Windows). Brought back, it stays as the user left it."""
+    try:
+        import AppKit
+        screen = window.screen() or AppKit.NSScreen.mainScreen()
+        seen = screen.visibleFrame()
+        left, bottom = seen.origin.x, seen.origin.y
+        right, height = left + seen.size.width, seen.size.height
+        for found in _side.values():
+            panel = found[0].frame()
+            if found[0].isVisible() and left < panel.origin.x < right \
+                    and panel.origin.x + panel.size.width >= right - 2:
+                right = panel.origin.x             # against the panel's left
+        if right - left > 200:
+            window.setFrame_display_(((left, bottom), (right - left, height)), True)
+    except Exception:
+        log.debug("the page's window could not be made as large as its room", exc_info=True)
+
+
 def open_the_page(url: str) -> bool:
     """The whole page in its window. Two fingers on a trackpad zoom it, as in a browser."""
     if not open_panel(url, PAGE_SIZE, PAGE_TITLE, keeps=True):
         return False
+    _fill_the_room(_the_page()[0])
     try:
         _the_page()[1].setAllowsMagnification_(True)
         _listen_for_the_keys()

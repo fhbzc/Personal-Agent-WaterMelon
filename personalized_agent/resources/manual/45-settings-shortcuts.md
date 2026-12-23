@@ -1,19 +1,17 @@
 ---
 id: settings-shortcuts
 title: Settings, Shortcuts - keys that work in every program
-summary: Four keyboard shortcuts work in any program while the agent runs - open the chat, open the side panel, cut a part of the screen into the side panel, and take a screenshot to the clipboard. Each can be changed, turned off or set back.
+summary: Two keyboard shortcuts work in any program while the agent runs - open the side panel, and take a screenshot to the clipboard. Each can be changed, turned off or set back.
 places:
   - main:settings|[data-settings-view="shortcuts"]
   - main:settings|#shortcuts-card
-settings: [shortcut_open_chat, shortcut_side_panel, shortcut_board_snip, shortcut_screenshot]
+settings: [shortcut_side_panel, shortcut_screenshot]
 ---
 ## The shortcuts
 
 Each is listed with what it does and its keys. The defaults:
 
-- **Chat shortcut** - Ctrl+Alt+C. Opens the chat and puts it away again.
 - **Side panel shortcut** - Ctrl+Alt+Space. Opens the side panel on the right and puts it away again.
-- **Cut-out shortcut** - Ctrl+Alt+S. Freezes the screen so you can cut a part of it into the side panel's small screen.
 - **Screenshot shortcut** - Ctrl+Alt+A. Freezes every screen so you can take a part of it onto the clipboard.
 
 ## Changing one

@@ -358,8 +358,6 @@ class TheScreenTests(unittest.TestCase):
         self.assertEqual(told[1:3], ["2 秒后开始操控屏幕…", "1 秒后开始操控屏幕…"])
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn("coming.trim().length >= SIDE_COMING_LEAST", notes, "no reply shown as its first letter alone")
-        css = (WEB / "styles.css").read_text(encoding="utf-8")
-        self.assertIn(".side-msg:has(> .side-react-row:last-child) { min-width:", css, "its time never under its buttons")
 
     def test_never_without_the_users_key_to_stop_it(self) -> None:
         # 2026-11-18: "必须要给这个权限，没有这个权限的时候不允许屏幕操纵".
@@ -521,7 +519,7 @@ class AChatTurnOnTheScreenTests(unittest.TestCase):
         two = (support.ROOT / "personalized_agent" / "agent" / "two_speed.py").read_text(encoding="utf-8")
         self.assertIn("chat=True,", two)
         routes = (support.ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
-        self.assertEqual(routes.count("chat=True"), 2)
+        self.assertEqual(routes.count("chat=True"), 1)       # the side panel's; Chat goes through the two speeds
         desktop = (support.ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
         self.assertNotIn("chat=True", desktop, "the desktop chat bubble went (8ae17aa): its chat is the side panel's")
         events = (support.ROOT / "personalized_agent" / "agent" / "events.py").read_text(encoding="utf-8")

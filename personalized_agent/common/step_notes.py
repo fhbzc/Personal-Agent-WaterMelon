@@ -1,7 +1,7 @@
 """EVERY STEP'S md AND HISTORY DOC (the user, 2026-11-22: "所以每个步骤都有.md和对应的history doc").
 
-A step - the work scheduler, the notification model, the Society checker, the judgment system's heads-up,
-recommendation and scam check, work.md's work, each project, the main chat (`STEPS`) - keeps two things here:
+A step - the work scheduler, the notification model, the Society checker, the judgment system's glance and the chats
+the agent starts, work.md's work, each project, the main chat (`STEPS`) - keeps two things here:
 
 - ITS md: the lasting, general rules. Every edit keeps the version before it, dated (`md_versions/`), with why it
   was changed (`md_log.jsonl`), so a change can be traced and undone (`restore_md`).
@@ -68,9 +68,10 @@ STEPS: Tuple[Step, ...] = (
     Step("notification_model", "Notification model",
          "Decides whether and when the user is told something, and what goes into the daily report.",
          "notification.md"),
-    Step("heartbeat_notify", "Notifications step",
-         "After each look at the screen: which reminders to add to the user's calendar, and which to take off.",
-         "notify_step.md"),
+    # (THE HEARTBEAT'S NOTIFICATIONS STEP, "heartbeat_notify" - its step deleted, the user, 2026-12-15: "step_notify的代码你也
+    # 可以检查一下，应该也是不用的，可以删了"; its notify_step.md left on disk as it was, read and written by nothing.)
+    # (THE HEARTBEAT'S STATE STEP HAS NO md (the user, 2026-12-17: "state_step 取消.md"): the reflection judges by the
+    # states, so nothing it writes may change how they are written. From 2026-12-15 it had one, the reflection's alone.)
     Step("people", "People step",
          "Keeps the user's contacts from the people the screen showed: who each is, how they stand to the user.",
          "people.md"),
@@ -80,13 +81,12 @@ STEPS: Tuple[Step, ...] = (
     Step("society_checker", "Society loop",
          "Every four hours: reads the letters that came on the Agents Society and what each means for the user's "
          "things.", "society.md"),
-    Step("heads_up", "Heads-up",
-         "The judgment system's heads-ups: a word to the user before something they would want to know of.",
-         "heads_up.md"),
-    Step("recommendation", "Recommendation",
-         "The judgment system's recommendations: things found worth the user's attention.", "recommendation.md"),
-    Step("scam", "Scam check",
-         "The judgment system's warnings about a message, page or request that looks like a scam.", "scam.md"),
+    # THE MINUTE'S GLANCE, ONE md (the user, 2026-12-15: "小模型那个.md是告诉他什么时候要trigger (然后reflection可以改)"): when
+    # the small model gives a heads-up, warns of a scam or calls the large model to start a chat - in the place of the
+    # heads-up's, the scam check's and (of when) the agent chat's mds (migrations/m0019_chat_notes.py).
+    Step("glance", "When to speak up",
+         "The minute's glance at the screen: when to give the user a heads-up, when to warn of a scam, and when to "
+         "start a chat with them - and how a heads-up and a warning are worded.", "glance.md"),
     # THE CONNECTIONS STEP'S OWN (the user, 2026-12-04: "connections.md想记的是如何group人"): how the contacts' labels,
     # organisations, knows and tags are grouped - read and written by that daily step (heartbeat/connections/round.py).
     Step("connections", "Connections step",
@@ -107,6 +107,14 @@ STEPS: Tuple[Step, ...] = (
     # instruction.md") - written by it alone, never by the main chat (agent/chat_writes.py STEPS_WRITTEN).
     Step("instruction", "Instruction", "How this user is helped to use the app: what they asked, what was unclear, "
          "what fits their settings - the instruction chat's own notes.", "instruction.md"),
+    # THE AGENT STARTING A CHAT (heartbeat/judgment/agent_chat.py; the user, 2026-12-14: "agent可以主动和你聊，选的时机和内容
+    # 都由他把握"): what the large model brings up and how - the user's own rules, from the chat, as the main chat's
+    # chat.md. What it keeps of its own - topics, what interests the user, what is worth finding, how to open - is its
+    # notes folder beside this md (heartbeat/judgment/chat_notes.py; the user, 2026-12-15: "就和chat一样，可以维持多个.md"),
+    # written by it and the reflection.
+    Step("agent_chat", "Agent chat",
+         "The chats the agent starts with the user of its own: what to bring up - a topic kept for them or a find on "
+         "the web - and how to say it.", "agent_chat.md"),
 )
 _BY_NAME = {one.name: one for one in STEPS}
 
@@ -140,8 +148,15 @@ CONTEXT_CHARS, SHOWN_WORDS = 8000, 1200
 MOST_WORDS = 50000
 
 PRECEDENCE = ("Precedence: what the user said about one item itself > the instructions below that have not "
-              "expired > the user's own lasting rules > the application's default rules > your own judgement. A "
-              "later instruction wins over an earlier one; one whose time is past no longer applies.")
+              "expired > the user's own lasting rules > what the reflection learned (the md's \"Learned by "
+              "reflection\" part) > the application's default rules > your own judgement. A later instruction wins "
+              "over an earlier one; one whose time is past no longer applies.")
+
+#: THE REFLECTION'S OWN PART OF AN md (agent/reflection/; the user, 2026-12-14: "每个md里单独一段'反思得出'"): what it
+#: learned from what the user did, a line each with its date - its evidence kept in the reflection's own record, never
+#: here. Below the user's own lines (PRECEDENCE); the rest of the md is the user's and the chat's. (Written by the old
+#: 12-hour reflection, deleted 2026-12-20; the lines it wrote stay where they are and are read as before.)
+REFLECTION_HEAD = "## Learned by reflection"
 
 
 # -- THE APPLICATION'S DEFAULT RULES, APART FROM THE USER'S OWN (the user, 2026-12-03: "每个md有2个，一个是我自己用的这个，
@@ -814,11 +829,12 @@ class StepNotes:
         return {"summary": summary, "through": reach, "folded": len(given), "changes": len(changes), "failed": ""}
 
     # -- what a model call is given ----------------------------------------------------------------------------
-    def context(self, now: Any = None, most_chars: int = CONTEXT_CHARS) -> str:
+    def context(self, now: Any = None, most_chars: int = CONTEXT_CHARS, clock: bool = True) -> str:
         """What a model call of this step is given, at most `most_chars` long: the md, the summary, then the
         latest instructions in force the summary does not hold yet (oldest first, so the last says the latest
         word) - with the precedence said. A part too long for its share is cut, and says so; of the
-        instructions, the newest are kept. "" while nothing is kept."""
+        instructions, the newest are kept. "" while nothing is kept. `clock` False: without the time now in its head - the
+        same words all day, for a call that keeps them in its cached system text (heartbeat/judgment/look.py)."""
         moment = _utc(now) or _now()
         with self._lock:
             rules = self.md().strip()
@@ -829,7 +845,7 @@ class StepNotes:
         if not (defaults or rules or summary or live):
             return ""
         header = (f"[{self.title.upper()} - ITS LASTING RULES AND THE USER'S INSTRUCTIONS TO IT. "
-                  f"{self.step.about} Now: {_shown_time(moment)}.\n{PRECEDENCE}]")
+                  f"{self.step.about}{f' Now: {_shown_time(moment)}.' if clock else ''}\n{PRECEDENCE}]")
         heads = ("## The application's default rules (the same for every user)",
                  f"## Lasting rules ({self.step.md}) - the user's own, over the defaults where they differ",
                  "## Earlier instructions, summarised", "## Latest instructions in force (oldest first)")
@@ -1030,6 +1046,6 @@ def own_edits(notes: Any, edits: Any, by: str) -> int:
     return made
 
 
-__all__ = ["OWN_EDITS_RULE", "OWN_MD_MOST", "own_edits", "Step", "STEPS", "STEPS_DIR", "StepNotes", "step_of", "folder_of", "item_folder", "steps_root",
+__all__ = ["OWN_EDITS_RULE", "OWN_MD_MOST", "own_edits", "REFLECTION_HEAD", "Step", "STEPS", "STEPS_DIR", "StepNotes", "step_of", "folder_of", "item_folder", "steps_root",
            "known_steps", "kept_notes", "summary_guide", "render", "PRECEDENCE", "SUMMARY_HEADINGS",
            "MARKS_KNOWN", "IN_FORCE", "EXPIRED", "RECENT_ENTRIES", "RECENT_CHARS", "FOLD_CHARS", "CONTEXT_CHARS"]

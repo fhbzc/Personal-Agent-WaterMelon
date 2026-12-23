@@ -72,6 +72,9 @@ SENDERS: Dict[str, Dict[str, Any]] = {
     # THE QUESTION AGENT (agent/question_agent/; the user, 2026-11-22): a fix it made, said in one line with Undo, and a
     # question with quick replies - by its module's switch.
     "question_agent": {"shown_as": "Question agent", "group": "question_agent", "module": "question_agent"},
+    # THE AGENT STARTING A CHAT (heartbeat/judgment/agent_chat.py; the user, 2026-12-14: "主动聊天也是走notification的"):
+    # what it says told as any notice - popped at the chat's end, held in a meeting - by the judgment system's switch.
+    "agent_chat": {"shown_as": "Your agent", "group": "judgment", "module": "judgment"},
 }
 #: How far back what was told is looked at for the same item; the most of it read.
 LINKED_HOURS, LINKED_ROWS = 24, 400

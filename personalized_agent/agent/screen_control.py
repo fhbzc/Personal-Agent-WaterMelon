@@ -19,7 +19,7 @@
 - ASKED, NOT GIVEN BACK (the user, 2026-11-29: "如果一定要停，可以给我弹出一个问题 ... 我按了回车就继续"; "允许他给多个选择（类似
   claude的主动询问功能, 也允许我手动输入答案"; "可以临时开一个panel做这个，就和claude cli一样"; "不需要时间了吧，一直放着就行"): a
   decision of the user's asked in a panel on the side panel (`ask`, screen_ask) - the question, why, up to four choices
-  (one recommended), their own words, skip, or STOP (a press of its button: "固定按键or鼠标，有一个就行"). While it waits
+  (none marked recommended - the user, 2026-12-21: "所有弹出框，都不要recommended"), their own words, skip, or STOP (a press of its button: "固定按键or鼠标，有一个就行"). While it waits
   the user's hands are free - their mouse and keys are not watched, so nothing they do takes the screen back - and the
   agent does nothing; no time runs out. Answered only on the side panel (api/routes.py /api/side/control/answer, behind
   the key), never by a tool. Then the hands watched again, and the agent clicks back into its window before it goes on.
@@ -61,6 +61,11 @@ SAY_PAUSE, AFTER_PAUSE, BETWEEN_PAUSE = 0.5, 0.3, 0.15
 #: a menu, a pop-up given time to come; and after a click or keys the screen pictured later than after typing - a page
 #: given time to change before it is seen, so a click that worked is not taken for one that did not.
 CLICK_SETTLE, AFTER_CHANGE = 0.4, 0.6
+#: THESE WAITS END WHEN THE SCREEN STANDS STILL (the user, 2026-12-16: '把固定的等待换成"画面不再变就继续"' - "可以的"): after
+#: a click, keys or typing, the screen is pictured small every SETTLE_EVERY seconds; once it has changed and then stood
+#: still for SETTLE_STILL, the step goes on. Nothing changed, or never still - the whole wait, as before: never longer.
+#: The side panel (its edge flashing) is left out of the comparison; the pictures are compared here, never kept or sent.
+SETTLE_STILL, SETTLE_EVERY, SETTLE_SHRINK = 0.15, 0.03, 8
 #: THE KEYS THAT SEND OR SUBMIT - Enter, with whatever else: never in the MIDDLE of several actions on the screen (one
 #: click off and they would send in the wrong place). FEWER STEPS (the user, 2026-12-02: "连续动作里允许以回车结尾" -
 #: "可以的"): the LAST of several, once the window in front is seen to be the one the step began in (`front_key`) -
@@ -202,6 +207,12 @@ ELEMENTS_MOST, ELEMENTS_FEW, CHANGED_MOST = 150, 6, 40
 #: A window's element's own kinds a step may be on: clicked; or clicked into and typed (`replace`: what is in it
 #: selected first, so the words take its place), its keys pressed, or a common key (select_all, copy, paste...).
 ELEMENT_ACTIONS = ("click", "double_click", "right_click", "type", "replace", "keys", *SHORTCUTS)
+
+
+def _differs(one: Any, other: Any) -> bool:
+    """Whether two small pictures of the screen differ anywhere."""
+    from PIL import ImageChops
+    return ImageChops.difference(one, other).getbbox() is not None
 
 
 def shortcut(name: str) -> List[str]:
@@ -603,7 +614,8 @@ class ScreenControl:
     # -- a question to the user, the screen kept -----------------------------------------------------------------
     def ask(self, said: Dict[str, Any], look_after: bool = True) -> Dict[str, Any]:
         """THE USER'S DECISION ASKED, THE SCREEN KEPT (the user, 2026-11-29): the question in a panel on the side panel -
-        up to ASK_CHOICES choices, the recommended one first in Enter's reach, their own words, skip, stop - waited for
+        up to ASK_CHOICES choices, none marked recommended (the user, 2026-12-21: "所有弹出框，都不要recommended") - Enter
+        takes the first (a command's question: run it - "回车默认是跑") - their own words, skip, stop - waited for
         with no end of time; meanwhile the user's hands are not watched and nothing is done. The answer said back, and
         the screen pictured again: the agent clicks into its window before it goes on."""
         import uuid
@@ -619,7 +631,7 @@ class ScreenControl:
             if label:
                 choices.append({"label": label, "means": " ".join(str(one.get("means") or "").split())[:240]})
         try:
-            best = int(said.get("recommended") or 0)
+            best = int(said.get("pick") or 0)
         except (TypeError, ValueError):
             best = 0
         best = best if 0 <= best < len(choices) else 0
@@ -635,7 +647,7 @@ class ScreenControl:
                     return {"error": "about: the id of one that came meanwhile (came_meanwhile)"}
             self.asking = {"id": "ask_" + uuid.uuid4().hex[:10], "question": question,
                            "why": " ".join(str(said.get("why") or "").split())[:300], "choices": choices,
-                           "recommended": best, "words": said.get("own_words", True) is not False, "at": now(),
+                           "pick": best, "words": said.get("own_words", True) is not False, "at": now(),
                            **({"about": about} if about else {})}
             asking = dict(self.asking)
         # THE USER'S HANDS THEIRS WHILE IT WAITS (the user: "在有这个按钮期间，鼠标or 键盘取消的都不生效，因为我可能要打字").
@@ -648,7 +660,6 @@ class ScreenControl:
             self.asked(asking)
         except Exception:
             log.info("the question could not be shown on the side panel", exc_info=True)
-        self._needs_you("a question")
         while self.on and not self._answered.is_set():
             self._answered.wait(ASK_LOOK_SECONDS)
         with self._lock:
@@ -689,22 +700,7 @@ class ScreenControl:
         # A COMMAND'S QUESTION (`command`): nothing on the screen was done - not pictured again
         return {**out, **self.look()} if look_after else out
 
-    def _needs_you(self, what: str) -> bool:
-        """A PANEL WAITING FOR THE USER'S PRESS, HEARD (the user, 2026-12-05: "你那个screen操作过程中，需要点击按钮的时候，
-        也有一个音效提醒"): the task's "needs you" sound (common/sound.py), as a task from the chat has - unless switched
-        off in Settings (task_sounds). Whether one was set going."""
-        try:
-            get = getattr(self.config, "get", None)
-            if callable(get) and not bool(get("task_sounds", True)):
-                log.info("screen control's sound for %s not played: switched off in Settings", what)
-                return False
-            from ..common.sound import NEEDS_YOU, play_task_sound
-            played = play_task_sound(NEEDS_YOU)
-            log.info("screen control's sound for %s %s", what, "played" if played else "could not be played")
-            return played
-        except Exception:
-            log.info("screen control's sound could not be played", exc_info=True)
-            return False
+    # (NO SOUND WHILE IT WAITS FOR A PRESS - the user, 2026-12-20, of the task sounds: "这个功能现在好像没什么用，直接删了".)
 
     # -- a command in the background, the screen kept -------------------------------------------------------------
     def command(self, said: Dict[str, Any]) -> Dict[str, Any]:
@@ -765,7 +761,7 @@ class ScreenControl:
                                    "why": why or translated("Whether it may run could not be judged.", code),
                                    "choices": [{"label": translated("Run it", code)},
                                                {"label": translated("Don't run it", code)}],
-                                   "recommended": 1, "own_words": False}, look_after=False)
+                                   "own_words": False}, look_after=False)
                 if answer.get("stopped"):
                     return answer
                 if answer.get("answer") != "choice" or answer.get("choice") != 0:
@@ -835,7 +831,7 @@ class ScreenControl:
             self.asking = {"id": "rev_" + uuid.uuid4().hex[:10], "review": True,
                            "question": " ".join(str(what or "").split())[:400],
                            "lines": [" ".join(str(one).split())[:200] for one in (lines or [])][:30],
-                           "why": "", "choices": [], "recommended": 0, "words": True, "at": now(),
+                           "why": "", "choices": [], "pick": 0, "words": True, "at": now(),
                            "idle": REVIEW_IDLE, "shown_from": REVIEW_SHOWN, "left": REVIEW_IDLE}
             asking = dict(self.asking)
         # THEIR HANDS COUNTED, NEVER TAKING IT BACK (input_control.Hands `counting_only`): each move begins the count anew
@@ -850,7 +846,6 @@ class ScreenControl:
             self.asked(asking)
         except Exception:
             log.info("the review could not be shown on the side panel", exc_info=True)
-        self._needs_you("what was filled, to check")
         auto = False
         try:
             while self.on and not self._answered.is_set():
@@ -1256,13 +1251,14 @@ class ScreenControl:
         if not self.on:
             return {"error": "the user took the screen back before this step", "stopped": True}
         hands = self.hands
+        before = self._frame_before()
         try:
             if action in ("click", "double_click", "right_click"):
                 done = hands.click(x, y, "right" if action == "right_click" else "left",
                                    2 if action == "double_click" else 1)
                 if done and submits(then):
                     # Enter after a click only where the click left the focus
-                    time.sleep(CLICK_SETTLE)
+                    self._settle(CLICK_SETTLE, before)
                     missed = not known.get("spot") and self._not_focused(ident)
                     if missed:
                         return {"error": f"{ident} did not take the focus after the click - Enter was not pressed; "
@@ -1271,7 +1267,7 @@ class ScreenControl:
                 done = True
                 if not target.get("focused"):
                     done = hands.click(x, y, "left", 1)
-                    time.sleep(CLICK_SETTLE)
+                    self._settle(CLICK_SETTLE, before)
                 # ITS FOCUS SEEN FIRST (a side agent, 2026-12-01: one click off, the rest goes in the wrong place):
                 # nothing typed or pressed into it unless the window says it has the focus now
                 missed = done and not known.get("spot") and self._not_focused(ident)
@@ -1298,8 +1294,62 @@ class ScreenControl:
             return {"error": f"the step failed: {err}"}
         if not self.on:
             return {"error": "the user took the screen back during this step", "stopped": True}
-        time.sleep(AFTER_PAUSE if action in ("type", "replace") and not then else AFTER_CHANGE)
+        self._settle(AFTER_PAUSE if action in ("type", "replace") and not then else AFTER_CHANGE, before)
         return {"done": bool(done), **self._what_changed()}
+
+    def _settle(self, most: float, before: Any = None) -> None:
+        """A wait after a step, ended once the screen changed and then stood still (SETTLE_STILL) - at most `most`
+        seconds, the whole of it when nothing changed or it never stood still. `before`: the screen pictured just
+        before the step (`_frame_before`), so a change made at once is seen too. A test's own picture: as before."""
+        if most <= 0 or not self._settles():
+            time.sleep(max(0.0, most))
+            return
+        from ..common.last_moments import note
+        note(f"screen control waits for the screen to stand still (at most {most:g} s)")
+        end = time.monotonic() + most
+        last = self._small_frame()
+        changed_at = None
+        if last is not None and before is not None and (last.size != before.size or _differs(last, before)):
+            changed_at = time.monotonic()
+        while last is not None and self.on:
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(SETTLE_EVERY, left))
+            frame = self._small_frame()
+            if frame is None:
+                break
+            if frame.size != last.size or _differs(frame, last):
+                changed_at, last = time.monotonic(), frame
+            elif changed_at is not None and time.monotonic() - changed_at >= SETTLE_STILL:
+                return
+        time.sleep(max(0.0, end - time.monotonic()))
+
+    def _settles(self) -> bool:
+        """Whether a wait may end when the screen stands still: the real screen, and pictures of it allowed now."""
+        from ..common.privacy_folders import why_no_picture
+        return not self._own_picture and not why_no_picture(self.config)
+
+    def _frame_before(self) -> Any:
+        """The screen pictured small just before a step that a wait will follow (`_settle`) - None where none waits so."""
+        return self._small_frame() if self._settles() else None
+
+    def _small_frame(self) -> Any:
+        """The screen now, small and grey, the side panel blacked out - for `_settle` to compare; None if it cannot be."""
+        try:
+            shot = self._area_picture()
+            if shot is None:
+                return None
+            small = shot.reduce(SETTLE_SHRINK).convert("L")
+            box = self.panel_box()
+            if box:
+                from PIL import ImageDraw
+                w, h = small.size
+                ImageDraw.Draw(small).rectangle([box[0] * w, box[1] * h, box[2] * w, box[3] * h], fill=0)
+            return small
+        except Exception:
+            log.debug("the screen could not be pictured to see it settle", exc_info=True)
+            return None
 
     def _not_focused(self, ident: str) -> str:
         """Why an element is not seen to have the focus now - "" when it has it."""
@@ -1474,7 +1524,7 @@ class ScreenControl:
         self._waited = ""
         # THE WINDOW THE STEP BEGINS IN - Enter at its end only there
         began_in = self._front() if enter_last else ""
-        done_n, done = 0, True
+        done_n, done, before = 0, True, None
         for n, one in enumerate(steps):
             if not self.on:
                 return {"error": "the user took the screen back " + ("before this step" if not done_n else
@@ -1485,11 +1535,18 @@ class ScreenControl:
                                  "where it belongs", **self.look()}
             if n:
                 clicked = str(steps[n - 1].get("action") or "") in ("click", "double_click", "right_click")
-                time.sleep(CLICK_SETTLE if clicked and str(one.get("action") or "") in typing else BETWEEN_PAUSE)
+                if clicked and str(one.get("action") or "") in typing:
+                    self._settle(CLICK_SETTLE, before)
+                else:
+                    time.sleep(BETWEEN_PAUSE)
                 # keys only where the agent works - its side panel come in front meanwhile, it stops there
                 if str(one.get("action") or "") in typing and self._panel_in_front():
                     return {"error": f"the user's side panel came in front - {done_n} of {len(steps)} actions done; "
                                      "click where you mean to type first", **self.look()}
+            act = str(one.get("action") or "")
+            after = str(steps[n + 1].get("action") or "") if n + 1 < len(steps) else ""
+            if n == len(steps) - 1 or (act in ("click", "double_click", "right_click") and after in typing):
+                before = self._frame_before()
             try:
                 done = self._one(one)
             except Exception as err:
@@ -1503,7 +1560,7 @@ class ScreenControl:
             return {"error": "the user took the screen back during this step", "stopped": True}
         last = str(steps[min(done_n, len(steps) - 1)].get("action") or "")
         changing = last in ("click", "double_click", "right_click", "drag", "keys", *SHORTCUTS)
-        time.sleep(AFTER_CHANGE if changing else AFTER_PAUSE)
+        self._settle(AFTER_CHANGE if changing else AFTER_PAUSE, before)
         out: Dict[str, Any] = {"done": bool(done)}
         if len(steps) > 1:
             out["actions_done"] = f"{done_n} of {len(steps)}"
@@ -1753,7 +1810,7 @@ def add_tools(registry: Any, control: ScreenControl) -> None:
     add(ToolSpec(
         "screen_ask",
         "ASK THE USER, KEEPING THEIR SCREEN, while you have it: a panel on their side panel with your question, why, "
-        "up to four choices (recommended: the index of the one you advise - Enter picks it), their own words, skip "
+        "up to four choices (Enter picks the first; none is marked as advised), their own words, skip "
         "and stop. It waits until they answer - no time runs out - and meanwhile their mouse and keys are theirs and "
         "you do nothing. Gives the answer and the screen after it: click into the window you work in again before you "
         "type. Write the question and the choices in the user's language.",
@@ -1763,7 +1820,6 @@ def add_tools(registry: Any, control: ScreenControl) -> None:
                 "label": {"type": "string", "description": "the choice, a few words"},
                 "means": {"type": "string", "description": "what you will do if it is chosen"}},
                 "required": ["label"]}},
-            "recommended": {"type": "integer", "description": "the index of the choice you advise (0 is the first)"},
             "own_words": {"type": "boolean", "description": "whether they may write their own answer (default yes)"},
             "about": {"type": "string", "description": "the id of one that came meanwhile (came_meanwhile) this "
                                                        "question is about - its card shown in the panel"}},

@@ -25,7 +25,8 @@ CATEGORY_SETTINGS = {
     "browser": "listener_browser_enabled",
     "filesystem": "listener_filesystem_enabled",
     "application": "listener_application_enabled",
-    "integration": "listener_integrations_enabled",
+    # ("integration" went with the providers of other applications' events, the user
+    # 2026-12-16: "删掉吧".)
     "assistant": "listener_assistant_enabled",
     # Section 19.2. The one category that records what was *in* a window
     # rather than that it was there, which makes it the first one anybody
@@ -128,11 +129,44 @@ class PrivacyFilter:
                 return True
         return False
 
+    @staticmethod
+    def _site_among(url: str, sites: List[str]) -> bool:
+        """Whether `url`'s site is one of `sites` or under one - the site itself or a subdomain of it, never
+        one that only holds its letters (the user, 2026-12-22: the website list as the private addresses are:
+        "是这个网站本身，或者以 .网站 结尾的子域名"才算，不再用"包含" - box.com was kept out with x.com)."""
+        def bare(text: str) -> str:
+            text = (text or "").strip().lower()
+            text = (urlparse(text).hostname or "") if "://" in text else text.split("/")[0].split(":")[0]
+            return text[4:] if text.startswith("www.") else text
+        host = bare(url)
+        if not host:
+            return False
+        for one in sites:
+            site = bare(one)
+            if site and (host == site or host.endswith("." + site) or fnmatch(host, site)):
+                return True
+        return False
+
+    @staticmethod
+    def _program_among(application: str, programs: List[str]) -> bool:
+        """Whether `application` is one of `programs` - the very one, by its name with case and the .exe or .app
+        let go ("Firefox" is firefox.exe, as the browser names itself), never one whose name only holds it (the
+        user, 2026-12-22: "程序名单应该是exact match, 选的是哪个就是哪个" - notepad kept notepad++ out)."""
+        def bare(text: str) -> str:
+            text = (text or "").strip().lower()
+            for end in (".exe", ".app"):
+                if text.endswith(end):
+                    text = text[:-len(end)]
+            return text
+        name = bare(application)
+        return bool(name) and any(bare(one) and (name == bare(one) or fnmatch(name, bare(one)))
+                                  for one in programs)
+
     def application_allowed(self, application: Optional[str]) -> bool:
         if not application:
             return True
         deny = self.config.lines("listener_application_denylist")
-        if deny and self._matches(application, deny):
+        if deny and self._program_among(application, deny):
             return False
         allow = self.config.lines("listener_application_allowlist")
         if allow:
@@ -144,7 +178,7 @@ class PrivacyFilter:
             return True
         host = urlparse(url).netloc or url
         deny = self.config.lines("listener_website_denylist")
-        if deny and self._matches(host, deny):
+        if deny and self._site_among(url, deny):
             return False
         allow = self.config.lines("listener_website_allowlist")
         if allow:

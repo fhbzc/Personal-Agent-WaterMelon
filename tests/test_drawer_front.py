@@ -137,6 +137,16 @@ class ThePressTests(unittest.TestCase):
         routes = (ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
         self.assertIn('@route("POST", "/api/side/drawer_front")', routes)
 
+    def test_the_rails_button_asks_before_it_shuts(self) -> None:
+        # Work's and Calendar's own buttons too (the user, 2026-12-16: behind the browser, pressed, it was shut).
+        notes = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        start = notes.index("async function sideDrawer(which)")
+        body = notes[start:notes.index("\n}\n", start)]
+        asked = body.index('api.post("/api/side/drawer_front", {})')
+        self.assertLess(asked, body.index("if (shut) { sideHideView(); return; }"), "asked before it shuts")
+        self.assertIn("if (said.brought) return;", body)
+        self.assertIn("shut = false;", body)
+
 
 if __name__ == "__main__":
     unittest.main()

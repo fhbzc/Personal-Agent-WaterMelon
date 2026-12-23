@@ -803,11 +803,6 @@ main:has(> #xdebug.active) { max-width: none; }
 .cx-merge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 8px 16px; }
 .cx-merge-grid h5 { margin: 4px 0; font-size: 12px; color: var(--muted); }
-/* Real work's run beside the project's name: its state, Pause, Stop. */
-.xp-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.xp-title-row h2{margin-right:4px}
-.xp-title-run{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-.xp-title-run:empty{display:none}
 /* The way shown takes the whole width: a run's live session, its versions
    and its slides need the room - three narrow columns squeezed every line of
    them. One way at a time, chosen by its tab (.xd-tabs). */
@@ -1801,7 +1796,6 @@ main:has(> #xdebug.active) { max-width: none; }
 .beat-head-line { margin: 0 0 6px; font-size: .9em; }
 
 
-
 /* The gathering, round by round. Numbered, because the order is the point:
    each folder searched in turn, the candidates ranked together, then taken
    or left one at a time until the budget runs out. */
@@ -2250,53 +2244,11 @@ main:has(> #xdebug.active) { max-width: none; }
 /* -- Experience ------------------------------------------------------------ */
 .xp-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap;
   margin-bottom: 10px; }
-/* THE SAME WIDTHS FOR EVERY PROJECT: a column's least is 0, not its widest
-   unbreakable line - a long path, a wide drawing - which pushed the main
-   column wider, and the list narrower, as each project was opened.
-   What is wider than its column scrolls inside it. */
-.xp-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 3fr); gap: 12px;
-  margin-bottom: 12px; }
-.xp-grid > * { min-width: 0; }
-.xp-grid > .xp-main { overflow-x: auto; }
-/* The retrieval trial's own grid - by its class, not by being last: moved
-   into the Work debugger, "last" became the Work tab's main grid and
-   squeezed it. */
-.xp-grid.xp-search-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-@media (max-width: 900px) { .xp-grid, .xp-grid.xp-search-grid { grid-template-columns: 1fr; } }
-.xp-unit { display: block; width: 100%; text-align: left; margin: 0 0 6px;
-  background: var(--bg); color: var(--ink); border: 1px solid var(--line);
-  border-radius: 8px; padding: 8px 10px; cursor: pointer; }
-.xp-unit .muted { display: block; font-size: 12px; }
-/* Remove, in the row's top right; asked first, in its place. */
-.xp-unit { position: relative; }
-.xp-unit-remove { position: absolute; top: 6px; right: 8px; font-size: 12px;
-  color: var(--muted); background: none; border: 0; padding: 2px 4px; cursor: pointer; }
-.xp-unit-remove:hover, .xp-unit-remove:focus-visible { color: var(--danger-ink); }
-.xp-unit-open { padding-right: 56px; }
-.xp-unit-ask { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-  font-size: 13px; margin: 0 0 6px; padding: 6px 8px; border-radius: 6px;
-  border: 1px solid var(--danger-ink); }
-.xp-unit-ask .danger { color: var(--danger-ink); border-color: var(--danger-ink); }
-.xp-unit.selected { border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent); }
-.xp-unit-kind { font-size: 10px; font-weight: 800; letter-spacing: 0.06em;
-  color: var(--accent); margin-right: 4px; }
-.xp-frame { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
-.xp-frame svg { display: block; }
-.xp-edge { stroke: var(--muted); stroke-width: 1.4; opacity: 0.7; }
-.xp-edge-revises { stroke-dasharray: 4 3; }
-.xp-card-row { fill: var(--ink); font-size: 12px; cursor: pointer; }
-.xp-card-row:hover, .xp-card-row.selected { fill: var(--accent); }
-.xp-card-root { font-weight: 600; }
-.xp-card-done, .xp-card-set_aside { fill: var(--muted); }
-.xp-card-set_aside { text-decoration: line-through; }
+/* (.xp-grid, .xp-search-grid, .xp-unit-kind, #xp-search-form and .xp-chain - the debugger's "Try the retrieval"
+   box's - went with it, 2026-12-16: "都删掉".) */
+/* (.xp-frame, .xp-edge, .xp-card-*, .xp-dot, .xp-verdict, .xp-stage-card and the arrowhead's .xp-head fill - the
+   agents' tree of a work's cards and stages - went with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 .xp-nature-example { font-size: 12px; margin-top: 2px; }
-.xp-dot { cursor: pointer; }
-.xp-dot.selected circle { stroke: var(--ink); stroke-width: 3; }
-.xp-verdict { fill: #fff; font-size: 10px; text-anchor: middle; pointer-events: none; }
-.xp-stage-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
-  margin: 10px 0; }
-.xp-stage-card h3 { margin: 0 0 6px; text-transform: capitalize; }
 .xp-principle { border-bottom: 1px solid var(--line); padding: 8px 0; }
 .xp-principle p { margin: 4px 0 0 26px; }
 .xp-patterns { margin-left: 22px; }
@@ -2304,12 +2256,9 @@ main:has(> #xdebug.active) { max-width: none; }
 .xp-toggle { background: none; border: none; color: var(--ink); cursor: pointer;
   width: 22px; }
 .xp-records { margin: 4px 0 4px 26px; font-size: 13px; }
-.xp-work textarea { width: 100%; box-sizing: border-box; margin: 6px 0; }
 .xp-run { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
   margin-top: 8px; }
 .xp-log { font-size: 12px; max-height: 260px; overflow: auto; }
-#xp-search-form { display: flex; gap: 6px; flex-wrap: wrap; }
-#xp-search-form input { flex: 1; min-width: 200px; }
 .xp-all-card { margin-bottom: 12px; }
 .xp-band { fill: var(--bg); stroke: var(--line); }
 .xp-band-name { fill: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -2322,45 +2271,11 @@ main:has(> #xdebug.active) { max-width: none; }
 .xp-pattern-name { fill: var(--ink); font-size: 12px; }
 .xp-node-aside { fill: var(--muted); font-size: 11px; font-weight: 400; }
 .xp-node.selected circle { stroke: var(--ink); stroke-width: 2.5; }
-.xp-head { fill: var(--muted); }
-.xp-chain { border-left: 3px solid var(--line); margin: 6px 0; padding-left: 26px; }
-.xp-chain-match { font-weight: 600; }
 /* The round's three bars, one per kind of work. */
 .sb-progress-bars { display: grid; gap: 4px; }
-/* Delegate work: the words first, then the avatar's face. */
-.delegate-label { vertical-align: middle; }
-.delegate-icon { width: 16px; height: 16px; margin-left: 6px; vertical-align: middle; }
 /* A to-do's buttons on one line under it: Delegate work - or what came of
    it - then Remove, which asks first. */
-.ov-todo-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px;
-  align-items: center; margin: 2px 0 2px 22px; }
-.ov-todo-actions button { width: auto; padding: 1px 8px; font-size: .78rem; }
-.delegate { width: min(720px, 94vw); max-height: 88vh; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--panel); color: var(--ink); padding: 0; }
-.delegate::backdrop { background: rgba(0, 0, 0, .45); }
-.delegate-form { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px;
-  max-height: 88vh; overflow: auto; }
-.delegate-form h3 { margin: 0; color: var(--heading-bright); }
-.delegate-form label { font-size: 12px; }
-.delegate-form textarea, .delegate-form input[type="text"] { width: 100%; }
-.delegate-handed blockquote { margin: 0 0 6px; padding: 6px 10px; border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent); white-space: pre-wrap; }
-.delegate-url { word-break: break-all; }
-.delegate-wait { display: flex; gap: 8px; align-items: center; }
 .delegate-error { color: var(--err); }
-.delegate-folders ul { margin: 4px 0; padding-left: 18px; }
-.delegate-form textarea { resize: vertical; overflow: hidden; min-height: 2.2em; }
-.delegate-found summary { cursor: pointer; font-size: 12px; }
-.delegate-found ul { margin: 6px 0; padding-left: 18px; display: grid; gap: 6px; }
-.delegate-found li { font-size: .85rem; }
-.delegate-kind { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--accent); }
-.delegate-why { font-size: .75rem; }
-.delegate-folders button.link { width: auto; padding: 0 6px; background: none; border: none;
-  color: var(--muted); font-size: 1.1em; box-shadow: none; }
-.delegate-folders button.link:hover { color: var(--ink); }
-.delegate-actions { display: flex; justify-content: flex-end; gap: 8px; position: sticky;
-  bottom: -18px; background: var(--panel); padding: 8px 0 0; }
 .xp-group { margin: 14px 0 4px; font-size: .8rem; text-transform: uppercase;
   letter-spacing: .05em; color: var(--muted); }
 /* The Avatar panel: the avatar alive, and what it does while it works. */
@@ -2371,17 +2286,7 @@ main:has(> #xdebug.active) { max-width: none; }
 .avatar-still { width: 160px; height: 160px; image-rendering: auto; }
 .avatar-moods { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
 .avatar-moods .active { border-color: var(--accent); color: var(--accent); }
-/* Summary task and To do side by side, their headings level; To do under
-   it when narrow. */
-.ov-tasks-top { display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(260px, 1fr) minmax(260px, 1fr);
-  gap: 24px; align-items: start; }
 /* Work assigned beside To do; under Projects when there is less room. */
-@media (max-width: 1200px) { .ov-tasks-top { grid-template-columns: 1fr 1fr; }
-  .ov-tasks-intro { grid-column: 1 / -1; } }
-@media (max-width: 760px) { .ov-tasks-top { grid-template-columns: 1fr; } }
-.ov-tasks-intro { min-width: 0; }
-.ov-tasks-intro .sb-progress-bars { max-width: 560px; margin-top: 8px; }
 .ov-todo { min-width: 0; border-left: 2px solid var(--line); padding: 8px 0 8px 14px; }
 /* Both headings the same: bright, and the same size. */
 #ov-tasks-card .ov-head { color: var(--heading-bright); font-size: 1rem; font-weight: 700;
@@ -2396,75 +2301,16 @@ main:has(> #xdebug.active) { max-width: none; }
    2026-10-26): they ran into one another and the box's edges. */
 /* + Add a to-do, under the list: a to-do of the user's own. */
 /* "+ Add a to-do" on the heading's line, at its right; the box under it. */
-.ov-todo-headrow { display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; margin: 0 0 6px; }
-#ov-tasks-card .ov-todo-headrow .ov-head { margin: 0; }
-.ov-todo-add-open { width: auto; flex: none; }
 label.update-version-pre { display: inline-flex; flex-direction: row; align-items: center; gap: 6px;
   margin: 6px 0; }
 label.update-version-pre input[type="checkbox"] { width: 16px; height: 16px; margin: 0; padding: 0;
   flex: none; }
-.ov-todo-add { margin: 0 0 8px; }
-.ov-todo-add button { width: auto; }
-.ov-todo-add-form { display: grid; gap: 6px; }
-.ov-todo-add-form[hidden], .ov-todo-add-open[hidden] { display: none; }
-.ov-todo-add-buttons { display: flex; gap: 6px; }
-.ov-todo-list { list-style: none; margin: 0; padding: 6px 4px 6px 0; display: grid; gap: 10px;
-  max-height: min(320px, 45vh); overflow-y: auto; }
-.ov-todo-item { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 6px;
-  font-size: .86rem; overflow-wrap: anywhere; }
-.ov-todo-item label { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 6px;
-  align-items: baseline; justify-content: flex-start; cursor: pointer; margin: 0;
-  font-size: inherit; color: var(--ink); }
-.ov-todo-item input[type="checkbox"] { width: auto; flex: none; margin: 0; }
-.ov-todo-detail { grid-column: 1; font-size: .78rem; padding-left: 22px; }
-.ov-todo-made { grid-column: 1; font-size: .72rem; padding-left: 22px; }
-/* The agent's suggestion on a to-do: done, or no longer wanted - with its two buttons. */
-.ov-todo-suggest { grid-column: 1; display: block; margin-top: 4px; padding: 6px 8px;
-  border-left: 3px solid var(--accent, #4a8); background: color-mix(in srgb, var(--accent, #4a8) 8%,
-  transparent); font-size: .8rem; line-height: 1.4; border-radius: 4px; }
-.ov-todo-suggest-buttons { display: inline-flex; gap: 6px; margin-left: 6px; vertical-align: middle; }
 /* EVERY × THAT REMOVES SOMETHING: large enough to see and to hit. */
 .x-remove { font-size: 20px !important; line-height: 1 !important; min-width: 28px;
   min-height: 28px; padding: 2px 8px !important; }
 .ov-todo-confirm { display: inline-flex; gap: 6px; align-items: center;
   font-size: .82rem; white-space: nowrap; }
-.ov-todo-done .ov-todo-text { text-decoration: line-through; color: var(--muted); }
-/* EACH LIST IN ITS GROUPS: a heading for each, renamed in place; items
-   dragged to a heading, a new group, or none. */
-.ov-group-head { display: flex; align-items: center; gap: 6px; margin-top: 4px;
-  padding: 2px 6px; border-radius: 6px; font-size: .98rem; font-weight: 700;
-  color: var(--ink); border-bottom: 1px solid var(--line); }
-.ov-group-head:first-child { margin-top: 0; }
-.ov-group-other { font-size: .86rem; color: var(--muted); }
-.ov-group-other .ov-group-title { font-weight: 500; font-style: italic; }
 /* The heading folds and opens its group: its name, a caret and how many. */
-button.ov-group-fold { display: flex; align-items: baseline; gap: 6px; flex: 1; min-width: 0; width: auto;
-  padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit;
-  text-align: left; cursor: pointer; }
-button.ov-group-fold:hover .ov-group-title, button.ov-group-fold:focus-visible .ov-group-title { color: var(--accent); }
-.ov-group-caret { flex: none; width: 1em; font-size: .8em; color: var(--muted); }
-.ov-group-title { overflow-wrap: anywhere; }
-.ov-group-count { flex: none; font-size: .78rem; font-weight: 500; font-style: normal; color: var(--muted); }
-.ov-group-folded { border-bottom-style: dashed; }
-.ov-group-rename { width: auto; padding: 0 4px; border: 0; background: none; color: var(--muted);
-  cursor: pointer; font-size: .9rem; line-height: 1; }
-.ov-group-rename:hover, .ov-group-rename:focus-visible { color: var(--accent); }
-.ov-group-name { flex: 1; min-width: 0; font: inherit; padding: 2px 6px; }
-.ov-group-head button, .ov-group-add button, .ov-group-mover button { width: auto; }
-.ov-group-empty { padding: 6px 8px; border: 1px dashed var(--line); border-radius: 6px;
-  font-size: .78rem; }
-.ov-group-add button { width: auto; }
-.ov-group-delete { font-size: .85rem; }
-.ov-group-new-name, .ov-group-mover { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-  grid-column: 1; margin-top: 4px; }
-.ov-group-new-name input, .ov-group-mover input, .ov-group-mover select { flex: 1 1 140px;
-  min-width: 0; width: auto; }
-.ov-group-mover [hidden] { display: none; }
-.ov-todo-item[draggable="true"] { cursor: grab; }
-.ov-dragging { opacity: .45; }
-.ov-drop-on { border-color: var(--accent) !important; color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .sb-progress-row { display: grid; grid-template-columns: 170px 1fr 120px;
   align-items: center; gap: 8px; }
 .sb-progress-label, .sb-progress-count { font-size: 12px; color: var(--muted); }
@@ -2541,22 +2387,14 @@ button.ov-group-fold:hover .ov-group-title, button.ov-group-fold:focus-visible .
 .xp-ref-sign-in { color: var(--warn); border-color: var(--warn); }
 .xp-ref-copy { margin: 1px 0 0 60px; font-size: 12px; color: var(--muted); }
 
-/* Projects' folders */
-.xp-unit-folder { display: block; font-size: 11px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.xp-unit-folder-edit { font-size: 11px; color: var(--accent); cursor: pointer; }
 .xp-add-folder { margin-top: 10px; display: grid; gap: 4px; font-size: 12px; }
 .xp-add-folder input { width: 100%; box-sizing: border-box; }
 
 /* The user's own projects */
 .xp-projects-head { margin-top: 18px; }
 .xp-projects-note { font-size: 12px; }
-.xp-project { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
-  margin: 6px 0; font-size: 13px; display: grid; gap: 3px; }
-.xp-project-folders code { font-size: 11px; word-break: break-all; }
 .xp-project-going { color: var(--accent); font-size: 12px; }
 .xp-project-error { color: var(--err); font-size: 12px; }
-.xp-project-actions { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
 .xp-add-folder textarea { width: 100%; box-sizing: border-box; font-size: 12px; }
 
 /* What the stage writer was given */
@@ -2572,24 +2410,19 @@ button.ov-group-fold:hover .ov-group-title, button.ov-group-fold:focus-visible .
 .xp-prompt-unit { margin: 6px 0; }
 .xp-prompt-unit > summary { cursor: pointer; }
 .xp-prompt-unit > .xp-prompt { margin-left: 14px; }
-.xp-decision { border-left: 3px solid var(--accent, #6a8cff); padding-left: 10px; margin: 8px 0; }
-.xp-by { font-size: 0.8em; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
-  background: var(--chip-bg, rgba(127,127,127,0.15)); }
-.xp-by-user { background: rgba(80, 160, 90, 0.2); }
-.xp-by-agent { background: rgba(120, 120, 200, 0.2); }
-.xp-sub { margin: 6px 0 2px; font-weight: 600; }
+/* (.xp-decision, .xp-by, .xp-sub, .xp-cite and .xp-reviews - a stage of the thorough way's tree opened - went with
+   it, 2026-12-16: "thorough 可以都删掉".) */
 .xp-scope { display: inline-flex; gap: 4px; margin-left: 8px; }
 .xp-test-note { margin: 4px 0 8px; }
 .xp-test-bars { margin: 6px 0 10px; padding: 8px 12px; }
 .xp-test-bars-head { margin: 0 0 6px; }
-.xp-cite { font-size: 0.85em; text-decoration: none; margin-left: 1px; }
 .xp-ref-id { font-family: var(--mono, monospace); font-size: 0.8em; margin-right: 6px;
   padding: 0 5px; border-radius: 6px; background: var(--chip-bg, rgba(127,127,127,0.15)); }
 @keyframes xp-ref-flash { from { background: rgba(255, 200, 60, 0.45); } to { background: transparent; } }
 .xp-ref-flash { animation: xp-ref-flash 1.6s ease-out; }
 
 /* The agents' work on a project: the folders they may change, the limits. */
-.xp-folders, .xp-limits { margin: 8px 0; }
+.xp-limits { margin: 8px 0; }
 .xp-limits label { margin-right: 12px; }
 .xp-limits input { width: 9em; }
 .xp-warning { font-size: 12px; }
@@ -2615,7 +2448,6 @@ button.ov-group-fold:hover .ov-group-title, button.ov-group-fold:focus-visible .
 .xp-action-command { white-space: pre-wrap; word-break: break-word; margin: 4px 0;
   padding: 6px 8px; background: var(--bg); border: 1px solid var(--line);
   border-radius: 4px; font-size: 12px; max-height: 240px; overflow: auto; }
-.xp-reviews ol { margin-top: 4px; }
 
 /* A run's live session: where it stands on top, like a progress bar, and
    below it a terminal-like record, newest at the bottom - a box of its
@@ -2703,56 +2535,10 @@ button.ov-group-fold:hover .ov-group-title, button.ov-group-fold:focus-visible .
   border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; resize: vertical; }
 .xp-version-continue { margin: 4px 0 2px 1.2em; }
 
-/* A line continued with the user's words: the words, and - folded - what
-   they changed in its contract, a clause a line. */
-.xp-amended { margin: 3px 0 0 1.2em; font-size: 0.92em; }
-.xp-badge-instruction { display: inline-block; font-size: 0.8em; font-weight: 600;
-  padding: 0 7px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn);
-  margin-right: 4px; }
-.xp-amended-words { white-space: pre-wrap; }
-blockquote.xp-amended-words { margin: 4px 0; padding: 2px 10px;
-  border-left: 3px solid var(--warn); color: var(--ink); }
-.xp-contract-diff > summary { cursor: pointer; color: var(--muted); font-size: 0.92em; }
-.xp-diff { margin: 4px 0; padding: 4px 0; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--panel); color: var(--ink); font-size: 12px; line-height: 1.45;
-  white-space: pre-wrap; overflow-wrap: anywhere; }
-.xp-diff > span { display: block; padding: 0 8px; }
-.xp-diff-add { background: color-mix(in srgb, var(--ok) 16%, transparent);
-  border-left: 3px solid var(--ok); }
-.xp-diff-del { background: color-mix(in srgb, var(--danger-ink) 14%, transparent);
-  border-left: 3px solid var(--danger-ink); text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--danger-ink) 60%, transparent); }
-.xp-diff-same { color: var(--muted); border-left: 3px solid transparent; }
-.xp-live-diff { margin: 2px 0 4px; }
-
-/* THE CONTRACT IN FORCE, on top of each run and never folded: the goal, the
-   scope, the line's words, and each deliverable with where it stands - its
-   criteria a click away. A version's own contract is drawn the same, muted,
-   and says it is not in force. */
-.xp-contract-now { margin: 8px 0; padding: 6px 12px 4px; border: 1px solid var(--line);
-  border-left: 3px solid var(--accent); border-radius: 6px; background: var(--panel); }
-.xp-contract-title { margin: 2px 0 4px; font-size: 1em; }
-.xp-contract-where { font-weight: 400; color: var(--muted); margin-left: 6px; }
-.xp-contract-line { margin: 2px 0; overflow-wrap: anywhere; }
-.xp-contract-words { margin: 4px 0; }
-.xp-contract-deliverables { list-style: none; padding-left: 0; margin: 2px 0 4px; }
-.xp-deliverable > summary { cursor: pointer; padding: 1px 0; overflow-wrap: anywhere; }
-.xp-deliverable-body { margin: 2px 0 6px 1.4em; padding-left: 8px;
-  border-left: 2px solid var(--line); }
-.xp-deliverable-body p { margin: 3px 0; }
-.xp-criteria { margin: 2px 0; padding-left: 1.4em; }
-.xp-status { display: inline-block; min-width: 4.6em; text-align: center; font-size: 0.8em;
-  padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
-.xp-status-done { color: var(--ok); border-color: var(--ok); }
-.xp-status-working { color: var(--accent); border-color: var(--accent); }
-.xp-status-set_aside { text-decoration: line-through; }
-.xp-contract-not-in-force { border-left-color: var(--line); border-style: dashed;
-  background: transparent; }
-.xp-contract-not-in-force .xp-contract-line,
-.xp-contract-not-in-force .xp-deliverable > summary { color: var(--muted); }
-/* The contract's goal and the instruction in force, whole - wrapped, never
-   cut. */
-.xp-live-contract { font-size: 0.92em; margin: 0 0 3px; overflow-wrap: anywhere; }
+/* (THE CONTRACT - a line's amended words and what they changed in it, clause by clause, the contract in force with
+   its deliverables, their status and criteria, a version's own not in force, and its goal in the live session - went
+   with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
+/* The instruction in force, whole - wrapped, never cut. */
 .xp-live-instruction { font-size: 0.92em; margin: 0 0 4px; max-height: 8em; overflow: auto; }
 .xp-live-instruction-words { white-space: pre-wrap; overflow-wrap: anywhere;
   border-left: 3px solid var(--accent); padding: 1px 0 1px 8px; margin: 2px 0; }
@@ -2834,9 +2620,7 @@ button.xp-calls-key:focus-visible { outline: 2px solid var(--accent, currentColo
 .xp-transcript { margin: 2px 0 6px; font-size: 12px; }
 .xp-transcript code { overflow-wrap: anywhere; }
 
-/* A version without slides: said so, and where it stood in a line. */
-.xp-version-noslides { margin: 6px 0 2px; }
-.xp-version-slides-note { margin: 6px 0 4px; font-size: 12px; }
+/* (A version's slides - or said not made - went with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 
 /* The user's own description of a project they added. */
 .xp-about { display: block; font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
@@ -2848,20 +2632,7 @@ button.xp-calls-key:focus-visible { outline: 2px solid var(--accent, currentColo
 .xp-about-buttons { display: flex; gap: 6px; }
 #xp-unit-about .xp-about { font-size: 13px; margin: -4px 0 10px; }
 
-/* A project's folders - and the folders the agents may change: a list,
-   each with × to take it out after asking in place. */
-.xp-folder-list { list-style: none; margin: 4px 0; padding: 0; font-size: 12px; }
-.xp-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 2px 0; }
-.xp-folder code { overflow-wrap: anywhere; font-size: 11px; }
-.xp-folder-x { border: 1px solid var(--line); background: var(--panel); color: var(--muted);
-  border-radius: 50%; width: 18px; height: 18px; line-height: 14px; padding: 0;
-  font-size: 13px; cursor: pointer; flex: none; }
-.xp-folder-x:hover, .xp-folder-x:focus-visible { color: var(--err); border-color: var(--err); }
-.xp-folder-ask { color: var(--ink); }
-.xp-folder-asking code { text-decoration: line-through; color: var(--muted); }
 
-/* A unit's learning, under its name in Projects. */
-.xp-unit-open { cursor: pointer; }
 .xp-learning { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   margin-top: 4px; font-size: 12px; }
 .xp-learning-now { font-weight: 600; }
@@ -2874,13 +2645,6 @@ button.xp-calls-key:focus-visible { outline: 2px solid var(--accent, currentColo
 
 /* A new project, and rows that move. */
 .xp-plus { margin-left: 8px; font-weight: 700; }
-.xp-new { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
-.xp-new-folder { display: flex; gap: 8px; align-items: center; }
-.xp-unit[draggable="true"] { cursor: grab; }
-.xp-order-note { font-size: 12px; margin: 0; }
-.xp-order-row { display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; margin: 2px 0 6px; }
-.xp-unit.xp-dragging { opacity: .4; }
 
 /* How you work on the overview: drawn with the tasks' own picture, at its
    own size in a frame that scrolls and is dragged - never fitted to the box. */
@@ -2920,45 +2684,16 @@ button.xp-calls-key:focus-visible { outline: 2px solid var(--accent, currentColo
 .xp-nature-versions > li { margin: 4px 0 8px; }
 .record-body { white-space: pre-wrap; font-size: 0.82rem; }
 
-/* A run's results: the slides in a frame, the deliverables as a table. */
+/* A run's results and what is left to do. (The results deck's slides in a frame, a version's too, and the
+   deliverables as a table went with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 .xp-results, .xp-todo { margin: 8px 0; }
 .xp-results h4, .xp-todo h4 { margin: 8px 0 4px; }
-.xp-deck-frame { width: 100%; height: min(70vh, 620px); border: 1px solid var(--line, #e3e6ea);
-                 border-radius: 8px; background: var(--panel, #fff); }
-/* A version's slides: a 16:9 slide and the bar beneath it, as tall as the
-   box's width makes it - the page scales the slide to whatever it gets. */
-.xp-deck-frame.xp-version-slides { height: auto; aspect-ratio: 16 / 10; max-height: 82vh;
-                 min-height: 240px; }
-/* With each slide's notes beside it: wider, so the slide keeps its size. */
-.xp-deck-frame.xp-version-slides.xp-slides-with-notes { aspect-ratio: 21 / 9; min-height: 300px; }
-.xp-deliverables { width: 100%; border-collapse: collapse; margin-top: 6px; }
-.xp-deliverables th, .xp-deliverables td { text-align: left; vertical-align: top;
-                 padding: 4px 8px; border-bottom: 1px solid var(--line, #e3e6ea); }
-.xp-deliverables code { word-break: break-all; }
 
 /* The in-card "are you sure" before a delete. */
 .event-sure { flex-basis: 100%; margin-bottom: 4px; }
 .event-why-said { flex-basis: 100%; width: 100%; resize: vertical;
   background: var(--bg); color: var(--ink); border: 1px solid var(--line);
   border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; }
-.lesson-said { margin: 4px 0; font-style: italic; }
-
-/* Lessons: each kind, each lesson, and its complete record. */
-.lessons { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 12px; }
-.lesson { border-left: 3px solid var(--line, #ccc); padding-left: 10px; }
-.lesson-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.lesson-text { margin: 4px 0; font-weight: 500; }
-.lesson-why { margin: 2px 0 4px; font-size: 0.92em; }
-.lesson-raw { white-space: pre-wrap; word-break: break-word; font-size: 0.85em;
-  max-height: 420px; overflow: auto; background: var(--bg); padding: 8px;
-  border-radius: 6px; margin: 6px 0 0; }
-.lesson-kind details summary { cursor: pointer; }
-/* What an edit changed: the field, what it was, what it is. */
-.lesson-changes { list-style: none; padding: 0; margin: 4px 0; font-size: 0.92em;
-  display: grid; gap: 2px; }
-.lesson-field { font-weight: 600; margin-right: 4px; }
-.lesson-before { text-decoration: line-through; color: var(--muted); }
-.lesson-after { font-weight: 500; }
 
 /* Editing an event, in its card. */
 .event-edit { flex-basis: 100%; display: grid; gap: 8px; }
@@ -3024,33 +2759,14 @@ mark.fu-anchor.fu-active { background: color-mix(in srgb, var(--accent) 42%, tra
 .followup.fu-active, .fu-form.fu-active {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
 
-/* Deleting a lesson: the button on its head, the question under it. */
-.lesson-head button.lesson-delete { margin-left: auto; }
-/* WHAT YOU DID, in columns - when, what, the title, the button - so every
-   title starts at the same place, whatever the badge says. */
-.lesson-did-head { display: grid; align-items: baseline; gap: 8px;
-  grid-template-columns: 12em 9.5em minmax(0, 1fr) auto; }
-.lesson-did-when { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lesson-did-head .lesson-act { justify-self: start; white-space: nowrap; }
-.lesson-did-title { min-width: 0; overflow-wrap: anywhere; }
-.lesson-did-head button.lesson-delete { margin-left: 0; }
-@media (max-width: 640px) {
-  .lesson-did-head { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .lesson-did-when { grid-column: 1 / -1; }
-}
+/* The question under a delete (the contacts' cx-sure). */
 .lesson-sure { display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
   margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line);
   border-radius: 6px; }
 .lesson-sure[hidden] { display: none; }
 .lesson-sure .danger:not(.secondary) { background: var(--danger-fill); color: #fff;
   border: 1px solid var(--danger-fill); font-weight: 600; }
-.lesson-head button.danger.secondary { color: var(--danger-ink);
-  border-color: var(--danger-ink); }
 
-/* Experience: one list. What is at work now - found from what the user is
-   doing - has a green edge; everything else ever learned is listed the same
-   way without it. */
-.xp-unit.xp-unit-active { box-shadow: inset 0 0 0 2px var(--ok); }
 
 /* A task's history, opened from its card. */
 .sb-history-open { margin-left: 8px; vertical-align: middle; }
@@ -3064,7 +2780,6 @@ mark.fu-anchor.fu-active { background: color-mix(in srgb, var(--accent) 42%, tra
 /* A principle's or pattern's earlier versions. */
 .ov-history { margin: 4px 0 8px; }
 .ov-history summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.xp-folder-ask .danger { background: var(--danger-fill); color: #fff; border-color: var(--danger-fill); }
 
 /* -------------------------------------------------------- chat sidebar
    The conversations beside the conversation (chat-navigation.js; ported from
@@ -3179,6 +2894,9 @@ input.chat-nav-rename { flex: 1; min-width: 0; font-size: 13px; padding: 5px 8px
 .chat-layout button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chat-layout button:disabled, #chat-form button:disabled { opacity: .5; cursor: default; }
 .chat-sidebar-backdrop { display: none; }
+/* An answer's quick replies, as buttons under it (chat.js chatRepliesOf). */
+.chat-quick-replies { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chat-quick-replies .chat-quick-reply { white-space: normal; text-align: left; }
 .chat-layout [hidden] { display: none !important; }
 @media (max-width: 700px) {
   .chat-layout, .chat-layout.has-sidebar { grid-template-columns: minmax(0, 1fr);
@@ -3242,17 +2960,15 @@ button.chat-debugger-run.selected { background: var(--bg); box-shadow: inset 3px
 @media (max-width: 850px) { .chat-debugger-columns { grid-template-columns: 1fr; } }
 
 /* EVERY PART OF A RUN THE SAME SIZE AS IT GROWS - its own scrollbar when
-   there is more of it: the contract, the versions, the version shown, the
+   there is more of it: the versions, the version shown, the
    transcript's files, the lists, the to-do, the results, the report, a
    line's "all of it", the live session (above). The page around them stays
    the height it is while a run goes; nothing in them is out of reach - each
-   box scrolls, and a long line wraps. */
+   box scrolls, and a long line wraps. (The contract's box and the deliverables' went with the thorough way,
+   2026-12-16: "thorough 可以都删掉".) */
 .xp-run { overflow-wrap: anywhere; }
-.xp-contract-box { max-height: 20rem; overflow: auto; overscroll-behavior: contain;
-  margin: 6px 0; }
-.xp-contract-box > .xp-contract-now { margin: 0; }
 .xp-transcript-list { max-height: 10rem; overflow: auto; overscroll-behavior: contain; }
-.xp-run > details > .xp-work-list, .xp-todo, .xp-deliverables-box {
+.xp-run > details > .xp-work-list, .xp-todo {
   max-height: 16rem; overflow: auto; overscroll-behavior: contain; }
 .xp-version-list { max-height: 16rem; overflow: auto; overscroll-behavior: contain; }
 .xp-version-picked { max-height: 52rem; overflow: auto; overscroll-behavior: contain; }
@@ -3349,21 +3065,10 @@ button.chat-debugger-run.selected { background: var(--bg); box-shadow: inset 3px
 .xd-variants .xd-variant { border-top-left-radius: 0; }
 .xd-variant[hidden] { display: none; }
 
-/* A way's own tree of cards and stages, and the stage opened under it -
-   each a box of its own size. */
-.xd-work-tree { margin: 8px 0; }
-.xd-work-tree > h4 { margin: 4px 0; }
-.xd-tree { max-height: 22rem; overflow: auto; overscroll-behavior: contain; }
-.xd-stage, #xp-work-stage { max-height: 32rem; overflow: auto; overscroll-behavior: contain; }
+/* (A way's own tree of cards and stages, and the stage opened under it, went with the thorough way, 2026-12-16:
+   "thorough 可以都删掉".) */
 /* The lessons package card on the Overview. */
 .ov-lp-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 6px; }
-#ov-lp-progress { min-height: 1.2em; }
-.ov-lp-stats, .ov-lp-load { margin-top: 8px; font-size: 13px; line-height: 1.5; }
-.ov-lp-items { margin: 4px 0 0; padding-left: 18px; columns: 2; font-size: 12px; }
-.ov-lp-load { border-top: 1px solid var(--line); padding-top: 8px; }
-.ov-lp-history { margin-top: 8px; font-size: 12px; }
-.ov-lp-history ul { margin: 4px 0 0; padding-left: 18px; }
-.ov-lp-zip { font-family: monospace; }
 
 /* ---------------------------------------------------------- connections
    The people list beside the person chosen from it; below it on a narrow
@@ -3458,8 +3163,6 @@ button.cx-x { line-height: 1; padding: 2px 8px; }
 .cx-add-profiles { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 #cx-add-links { display: flex; flex-direction: column; gap: 6px; }
 .cx-add-profiles button { align-self: flex-start; }
-.lesson-summary { margin: 6px 0 10px; }
-.lesson-restore { margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
 /* The inbox beside your profiles; each item's answer in a row. */
 .cx-top > .card { flex: 1 1 320px; min-width: 0; }
@@ -3481,8 +3184,6 @@ button.cx-x { line-height: 1; padding: 2px 8px; }
 /* A run waiting on its model: the card in its session, its state beside
    each project in the list, and how many wait for you on the tab. */
 .xp-model-ask a.small { margin-right: 6px; font-size: 12px; }
-.xp-unit-run:empty { display: none; }
-.xp-unit-run .xp-live-state { font-size: 11px; padding: 0 6px; margin-left: 6px; }
 .tab-wait { margin-left: 6px; font-size: 11px; font-weight: 600; color: #fff;
   background: var(--warn); border-radius: 10px; padding: 0 6px; }
 
@@ -3560,17 +3261,6 @@ label.cx-main, .cx-edit .cx-multi-row label.cx-main { display: flex; flex-direct
 .chat-only .chat-layout { flex: 1; height: auto; min-height: 0; }
 .chat-only .chat-card { flex: 1; height: auto; min-height: 0; }
 body.chat-window { margin: 0; }
-/* The Delegate work box alone, filling a window of its own (app.js,
-   DELEGATE_SOLO): nothing else of the page shows behind it. */
-body.delegate-solo > :not(#delegate):not(#toast),
-html.delegate-solo body > :not(#delegate):not(#toast) { display: none !important; }
-body.delegate-solo, html.delegate-solo body { margin: 0; overflow: hidden;
-  background: var(--panel); }
-body.delegate-solo .delegate { width: 100vw; max-width: 100vw; height: 100vh;
-  max-height: 100vh; margin: 0; border: 0; border-radius: 0; box-sizing: border-box; }
-body.delegate-solo .delegate-form { max-height: 100vh; box-sizing: border-box; }
-body.delegate-solo .delegate::backdrop { background: var(--panel); }
-.delegate-started { font-size: 15px; margin: 24px 0; }
 /* The lessons of the Learning tab: one row each, its buttons beneath. */
 .xp-lessons { list-style: none; margin: 6px 0 12px; padding: 0; }
 .xp-lesson { border-top: 1px solid var(--line); padding: 8px 0; font-size: 13px; }
@@ -3583,9 +3273,6 @@ body.delegate-solo .delegate::backdrop { background: var(--panel); }
 .xp-lesson-detail { margin: 6px 0 0 12px; font-size: 12px; }
 .xp-lesson-detail h5 { margin: 6px 0 2px; font-size: 12px; }
 .xp-lesson-detail ul { margin: 0 0 4px 16px; padding: 0; }
-.delegate-items { margin: 0; padding-left: 18px; font-size: 12px; }
-.delegate-items code { word-break: break-all; }
-.delegate-asked { margin: 0 0 6px; }
 body.chat-window .chat-only { height: 100vh; height: 100dvh; padding: 12px; box-sizing: border-box; }
 #chat .chat-only { height: calc(100vh - 120px); min-height: 360px; }
 .model-link .chain-effort { max-width: 12em; }
@@ -3609,29 +3296,9 @@ body.chat-window .chat-only { height: 100vh; height: 100dvh; padding: 12px; box-
 .cal-add-when { display: flex; gap: 8px; flex-wrap: wrap; }
 .cal-add-notify { flex-direction: row; align-items: center; gap: 6px; }
 .cal-add-notify input { width: auto; }
-.lesson-subhead { margin: 12px 0 6px; font-size: 13px; }
-.lessons-in-force .lesson-head { align-items: flex-start; }
-.lessons-in-force .lesson-text { flex: 1; }
 
-/* The core promises and the tiers, in a work's contract. */
-.xp-promises { list-style: none; padding-left: 0; margin: 4px 0 8px; }
-.xp-promises li { margin: 4px 0; line-height: 1.45; }
-.xp-promise-state, .xp-tier { display: inline-block; font-size: 11px; padding: 0 6px;
-  border-radius: 8px; border: 1px solid var(--line); white-space: nowrap; }
-.xp-promise-yes { color: var(--ok); border-color: var(--ok); }
-.xp-promise-no { color: var(--err); border-color: var(--err); }
-.xp-promise-needs_user { color: var(--warn); border-color: var(--warn); }
-.xp-promise-untried { color: var(--muted); }
-.xp-promise-failed { color: var(--err); }
-.xp-tier-core { font-weight: 600; }
-.xp-tier-polish { color: var(--muted); }
-.xp-for-user ul { margin: 4px 0 8px; padding-left: 18px; }
-/* What was added, not the user's words: each with who added it, and a way out. */
-.xp-added ul { margin: 4px 0 8px; padding-left: 18px; }
-.xp-added li { margin: 2px 0; }
-.xp-added-kind { font-size: 11px; padding: 0 6px; border-radius: 8px;
-  border: 1px dashed var(--line); white-space: nowrap; }
-.xp-added button { margin-left: 6px; }
+/* (The core promises and the tiers in a work's contract, what only the user could check, and what was added that
+   was not the user's words went with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 
 /* How to use the drawing: said in the State heartbeat panel, not on the
    Overview, where it is read every day. */
@@ -3650,13 +3317,6 @@ body.chat-window .chat-only { height: 100vh; height: 100dvh; padding: 12px; box-
 .lang-table td > div + div { margin-top: 2px; }
 .lang-inline li { margin-bottom: 6px; }
 
-/* The lessons learned: each with its tools and what it rests on. */
-.lesson-rule .lesson-head { flex-wrap: wrap; gap: 6px; align-items: baseline; }
-.lesson-rule-tools { display: flex; gap: 6px; margin: 4px 0; flex-wrap: wrap; }
-.lesson-rule-why ul { margin: 4px 0; padding-left: 18px; }
-.lesson-reword { display: flex; gap: 6px; margin: 4px 0; }
-.lesson-reword input { flex: 1; min-width: 0; }
-
 /* A settings card shown, until Edit: its values plain, not boxes to type in. */
 .settings-edit-bar { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
 /* Save, once something is changed: at the top of the card, kept in sight
@@ -3671,15 +3331,9 @@ body.chat-window .chat-only { height: 100vh; height: 100dvh; padding: 12px; box-
 /* A switch in a setting's row: a box, from the left, not a field's width. */
 .setting-row input[type="checkbox"] { width: 18px; height: 18px; padding: 0; margin: 6px 0 0;
   justify-self: start; accent-color: var(--accent); cursor: pointer; }
-.setting-row .privacy-says { grid-column: 2 / -1; max-width: 62ch; }
 .settings-shown input:disabled, .settings-shown select:disabled,
 .settings-shown textarea:disabled { background: transparent; border-color: transparent;
   color: var(--ink); opacity: 1; -webkit-appearance: none; appearance: none; }
-
-/* A kind's principles and patterns, above its lessons. */
-.lesson-groups { margin: 4px 0 10px; }
-.lesson-principle { padding: 4px 0; border-bottom: 1px solid var(--line); }
-.lesson-patterns ul { margin: 4px 0; padding-left: 18px; }
 
 /* A card head with a button at its right. */
 .card-head-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -3722,14 +3376,13 @@ body.chat-window .chat-only { height: 100vh; height: 100dvh; padding: 12px; box-
 .module-row label input[type="checkbox"] { width: 16px; height: 16px; margin: 0; padding: 0;
   flex: none; accent-color: var(--accent); cursor: pointer; }
 .module-row > div { padding-left: 26px; }
+/* The tick and name, and the function's "?" beside them - outside the label, so pressing it is no press of the tick. */
+.module-row > .module-head { padding-left: 0; display: flex; align-items: center; gap: 8px; }
 .module-what { font-size: 0.95em; }
 .module-manual { margin: 2px 0 0; padding-left: 18px; font-size: 0.9em; }
 .module-off-says { font-size: 0.92em; }
 .module-spent { font-size: 0.88em; font-variant-numeric: tabular-nums; }
 
-/* Privacy: what is left without a switch, and what it costs. */
-.privacy-says { font-size: 0.9em; margin-top: 3px; display: grid; gap: 2px; }
-.privacy-cost { color: var(--warn-ink, var(--muted)); }
 
 /* WORK'S LEARNING, under the projects and runs: when it reads, how far,
    from where, and what it spent. */
@@ -3976,37 +3629,18 @@ button.danger-text:not(:disabled) { color: var(--danger-ink); }
 .xd-leave-out-list { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 6px; }
 .xd-leave-out-list li { min-width: 0; }
 .xd-leave-out-list code { overflow-wrap: anywhere; }
-.xp-unit-delegated { margin-left: 6px; }
-/* How work is done - Quick or Thorough - and its settings, in every box
-   that starts work: each choice on a line of its own, with its words. */
-.delegate-settings { display: grid; gap: 8px; border-top: 1px solid var(--line);
-  padding-top: 10px; }
-.delegate-way { display: grid; gap: 4px; }
-.delegate-way label { display: flex; flex-direction: row; align-items: baseline; gap: 6px;
-  color: var(--ink); }
-.delegate-way input, .delegate-settings .xp-packages-mode input { width: auto; }
-.delegate-way-why { margin: 0 0 0 22px; }
+/* Its settings, in every box
+   that starts work: each choice on a line of its own, with its words. (How work is done - Quick or Thorough - went
+   with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 .xp-way { display: inline-block; font-size: .72rem; padding: 0 6px; border-radius: 999px;
   border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
 /* Which try of a to-do handed over again a run is (V1, V2...). */
 .xp-try { display: inline-block; font-size: .72rem; font-weight: 600; padding: 0 6px;
   border-radius: 4px; background: var(--accent); color: var(--bg, #fff); }
-.xp-tree-try { margin: 2px 0 6px; }
-/* Clear and Remove (2026-10-31): what would go, listed; the also-clear box. */
-.xp-clear-list { margin: 4px 0; padding-left: 18px; font-size: .85rem; }
-.xp-clear-list code { word-break: break-all; }
-.xp-unit-also { display: block; margin: 4px 0; font-size: .85rem; }
 .xp-run-remove { margin: 2px 0 6px; text-align: right; font-size: .85rem; }
 /* How the user writes to a contact: their own words, each to let go. */
 .cx-writing-text { white-space: pre-wrap; display: block; margin: 2px 0; }
 .xp-way-quick { border-color: var(--accent); color: var(--accent); }
-/* In the box that starts work, the sound's checkbox under the sandbox's. */
-.delegate-settings label.xp-sound { margin-left: 0; }
-/* And under it, whether the tries before are told - its box beside its words,
-   not the full width an input takes in this box. */
-label.delegate-see-tries { display: flex; flex-direction: row; align-items: center; gap: 4px;
-  margin: 6px 0 0; font-size: 12px; color: var(--muted); }
-label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: none; }
 /* What the user gets: each result as it will be opened, with its buttons. */
 .xp-handed-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
   margin: 6px 0; }
@@ -4028,51 +3662,7 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
   font: inherit; font-size: .86rem; }
 .xp-handed-buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 0; }
 .xp-handed-buttons button { width: auto; }
-/* A to-do's work, tracked: one row a version, newest first, live. */
-.ov-todo-versions { grid-column: 1 / -1; list-style: none; margin: 2px 0 4px 22px; padding: 0;
-  display: grid; gap: 3px; }
-/* Three columns - the version, where it stands, what opens it - so the
-   buttons line up whatever the words before them. */
-.ov-todo-versions { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 8px; }
-.ov-todo-drop { justify-self: end; }
-.ov-todo-drop button { width: auto; padding: 1px 8px; font-size: .76rem; }
-.ov-todo-version { display: contents; font-size: .8rem; }
-.ov-todo-version > span { font-size: .8rem; align-self: center; }
-.ov-todo-open { justify-self: stretch; }
-.ov-todo-version .ov-todo-open button { width: 100%; }
-/* An ongoing version's Pause or Resume, and Stop: on a row of their own
-   above "Follow it in Work", sharing its width. */
-.ov-todo-controls { display: flex; gap: 4px; margin-bottom: 3px; }
-.ov-todo-version .ov-todo-open .ov-todo-controls button { width: auto; flex: 1; }
-.ov-todo-version button { width: auto; padding: 1px 8px; font-size: .76rem; }
-.ov-todo-v { font-weight: 600; min-width: 2em; }
-/* A version's buttons in one row under what it says (the user, 2026-11-08: "看起来太不整齐了"). */
-.ov-todo-buttons { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.ov-todo-buttons > .ov-todo-open, .ov-todo-buttons > .ov-todo-drop { display: contents; }
-.ov-todo-where { color: var(--muted); overflow-wrap: anywhere; }
-.ov-todo-version-ongoing .ov-todo-where { color: var(--accent); }
-.ov-todo-version-stopped .ov-todo-where { color: var(--warn); }
-/* The Delegate work box floats: over the page, not in front of all of it -
-   the page behind is read and copied from while it is open - and is dragged
-   by its title. */
-.delegate[open]:not(:modal) { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%);
-  margin: 0; z-index: 60; box-shadow: 0 12px 40px rgba(0, 0, 0, .45); }
-.delegate.delegate-moved[open]:not(:modal) { transform: none; }
-.delegate:not(:modal) #delegate-title { cursor: pointer; user-select: none; }
-.delegate:not(:modal) #delegate-title.moving { cursor: move; }  /* the cross only while it is moved (2026-12-09) */
-/* Work's drafts: each saved one, to open again or throw away. */
-.xp-drafts { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
-.xp-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px;
-  font-size: .86rem; }
-.xp-draft .muted { grid-column: 1; }
-.xp-draft-buttons { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px;
-  align-items: center; }
-.xp-draft-buttons button { width: auto; }
-/* "Delegate work" stays at the top of the box however far it is scrolled
-   - and it is where the box is dragged from. */
-#delegate-title { position: sticky; top: -18px; z-index: 2; background: var(--panel);
-  margin: -18px -20px 0; padding: 14px 20px 10px; border-bottom: 1px solid var(--line); }
-
+/* the cross only while it is moved (2026-12-09) */
 /* The progress point: saved every ten minutes of work, not a version. */
 .xp-progress-point:empty { display: none; }
 .xp-progress-line { margin: 4px 0 6px; }
@@ -4204,13 +3794,6 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
 .xp-handed-wayname { font-size: 0.85em; padding: 1px 7px; border-radius: 9px;
                      background: var(--soft, rgba(91, 108, 255, 0.12)); }
 
-/* WHAT YOU RIGHT-CLICKED, in the Delegate work box (the user, 2026-11-01). */
-.delegate-picked { border-left: 3px solid var(--accent, #5b6cff); padding: 2px 0 2px 10px; margin: 4px 0 10px; }
-.delegate-picked p { margin: 3px 0; }
-.delegate-picked-head { margin-bottom: 6px; }
-.delegate-picked-text { margin: 6px 0; font-size: 1.15em; line-height: 1.5; white-space: pre-wrap; }
-/* The selected text is what matters; where it was, small under it. */
-.delegate-picked-on { font-size: 0.85em; color: var(--muted); }
 /* Installing the browser extension: its steps. */
 .extension-box { max-width: 640px; }
 .extension-steps { padding-left: 1.3em; }
@@ -4364,16 +3947,6 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
   .society-bubbles { max-height: 60vh; }
   #society-me .setting-row { grid-template-columns: 1fr; }
 }
-
-/* THE THREE HEADINGS LEVEL - Projects, Work assigned, To do: each heading's
-   row the height of To do's, whose "+ Add a to-do" is beside it. */
-#ov-tasks-card .ov-tasks-top > .ov-todo { padding-top: 0; }
-#ov-tasks-card .ov-todo-headrow { min-height: 30px; }
-#ov-tasks-card .ov-tasks-intro > .ov-head { min-height: 30px; display: flex; align-items: center;
-  margin: 0 0 6px; }
-
-/* A delegated work that did not start: said in red, its plan to open. */
-.ov-todo-version-failed .ov-todo-where { color: var(--err); }
 
 /* THE BROWSER EXTENSION'S TWO ROWS (Settings > General). */
 .extension-rows { list-style: none; padding: 0; margin: 8px 0; }
@@ -4552,34 +4125,6 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
 
 /* QUICK ASSIGN (2026-11-08): the arrow right of Delegate work - assigned at once, the box's
    defaults. */
-/* ONE BUTTON IN TWO PARTS (the user, 2026-11-08): Delegate work, and its arrow - the small part. */
-.delegate-split { display: inline-flex; align-items: stretch; position: relative;
-  overflow: hidden; border-radius: 6px; vertical-align: middle; }
-.delegate-split > button { margin: 0; }
-.delegate-split > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-/* The arrow: its own colour, green, and a clear line between the two (the user, 2026-11-08). */
-.delegate-split > .delegate-quick { border-top-left-radius: 0; border-bottom-left-radius: 0;
-  border-left: 1.5px solid color-mix(in srgb, var(--ok, #2f9e6b) 60%, var(--ink, #1c2230));
-  margin-left: 0; padding: 0 9px; display: inline-flex; align-items: center;
-  justify-content: center; line-height: 1;
-  background: var(--ok, #2f9e6b); border-color: var(--ok, #2f9e6b); color: #fff; }
-.delegate-split > .delegate-quick svg { display: block; }
-.delegate-split > .delegate-quick:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ok, #2f9e6b) 85%, #000); color: #fff; }
-/* Its press: a light swept across the words, left to right, once - not over the green arrow, and
-   in a green like it (the user, 2026-11-08). Slower and plainer: a wide band, nearly solid. */
-.delegate-split > button:first-child { position: relative; overflow: hidden; }
-.delegate-split > button:first-child::after { content: ""; position: absolute; inset: 0;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%,
-    color-mix(in srgb, var(--ok, #2f9e6b) 65%, transparent) 35%,
-    color-mix(in srgb, var(--ok, #2f9e6b) 65%, transparent) 65%, transparent 100%);
-  transform: translateX(-100%); opacity: 0; }
-.delegate-split.delegate-sweep > button:first-child::after { animation: delegate-sweep 1.3s ease-in-out; }
-/* AT WORK: framed in yellow, blinking; neither part can be pressed (the user, 2026-11-08). */
-.delegate-split.delegate-busy { overflow: visible; box-shadow: 0 0 0 2px #e8b400;
-  animation: delegate-busy 1.4s ease-in-out infinite; }
-.delegate-split.delegate-busy > button:disabled { cursor: not-allowed; opacity: .75; }
 /* ITS FRUIT JUMPS while it is at work (the user, 2026-11-08: "除了task bar闪烁，对应水果还要跳动"):
    the picture inside, so where the fruit stands on the row is left as it is. */
 /* SLOWER (the user, 2026-11-08: "水果图标在工作的时候的跳动可以慢一点"): a jump every two seconds, the
@@ -4599,23 +4144,10 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
   0%, 100% { box-shadow: 0 0 0 2px #e8b400; }
   50% { box-shadow: 0 0 0 2px rgba(232, 180, 0, .15); }
 }
-@keyframes delegate-sweep {
-  0% { transform: translateX(-100%); opacity: 1; }
-  100% { transform: translateX(100%); opacity: 1; }
-}
 @media (prefers-reduced-motion: reduce) {
-  .delegate-split.delegate-sweep > button:first-child::after { animation: none; }
-  .delegate-split.delegate-sweep { outline: 2px solid var(--accent, #4a8); }
-  .delegate-split.delegate-busy, .pj-crow.pj-busy, .pj-card.pj-busy,
+  .pj-crow.pj-busy, .pj-card.pj-busy,
   .pj-crow.pj-busy .pj-fruit svg { animation: none; }
 }
-
-/* What a piece of work made, several: listed in place, under its button (2026-11-08). */
-.ov-made-list { flex-basis: 100%; width: 100%; list-style: none; margin: 6px 0 2px; padding: 0;
-  display: grid; gap: 4px; font-size: 12px; }
-.ov-made-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ov-made-what { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.ov-made-list button { flex: none; padding: 2px 8px; font-size: 11.5px; }
 
 /* (The day's agenda's preview and the planned calendar went with the old daily agenda - the user, 2026-11-23.) */
 
@@ -4623,10 +4155,10 @@ label.delegate-see-tries input { width: auto; margin: 3px 3px 3px 4px; flex: non
    switched in place; a block's details and its reply opened in place, smoothly; an answered one
    folds away. The page's own ink, panels and rules, light and dark. -- */
 /* -- THE WAITING NOTIFICATIONS, down the whole side of the screen (2026-11-13): as the report's drawer. -- */
-html.notes-solo body > :not(#notes-page):not(#side-project-pop):not(.side-drawer-edge):not(#toast):not(#side-compose):not(#side-chat-log):not(#side-visual):not(.side-viz-tip):not(.side-grip):not(.side-collapse-tab):not(.side-task-tabs):not(.side-larger):not(.side-ask):not(#side-control-ask):not(#side-control-bar):not(.side-rail):not(#side-board):not(#side-play):not(.page-menu):not(.instr-help-pop),
+html.notes-solo body > :not(#notes-page):not(#side-project-pop):not(.side-drawer-edge):not(#toast):not(#side-compose):not(#side-notes-anchor):not(#side-chat-log):not(#side-visual):not(.side-viz-tip):not(.side-grip):not(.side-collapse-tab):not(.side-task-tabs):not(.side-larger):not(.side-ask):not(#side-control-ask):not(#side-control-bar):not(.side-rail):not(#side-play):not(.page-menu):not(.instr-help-pop),
 /* THE BARS AT THE TOP (.side-macperm: a Mac's permission, the model not signed in, TOKENS LOW - notes.js) are kept out
    of this rule (the user, 2026-11-23: in token pause the side panel's top said nothing - this rule hid them all). */
-body.notes-solo > :not(#notes-page):not(#side-project-pop):not(.side-drawer-edge):not(#toast):not(#side-compose):not(#side-chat-log):not(#side-visual):not(.side-viz-tip):not(.side-grip):not(.side-collapse-tab):not(.side-task-tabs):not(.side-larger):not(.side-ask):not(#side-control-ask):not(#side-control-bar):not(.side-rail):not(#side-board):not(#side-play):not(.page-menu):not(.side-macperm):not(.instr-help-pop) { display: none !important; }
+body.notes-solo > :not(#notes-page):not(#side-project-pop):not(.side-drawer-edge):not(#toast):not(#side-compose):not(#side-notes-anchor):not(#side-chat-log):not(#side-visual):not(.side-viz-tip):not(.side-grip):not(.side-collapse-tab):not(.side-task-tabs):not(.side-larger):not(.side-ask):not(#side-control-ask):not(#side-control-bar):not(.side-rail):not(#side-play):not(.page-menu):not(.side-macperm):not(.instr-help-pop) { display: none !important; }
 /* (A "?"'s description, .instr-help-pop, kept out of both - the user, 2026-12-04: "这里panel的问号打了没用"; every "?"
    of the side panel and its drawer opened one hidden with the rest of the body.) */
 html.notes-solo, html.notes-solo body { margin: 0; height: 100%; background: var(--bg); }
@@ -4651,16 +4183,18 @@ body.notes-solo .side-chat-log { padding-left: 40px; }
 .side-msg.working { color: var(--muted); font-style: italic; }
 /* Still thinking under its first words (notes.js sideThinkingTail; 2026-12-09). */
 .side-thinking-tail { margin-top: 6px; color: var(--muted); font-style: italic; font-size: 0.92em; }
+/* THE QUICK VOICE'S WORDS, till the answer takes their place (the user, 2026-12-17): what is being done and the X on one line. */
+.side-msg.quick-first > .side-thinking-tail { display: inline-block; }
 /* ITS X WHILE IT THINKS (notes.js sideStopMark; the user, 2026-11-29): taken back, as if never said. */
 /* Big enough to hit at once, not more (the user, 2026-11-29: "这个叉叉太小了"; then "X 的圈太大了，并且好像X的位置没有摆正"):
    22 px, its x two drawn lines in the very middle - a font's x sits on its baseline, low. */
-.side-msg.working .side-stop { margin-left: 8px; width: 22px; height: 22px; padding: 0; border-radius: 50%;
+.side-msg:is(.working, .quick-first) .side-stop { margin-left: 8px; width: 22px; height: 22px; padding: 0; border-radius: 50%;
   border: 1.5px solid color-mix(in srgb, var(--ink) 40%, transparent); background: color-mix(in srgb, var(--ink) 6%, transparent);
   color: var(--ink); cursor: pointer; vertical-align: middle; display: inline-flex; align-items: center;
   justify-content: center; }
-.side-msg.working .side-stop svg { width: 10px; height: 10px; display: block; }
-.side-msg.working .side-stop path { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
-.side-msg.working .side-stop:hover, .side-msg.working .side-stop:focus-visible { border-color: var(--danger-fill, #c62f27);
+.side-msg:is(.working, .quick-first) .side-stop svg { width: 10px; height: 10px; display: block; }
+.side-msg:is(.working, .quick-first) .side-stop path { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
+.side-msg:is(.working, .quick-first) .side-stop:hover, .side-msg:is(.working, .quick-first) .side-stop:focus-visible { border-color: var(--danger-fill, #c62f27);
   color: var(--danger-fill, #c62f27); background: color-mix(in srgb, var(--danger-fill, #c62f27) 12%, transparent); }
 .side-msg.failed { border-color: var(--err); }
 .side-compose { flex: 0 0 auto; display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px 12px;
@@ -4674,10 +4208,10 @@ body.notes-solo .side-chat-log { padding-left: 40px; }
 .side-visual { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; background: var(--panel); }
 /* (and an answer's own picture in the chat, .side-msg-viz: drawn there since 2026-11-22 with no colours set - every series
    black, the key's squares unseen; the user's chart, 2026-12-10) */
-.side-board, .side-msg-viz { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; }
+.side-msg-viz { --viz-1: #2a78d6; --viz-2: #eb6834; --viz-3: #1baf7a; --viz-4: #eda100; }
 @media (prefers-color-scheme: dark) {
   .side-visual { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
-  .side-board, .side-msg-viz { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
+  .side-msg-viz { --viz-1: #3987e5; --viz-2: #d95926; --viz-3: #199e70; --viz-4: #c98500; }
 }
 .side-visual[hidden] { display: none !important; }
 body.notes-solo.side-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -4823,7 +4357,6 @@ body.side-playing .side-task-tabs { display: none !important; }
 .side-ask-choice.marked { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .side-ask-key { min-width: 1.4em; font-weight: 650; color: var(--muted); }
 .side-ask-label { display: grid; gap: 2px; }
-.side-ask-best { font-size: 11px; color: var(--accent); }
 .side-ask-means { font-size: 12px; color: var(--muted); }
 .side-ask-words { width: 100%; min-height: 34px; resize: vertical; font: inherit; }
 .side-ask-keys { margin: 0; font-size: 11px; color: var(--muted); }
@@ -4838,31 +4371,7 @@ body.side-playing .side-task-tabs { display: none !important; }
 .side-waiting .side-action-buttons { flex-wrap: wrap; }
 .side-waiting-box { display: flex; gap: 6px; margin-top: 4px; }
 .side-waiting-box input { flex: 1; min-width: 0; }
-/* ADD TO COLLECTION UNDER EVERY MESSAGE, AND WHAT WAS COLLECTED (notes.js sideCollectAdd, sideCollectionsDraw; the user,
-   2026-11-22): a small bookmark at the message's foot, filled once kept; the drawer a list of cards, each with its link. */
-.side-msg > .side-collect, .side-fold-body > .side-collect { display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 22px; margin: 4px 0 0; padding: 0; border: 1px solid transparent; border-radius: 6px;
-  background: none; color: var(--muted); cursor: pointer; opacity: 0.7; vertical-align: middle; }
-.side-msg > .side-collect:hover, .side-msg > .side-collect:focus-visible, .side-fold-body > .side-collect:hover {
-  opacity: 1; color: var(--ink); border-color: var(--line); }
-/* A thing of a card's own bookmark (notes.js sideItemAnswersHtml; 2026-11-24): at the end of its quick replies. */
-.side-report-answers > .side-collect-item { display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none;
-  color: var(--muted); cursor: pointer; opacity: 0.7; }
-.side-report-answers > .side-collect-item:hover, .side-report-answers > .side-collect-item:focus-visible {
-  opacity: 1; color: var(--ink); border-color: var(--line); }
-.side-item-answers { margin: 4px 0 6px; }
-.side-collect[aria-pressed="true"] { color: var(--accent); opacity: 1; }
-.side-collect[aria-pressed="true"] svg path { fill: currentColor; }
-.side-collect:disabled { cursor: progress; opacity: 0.4; }
-.side-drawer-collections { display: grid; gap: 10px; align-content: start; }
-.side-collected { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line);
-  border-left: 3px solid var(--accent); border-radius: 10px; background: var(--panel); overflow-wrap: anywhere; }
-.side-collected-head { font-size: 11.5px; }
-.side-collected-title { font-weight: 600; line-height: 1.4; }
-.side-collected-detail { font-size: 13px; line-height: 1.45; white-space: pre-line; }
-.side-collected-link { margin: 0; font-size: 12.5px; }
-/* What the Collections tab had, in the drawer (item 13, 2026-11-22): its search, Remove and Move, its groups. */
+/* A SEARCH BY WORD, AS THE COLLECTIONS HAD (gone 2026-12-21): the Work drawer's (notes.js sideWorkSearchHtml). */
 .side-collected-search { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 12.5px; }
 .side-collected-search[hidden] { display: none; }
 .side-collected-search input[type=search] { flex: 1 1 100%; min-width: 0; }
@@ -4874,9 +4383,6 @@ body.side-playing .side-task-tabs { display: none !important; }
 .side-work-search-none { margin: 4px 0 8px; }
 .side-work-search-none[hidden] { display: none; }
 #side-drawer-ongoing .side-search-miss { display: none !important; }
-.side-collected-list { display: grid; gap: 10px; align-content: start; }
-.side-collected-actions { display: flex; gap: 6px; margin-top: 2px; }
-.side-collected-actions button { width: auto; }
 .side-visual-body { padding: 4px 16px 16px; }
 .side-viz-card { margin: 0; display: grid; gap: 10px; }
 .side-viz-title { font-size: 15px; font-weight: 650; color: var(--ink); }
@@ -4997,6 +4503,14 @@ body.side-drawer-moving, body.side-drawer-moving * { cursor: move !important; }
 .side-handed-md h4, .side-handed-md h5, .side-handed-md h6 { margin: 10px 0 4px; font-size: inherit; }
 .side-handed-md code { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: .92em; padding: 1px 4px;
   border-radius: 4px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+/* THE AGENT'S WORDS IN THE CHAT, LAID OUT (the user, 2026-12-16): its own blocks space it, not the bubble's line breaks. */
+.side-msg .side-md { white-space: normal; }
+.side-msg .side-md > :last-child, .side-msg .side-md li:last-child > :last-child { margin-bottom: 0; }
+/* A TABLE (the user, 2026-12-16): the panel's own lines and inks, light and dark alike; a wide one scrolls in itself. */
+.side-md-table { overflow-x: auto; margin: 4px 0 8px; }
+.side-md-table table { border-collapse: collapse; font-size: .95em; }
+.side-md-table th, .side-md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.side-md-table th { font-weight: 600; background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .side-md-code { position: relative; margin: 4px 0 8px; }
 .side-md-code pre { margin: 0; padding: 8px 64px 8px 10px; border-radius: 8px; overflow-x: auto; white-space: pre;
   background: color-mix(in srgb, var(--ink) 9%, transparent); }
@@ -5215,10 +4729,6 @@ body.side-playing .side-grip { z-index: 30; }
    arrow in the accent colour, with a faint glow of it - put away to it, it is all there is of the panel. */
 .side-collapse-tab { border-color: color-mix(in srgb, var(--accent) 75%, transparent); color: var(--accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent), 0 2px 10px color-mix(in srgb, var(--accent) 30%, transparent); }
-/* Something told and not yet seen: a dot on the tab, seen when the panel is put away to it. */
-.side-collapse-tab.has-unread::after { content: ""; position: absolute; top: calc(6px / var(--side-zoom, 1));
-  right: calc(3px / var(--side-zoom, 1)); width: calc(7px / var(--side-zoom, 1)); height: calc(7px / var(--side-zoom, 1));
-  border-radius: 50%; background: var(--accent); }
 /* A SHORTER HEAD (the user, 2026-11-16: "最上面的your agent 这个可以不要那么高"): its name and how many wait on one line. */
 #notes-page .notes-head.side-head { padding: 6px 10px 6px 14px; align-items: center; }
 #notes-page .side-head > div:first-child { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -5653,8 +5163,7 @@ button.report-deliverable-title:focus-visible { outline: 2px solid var(--accent)
 /* Its marks under it, its parts under them - one shown at a time (notes.js sideExtras). */
 .side-extras { margin-top: 4px; white-space: normal; }
 .side-extra-bar { display: flex; flex-wrap: wrap; gap: 4px; }
-/* (the user, 2026-11-17: "这个两行的label太像了"): each part named, with its arrow - the message's own, on the left;
-   the reactions are the user's, on the right in a box of their own. */
+/* Each part named, with its arrow - the message's own, on the left. */
 .side-extra { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px 0 3px;
   border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font: inherit;
   font-size: 11.5px; }
@@ -5672,78 +5181,81 @@ button.report-deliverable-title:focus-visible { outline: 2px solid var(--accent)
 /* The conversation summarised: a quiet line across the chat, as Claude's CLI shows it (notes.js sideCompacted). */
 .side-compacted { justify-self: stretch; display: grid; gap: 4px; margin: 6px 0; }
 #side-compose { position: relative; }
-/* THE CHAT'S OWN WINDOW, A PRESS AWAY: a tab above the box at the panel's RIGHT, the drawers' tabs' form turned round
-   (.side-rail; 2026-12-06: "和上面work panel形式差不多"; 2026-12-08: "这个框能不能放在side panel的右边") - standing left of
-   the chat's scrollbar, never over it ("还在输入框上面，只是不要像之前一样挡住右侧的拉动条"): --side-bar-w measured by
-   notes.js sideBarWidth, a thin bar's width till then. */
-#side-compose .side-chat-pop { position: absolute; right: var(--side-bar-w, 12px); bottom: calc(100% + 8px); margin: 0;
-  z-index: 22; width: 30px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 12px 0 0 12px;
+/* Settings > Models: each command-line client, installed or its install address (app.js renderModelClients). */
+.model-clients { margin: 10px 0; }
+.model-clients h4 { margin: 0 0 4px; }
+.model-client { margin: 3px 0; line-height: 1.6; }
+/* THE NOTIFICATIONS' WATERMELON (notes.js sidePopQueue, sideNotesOpen; the user, 2026-12-13: "右下角变成一个西瓜的logo"): where
+   the chat window's tab stood - above the box at the panel's right, left of the chat's scrollbar (--side-bar-w, measured
+   by notes.js sideBarWidth; 2026-12-08: "不要像之前一样挡住右侧的拉动条"). Its number: those popped while the user was
+   away, till the history is opened. */
+#side-compose .side-notes-logo { position: absolute; right: var(--side-bar-w, 12px); bottom: calc(100% + 8px); margin: 0;
+  z-index: 22; width: 52px; height: 52px; padding: 3px; box-sizing: border-box; border: 1px solid transparent; border-radius: 8px;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
-  background: color-mix(in srgb, var(--ink) 5%, var(--panel)); color: var(--muted);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22); transition: transform 120ms ease, color 120ms ease, background 120ms ease; }
-#side-compose .side-chat-pop:hover, #side-compose .side-chat-pop:focus-visible { color: var(--ink); transform: translateX(-3px);
-  background: color-mix(in srgb, var(--ink) 10%, var(--panel)); }
-#side-compose .side-chat-pop svg { width: 16px; height: 16px; }
-body.side-playing #side-compose .side-chat-pop { display: none; }
-@media (prefers-reduced-motion: reduce) { #side-compose .side-chat-pop { transition: none; }
-  #side-compose .side-chat-pop:hover { transform: none; } }
-/* THE NOTIFICATIONS, PULLED DOWN (notes.js sideNotesOpen; the user, 2026-12-06: "notification作为sidepanel上一个下拉框，就是
-   有一个上面向下的箭头，拉下来之后会占据一大步的display位置，可以收起来"): put up, a thin bar under the head with an arrow
-   pointing down; pulled down, their own scroller takes most of the panel above the chat, the bar at its foot, the arrow
-   up. */
-/* ITS EDGE PLAIN TO SEE (the user, 2026-12-08: "这个seperation bar做的更明显一点"): a 2px line stronger than the panel's
-   rules under it, the bar on a shade of its own, and a line above the bar too when pulled down, between the notifications
-   and their bar. */
-.side-notes-drop { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
-  border-bottom: 2px solid color-mix(in srgb, var(--ink) 30%, var(--panel)); background: var(--panel); }
-/* OVER THE CHAT, NEVER PUSHING IT DOWN (notes.js sideNotesHeightApply; the user, 2026-12-06: "应该正常是把之前chat挡住，
-   而不是直接把chat的内容下移"): the slot keeps the closed bar's room in the panel; opened, the notifications lie over the
-   chat from there, as tall as --side-notes-open-h. */
-.side-notes-slot { flex: 0 0 auto; position: relative; z-index: 6; }
-.side-notes-slot.open { height: var(--side-notes-closed-h, 34px); }
-.side-notes-drop.open { position: absolute; top: 0; left: 0; right: 0; height: var(--side-notes-open-h, 60vh);
-  box-shadow: 0 10px 22px -8px rgba(0, 0, 0, 0.55); }
+  /* NOT PRESSED, NO BOX OF ITS OWN (the user, 2026-12-21: "没有点击的时候不要有白色/黑色的底色框（是透明的)"): the face
+     alone; pressed, lit below. */
+  background: transparent; box-shadow: none; transition: transform 120ms ease, border-color 120ms ease; }
+/* THE AVATAR'S FACE FILLING ITS SQUARE (the user, 2026-12-13: "那个背景是固定正方形，要不logo大一点"; 2026-12-15: "这个背景
+   的蓝色框改成矩形的" - the button and its face square, not round): as large as the button less its rim - the rim the part
+   lit while its view shows. */
+#side-compose .side-notes-logo img { width: 100%; height: 100%; border-radius: 6px; object-fit: cover; pointer-events: none; }
+#side-compose .side-notes-logo:hover, #side-compose .side-notes-logo:focus-visible { transform: scale(1.06); }
+/* ITS VIEW SHOWN, LIT (the user, 2026-12-13: "点击之后logo有底色，代表已经切换了view"). */
+#side-compose .side-notes-logo[aria-expanded="true"] { border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent), 0 2px 6px rgba(0, 0, 0, 0.22); }
+.side-notes-logo-count { position: absolute; top: -5px; left: -5px; min-width: 18px; height: 18px; padding: 0 5px;
+  box-sizing: border-box; border-radius: 9px; background: var(--danger-fill, #c62f27); color: #fff; font-size: 11px;
+  font-weight: 600; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px var(--panel); }
+.side-notes-logo-count[hidden] { display: none; }
+body.side-playing #side-compose .side-notes-logo, body.side-playing .side-notes-anchor { display: none; }
+/* RIGHT ABOVE THE BOX, NO ROOM OF ITS OWN: what pops and the history stand up from here over the chat, from the
+   watermelon (just above it, so it stays to be pressed). */
+.side-notes-anchor { flex: 0 0 0; height: 0; position: relative; z-index: 24; }
+/* THE HISTORY (sideNotesOpen), A VIEW OVER THE WHOLE CHAT (the user, 2026-12-13: "弹出的notification panel是覆盖整个的
+   （就和切换view一样)"): the chat's place (.notes-views) taken whole, the chat kept under it as it was; the drawers'
+   buttons down the left edge and the watermelon stay over it. */
+.notes-views { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.side-notes-history { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); animation: side-view-in .14s ease-out; }
+.side-notes-history[hidden] { display: none; }
+/* ONE POPPED BELOW WHAT IS READ (notes.js sidePopBelow): a small pill at the chat's foot, clear of the watermelon. */
+.side-pop-below { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 19; margin: 0;
+  padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink);
+  font-size: 12px; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18); white-space: nowrap; }
+.side-pop-below:hover, .side-pop-below:focus-visible { border-color: var(--accent); }
+.side-pop-below[hidden] { display: none; }
+@keyframes side-view-in { from { opacity: 0; } to { opacity: 1; } }
 .side-notes-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px 14px 24px;
   scrollbar-width: thin; scrollbar-color: var(--line) transparent; background: var(--bg); }
-.side-notes-body[hidden] { display: none; }
-/* ITS FOOT DRAGGED FOR HOW FAR THEY COME DOWN (notes.js sideNotesGripStart; the user, 2026-12-06: "下拉到哪里，鼠标是可以resize
-   的"): a strip on the edge under the bar alone - "只有最下面的那个线" - pulled down only. */
-.side-notes-grip { display: none; }
-.side-notes-drop.open .side-notes-grip { display: block; position: absolute; left: 0; right: 0; bottom: -4px; height: 8px;
-  cursor: ns-resize; z-index: 2; }
-.side-notes-drop.open .side-notes-grip:hover { background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
-body.side-notes-sizing, body.side-notes-sizing * { cursor: ns-resize !important; user-select: none; }
-/* ITS BUTTON IN THE MIDDLE, THE AUTO-OPEN BUTTON BESIDE IT (the user, 2026-12-06). */
-.side-notes-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 4px;
-  padding: 2px 10px 2px 6px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); cursor: pointer; }
-/* Not while the pointer is on the auto-open button: that button is its own (the user, 2026-12-08). */
-.side-notes-bar:hover:not(:has(.side-notes-auto:hover)) { background: color-mix(in srgb, var(--ink) 10%, var(--panel)); }
-.side-notes-drop.open .side-notes-bar { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 18%, var(--panel)); }
-/* Clear of the drawers' buttons down the panel's left edge, as the chat's lines are (.side-chat-log). */
-body.notes-solo .side-notes-bar { padding-left: 40px; }
-.side-notes-handle { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--muted);
-  font-size: 12.5px; font-weight: 600; padding: 4px 8px; border-radius: 8px; cursor: pointer; position: relative; }
-.side-notes-handle:hover, .side-notes-handle:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
-.side-notes-arrow { transition: transform .2s ease; }
-.side-notes-drop.open .side-notes-arrow { transform: rotate(180deg); }
-/* Not read yet among them: a dot and how many, on the bar (sideUnreadApply). */
-.side-notes-new { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--accent);
-  color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
-.side-notes-new[hidden] { display: none; }
-.side-notes-handle.side-view-new { color: var(--ink); }
-.side-notes-auto { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
-  border: 1px solid transparent; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
-.side-notes-auto:hover, .side-notes-auto:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
-.side-notes-auto[aria-pressed="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.side-notes-auto[aria-pressed="true"] .side-notes-auto-off { display: none; }
-/* PULLED DOWN BY ITSELF (notes.js sideAutoTurn): sliding in from the bar, the bar glowing once. */
-.side-notes-drop.side-notes-dropping .side-notes-body { animation: side-notes-down .38s cubic-bezier(.2, .8, .2, 1); }
-.side-notes-drop.side-notes-dropping .side-notes-handle { animation: side-tab-turned 1.1s ease-out; }
-@keyframes side-notes-down { from { opacity: 0; transform: translateY(-24px); } to { opacity: 1; transform: none; } }
+/* ONE THAT POPS (sidePopNext), A MESSAGE AT THE CHAT'S END (the user, 2026-12-14: "弹出来不要是一个panel, 而是chat里的一个
+   内容（只是时间到了会撤回)"): drawn as the chat's words are, its kind's colour at its edge (.side-note), a countdown in its
+   head and a bar under it running down; taken back when its time is up. */
+#side-chat-log > .side-msg.side-pop { position: relative; padding-bottom: 12px; transform-origin: bottom left;
+  animation: side-pop-in .2s ease-out; }
+/* A summary's things and its See details: the report's card in the notifications, a press away. */
+.side-msg.side-pop[data-issue] .side-ov-points li { cursor: pointer; }
+.side-msg.side-pop[data-issue] .side-ov-points li:hover { color: var(--accent); }
+/* The report's card shown for a moment, found from a summary's See details. */
+.side-msg.side-report-found { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 1.2s ease; }
+.side-pop-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.side-pop-head .notes-kind { font-weight: 600; color: var(--note-ink, var(--ink)); }
+.side-pop-left { margin-left: auto; font-variant-numeric: tabular-nums; }
+.side-pop-close { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; width: 22px;
+  height: 22px; padding: 0; border-radius: 6px; cursor: pointer; }
+.side-pop-close:hover, .side-pop-close:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.side-pop-foot { display: flex; flex-wrap: wrap; gap: 6px; }
+.side-pop-bar { position: absolute; left: 10px; right: 10px; bottom: 5px; height: 3px; border-radius: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.side-pop-bar i { display: block; height: 100%; background: var(--note-ink, var(--accent)); transform-origin: left center;
+  transition: transform 250ms linear; }
+.side-msg.side-pop.side-pop-going { opacity: 0; transform: scale(0.92); transition: opacity .18s ease, transform .18s ease; }
+@keyframes side-pop-in { from { opacity: 0; transform: scale(0.85); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .side-notes-arrow { transition: none; }
-  .side-notes-drop.side-notes-dropping .side-notes-body, .side-notes-drop.side-notes-dropping .side-notes-handle { animation: none; } }
+  #side-compose .side-notes-logo { transition: none; }
+  #side-compose .side-notes-logo:hover { transform: none; }
+  .side-notes-history, #side-chat-log > .side-msg.side-pop { animation: none; }
+  .side-pop-bar i, .side-msg.side-pop.side-pop-going { transition: none; } }
 /* SAID BY THE APPLICATION IN THE USER'S PLACE: a grey line, not their bubble (the user, 2026-11-30) */
 /* ONE SCREEN APPROVAL AT A TIME: every other screen card's buttons held from the press till the screen is given back,
    the approval taken back, or its turn ended without it (2026-11-30) - the chat's box never held */
@@ -5776,80 +5288,23 @@ body.side-controlling .side-action-screen .side-action-buttons, body.side-screen
 .side-msg.agent[data-starts="1"]::before { position: absolute; left: 0; top: -26px; margin: 0; white-space: nowrap; }
 .side-msg.you { border-radius: 12px; max-width: 78%; }
 .side-msg.side-found { box-shadow: 0 0 0 2px var(--accent); transition: box-shadow 0.3s; }
-/* Searched (notes.js sideSearchOpen). */
-.side-search { flex: 0 0 auto; display: grid; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.side-search[hidden] { display: none; }
-.side-search input { width: 100%; box-sizing: border-box; border-radius: 8px; padding: 6px 10px; font: inherit; }
-.side-search-hits { display: grid; gap: 2px; max-height: 40vh; overflow-y: auto; }
-.side-search-hit { display: grid; gap: 2px; text-align: left; border: 0; background: transparent; color: var(--ink);
-  padding: 6px 8px; border-radius: 6px; font: inherit; cursor: pointer; }
-.side-search-hit:hover, .side-search-hit:focus-visible { background: var(--line); }
-.side-search-who { font-size: 11.5px; color: var(--muted); }
-/* A hit among the notifications, said so (notes.js sideSearchTyped; 2026-12-08). */
-.side-search-where { color: var(--ink); font-weight: 600; }
-.side-search-words { font-size: 13px; overflow-wrap: anywhere; }
-.side-search-words mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 2px; }
-.side-search-none { margin: 4px 8px; font-size: 12.5px; color: var(--muted); }
-/* Quick reactions under the agent's words (notes.js sideReactHtml). */
-.side-react-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
-  gap: 4px; margin-top: 6px; white-space: normal; }
-/* The face and Bad content, one rounded box with a line between them. */
-.side-react-tools { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 12px;
-  overflow: hidden; }
-.side-react-tools .side-react-add { border-radius: 0; width: 28px; }
-.side-react-tools .side-bad, .side-react-tools .side-good { border: 0; border-left: 1px solid var(--line); border-radius: 0; width: 28px;
-  padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-/* ON THE TIME'S LINE (the user, 2026-11-17: "bad content那个和时间放在同一行好了"): the reactions on their own line, on
-   the right, and the time drawn up into it, on the left - as tall as the box, never over it (nor in the way of a
-   press). A note is a grid (its gap counted); a reply, a block. */
-.side-msg > .side-react-row:last-child { margin-top: 6px; }
-.side-msg:has(> .side-react-row:last-child)::after { margin-top: -24px !important; line-height: 24px; pointer-events: none; }
-/* NEVER THE TIME UNDER THE BUTTONS (the user, 2026-11-18: "这个输出为什么感觉乱码" - a reply of one letter so far, its
-   time and its buttons drawn over each other): a message with its buttons as wide as the two side by side. */
-.side-msg:has(> .side-react-row:last-child) { min-width: min(17em, 82%); }
-.side-msg.side-note > .side-react-row:last-child { margin-top: 0; }
-.side-msg.side-note:has(> .side-react-row:last-child)::after { margin-top: -30px !important; }
-.side-react-chip { border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); background:
-  color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 10px; padding: 0 6px; font-size: 13px; line-height: 20px;
-  cursor: pointer; }
-.side-react-add { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0;
-  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0.7; }
-.side-react-add:hover, .side-react-add:focus-visible { background: var(--line); color: var(--ink); opacity: 1; }
-.side-react-pick { position: absolute; right: 0; top: 100%; z-index: 25; display: flex; gap: 2px; padding: 4px;
-  border-radius: 10px; background: var(--panel); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); border: 1px solid var(--line); }
-.side-react-pick button { border: 0; background: transparent; font-size: 18px; line-height: 1; padding: 4px; border-radius: 6px;
-  cursor: pointer; }
-.side-react-pick button:hover, .side-react-pick button:focus-visible { background: var(--line); }
-/* Bad content, its own press beside the emoji (notes.js sideBad). */
-.side-bad, .side-good { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 10px;
-  padding: 0 8px; font: inherit; font-size: 11.5px; line-height: 20px; cursor: pointer; }
-.side-bad:hover, .side-bad:focus-visible, .side-good:hover, .side-good:focus-visible { color: var(--ink); border-color: var(--muted); }
-/* Good content pressed: the good colour, as bad content wears the error's (2026-11-20). */
-.side-good[aria-pressed="true"] { color: var(--ok, #2e9e83); border-color: color-mix(in srgb, var(--ok, #2e9e83) 60%, var(--line));
-  background: color-mix(in srgb, var(--ok, #2e9e83) 12%, transparent); }
-.side-bad[aria-pressed="true"] { color: var(--err); border-color: color-mix(in srgb, var(--err) 60%, var(--line));
-  background: color-mix(in srgb, var(--err) 12%, transparent); }
 /* WHEN, UNDER IT, AS EVERY OTHER MESSAGE'S (the user, 2026-11-17: "recommended content上的时间和其他时间的位置显示不一样"):
    not in its head beside its kind. */
 .side-note .side-note-head .notes-when { display: none; }
 .side-msg.side-note[data-time]::after { content: attr(data-time); display: block; margin-top: 4px; font-size: 11px;
   color: var(--muted); text-align: left; min-height: 22px; line-height: 22px; }
-/* ITS BOOKMARK ON THE TIME'S LINE, AT THE RIGHT (the user, 2026-11-23: "你这个add to collection的按钮放右边，时间放左边，就可
-   以在同一行了"): the time left, the bookmark right - one line, not two. */
-.side-msg.side-note[data-time] { position: relative; }
-.side-msg.side-note[data-time] > .side-collect { position: absolute; right: 10px; bottom: 8px; margin: 0; }
-/* THE SAME ON EVERY MESSAGE OF THE AGENT'S (the user, 2026-11-24: "这个response, add to collection 和时间又不在一行了" - a
-   short answer's bookmark sat above its time): the time left, the bookmark right on its line, room kept for it. */
-.side-msg.agent[data-time]:not(.side-note):not(.working) { position: relative; }
-.side-msg.agent[data-time]:not(.side-note):not(.working)::after { min-height: 22px; line-height: 22px; padding-right: 30px; }
-.side-msg.agent[data-time]:not(.side-note):not(.working) > .side-collect { position: absolute; right: 10px; bottom: 8px;
-  margin: 0; }
+/* THE TIME UNDER EVERY MESSAGE OF THE AGENT'S, ON A LINE OF ITS OWN, as a card's (the bookmark that shared that line went
+   with the Collections, 2026-12-21). */
+.side-msg.agent[data-time]:not(.side-note):not(.working)::after { min-height: 22px; line-height: 22px; }
 /* CHAT ABOUT THIS ON EACH ANSWER (notes.js sideAboutAdd; the user, 2026-12-13: "message下面有一个横档"): a bar across
-   the foot of the message, over its time and bookmark - as a card's. */
+   the foot of the message, over its time - as a card's. */
 .side-msg > .side-msg-about { display: block; width: 100%; margin: 10px 0 0; }
 /* A heads-up - what the user may have missed (heartbeat/monitor/heads_up.py): its own ink, over 4.5:1 both ways. */
 .side-note.ink-headsup, .side-told.ink-headsup { --note-ink: #b4440e; }
 @media (prefers-color-scheme: dark) { .side-note.ink-headsup, .side-told.ink-headsup { --note-ink: #ff9a5c; } }
+/* WHAT THE AGENT OPENED A CHAT ABOUT, OF ITSELF (common/notifications.py AGENT_CHAT; the user, 2026-12-19): its own colour. */
+.side-note.ink-agentchat, .side-told.ink-agentchat { --note-ink: #7a4fc9; }
+@media (prefers-color-scheme: dark) { .side-note.ink-agentchat, .side-told.ink-agentchat { --note-ink: #b89cff; } }
 /* ASKED ABOUT, BESIDE WHAT WAS ASKED (notes.js sideLayoutAsked): a card in the room right of the reply, a line from
    the words asked about; folded to its question, opened over the reply to its answer. */
 .side-chat-log { position: relative; }
@@ -5901,116 +5356,6 @@ mark.side-fu-anchor.lit { background: color-mix(in srgb, var(--accent) 38%, tran
 .side-larger-bar button:hover, .side-larger-bar button:focus-visible { background: rgba(255, 255, 255, 0.16); }
 .side-larger-scale { color: #fff; font-size: 12px; min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
 
-/* THE SMALL SCREEN (side-board.js; the user, 2026-11-17: "在sidebar的上方 ... 覆盖在chat上，不需要chat缩放"): under the
-   panel's head, over the top of the chat, as wide as the panel; its picture fitted inside, drawn on by a layer over
-   it; its height dragged by the grip under it. */
-.side-board { position: fixed; left: 0; right: 0; z-index: 21; display: flex; flex-direction: column;
-  background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); }
-.side-board[hidden] { display: none; }
-.side-board-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 5px 8px 5px 44px;
-  overflow-x: auto; scrollbar-width: none; }
-.side-board-line { flex: 0 0 auto; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
-.side-board-gap { flex: 1 1 8px; }
-.side-board-bar button { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 28px;
-  height: 28px; border: 0; background: transparent; color: var(--muted); border-radius: 7px; font: inherit; padding: 0;
-  cursor: pointer; }
-.side-board-bar button:hover, .side-board-bar button:focus-visible { background: var(--line); color: var(--ink); }
-.side-board-bar button:disabled { opacity: 0.5; cursor: progress; }
-.side-board-tool[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.side-board-colour i { display: block; width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line); }
-.side-board-close { font-size: 18px !important; }
-.side-board-pick { flex: 0 0 auto; display: flex; gap: 6px; overflow-x: auto; padding: 0 10px 8px 44px; }
-.side-board-pick[hidden] { display: none; }
-.side-board-thumb { flex: 0 0 auto; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent;
-  cursor: pointer; overflow: hidden; }
-.side-board-thumb img { display: block; height: 56px; width: auto; }
-.side-board-thumb:hover, .side-board-thumb:focus-visible { border-color: var(--accent); }
-.side-board-none { margin: 0; font-size: 12px; color: var(--muted); }
-.side-board-stage { flex: 1 1 auto; min-height: 0; position: relative; display: flex; align-items: center;
-  justify-content: center; overflow: auto; padding: 4px 10px; background: color-mix(in srgb, var(--line) 35%, transparent); }
-.side-board-frame { position: relative; display: inline-block; max-width: 100%; max-height: 100%; line-height: 0; }
-.side-board.is-view .side-board-stage { align-items: flex-start; }
-.side-board.is-view .side-board-frame { display: block; width: 100%; max-height: none; line-height: normal;
-  background: var(--panel); border-radius: 8px; }
-.side-board-base img { display: block; max-width: 100%; max-height: calc(var(--side-board-room, 100%)); object-fit: contain;
-  user-select: none; }
-.side-board-ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
-.side-board.has-base.drawing .side-board-ink { pointer-events: auto; cursor: crosshair; }
-.side-board:not(.has-base) .side-board-frame { display: none; }
-/* The agent's drawing in it: its own Mark and Clear not needed - the bar's tools draw on it. */
-.side-board .side-viz-tools, .side-board .side-viz-layer { display: none; }
-.side-board-words { position: absolute; z-index: 2; min-width: 120px; transform: translateY(-2px); font: 600 15px system-ui,
-  -apple-system, "Segoe UI", sans-serif; background: rgba(0, 0, 0, 0.55); border: 1px dashed currentColor; border-radius: 4px;
-  padding: 2px 4px; line-height: 1.3; }
-.side-board-note { flex: 0 0 auto; margin: 0; padding: 3px 12px 0 44px; font-size: 11px; color: var(--muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-board-grip { flex: 0 0 auto; height: 10px; cursor: ns-resize; display: flex; justify-content: center; align-items: center; }
-.side-board-grip::before { content: ""; width: 36px; height: 4px; border-radius: 2px; background: var(--line); }
-.side-board-grip:hover::before { background: var(--muted); }
-/* The whiteboard (side-board.js): white whatever the theme, its size set to 16 by 10 as the stage allows. */
-.side-board-white { background: #ffffff; border-radius: 4px; }
-/* A picture dragged over the small screen: where it goes, said (side-board.js sideBoardDrop). */
-.side-board.dropping .side-board-stage { outline: 2px dashed var(--accent); outline-offset: -6px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent); }
-/* THE PAGES BESIDE IT, AS A DECK'S SLIDES (side-board.js sideBoardStripDraw): a column of small pictures on its left -
-   clear of the panel's own button on its edge - the one shown marked, each with its × on hover; folded away by the
-   bar's first button. The stage beside it takes the rest. */
-.side-board-body { flex: 1 1 auto; min-height: 0; display: flex; }
-.side-board-body > .side-board-stage { flex: 1 1 auto; min-width: 0; }
-.side-board-strip { flex: 0 0 76px; margin-left: 40px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
-  padding: 4px 6px 6px 0; border-right: 1px solid var(--line); scrollbar-width: thin; }
-/* Not pinned: an edge to point at; the strip out over the picture while the pointer is on either. */
-.side-board-body { position: relative; }
-.side-board-edge { display: none; }
-.side-board.strip-hover .side-board-edge { display: block; position: absolute; left: 40px; top: 0; bottom: 0; width: 12px;
-  z-index: 2; cursor: pointer; }
-.side-board.strip-hover .side-board-edge::before { content: ""; position: absolute; left: 4px; top: 50%; width: 4px;
-  height: 40px; margin-top: -20px; border-radius: 2px; background: var(--line); }
-.side-board.strip-hover .side-board-edge:hover::before { background: var(--accent); }
-.side-board.strip-hover .side-board-strip { position: absolute; left: 40px; top: 0; bottom: 0; width: 76px; z-index: 3;
-  margin-left: 0; padding-left: 6px; background: var(--panel); box-shadow: 4px 0 14px rgba(0, 0, 0, 0.3);
-  transform: translateX(-12px); opacity: 0; pointer-events: none; transition: transform 0.15s, opacity 0.15s; }
-.side-board.strip-hover.strip-peek .side-board-strip { transform: none; opacity: 1; pointer-events: auto; }
-.side-board.strip-hover .side-board-stage { padding-left: 56px; }
-@media (prefers-reduced-motion: reduce) { .side-board.strip-hover .side-board-strip { transition: none; } }
-.side-board-page { position: relative; flex: 0 0 auto; }
-.side-board-page-pick { display: block; width: 100%; padding: 0; border: 2px solid transparent; border-radius: 6px;
-  background: #ffffff; cursor: pointer; overflow: hidden; line-height: 0; }
-.side-board-page-pick img { display: block; width: 100%; height: auto; max-height: 76px; object-fit: cover; }
-.side-board-page-pick[aria-current="true"] { border-color: var(--accent); }
-.side-board-page-pick:hover, .side-board-page-pick:focus-visible { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-.side-board-page-name { display: block; padding: 20px 4px 8px; line-height: 1.25; font-size: 10.5px; color: #333;
-  background: #eef1f6; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical; text-align: center; white-space: normal; }
-.side-board-page-agent { position: absolute; left: 4px; top: 4px; font-size: 9.5px; line-height: 1; padding: 2px 4px;
-  border-radius: 4px; background: var(--accent); color: #fff; }
-.side-board-page-off { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0;
-  border-radius: 9px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 12px; line-height: 18px; cursor: pointer;
-  opacity: 0; }
-.side-board-page:hover .side-board-page-off, .side-board-page-off:focus-visible { opacity: 1; }
-/* Its × always in reach, however many buttons the bar holds: the tools scroll, the × stays at the right end. */
-.side-board-tools { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto;
-  scrollbar-width: none; }
-.side-board-bar { overflow: hidden !important; }
-/* A page's name, under its small picture (the agent names them - side-board.js sideBoardNamed). */
-.side-board-page-label { display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.25; color: var(--muted);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* THE BAR AS PAINT'S (side-board.js): a button with a menu marked by a small corner; the menus under their buttons. */
-.side-board-bar button[aria-haspopup] { position: relative; }
-.side-board-bar button[aria-haspopup]::after { content: ""; position: absolute; right: 3px; bottom: 3px; border: 3px solid transparent;
-  border-right-color: currentColor; border-bottom-color: currentColor; opacity: 0.7; }
-.side-board-colour i { width: var(--size, 12px); height: var(--size, 12px); }
-.side-board-menu { position: absolute; z-index: 6; min-width: 150px; padding: 4px; border-radius: 8px; background: var(--panel);
-  border: 1px solid var(--line); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32); display: grid; gap: 2px; }
-.side-board-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--ink);
-  font: inherit; font-size: 12.5px; text-align: left; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
-.side-board-item:hover, .side-board-item:focus-visible { background: var(--line); }
-.side-board-item.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.side-board-swatches { display: grid; grid-template-columns: repeat(4, 22px); gap: 6px; padding: 6px 6px 8px; }
-.side-board-swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); padding: 0; cursor: pointer; }
-.side-board-swatch.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
-.side-board-size { display: inline-block; width: 26px; border-radius: 4px; background: currentColor; }
-.side-board.erasing.has-base .side-board-ink { cursor: cell; }
 /* THE PLAY VIEW (play.js): the world over the chat and its box, under the panel's head - the world's pixels whole. */
 .side-play { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #1b1d22; overflow: hidden; }
 .side-play[hidden] { display: none; }
@@ -6043,8 +5388,6 @@ mark.side-fu-anchor.lit { background: color-mix(in srgb, var(--accent) 38%, tran
 .side-play-card img.side-play-keepsake-painting { width: 112px; height: 112px; object-fit: contain; border: 2px solid #d9a21b;
   box-shadow: 0 0 8px rgba(255, 211, 77, 0.7); }
 .side-play-keepsake-mark { color: #9a6a00; font-weight: 600; }
-/* In the Play view, no small screen's button (the user, 2026-11-17: "在play mode的时候，是没有那个image panel的button的"). */
-body.side-playing .side-rail [data-drawer="picture"] { display: none; }
 /* Top left: what it is drawn from and its sky, the map under it (the user, 2026-11-17). */
 .side-play-corner { position: absolute; left: 8px; top: 8px; display: flex; flex-direction: column; align-items: flex-start;
   gap: 6px; max-width: calc(100% - 230px); }
@@ -6139,6 +5482,8 @@ html.side-drawer-page #side-drawer-task .side-task-log { flex: 1 1 auto; min-hei
 /* Its live line: a turning mark in the running colour, what it does now, for how long and how to stop it. */
 .side-task-now { font-size: 12px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .side-task-now.side-task-live { color: var(--ink); }
+.side-task-now-more { cursor: pointer; }
+.side-task-now.open { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
 /* ITS TO-DO LIST (notes.js sideTaskTodosDraw): under what it does now, as the CLI shows its to-dos; a long one scrolls. */
 .side-task-todos { flex: none; max-height: 11em; overflow-y: auto; font-size: 12px; line-height: 1.45; }
 .side-task-todos:empty { display: none; }
@@ -6467,10 +5812,19 @@ html:not(.side-drawer-page) .side-handed.drawer-size-bar:not(.in-column):not(.wi
 .module-row > .module-always-name { padding-left: 0; display: flex; gap: 8px; align-items: center; }
 .accounts-said { margin: 8px 0 12px; padding: 8px 10px; border-radius: 8px; background: var(--ok-bg, rgba(46, 160, 67, 0.12));
   border: 1px solid var(--ok-border, rgba(46, 160, 67, 0.4)); line-height: 1.6; }
-.accounts-row { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center;
+/* THE TICKS IN ONE COLUMN, ROW UNDER ROW (the user, 2026-12-22: "要对齐 ... 打勾的地方"): a grid of the same three columns in
+   every row - what it is, the ticks (each of one width) with Take off, its own boxes (or nothing) - not a row that wraps
+   wherever its words end. */
+.accounts-row { display: grid; grid-template-columns: minmax(0, 1fr) max-content 15rem; gap: 8px 16px; align-items: center;
   padding: 8px 0; border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.2)); }
-.accounts-what { flex: 1 1 320px; line-height: 1.6; }
-.accounts-set { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.accounts-what { min-width: 0; line-height: 1.6; }
+.accounts-set { display: flex; gap: 10px; align-items: center; }
+.accounts-set > label.inline { width: 11.5em; align-items: center; text-align: center; }
+.accounts-extra { min-width: 0; }
+.accounts-extra input { width: 100%; box-sizing: border-box; }
+@media (max-width: 900px) {
+  .accounts-row { grid-template-columns: minmax(0, 1fr); }
+}
 .accounts-may { display: inline-block; padding: 0 6px; border-radius: 6px; background: rgba(127, 127, 127, 0.14); }
 .accounts-kinds { display: flex; gap: 6px; margin: 6px 0 10px; }
 .accounts-form { display: grid; gap: 8px; max-width: 560px; }
@@ -6482,7 +5836,7 @@ html:not(.side-drawer-page) .side-handed.drawer-size-bar:not(.in-column):not(.wi
    while a card's words are still coming (sideTypeOut, .side-typing), its quick replies, reply box and marks wait - then
    come in softly. */
 .side-typing .side-quick-row, .side-typing .side-quick-one, .side-typing .side-quick-reply, .side-typing .side-reply-only,
-.side-typing .side-reply-box, .side-typing .side-reply-open, .side-typing .side-extras, .side-typing .side-react-row,
+.side-typing .side-reply-box, .side-typing .side-reply-open, .side-typing .side-extras,
 .side-typing .side-report-ask-buttons {
   display: none !important;
 }
@@ -6501,9 +5855,12 @@ html:not(.side-drawer-page) .side-handed.drawer-size-bar:not(.in-column):not(.wi
 .side-report-ask.side-answer-going .side-report-ask-buttons { opacity: 0.7; }
 
 /* THE INSTRUCTIONS JOINED TO THE PANEL'S LEFT (notes.js sideHandedPane): in the second layer, filling it, its own head. */
-#side-visual[data-now="handed"] .side-visual-head { display: none; }
-#side-visual[data-now="handed"] { padding-left: 0; overflow: hidden; }
-.side-drawer-handed { height: 100%; }
+/* Only when one thing's pane is in it, with its own head and ✕: the list of what was handed (sideHandedList) has no head
+   of its own, and keeps the drawer's, its title and its × at the top as it scrolls (the user, 2026-12-21: "怎么没有关掉的
+   button"). */
+#side-visual[data-now="handed"]:has(#side-drawer-handed > .side-handed) .side-visual-head { display: none; }
+#side-visual[data-now="handed"]:has(#side-drawer-handed > .side-handed) { padding-left: 0; overflow: hidden; }
+.side-drawer-handed:has(> .side-handed) { height: 100%; }
 .side-handed.in-column { position: static; inset: auto; height: 100%; border-left: 0; }
 body.side-wide .side-handed.in-column .side-handed-body { grid-template-columns: 1fr; }
 body.side-stacked .side-handed.in-column { height: auto; max-height: 48vh; }
@@ -6952,11 +6309,6 @@ html.side-drawer-page #side-visual, #side-visual { scrollbar-gutter: stable; }
 #side-chat-log > .side-unread-line, #side-notes-log > .side-unread-line { box-shadow: inset 4px 0 0 #4f8fe8, 0 0 0 1.5px rgba(79, 143, 232, 0.75),
   0 0 14px rgba(79, 143, 232, 0.35) !important; border-radius: 10px; transition: box-shadow .4s ease; }
 #side-chat-log > .side-unread-line:not(.side-note), #side-notes-log > .side-unread-line:not(.side-note) { background-color: rgba(79, 143, 232, 0.10); }
-/* The bar's glow as the notifications are pulled down by themselves (.side-notes-dropping). */
-@keyframes side-tab-turned {
-  0% { box-shadow: 0 0 0 0 rgba(79, 143, 232, 0.75); }
-  45% { box-shadow: 0 0 0 6px rgba(79, 143, 232, 0.35); }
-  100% { box-shadow: 0 0 0 12px rgba(79, 143, 232, 0); } }
 /* LIT UP AS IT IS SPOKEN OF */
 .instr-lit { outline: 3px solid #ff5a5a !important; outline-offset: 2px; border-radius: 6px;
   animation: instr-pulse 1s ease-in-out 4; position: relative; }
@@ -7903,3 +7255,35 @@ html.side-drawer-page #side-visual, #side-visual { scrollbar-gutter: stable; }
    drawer's own window shut, its browser still takes itself for seen - each endless animation (a turning mark, a beating
    dot) paused till it is shown again, so nothing is drawn for no one. */
 html.side-asleep *, html.side-asleep *::before, html.side-asleep *::after { animation-play-state: paused !important; }
+
+/* ONE THAT POPS, SEEN AS NEW (the user, 2026-12-14: "notification 可以和text一样，但是边框还是要有点不一样，让人能看到现在有个新东西弹出
+   来了"): drawn as the chat's words are, but framed all round in its kind's colour with a soft ring - which glows twice
+   as it comes; once it is taken back and kept in the notifications, it is the chat's words again. */
+#side-chat-log > .side-msg.side-pop { border: 1.5px solid var(--note-ink, var(--accent)); border-radius: 14px 14px 4px 14px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--note-ink, var(--accent)) 22%, transparent), 0 6px 18px rgba(0, 0, 0, .28);
+  justify-self: stretch; max-width: none; margin-bottom: -28px;
+  transform-origin: calc(100% - 8px) calc(100% + 30px); animation: side-pop-from-face .26s cubic-bezier(.2, .9, .3, 1.25),
+  side-pop-glow 1.4s ease-in-out .26s 2; }
+/* A SPEECH BUBBLE OUT OF THE WATERMELON (the user, 2026-12-14: "notification要有从avtar那里出来的对话框的感觉"; 2026-12-15:
+   "感觉像右下角这个chat说的话（箭头从这个agent发出)"; "弹出是可以占满整个屏幕的，然后那个箭头可以离西瓜更近一点（弹出不用留空位，
+   反正都会撤回的)"): no face and name over it (notes.js sideMarkSpeakersIn) - the watermelon at the chat's bottom right
+   says it. As wide as the chat; down into the room kept under the chat's end for the watermelon (.notes-scroll's 96px:
+   the watermelon's top 37px under the chat's end), its tail's tip just over the watermelon - from its bottom right, the
+   corner over the watermelon's middle; it grows out of it. */
+#side-chat-log > .side-msg.side-pop::after { content: ""; position: absolute; right: 4px; bottom: -7.5px; width: 12px;
+  height: 12px; margin: 0; padding: 0; background: var(--side-agent-bubble, var(--panel));
+  border-right: 1.5px solid var(--note-ink, var(--accent)); border-bottom: 1.5px solid var(--note-ink, var(--accent));
+  transform: rotate(45deg); border-radius: 0 0 3px 0; pointer-events: none; }
+@keyframes side-pop-from-face { from { opacity: 0; transform: scale(.25); } 70% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes side-pop-glow {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--note-ink, var(--accent)) 22%, transparent), 0 6px 18px rgba(0, 0, 0, .28); }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--note-ink, var(--accent)) 38%, transparent), 0 6px 18px rgba(0, 0, 0, .28); } }
+@media (prefers-reduced-motion: reduce) { #side-chat-log > .side-msg.side-pop { animation: none; } }
+/* A PICTURE ON THIS COMPUTER, NAMED IN AN ANSWER, SHOWN WHERE IT IS NAMED (2026-12-21; notes.js sideLocalPicture,
+   chat.js chatLocalPictures). */
+.side-local-picture { display: block; max-width: 100%; max-height: 320px; margin: 6px 0; border-radius: 6px; cursor: pointer; }
+.chat-local-picture { display: block; max-width: min(100%, 520px); max-height: 360px; margin: 8px 0 2px; border-radius: 6px; }
+/* A DRAWING THE AGENT MADE (```svg), SHOWN AS A PICTURE (2026-12-21; notes.js sideDrawingSrc, chat.js chatDrawingSrc). */
+.side-md-drawing img { display: block; max-width: 100%; max-height: 480px; margin: 6px 0; border-radius: 6px; background: #fff; }
+.chat-drawing { display: block; max-width: min(100%, 640px); max-height: 560px; margin: 8px 0; border-radius: 6px; background: #fff; }
+.chat-local-picture { cursor: pointer; }

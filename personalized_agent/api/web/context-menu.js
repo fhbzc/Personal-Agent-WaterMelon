@@ -58,6 +58,42 @@
     ];
   }
 
+  // A PICTURE SHOWN IN AN ANSWER, COPIED (the user, 2026-12-21: "右键 ... 要有copy image和open in the directory的选项"):
+  // drawn whole onto a canvas, put on the clipboard as a PNG - the kind every program takes - a drawing (svg) on white.
+  const PICTURES = ".side-local-picture, .side-md-drawing img, .chat-local-picture, .chat-drawing";
+  async function pictureCopied(picture) {
+    const most = 4096;
+    const wide = picture.naturalWidth || picture.width || 1;
+    const tall = picture.naturalHeight || picture.height || 1;
+    const scale = Math.min(1, most / Math.max(wide, tall));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(wide * scale));
+    canvas.height = Math.max(1, Math.round(tall * scale));
+    const paint = canvas.getContext("2d");
+    if (/^data:image\/svg/.test(picture.src)) { paint.fillStyle = "#fff"; paint.fillRect(0, 0, canvas.width, canvas.height); }
+    paint.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    const png = await new Promise((done) => canvas.toBlob(done, "image/png"));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+  }
+  const told = (words, kind) => { if (typeof toast === "function") toast(words, kind); };
+  // One on this computer, shown in its folder (routes.py /api/local/picture/open).
+  async function pictureShown(path) {
+    const response = await fetch("/api/local/picture/open", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, folder: true }) });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${response.status}`);
+  }
+  function pictureItems(picture) {
+    const said = (label) => (window.interfaceLanguage?.lookUp?.(label)) || label;
+    const path = picture.dataset.picturePath || "";
+    const items = [{ label: "Copy image", off: !picture.complete || !picture.naturalWidth, run: async () => {
+      try { await pictureCopied(picture); told(said("Image copied")); } catch (err) { told(String(err.message || err), "error"); }
+    } }];
+    if (path) items.push({ label: "Show in folder", off: false, run: async () => {
+      try { await pictureShown(path); } catch (err) { told(String(err.message || err), "error"); }
+    } });
+    return items;
+  }
+
   // The piece of the page a right-click is on: a message, a card, a block of words.
   const pieceAt = (target) => target.closest && target.closest(
     ".side-msg, .side-followup, .side-told, .msg, .report-card, .card, .notes-text, p, li, td, pre") || null;
@@ -73,6 +109,8 @@
     event.preventDefault();
     close();
     if (box) { draw(boxItems(box), event); return; }
+    const picture = event.target.closest && event.target.closest(PICTURES);
+    if (picture) { draw(pictureItems(picture), event); return; }
     const picked = String(window.getSelection ? window.getSelection() : "").trim();
     const piece = pieceAt(event.target);
     const answer = piece && piece.matches && piece.matches(".side-msg.agent[data-message]:not(.side-note)") ? piece : null;

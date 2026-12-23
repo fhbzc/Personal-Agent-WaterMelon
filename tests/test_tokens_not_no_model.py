@@ -116,6 +116,8 @@ class TheStatesApartTests(unittest.TestCase):
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         models = agent.app.models
+        # A model on the list (since 2026-12-16 none is there until one is chosen): the offline one, as a model.
+        models.set_chain([{"provider": "offline", "model": "offline-1"}])
         first = models.chain()[0]
         models.plan_refused[first.label] = (time.time(), _refused(
             AvailabilityState.SUBSCRIPTION_REQUIRED, "Credit balance is too low", FailureClass.USER_ACTION_REQUIRED))
@@ -254,14 +256,14 @@ class WhatEachLevelHoldsTests(unittest.TestCase):
         self.assertIn("Question agent", save["all"])
         self.assertIn("Learning from your work and feedback", save["some"], "its lessons wait; its reading goes on")
         self.assertNotIn("Monitor (retired)", save["all"] + save["some"], "deleted with its calls (2026-11-23)")
-        for named in ("State heartbeat", "Project pictures", "Work scheduler", "Notification model", "Main chat",
+        for named in ("Project pictures", "Work scheduler", "Notification model", "Main chat",
                       "Started by you: Work runs"):
             self.assertNotIn(named, save["all"] + save["some"], named)
         # NEVER NAMED (the user, 2026-11-23: "为什么retired也有，其次main chat不slow呀"): the bar says the chat and the
         # heartbeat go on - only their own housekeeping waits; nor anything retired.
         for level in ("save", "pause", "blocked"):
             said = self.budget.waits(level)
-            for never in ("State heartbeat", "Main chat", "When to tell you (retired)"):
+            for never in ("Main chat", "When to tell you (retired)"):
                 self.assertNotIn(never, said["all"] + said["some"], (level, never))
             self.assertFalse([n for n in said["all"] + said["some"] if "(retired)" in n], level)
         self.assertIn("Work sessions", pause["some"], "an urgent session's run goes on")
@@ -321,10 +323,16 @@ class WhatEachLevelHoldsTests(unittest.TestCase):
 
     def test_the_route_says_whether_it_holds_anything_here(self) -> None:
         from personalized_agent.api.routes import build_routes
-        said = build_routes(self.app)[("GET", "/api/usage/budget")]({})
+        route = build_routes(self.app)[("GET", "/api/usage/budget")]
+        said = route({})
         self.assertIn("applies", said)
-        self.assertEqual(said["applies"], self.app.models.chain()[0].provider_id == "claude_code")
+        # No model on the list (since 2026-12-16 none until one is chosen): nothing held here.
+        self.assertEqual(self.app.models.chain(), [])
+        self.assertFalse(said["applies"])
         self.assertIn("levels", said)
+        # Claude Code first: its plan's room is kept.
+        self.app.models.set_chain([{"provider": "claude_code", "model": "opus"}])
+        self.assertTrue(route({})["applies"])
 
 
 def _node():

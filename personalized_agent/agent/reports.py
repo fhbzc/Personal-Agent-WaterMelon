@@ -88,7 +88,7 @@ Answer in JSON only:
 
 SOURCE_NAMES = {"agenda": "Your day's plan", "work": "Work going", "society": "Agents Society",
                 "held": "Held back by review", "todo": "To-dos", "heartbeat": "Your calendar",
-                "trigger": "Your calendar", "after_todo": "After a to-do", "project_round": "Projects",
+                "trigger": "Your calendar", "after_todo": "After a to-do",
                 "approvals": "Done already", "plan": "Your day's plan", "other": "Other"}
 
 

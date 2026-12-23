@@ -81,7 +81,7 @@ class FullScreenOverThePagesBarsTests(unittest.TestCase):
         self.assertIn('one.style.setProperty("visibility", "hidden", "important")', enter)
         self.assertIn("for (const [one, style] of lifted.reverse())", leave)
         self.assertIn('one.style.removeProperty("visibility")', leave)
-        self.assertEqual(extension.EXTENSION_VERSION, "0.0.14", "the extension itself changed: its version raised")
+        self.assertEqual(extension.EXTENSION_VERSION, "0.0.16", "the extension itself changed: its version raised")
 
 
 @unittest.skipUnless(HAS_SOURCE, SOURCES)

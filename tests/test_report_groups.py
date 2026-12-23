@@ -138,16 +138,17 @@ class TheSidePanelDrawsTheGroupsTests(unittest.TestCase):
         cut = lambda start, end: notes[notes.index(start):notes.index(end, notes.index(start))]  # noqa: E731
         script = "\n".join([
             "const kept = {}; globalThis.localStorage = {getItem: (k) => kept[k] || null, setItem: (k, v) => { kept[k] = v; }};",
+            # The page's own listeners in the parts cut (a local picture's, 2026-12-21): a page that takes them.
+            "globalThis.document = {addEventListener: () => {}};",
             cut("function escapeHtml", "const $ ="),
             cut("const SIDE_FOLDED_KEY", "function sideNoteTitle"),
             cut("function linkify", "/* THE SIDE PANEL, ONE CHAT"),
-            cut("const SIDE_COLLECT_MARK_PATH", "/* What a press keeps of a line"),
-            cut("function sideCollectHtml", "/* Its bookmark put under a line"),
             cut("const SIDE_REPORT_FOLDED_KEY", 'document.addEventListener("toggle"'),
             cut("function sideReportSectionsHtml", "function sideReportSay"),
             # Chat about this (2026-11-28): each thing's button in place of its box.
             "const sideWords = (s) => s;",
-            cut("function sideChatAboutHtml", "function sideChatAbout(")]) + """
+            # The function alone - what is kept of a notification's pop follows it (2026-12-16).
+            cut("function sideChatAboutHtml", "/* WHAT THE USER DID WITH A NOTIFICATION")]) + """
 const held = (key, title) => ({title, project: "Lumenwick", project_id: "proj_lumen",
   approval: {key: "held:" + key, yes: "Answer", no: "Skip it", answer: true, choices: ["Yes", "No"]}});
 const sections = [{key: "waits", title: "Waiting for you", items: [held("a", "Finalize the drafts?"),

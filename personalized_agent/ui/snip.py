@@ -842,6 +842,10 @@ def snip(out: str, whole: bool = False, host=None, layers=None, pressed: float =
     """The part cut out, kept at `out`: 0 when one was, 1 when not, 2 where it cannot be done. `whole`: over every screen
     at once, a drag across them (the screenshot - the user, 2026-11-30: "内置一个截图快捷键，默认是ctrl + alt + A ... 拖动矩形
     选择要截屏哪里，对全屏幕有效（参考wechat的截屏)") - in layers (`_screenshot_layered`, 2026-12-01)."""
+    if sys.platform == "darwin" and out:
+        # A MAC'S OWN WINDOW, AS THIS (snip_mac.py; the user, 2026-12-21) - the screenshot only
+        from . import snip_mac
+        return snip_mac.snip(out) if whole else 2
     if not sys.platform.startswith("win") or not out:
         return 2
     _aware()

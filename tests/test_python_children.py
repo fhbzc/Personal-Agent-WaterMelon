@@ -669,7 +669,7 @@ class TheAgentsAreToldTests(unittest.TestCase):
         self.assertIn("reaches no network", said)
         self.assertIn("git_fetch", said)
         self.assertNotIn("No other program starts", said)
-        for name in ("AGENT_SYSTEM", "ALONE_SYSTEM"):
+        for name in ("ALONE_SYSTEM",):
             with self.subTest(prompt=name):
                 self.assertIn("{environment}", getattr(runner, name))
 

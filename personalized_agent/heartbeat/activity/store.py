@@ -26,10 +26,7 @@ def _row_to_window(row: Dict[str, Any]) -> Window:
         since_break_min=row["since_break_min"], on_task_min=row["on_task_min"],
         own_work_min=row.get("own_work_min") or 0.0,
         switch_rate=row["switch_rate"], idle_share=row["idle_share"],
-        references=json.loads(row["refs"] or "[]"), state_id=row["state_id"],
-        project_id=row.get("project_id") or "", project=row.get("project") or "",
-        on_project_min=row.get("on_project_min") or 0.0,
-        project_today_min=row.get("project_today_min") or 0.0)
+        references=json.loads(row["refs"] or "[]"), state_id=row["state_id"])
 
 
 #: One row per window of time, kept long after the raw events it was counted
@@ -82,16 +79,14 @@ class WindowStore:
                  json.dumps(w.activities, ensure_ascii=False), w.task,
                  w.session_elapsed_min, w.since_break_min, w.on_task_min,
                  w.switch_rate, w.idle_share,
-                 json.dumps(w.references, ensure_ascii=False), w.state_id,
-                 w.project_id, w.project, w.on_project_min, w.project_today_min, w.own_work_min)
+                 json.dumps(w.references, ensure_ascii=False), w.state_id, w.own_work_min)
                 for w in windows]
         if rows:
             self.db.executemany(
                 "INSERT OR REPLACE INTO activity_windows (start_at, minutes, "
                 "local_start, main, activities, task, session_elapsed_min, "
                 "since_break_min, on_task_min, switch_rate, idle_share, refs, "
-                "state_id, project_id, project, on_project_min, project_today_min, "
-                "own_work_min) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "state_id, own_work_min) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         return len(rows)
 
     def all(self) -> List[Window]:
@@ -123,14 +118,6 @@ class WindowStore:
     def count(self) -> int:
         row = self.db.query_one("SELECT COUNT(*) AS n FROM activity_windows")
         return int(row["n"]) if row else 0
-
-    def fingerprint(self) -> tuple:
-        """Changes when windows are added, removed or given a different project."""
-        row = self.db.query_one(
-            "SELECT COUNT(*) AS n, MAX(start_at) AS m, "
-            "ROUND(SUM(on_project_min), 1) AS s, "
-            "SUM(LENGTH(COALESCE(project_id, ''))) AS l FROM activity_windows")
-        return tuple(row.values()) if row else ()
 
     def delete_between(self, start: datetime, end: datetime) -> int:
         cursor = self.db.execute(

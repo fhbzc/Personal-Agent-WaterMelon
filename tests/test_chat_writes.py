@@ -334,13 +334,13 @@ class ReLevelTests(_Base):
                         "expires": "2099-01-01"})
         self.writes.after(self.turn("hold the heads-ups"))
         [first] = self.writes.noted("c1")
-        self.answering({"level": "history", "step": "heads_up", "words": "hold the heads-ups", "moves": first["id"],
+        self.answering({"level": "history", "step": "glance", "words": "hold the heads-ups", "moves": first["id"],
                         "expires": "2099-01-01"})
         self.writes.after(self.turn("I meant the heads-up check, not the notifications."))
         [old] = StepNotes("notification_model", self.steps).entries(include_marked=True)
         self.assertEqual(old["state"], "ended")
         self.assertIn("moved by the user", old["marks"][0]["why"])
-        [new] = StepNotes("heads_up", self.steps).entries()
+        [new] = StepNotes("glance", self.steps).entries()
         self.assertEqual(new["words"], "hold the heads-ups", "the words as they were noted")
 
     def test_a_lasting_rule_made_one_for_now(self) -> None:
@@ -481,7 +481,7 @@ class SummaryTests(_Base):
         self.assertEqual(done["folded"], ["project:p-harbour"])
 
     def test_from_the_digests_quiet_look(self) -> None:
-        digest = cd.ChatDigest(None, SimpleNamespace(), None, None, None, lambda: "c1", lambda: False)
+        digest = cd.ChatDigest(None, SimpleNamespace(), None, None, lambda: "c1", lambda: False)
         digest.conversations = SimpleNamespace(messages=lambda *_a, **_k: [
             {"id": "m0", "role": "user", "content": "hi"}], summary=lambda _c: None)
         digest.summary = mock.Mock()
@@ -681,6 +681,43 @@ class HelpersTests(unittest.TestCase):
     def test_an_end(self) -> None:
         self.assertEqual(cw.until_of("2026-11-29").astimezone().strftime("%Y-%m-%d %H:%M"), "2026-11-29 23:59")
         self.assertIsNone(cw.until_of("next week"))
+
+
+
+class ChatNotesByTheMainChatTests(unittest.TestCase):
+    """The user, 2026-12-16: "这些.md chat也可以改（所以用户可以和chat说相关的东西让他直接改)" - the main chat reads,
+    writes and sets aside the notes of the chats the agent starts, the version before kept, the change said under its
+    answer."""
+
+    def setUp(self) -> None:
+        from personalized_agent.heartbeat.judgment.chat_notes import chat_notes_of
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.writes = cw.ChatWrites(SimpleNamespace(), _Config(display_language="en"), root / "chat_writes",
+                                    lambda step: None)
+        self.notes = chat_notes_of(root / "steps")
+        self.tools = {spec.name: (spec, runs) for spec, runs in self.writes.chat_notes_tools(lambda: self.notes)}
+
+    def test_read_write_and_set_aside_each_said_under_the_answer(self) -> None:
+        self.assertEqual(set(self.tools), {"chat_notes_read", "chat_notes_write", "chat_notes_set_aside"})
+        self.assertIn("CHATS THE AGENT STARTS", self.tools["chat_notes_write"][0].description)
+        read, write, aside = (self.tools[name][1] for name in ("chat_notes_read", "chat_notes_write",
+                                                                "chat_notes_set_aside"))
+        self.assertEqual(read({}), {"index": "(no notes yet)"})
+        said = write({"name": "Bird songs", "description": "They like bird songs", "kind": "note",
+                      "content": "Bring a new recording of a bird song now and then.", "_here": "conv_a"})
+        self.assertEqual(said["kept"], "bird-songs")
+        self.assertIn("bird-songs", read({})["index"])
+        self.assertIn("new recording", read({"name": "bird-songs"})["content"])
+        write({"name": "bird-songs", "description": "They like bird songs", "kind": "note",
+               "content": "Only songs of birds seen near them.", "_here": "conv_a"})
+        self.assertEqual(self.writes.written("conv_a"), ["Updated agent_chat notes/bird-songs.md"], "said once")
+        self.assertTrue(list((self.notes.root / ".set_aside").glob("bird-songs*")), "the version before kept")
+        self.assertIn("error", aside({"name": "bird-songs", "_here": "conv_b"}), "why is asked")
+        aside({"name": "bird-songs", "why": "the user asked", "_here": "conv_b"})
+        self.assertEqual(self.writes.written("conv_b"), ["Updated agent_chat notes/bird-songs.md"])
+        self.assertNotIn("bird-songs", read({})["index"])
 
 
 if __name__ == "__main__":

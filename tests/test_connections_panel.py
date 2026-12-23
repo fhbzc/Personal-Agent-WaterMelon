@@ -459,7 +459,7 @@ class TheConnectionsPanelTests(unittest.TestCase):
             "times[1].value='18:30';times[1].dispatchEvent(new Event('change',{bubbles:true}));"
             "await wait();"
             "out.unsent=window.__posts.filter(x=>x.p==='/api/settings').length;"
-            "click(box.closest('#settings-form').querySelector('[data-settings-save]'));await wait(300);"
+            "click(box.closest('#settings-form-general').querySelector('[data-settings-save]'));await wait(300);"
             "out.sent=window.__posts.filter(x=>x.p==='/api/settings').map(x=>x.body);"
             "box.querySelectorAll('.times-one button').forEach(b=>click(b));await wait();"
             "out.noneSaid=box.querySelector('.times-none').hidden?'':text(box.querySelector('.times-none'));")
@@ -471,51 +471,6 @@ class TheConnectionsPanelTests(unittest.TestCase):
         self.assertEqual(out["unsent"], 0, "held until Save")
         self.assertEqual(out["sent"], [{"values": {"connections_times": "08:00, 18:30"}}])
         self.assertEqual(out["noneSaid"], "No daily time: looked up only when you ask in Connections.")
-
-    def test_your_changes_are_a_section_of_the_lessons_tab(self) -> None:
-        stub = self._stub()
-        stub["/api/lessons"] = {"kinds": [
-            {"kind": "notifications", "title": "Notification lessons", "actions": 0,
-             "waiting": 0, "lessons": []},
-            {"kind": "connections", "title": "Connection lessons", "actions": 9, "waiting": 0,
-             "summary": {"text": "Mostly work people.", "covers": 7},
-             "lessons": [
-                 {"id": "x2", "acted_at": "2026-10-05T09:00:00", "action": "delete",
-                  "did": "deleted", "title": "Old Contact", "person_id": "p9",
-                  "event": {"user_said": "spam", "changes": []}, "deleted_now": True},
-                 {"id": "x1", "acted_at": "2026-10-03T09:00:00", "action": "edit",
-                  "did": "edited", "title": "Ada Lovelace", "person_id": "p1",
-                  "event": {"user_said": "we work together", "changes": [
-                      {"field": "relationship", "before": "", "after": "colleague"}]},
-                  "deleted_now": False}]}]}
-        steps = (
-            "click(document.querySelector('#tabs button[data-tab=\"lessons\"]'));"
-            "await loadLessons();await wait(300);"
-            "const cards=[...document.querySelectorAll('#lessons-kinds .lesson-kind')];"
-            "out.titles=cards.map(c=>text(c.querySelector('h3')));"
-            "out.text=text(cards[1]);"
-            "out.notThought=!cards[1].textContent.includes('Not yet thought about');"
-            "click(cards[1].querySelector('.lesson-restore-ask'));await wait();"
-            "cards[1].querySelector('.lesson-restore-sure input').value='back at work';"
-            "click(cards[1].querySelector('.lesson-restore-yes'));await wait(400);"
-            "out.restores=window.__posts.filter(x=>x.p==='/api/connections/person').map(x=>x.body);"
-            "const again=[...document.querySelectorAll('#lessons-kinds .lesson-kind')][1];"
-            "const one=again.querySelector('[data-lesson=\"x1\"]');"
-            "click(one.querySelector('.lesson-delete'));await wait();"
-            "click(one.querySelector('.lesson-yes'));await wait(400);"
-            "out.deletes=window.__posts.filter(x=>x.p==='/api/lessons/delete').map(x=>x.body);")
-        result = _render(self.engine, stub, steps)
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        self.assertTrue(out["titles"][1].startswith("Connection lessons"))
-        self.assertIn("7 older changes, summarised", out["text"])
-        self.assertIn("Mostly work people.", out["text"])
-        self.assertIn("You said: we work together", out["text"])
-        self.assertIn("colleague", out["text"])
-        self.assertTrue(out["notThought"], "kept as made, not read into lessons")
-        self.assertEqual(out["restores"], [{"action": "restore", "id": "p9",
-                                            "reason": "back at work"}])
-        self.assertEqual(out["deletes"], [{"kind": "connections", "id": "x1"}])
 
 
 

@@ -39,7 +39,18 @@ def opened_in_front(path: Any, select: bool = False, program: bool = False) -> N
         elif program:
             os.startfile(str(path), cwd=str(path.parent))  # type: ignore[attr-defined,call-arg]
         else:
-            os.startfile(str(path))                       # type: ignore[attr-defined]
+            try:
+                os.startfile(str(path))                   # type: ignore[attr-defined]
+            except OSError as exc:
+                # OPENED BY EXPLORER WHEN THE SYSTEM WILL NOT OPEN IT FROM HERE (the user, 2026-12-21: a work's folder
+                # said "OSError: [WinError -2147221164] Class not registered"): the system's opening fails in the
+                # agent's own process at times, why not yet known - written in the log - while Explorer, a process of
+                # its own, opens it as a double click does: a folder, a file in its program, a web address in the
+                # default browser.
+                log.warning("the system did not open %s from here - winerror %s: %s; Explorer opens it",
+                            "a web address" if str(path).lower().startswith(("http:", "https:")) else "it",
+                            getattr(exc, "winerror", None), exc.strerror)
+                subprocess.Popen(["explorer", str(path)])
         named = path.parent.name if select else path.stem if program else path.name
         if os.environ.get("PA_NO_DIALOGS"):
             return                               # the tests': nothing on the screen moved

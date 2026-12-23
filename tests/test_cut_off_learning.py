@@ -12,12 +12,8 @@ past; nothing is taken from it, and nothing good is overwritten by it. All data 
 from __future__ import annotations
 
 import json
-import re
-import tempfile
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import support  # noqa: F401
@@ -55,43 +51,7 @@ class _Fake:
 
 # -- the Monitor's step ----------------------------------------------------------------------
 # -- the Monitor's single calls ----------------------------------------------------------------
-# -- the lessons ----------------------------------------------------------------------------------
-class TheLessonsTests(unittest.TestCase):
-
-    def test_records_cut_off_are_halved_and_one_unread_at_its_smallest_is_kept_failed(self) -> None:
-        from personalized_agent.heartbeat.lessons.engine import LessonEngine
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        app = agent.app
-        first = {}
-
-        def answer(request):
-            prompt = _content(request)
-            if "give each one the features" not in prompt:
-                return "{}"
-            ids = re.findall(r"\[(evi_[0-9a-f]+)\]", prompt)
-            if len(ids) > 1:
-                return '{"features": {"' + ids[0] + '": {"source": "wech', CUT
-            if ids[0] == first["id"]:
-                return {"features": {ids[0]: {"source": "wechat", "keywords": ["meeting"]}}}
-            return "I would rather not."
-        engine = LessonEngine(app.db, _Fake(answer), app.config)
-        first["id"] = engine.record("notifications", "calact_1", "The user deleted a made-up "
-                                    "talk arranged in chat", action="delete")
-        second = engine.record("notifications", "calact_2", "The user deleted another made-up "
-                               "talk", action="delete")
-        rows = [dict(row) for row in app.db.query(
-            "SELECT * FROM lesson_evidence WHERE kind = 'notifications' ORDER BY at, rowid")]
-        engine._ingest("notifications", rows)
-        features = {row["id"]: json.loads(row["features"]) for row in app.db.query(
-            "SELECT id, features FROM lesson_evidence WHERE kind = 'notifications'")}
-        self.assertEqual(features[first["id"]]["keywords"], ["meeting"])
-        self.assertEqual(features[second]["failed"], "the answer could not be read")
-        asked = engine.models.asked_for("give each one the features")
-        self.assertEqual(asked, 3)
-        engine.learn("notifications")
-        self.assertEqual(engine.models.asked_for("give each one the features"), asked,
-                         "moved past: not asked again")
+# -- the lessons - deleted with the lessons engine, 2026-12-21 -----------------------------------
 
 
 # -- the experience: natures, joins, principles -----------------------------------------------------
@@ -104,39 +64,8 @@ class TheExperienceTests(unittest.TestCase):
         self.app = self.agent.app
         self.store = ExperienceStore(self.app.db)
 
-    def _stage(self, task, summary, day):
-        return self.store.add_stage({
-            "task_id": task, "kind": "evaluation", "summary": summary, "states": [],
-            "began": f"2026-09-{day:02d}T10:00:00+00:00",
-            "ended": f"2026-09-{day:02d}T11:00:00+00:00",
-            "evaluation": {"verdict": "rejected", "words": ["shorter"]}, "work": {}})
-
-    def test_stages_cut_off_are_halved_and_marked_failed_at_their_smallest(self) -> None:
-        from personalized_agent.heartbeat.experience.stage_natures import StageNatures
-        stages = [self._stage("task-a", "the user cut the made-up abstract", 1),
-                  self._stage("task-a", "the user cut the made-up summary", 2)]
-        model = _Fake(lambda request: ('{"natures": [{"stages": ["', CUT))
-        report = StageNatures(self.app.db, self.app.library, model, "live").write(stages, 10)
-        self.assertEqual(len(model.asked), 3, "the pair, then each one")
-        self.assertEqual(len(report["failed"]), 2)
-        self.assertEqual(report["natures"], 0)
-        self.assertEqual(self.store.stages_without_natures(), [], "moved past")
-
-    def test_a_join_cut_off_makes_no_edge_is_marked_and_is_not_asked_again(self) -> None:
-        from personalized_agent.heartbeat.states.tasks import Project, Projects
-        self._stage("task-a", "the made-up first part", 1)
-        self._stage("task-b", "the made-up second part", 2)
-        project = Project(id="project-1", name="P", tasks=["task-a", "task-b"])
-        Projects(self.app.db).save(project)
-        writer = self.app.experience.stages_writer()
-        writer.models = model = _Fake(lambda request: ('{"edges": [{"from": "', CUT))
-        done = writer.joins([project])
-        self.assertTrue(all(one.get("failed") for one in done))
-        self.assertEqual(self.store.edges(), [])
-        asked = len(model.asked)
-        self.assertGreater(asked, 0)
-        writer.joins([project])
-        self.assertEqual(len(model.asked), asked)
+    # (Stages cut off halved and marked failed for their natures went with the writing of natures from stages,
+    # 2026-12-15: "删掉吧，work 运行也别读这个了".)
 
     def test_new_patterns_whose_placing_failed_are_not_put_under_by_vector(self) -> None:
         from personalized_agent.heartbeat.experience.patterns import PatternBuilder
@@ -193,30 +122,6 @@ class TheConnectionsTests(unittest.TestCase):
                          ["NFU", "Northfield University"], "nothing merged")
         self.assertIn("skipped", round_._tidy_names(self._used()))
         self.assertEqual(len(model.asked), 1)
-
-
-# -- a lesson package's summary of a file -------------------------------------------------------------
-class ALessonPackageSummaryTests(unittest.TestCase):
-
-    def test_a_summary_cut_off_is_not_kept_as_the_files_summary(self) -> None:
-        from personalized_agent.heartbeat import lessons_package as lp
-        folder = Path(tempfile.mkdtemp(prefix="pa-test-"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
-        source = folder / "made_up_notes.txt"
-        source.write_text("Made-up notes about an orchard survey.\n" * 20, encoding="utf-8")
-        packing = object.__new__(lp._Packing)
-        packing.folder = folder / "package"
-        packing.used = {"calls": 0, "tokens_in": 0, "tokens_out": 0}
-        packing.refs_stats = {"reused": 0}
-        packing.owner = SimpleNamespace(models=_Fake(
-            lambda request: ("# The notes\nThey are about an orch", CUT)), _check=lambda: None)
-        stored = {"sha256": "ab" * 32, "path": str(source), "size": source.stat().st_size,
-                  "mtime_ns": 0}
-        said = packing._summary(stored, {"location": str(source)},
-                                [{"owner": "stage", "id": "s1", "summary": "made up"}])
-        self.assertIsNone(said)
-        self.assertEqual(packing.refs_stats["summary_failed"], 1)
-        self.assertFalse((packing.folder / "summaries").exists(), "nothing written for good")
 
 
 # -- the learning's calls -------------------------------------------------------------------------------

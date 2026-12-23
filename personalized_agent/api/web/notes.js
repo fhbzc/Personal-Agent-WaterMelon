@@ -178,13 +178,44 @@ function sideContextOpens(row) {
 }
 /* A PROJECT'S PICTURE (its md) LAID OUT (the user, 2026-11-24: "看不清楚"): "#" headings as headings, "- "/"* "/"1. " lines
    as lists, **bold**, a blank line between paragraphs, links made links - escaped first, so nothing in it is markup of its
-   own. Only what a picture uses; anything else shown as plain text. */
+   own. Only what a picture uses; anything else shown as plain text. A TABLE TOO (the user, 2026-12-16: "| a | b |" with
+   its "|---|" line under the first - "好"): drawn as a table; lines of "|" without that line, as written. */
+const SIDE_MD_ROW = /^\s*\|.*\|\s*$/;
+const SIDE_MD_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+function sideMdCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((one) => one.trim());
+}
+/* A DRAWING THE AGENT MADE, SHOWN AS A PICTURE (the user, 2026-12-21: "它自己画 ... 可以"): a ```svg block of one <svg>,
+   drawn as an <img> of it - a picture: none of its scripts run, nothing outside it is fetched; too large, or no <svg>, it
+   stays code. As the main chat (chat.js chatDrawingSrc). */
+const SIDE_DRAWING_MOST = 200000;
+function sideDrawingSrc(words) {
+  const svg = String(words || "").trim();
+  if (svg.length > SIDE_DRAWING_MOST || !/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(svg) || !/<\/svg>$/i.test(svg)) return "";
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 function sideMdHtml(md) {
   const inline = (text) => linkify(escapeHtml(text)).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>");
   const out = [];
-  let list = null, para = [], fence = null;
+  let list = null, para = [], fence = null, table = [], fenceKind = "";
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table;
+    table = [];
+    if (rows.length < 2 || !SIDE_MD_RULE.test(rows[1])) { para.push(...rows.map((one) => one.trim())); return; }
+    const aligns = sideMdCells(rows[1]).map((one) => (/^:-+:$/.test(one) ? "center" : /-:$/.test(one) ? "right" : ""));
+    const cell = (tag, text, n) => `<${tag}${aligns[n] ? ` style="text-align:${aligns[n]}"` : ""}>${inline(text)}</${tag}>`;
+    const head = sideMdCells(rows[0]);
+    const body = rows.slice(2).map((one) => {
+      const cells = sideMdCells(one);
+      return `<tr>${head.map((_h, n) => cell("td", cells[n] || "", n)).join("")}</tr>`;
+    }).join("");
+    out.push(`<div class="side-md-table"><table><thead><tr>${head.map((one, n) => cell("th", one, n)).join("")}</tr></thead>${
+      body ? `<tbody>${body}</tbody>` : ""}</table></div>`);
+  };
   const flush = () => {
+    flushTable();
     if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; }
     if (list) { out.push(`</${list}>`); list = null; }
   };
@@ -193,14 +224,18 @@ function sideMdHtml(md) {
     // COMMANDS IN A BLOCK, ONE A LINE, COPIED WITH A PRESS (the user, 2026-11-30: "可以让instruction用markdown形式输出吗 ...
     // 比如几个命令单独一行之类的" - "改"): ``` ... ``` drawn as written, never linked, its Copy in the corner.
     if (/^\s*```/.test(line)) {
-      if (fence === null) { flush(); fence = []; continue; }
+      if (fence === null) { flush(); fence = []; fenceKind = (line.match(/^\s*```\s*([\w-]+)/) || [])[1] || ""; continue; }
       const words = fence.join("\n");
-      out.push(`<div class="side-md-code"><button type="button" class="side-md-copy" data-side-copy="${escapeHtml(words)}">${
+      const drawing = fenceKind.toLowerCase() === "svg" ? sideDrawingSrc(words) : "";
+      if (drawing) out.push(`<div class="side-md-drawing"><img alt="" src="${drawing}"></div>`);
+      else out.push(`<div class="side-md-code"><button type="button" class="side-md-copy" data-side-copy="${escapeHtml(words)}">${
         escapeHtml(sideWords("Copy"))}</button><pre><code>${escapeHtml(words)}</code></pre></div>`);
       fence = null;
       continue;
     }
     if (fence !== null) { fence.push(raw.replace(/\s+$/, "")); continue; }
+    if (SIDE_MD_ROW.test(line)) { if (!table.length) flush(); table.push(line); continue; }
+    flushTable();
     const head = line.match(/^(#{1,4})\s+(.*)$/);
     const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/);
     if (!line.trim()) { flush(); continue; }
@@ -519,25 +554,17 @@ function notesCard(row, kind) {
     ${typeof sideContextOpens === "function" ? sideContextOpens(row) : ""}
     ${typeof sideDailyReportHtml === "function" ? sideDailyReportHtml(row) : ""}${followUps}
     ${elsewhere ? `<p class="side-note-why side-answered-elsewhere chat-message">${escapeHtml(elsewhere)}</p>` : ""}
-    ${(row.ownReplies.length && !row.answered) || sideReportWhole(row) || (typeof sideItemsAnswered === "function" && sideItemsAnswered(row, kind)) ? "" : sideCardQuickHtml(row, kind)}
+    ${sideReportWhole(row) ? "" : sideCardQuickHtml(row, kind)}
     ${row.answered ? "" : sideSameAsHtml(row.same_as_answered, row.held_question)}
-    ${sideReplyHtml(row.answered ? [] : row.ownReplies)}
+    ${sideReplyHtml([])}
     ${row.answered ? "" : sideChatAboutHtml({ kind: "card", note: String(row.id || ""), title: String(row.title || said || "").slice(0, 160) })}
     ${sideExtras([{ key: "rules", label: "Rules used", html: sideRulesList(row.rules) },
-                  { key: "details", label: "More details", html: moreDetails }])}
-    ${typeof sideReactHtml === "function" ? sideReactHtml(row.reactions || [], row.bad, row.good) : ""}`;
+                  { key: "details", label: "More details", html: moreDetails }])}`;
 }
 
-/* QUICK REPLIES ON WHAT THE AGENT TOLD (the user, 2026-11-22: "你的notification, recommendation 什么的都要带上quick
-   response, 方便用户回应"): its own question's answers when it asks one; else a few words for its kind - said as the user's
-   words on it (/api/notifications/chat: it closes, and it is a lesson), as if typed. */
-const SIDE_QUICK = {
-  "Recommended content": ["Useful", "Read it already", "Not interested", "More like this"],
-  "delivered": ["Looks good", "Not right"],
-  "Summaries": ["Useful", "Not needed", "More like this"],
-  "Overview": ["Useful", "Not needed", "More like this"],
-  "": ["Got it", "Remind me later", "Not needed"],
-};
+/* NO WORDS-ONLY QUICK REPLIES ON WHAT THE AGENT TOLD (the user, 2026-12-13: "这些的快速回复是不是都没用了" - A'): the
+   generic "Got it / Remind me later / Not needed" a kind had (2026-11-22) are gone; a card's buttons are those that do
+   something (sideCardQuickHtml), what the user has to say is said through Chat about this. */
 /* THE NOTIFICATION MODEL'S (agent/notify_model/; the user, 2026-11-22): the daily report, opened in the browser - the
    issue this card told, past issues beside it there; and the FOLLOW-UPS said in this card's own thread, under it. */
 /* A REPORT LAID OUT IN ITS CARD: each thing its own replies, the card none of its own (the user, 2026-11-23: "所有
@@ -587,7 +614,7 @@ function sideReportSectionsHtml(sections) {
 }
 /* A PART'S THINGS: each project two or more share one group - its title and how many, folded till opened - in the
    order the server gave (the most urgent first: notify_model/report.py project_groups), then the rest as they were.
-   Each thing drawn as ever, by its place in the part (its Opens, its answers, its bookmark). */
+   Each thing drawn as ever, by its place in the part (its Opens, its answers). */
 function sideReportPartItemsHtml(part) {
   const items = Array.isArray(part.items) ? part.items : [];
   const groups = (Array.isArray(part.groups) ? part.groups : [])
@@ -625,13 +652,10 @@ function sideReportOpens(part, one, i) {
       <span class="chat-message">${escapeHtml(String(o.label || ""))}</span></button>`).join("")}</div>
     <div class="side-context-shown chat-message" hidden></div>`;
 }
-/* EACH THING OF THE REPORT ITS OWN QUICK REPLIES AND ITS OWN CHAT (the user, 2026-11-23: "这个每个item都要有单独的quick
-   response和chat按钮"): a press says it in the card's thread, about that thing - shown under it; Chat opens a box for it. */
-const SIDE_REPORT_ITEM_QUICK = { waits: ["Done", "Remind me later", "Not needed"], for_you: ["Got it", "Not needed"],
-                                 done: ["Looks good", "Not right"], unconfirmed: ["Done", "Not needed"] };
+/* EACH THING OF THE REPORT ITS OWN CHAT ABOUT THIS (the user, 2026-11-23); its words-only replies gone (2026-12-13, A'):
+   what it waits for decided by its buttons. */
 function sideReportItemAnswers(part, one) {
   // ITS BOX THERE AT ONCE (the user, 2026-11-23: "不要chat按钮，直接给个chat框我可以输入").
-  const words = SIDE_REPORT_ITEM_QUICK[part.key] || ["Got it"];
   const about = escapeHtml(JSON.stringify({ section: String(part.title || ""), title: String(one.title || "") }));
   // WAITING FOR AN APPROVAL (the user, 2026-11-23: "我在panel上就要能打开reply什么的"): what it asks, opened whole -
   // a reply drafted, a command - and its own yes and no, answered here.
@@ -648,15 +672,10 @@ function sideReportItemAnswers(part, one) {
   const decide = pairs.map(([yes, label, text]) => `<button
       type="button" class="side-report-decide${yes ? " yes" : ""}" data-report-key="${escapeHtml(String(approval.key))}"
       data-report-yes="${yes ? "1" : ""}"${text ? ` data-report-text="${escapeHtml(text)}"` : ""}>${escapeHtml(String(label))}</button>`).join("");
-  // ITS OWN BOOKMARK (the user, 2026-11-24: "每个item都有单独的评价和add to collections ... report也是这样的").
-  const words2 = [String(one.title || ""), String(one.text || "")].filter(Boolean).join("\n");
-  const item = { id: `report:${sideCollectHash(`${part.key || ""}|${one.title || ""}`)}`, title: String(one.title || "").slice(0, 160),
-                 detail: words2.slice(0, 4000), url: (words2.match(/https?:\/\/[^\s<>"')\]]+/) || [])[0] || "" };
   // THE SAME RUN'S QUESTION ANSWERED SINCE (2026-11-24): "Same as the answered one - close" (sideSameAsHtml).
   const same = asked && approval.same_as_answered ? sideSameAsHtml(approval.same_as_answered,
                                                                   String(approval.key).replace(/^held:/, "")) : "";
-  return `${opened}<div class="side-report-answers" data-report-about="${about}">${decide}${same}${(approval ? [] : words).map((w) => `<button type="button"
-      class="side-report-quick">${escapeHtml(w)}</button>`).join("")}${item.title ? sideCollectHtml(sideCollection.kept.has(item.id), item) : ""}
+  return `${opened}<div class="side-report-answers" data-report-about="${about}">${decide}${same}
       ${sideChatAboutHtml({ kind: "report_item", section: String(part.title || ""), title: String(one.title || "").slice(0, 160),
                             key: approval ? String(approval.key) : "" })}</div><div class="side-report-thread"></div>`;
 }
@@ -718,35 +737,13 @@ function sideStructuredHtml(row, kind = "") {
   const s = row.structured || {};
   const parts = (Array.isArray(s.parts) ? s.parts : []).filter((part) => part && Array.isArray(part.points) && part.points.length);
   const url = String(row.url || "").trim();
-  const each = sideItemsAnswered(row, kind);
   return `<div class="side-ov">${row.title ? `<div class="side-ov-title chat-message">${linkify(escapeHtml(String(row.title)))}</div>` : ""}
     ${s.headline ? `<p class="side-ov-what chat-message">${linkify(escapeHtml(String(s.headline)))}</p>` : ""}
     ${parts.map((part) => `${part.label ? `<div class="side-ov-label chat-message">${escapeHtml(String(part.label))}</div>` : ""}
       <ul class="side-ov-points">${part.points.map((one) => `<li class="chat-message">${one.head
-        ? `${sidePointHead(one)}${one.text ? " · " : ""}` : ""}${linkify(escapeHtml(String(one.text || "")))}${each && one.head
-        ? sideItemAnswersHtml(row, kind, one) : ""}</li>`).join("")}</ul>`).join("")}
+        ? `${sidePointHead(one)}${one.text ? " · " : ""}` : ""}${linkify(escapeHtml(String(one.text || "")))}</li>`).join("")}</ul>`).join("")}
     ${s.asked ? `<div class="side-ov-asked"><div class="side-ov-label">${escapeHtml("Asked of you")}</div><p class="chat-message">${linkify(escapeHtml(String(s.asked)))}</p></div>` : ""}
     ${url ? sideContentHtml({ url }) : ""}</div>`;
-}
-/* EACH THING OF A CARD OF MANY ITS OWN ANSWERS AND ITS OWN BOOKMARK (the user, 2026-11-24: "对recommended content, 每个
-   item都有单独的评价和add to collections (对其它多个event的事件，比如report也是这样的)"): a card of recommendations - its
-   items each with a head - has under each item the kind's quick replies and "Add to collection" for that item alone,
-   and none of the card's own under it all. A press is said in the card's own thread, about that item (sideReportSay),
-   as a report's things are. */
-const SIDE_ITEM_KINDS = new Set(["Recommended content"]);
-function sideItemsAnswered(row, kind) {
-  if (!row || !row.id || row.answered || !SIDE_ITEM_KINDS.has(kind)) return false;
-  const parts = row.structured && Array.isArray(row.structured.parts) ? row.structured.parts : [];
-  return parts.some((part) => part && Array.isArray(part.points) && part.points.some((one) => one && one.head));
-}
-function sideItemAnswersHtml(row, kind, one) {
-  const head = String(one.head || ""), link = String(one.url || "").trim();
-  const about = escapeHtml(JSON.stringify({ what: `this item of the card "${String(row.title || kind)}": "${head}"` }));
-  const item = { id: `item:${row.id}:${sideCollectHash(link || head)}`, title: head.slice(0, 160),
-                 detail: [head, String(one.text || "")].filter(Boolean).join("\n").slice(0, 4000), url: link };
-  return `<div class="side-report-answers side-item-answers" data-report-about="${about}">${(SIDE_QUICK[kind] || SIDE_QUICK[""])
-    .map((w) => `<button type="button" class="side-report-quick">${escapeHtml(w)}</button>`).join("")}${sideCollectHtml(
-    sideCollection.kept.has(item.id), item)}</div><div class="side-report-thread"></div>`;
 }
 /* A POINT'S HEAD IN BOLD - ITS OWN LINK ON IT WHEN IT HAS ONE (the morning recommendations, agent/notify_model/
    morning_news.py; the user, 2026-11-23: "早间recommendation ... 直接在chat里给"): each news item's title opens it. */
@@ -817,31 +814,28 @@ function sideCardQuickHtml(row, kind) {
     // BARE WORDS TAKEN AS A LABEL (the user, 2026-12-04: a recommendation's "Not interested" / "No more of this kind",
     // kept as words before then, were drawn as two empty buttons - "missing parameter: text" when pressed); one with no
     // words not drawn at all.
+    // ONLY THOSE THAT DO SOMETHING (the user, 2026-12-13: "这些的快速回复是不是都没用了" - A'): a press that answers a work's
+    // question, approves, marks a reminder done - each its path; words only said ("Thanks, I won't sign") are not drawn,
+    // Chat about this says what the user has to say.
     const quick = row.quick.map((one) => (typeof one === "string" ? { label: one } : one))
-      .filter((one) => one && String(one.label || "").trim());
+      .filter((one) => one && one.path && String(one.label || "").trim());
     if (!quick.length) return "";
-    return `<div class="side-quick-row">${quick.map((one) => (one && one.path
-      ? `<button type="button" class="side-quick" data-quick-path="${escapeHtml(String(one.path))}" data-quick-card="${escapeHtml(row.id)}"
-        data-quick-body="${escapeHtml(JSON.stringify(one.body || {}))}">${escapeHtml(String(one.label || ""))}</button>`
-      : `<button type="button" class="side-quick" data-quick-note="${escapeHtml(row.id)}"
-        data-quick-about="${escapeHtml(row.title || row.said || "")}">${escapeHtml(String((one && one.label) || ""))}</button>`)).join("")}</div>`;
+    return `<div class="side-quick-row">${quick.map((one) => `<button type="button" class="side-quick" data-quick-path="${escapeHtml(String(one.path))}" data-quick-card="${escapeHtml(row.id)}"
+        data-quick-body="${escapeHtml(JSON.stringify(one.body || {}))}">${escapeHtml(String(one.label || ""))}</button>`).join("")}</div>`;
   }
   // WHAT WAITS FOR APPROVAL, BROUGHT UP WHEN IT FITS: approved, done, or later.
   if (row.approval && row.approval.key) {
     const key = row.approval.key;
     const decide = (body, words) => `<button type="button" class="side-quick" data-quick-path="/api/approvals/decide"
         data-quick-body="${escapeHtml(JSON.stringify(Object.assign({ key }, body)))}">${escapeHtml(words)}</button>`;
-    return `<div class="side-quick-row">${decide({ yes: true }, "Approve")}${decide({ yes: false, already: true }, "Already done")}
-      <button type="button" class="side-quick" data-quick-note="${escapeHtml(row.id)}" data-quick-about="${escapeHtml(row.title || "")}">${escapeHtml("Remind me later")}</button></div>`;
+    return `<div class="side-quick-row">${decide({ yes: true }, "Approve")}${decide({ yes: false, already: true }, "Already done")}</div>`;
   }
   // (Waiting on someone's nudge and its answers went with the old daily agenda - the user, 2026-11-23: "好的".)
-  const asked = (row.actions || []).filter((one) => String(one.key || "").startsWith("answer:"));
-  const buttons = asked.length
-    ? asked.map((one) => `<button type="button" class="side-quick" data-quick-path="${escapeHtml(one.path)}"
-        data-quick-body="${escapeHtml(JSON.stringify(one.body || {}))}">${escapeHtml(one.label || "")}</button>`)
-    : (SIDE_QUICK[kind] || SIDE_QUICK[""]).map((words) => `<button type="button" class="side-quick"
-        data-quick-note="${escapeHtml(row.id)}" data-quick-about="${escapeHtml(row.title || row.said || "")}">${escapeHtml(words)}</button>`);
-  return `<div class="side-quick-row">${buttons.join("")}</div>`;
+  // A question's own answers; no generic words in their place (only said - the user, 2026-12-13, A').
+  const asked = (row.actions || []).filter((one) => String(one.key || "").startsWith("answer:") && one.path);
+  if (!asked.length) return "";
+  return `<div class="side-quick-row">${asked.map((one) => `<button type="button" class="side-quick" data-quick-path="${escapeHtml(one.path)}"
+        data-quick-body="${escapeHtml(JSON.stringify(one.body || {}))}">${escapeHtml(one.label || "")}</button>`).join("")}</div>`;
 }
 document.addEventListener("click", async (event) => {
   const at = event.target.closest && event.target.closest(".side-quick");
@@ -1447,8 +1441,13 @@ function sideWaitingOnHtml(wait) {
 function sideWaitPartsHtml(wait) {
   const parts = (wait.parts || []).length ? wait.parts
     : [{ label: wait.for || "", for: wait.for || "", from: wait.from || "", on: wait.on || "" }];
-  const lines = parts.map((one) => `<div class="chat-message side-wait-part" data-on="${escapeHtml(String(one.on || ""))}"><strong>${
-    escapeHtml(sideWords(one.on === "you" ? "Waiting for you" : "Waiting on others"))}:</strong> ${escapeHtml(one.label || one.for || "")}</div>`).join("");
+  // TWO LINES, WHAT IS THE USER'S AND WHAT IS OTHERS' (the user, 2026-12-21: "卡片上把"等你的"和"等别人的"分两行写。整体
+  // 状态还是不变" - Google's review had stood under Waiting for you): each side its parts' labels, the user's first.
+  const sides = [["you", parts.filter((one) => one.on === "you")], ["others", parts.filter((one) => one.on !== "you")]];
+  const lines = sides.filter(([, some]) => some.length).map(([side, some]) => `<div class="chat-message side-wait-part" data-on="${
+    side === "you" ? "you" : escapeHtml(String(some[0].on || ""))}"><strong>${
+    escapeHtml(sideWords(side === "you" ? "Waiting for you" : "Waiting on others"))}:</strong> ${
+    escapeHtml(some.map((one) => one.label || one.for || "").filter(Boolean).join("; "))}</div>`).join("");
   const until = wait.until ? `<div class="muted side-wait-until">${escapeHtml(`${sideWords("until")} ${notesAt(wait.until)}`)}</div>` : "";
   const said = parts.filter((one) => one.for && one.for !== one.label)
     .map((one) => `<li>${escapeHtml([one.for, one.from && `${sideWords("from")} ${one.from}`].filter(Boolean).join(" · "))}</li>`).join("");
@@ -1635,7 +1634,7 @@ document.addEventListener("click", async (event) => {
 /* OPENED AGAIN, NEVER EMPTIED FIRST (the user, 2026-11-30: "这个work打开的时候，他的这些waiting on others之类的panel会闪一下"):
    the list stays as it was till the new one is read - emptied only when one work's own view is open in its place. */
 /* THE WORK DRAWER'S SEARCH BY WORD (the user, 2026-12-08: "那个work panel 也有search bar (根据keyword search)"), as the
-   Collections' (sideCollectionsDraw): in what is drawn, nothing asked of the server - each card kept only with every word
+   collections' was (gone 2026-12-21): in what is drawn, nothing asked of the server - each card kept only with every word
    typed in it, any case; a part with none of them put away; a part folded and holding one opened while it searches -
    folded again once the search is emptied, the folds kept as the user left them (the toggle below keeps none meanwhile). */
 function sideWorkSearchHtml() {
@@ -1889,11 +1888,12 @@ function sideOngoingLink(line, id, opens = null) {
     escapeHtml(String(opens.thing))}"` : ""}>${escapeHtml(sideWords("Open what it handed you"))}</button>` : "";
   // CHAT ABOUT IT TOO (the user, 2026-12-04: "为什么这个不能chat about this" - "加上"): the work referred to by its id - its
   // thing, what it waits for now and what it handed given to the chat with what they say (agent/chat_about.py `_task`).
+  // BY THE BAR UNDER IT, AS UNDER EVERY ANSWER (the user, 2026-12-16: two "Chat about this" on a work's line - "work 的
+  // 消息只留一个，用上面那条宽的横档 ... 点了带的是 work 的内容"): no button of its own here; the bar's press refers to the
+  // work (`data-work-line`, read where the press is taken).
   const whole = String(line.textContent || "").trim();
-  const said = whole.split("\n")[0].slice(0, 160);
   line.insertAdjacentHTML("beforeend", `<div class="side-ongoing-link">${instructions}<button type="button" class="side-delivered-open"
-    data-task-open="${escapeHtml(String(id))}">${escapeHtml(sideWords("See its progress"))}</button>${
-    sideChatAboutHtml({ kind: "task", id: String(id), title: said })}</div>`);
+    data-task-open="${escapeHtml(String(id))}">${escapeHtml(sideWords("See its progress"))}</button></div>`);
   line.dataset.workLine = String(id);
   // Its words whole, as they were said - never as far as they were written word by word yet.
   line._workSaid = String((line._json && line._json.content) || line._workSaid || whole).trim();
@@ -2105,6 +2105,8 @@ function sideTaskShow(id) {
   sideTask.seen = new Set();
   sideTask.nowAt = 0;
   sideTask.nowLine = "";
+  sideTask.nowFull = "";
+  sideTask.nowOpen = false;
   sideTask.turnFrom = 0;
   sideTask.going = false;
   sideTask.asksFolded = false;
@@ -2383,15 +2385,16 @@ document.addEventListener("submit", async (event) => {
   if (!event.isTrusted) return;                       // a person's typing only
   const box = form.querySelector("textarea");
   const words = (box.value || "").trim();
-  if (!words) return;
-  const send = form.querySelector('button[type="submit"]');
-  send.disabled = true;
+  if (!words || box.readOnly) return;                 // empty, or the last still being sent: one Enter, one send
+  // THE BOX ITSELF HELD WHILE IT GOES (2026-12-13, the user: "说话的位置好像发不出去东西呀"): its Send button went with
+  // 0.4.1's prompt line, and `send.disabled` on the missing button threw before anything was sent.
+  box.readOnly = true;
   try {
     await api.post("/api/work/tasks/say", { id: form.dataset.taskSay, words });
     box.value = "";
     sideTaskLookSoon(300);
   } catch (err) { toast(err.message, "error"); }
-  send.disabled = false;
+  box.readOnly = false;
   box.focus();
 });
 document.addEventListener("keydown", (event) => {
@@ -2443,6 +2446,10 @@ function sideTaskNowDraw(box, said) {
   if (!now) return;
   clearInterval(sideTask.ticking);
   now.classList.toggle("side-task-live", sideTask.going);
+  // OPENED BY A CLICK (the user, 2026-12-21: "这里被collapse了，没法展开"): the line cut to one is shown whole - its
+  // newest step's whole, as its row in the log opens - till clicked again; it stays open as the steps go on.
+  now.classList.toggle("open", !!sideTask.nowOpen);
+  now.classList.add("side-task-now-more");
   if (!sideTask.going) {
     now.textContent = said.queued
       ? sideWords("Your new word waits to be taken up: {0}").replace("{0}", String(said.queued))
@@ -2457,7 +2464,10 @@ function sideTaskNowDraw(box, said) {
     : String((said.state === "starting" ? said.step : "") || (on ? on.text : "") || sideTask.nowLine || sideWords("Working"));
   now.innerHTML = `<span class="side-task-spin" aria-hidden="true"></span> <span class="side-task-doing"></span>
     <span class="side-task-for muted"></span>`;
-  now.querySelector(".side-task-doing").textContent = doing;
+  const whole = doing === sideTask.nowLine && sideTask.nowFull ? sideTask.nowFull : doing;
+  now.querySelector(".side-task-doing").textContent = sideTask.nowOpen ? whole : doing;
+  now._short = doing;
+  now._whole = whole;
   let turn = 0;
   const tick = () => {
     if (!now.isConnected) { clearInterval(sideTask.ticking); return; }
@@ -3014,12 +3024,23 @@ function sideTaskLines(box, lines, run = "") {
     if (!Number.isNaN(at.getTime()) && at.getTime() >= (sideTask.nowAt || 0)) {
       sideTask.nowAt = at.getTime();
       sideTask.nowLine = String(line.text || "");
+      sideTask.nowFull = String(line.full || line.text || "");
+      const shown = box.querySelector(".side-task-now .side-task-doing");
+      if (shown && sideTask.nowOpen && shown.textContent === sideTask.nowLine) shown.textContent = sideTask.nowFull;
     }
     if (line.stage && !Number.isNaN(at.getTime())) sideTask.turnFrom = Math.max(sideTask.turnFrom || 0, at.getTime());
   });
   while (log.children.length > 400) log.firstElementChild.remove();
   if (follow) log.scrollTop = log.scrollHeight;
 }
+document.addEventListener("click", (event) => {
+  const now = event.target.closest && event.target.closest(".side-task-now");
+  if (!now || String(window.getSelection && window.getSelection()) !== "") return;   // words being picked: a copy
+  sideTask.nowOpen = !sideTask.nowOpen;
+  now.classList.toggle("open", sideTask.nowOpen);
+  const doing = now.querySelector(".side-task-doing");
+  if (doing && now._short !== undefined) doing.textContent = sideTask.nowOpen ? now._whole : now._short;
+});
 document.addEventListener("click", (event) => {
   const row = event.target.closest && event.target.closest(".side-task-row");
   if (!row) return;
@@ -3373,6 +3394,28 @@ function sideCalDayName(day, today) {
   } catch (_err) { date = day; }
   return `${word ? `<span class="side-cal-word">${escapeHtml(sideWords(word))}</span> ` : ""}<span class="side-cal-date">${escapeHtml(date)}</span>`;
 }
+/* WHERE IT CAME FROM (the user, 2026-12-16: "source 也要记录（比如这个就可以记之前那个email的链接)"): each record it rests
+   on - its address a link to go in, else its title alone - and when it was. The link the model wrote to open it (a
+   search in the mailbox, where the record's address was only the inbox) on the first. */
+function sideCalSourcesHtml(sources, opens) {
+  const list = (Array.isArray(sources) ? sources : []).filter((one) => one && (one.title || one.url))
+    .map((one) => ({ ...one }));
+  if (/^https?:\/\//.test(String(opens || ""))) {
+    if (list.length) list[0].url = opens;
+    else list.push({ title: opens, url: opens });
+  }
+  if (!list.length) return "";
+  const one = (src) => {
+    const title = String(src.title || src.url || "");
+    const when = src.at ? ` <span class="muted">${escapeHtml(notesAt(src.at))}</span>` : "";
+    return /^https?:\/\//.test(String(src.url || ""))
+      ? `<a href="${escapeHtml(src.url)}" target="_blank" rel="noopener" title="${escapeHtml(src.seen_in || src.url)}">${
+        escapeHtml(title)}</a>${when}`
+      : `<span>${escapeHtml(title)}</span>${when}`;
+  };
+  return `<p class="side-cal-line side-cal-sources"><span class="side-cal-label">${escapeHtml(sideWords("Source:"))}</span>
+    <span class="chat-message">${list.map(one).join("<br>")}</span></p>`;
+}
 function sideCalEventHtml(one, opened) {
   const closed = one.closed && typeof one.closed === "object" ? one.closed : null;
   const state = closed ? (SIDE_CAL_CLOSED[closed.how] || "Closed") : (SIDE_CAL_STATES[one.status] || "");
@@ -3389,6 +3432,7 @@ function sideCalEventHtml(one, opened) {
   const details = opened ? `<div class="side-cal-details">
       ${line("What it is:", one.description || sideWords("No detail was written for this task, so there is nothing here saying what it will do."))}
       ${line("Why:", one.why)}
+      ${sideCalSourcesHtml(one.sources, one.source_link)}
       <p class="side-cal-line side-cal-by"><span>${escapeHtml(sideWords(SIDE_CAL_BY[one.by] || "Added by the agent"))}</span>${
         one.by_words ? ` <span class="chat-message muted">(${escapeHtml(String(one.by_words))})</span>` : ""}</p>
       ${line("Ends:", one.end)}
@@ -3865,8 +3909,7 @@ function sideDeliveredCard(row, kind) {
     ${typeof sideContextOpens === "function" ? sideContextOpens(row) : ""}
     ${sideCardQuickHtml(row, "delivered")}
     ${sideChatAboutHtml({ kind: "card", note: String(row.id || ""), title: String(row.title || "").slice(0, 160) })}
-    ${sideExtras([{ key: "details", label: "More details", html: typeof sideContextDetails === "function" ? sideContextDetails(row) : "" }])}
-    ${typeof sideReactHtml === "function" ? sideReactHtml(row.reactions || [], row.bad, row.good) : ""}`;
+    ${sideExtras([{ key: "details", label: "More details", html: typeof sideContextDetails === "function" ? sideContextDetails(row) : "" }])}`;
 }
 document.addEventListener("click", async (event) => {
   const at = event.target.closest("[data-side-deliver]");
@@ -4027,8 +4070,7 @@ function sideReportCard(row, kind) {
     ${row.title ? `<div class="side-note-title chat-message">${escapeHtml(row.title)}</div>` : ""}
     <div class="side-report">${groups}</div>
     ${sideOpenThePage("", row.goes ? row.id : "")}
-    ${sideChatAboutHtml({ kind: "card", note: String(row.id || ""), title: String(row.title || "").slice(0, 160) })}
-    ${typeof sideReactHtml === "function" ? sideReactHtml(row.reactions || [], row.bad, row.good) : ""}`;
+    ${sideChatAboutHtml({ kind: "card", note: String(row.id || ""), title: String(row.title || "").slice(0, 160) })}`;
 }
 
 /* (A LEARNING QUESTION'S OPTIONS WENT WITH THE LEARNING QUESTIONS - deleted with the Monitor, 2026-11-23.) */
@@ -4076,9 +4118,7 @@ const SIDE_EXTRA_MARKS = {
   rules: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v12M4.5 14h7M3 5h10M3 5l-2 4.5h4zM13 5l-2 4.5h4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   details: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v4M8 4.9v.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
 };
-/* NOT LIKE THE REACTIONS UNDER IT (the user, 2026-11-17: "这个两行的label太像了 ... 想办法区分开"): its parts are the
-   message's own - on the left, each named, with the arrow that opens it; what the user answers with is theirs - on
-   the right, in one rounded box (sideReactHtml). */
+/* ITS PARTS ARE THE MESSAGE'S OWN: on the left, each named, with the arrow that opens it. */
 const SIDE_EXTRA_OPENS = `<svg class="side-extra-opens" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 function sideExtras(parts) {
   const shown = (parts || []).filter((one) => one && one.html);
@@ -4210,7 +4250,7 @@ async function sideFull(full) {
 
 /* A line put in the chat by when it was said: before the first that was said after it. */
 function sideInsert(line, at) {
-  const log = sideLogFor(line);                    // a notification's line in the pull-down's own log
+  const log = sideLogFor(line);                    // a notification's line in their history's own log
   if (!log) return;
   line.dataset.at = String(at || new Date().toISOString());
   // DRAWN AGAIN WHERE IT WAS LET GO OF (sideRedraw, 2026-11-24): just before its placeholder - never moved by its time.
@@ -4249,9 +4289,14 @@ function linkify(html) {
     try { plain = decodeURIComponent(path); } catch (_err) { plain = path; }
     return `<button type="button" class="side-file-link" data-file-run="${run}" data-file-path="${escapeHtml(plain)}" title="${escapeHtml(plain)}">${words}</button>`;
   });
-  html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)<]+)\)|https?:\/\/[^\s<]+/g, (whole, words, address) => {
-    const url = address || whole;
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${words || url}</a>`;
+  // WHAT ENDS A SENTENCE IS NOT PART OF AN ADDRESS, as in the chat (chat.js writeWithLinks; the user, 2026-12-21: "heartbeat
+  // paused 的notification, 给的链接是不是有问题，我打开是talk to claude的界面" - "...claude-code, or choose..." opened
+  // ".../claude-code," - a page not found).
+  html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)<]+)\)|https?:\/\/[^\s<，。；：！？、（）]+/g, (whole, words, address) => {
+    if (address) return `<a href="${address}" target="_blank" rel="noopener noreferrer">${words}</a>`;
+    let url = whole.replace(/(?:[.,;:!?'，。；：！？、）]|&#39;|&quot;)+$/, "");
+    if (url.endsWith(")") && !url.includes("(")) url = url.slice(0, -1);
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${whole.slice(url.length)}`;
   });
   // A PLACE OF THE APP NAMED - "Settings > General > Models" - opened with a press (goto.js; the user, 2026-12-03).
   html = sideLinkBare(html);
@@ -4265,10 +4310,42 @@ function linkify(html) {
    spaces and brackets and all; with no run the server finds it in the works' own folder (/api/work/reveal). */
 const SIDE_LOCAL_PATH = /`((?:(?:[A-Za-z]:\\|\/Users\/|\/home\/)|agent_work[\\/])[^`<>|*?\n]+)`|(^|[\s(（"'`:：])((?:(?:[A-Za-z]:\\|\/Users\/|\/home\/)|agent_work[\\/])[^\s<>"'`|*?（）。，；、]+)/g;
 const SIDE_CODE_PATH = /^\s*((?:(?:[A-Za-z]:\\|\/Users\/|\/home\/)|agent_work[\\/])[^<>|*?\n]+?)\s*$/;
+/* A PICTURE ON THIS COMPUTER, SHOWN WHERE IT IS NAMED (the user, 2026-12-21: "直接在chat里渲染出来不就行了"): a path to a
+   .png/.jpg/.gif/.webp drawn in its place (/api/local/picture - none in a privacy folder, none too large). SHOWN, ITS PATH
+   NOT ("如果已经渲染了图片，不需要给地址了"); not shown, the path stays. Pressed, opened in the system's picture viewer;
+   its right-click, copied or shown in its folder (context-menu.js). */
+const SIDE_PICTURE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
+function sideLocalPicture(path, run) {
+  const plain = new DOMParser().parseFromString(`<i>${path}</i>`, "text/html").body.textContent || "";
+  if (!SIDE_PICTURE_PATH.test(plain) || run) return "";
+  return `<img class="side-local-picture" loading="lazy" decoding="async" alt="" title="${path}" data-picture-path="${
+    path}" src="/api/local/picture?path=${encodeURIComponent(plain)}">`;
+}
+document.addEventListener("error", (event) => {
+  if (event.target && event.target.classList && event.target.classList.contains("side-local-picture")) event.target.remove();
+}, true);
+document.addEventListener("load", (event) => {
+  const picture = event.target;
+  if (!(picture && picture.classList && picture.classList.contains("side-local-picture"))) return;
+  const path = picture.previousElementSibling;
+  if (!(path && path.classList.contains("side-file-link"))) return;
+  const code = path.parentElement;
+  // A path alone in its code span: the span goes with it, the picture in its place.
+  if (code && code.tagName === "CODE" && code.textContent.trim() === path.textContent.trim()) code.replaceWith(picture);
+  else path.remove();
+}, true);
+document.addEventListener("click", async (event) => {
+  const picture = event.target.closest && event.target.closest(".side-local-picture");
+  if (!picture) return;
+  event.preventDefault();
+  try { await api.post("/api/local/picture/open", { path: picture.dataset.picturePath }); }
+  catch (err) { toast(err.message, "error"); }
+});
+/* ITS RIGHT-CLICK: shown in its folder. */
 function sideLinkPaths(html, run = "") {
   let inside = 0, code = false;
   const button = (path) => `<button type="button" class="side-file-link" data-file-run="${escapeHtml(String(run || ""))}" data-file-path="${
-    path}" title="${path}">${path}</button>`;
+    path}" title="${path}">${path}</button>${sideLocalPicture(path, run)}`;
   return html.split(/(<[^>]+>)/).map((part) => {
     if (part.startsWith("<")) {
       if (/^<(a|button|pre)\b/i.test(part)) inside += 1;
@@ -4329,10 +4406,6 @@ function renderNotes(force = false) {
             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M7.5 10.5v3M6 12h3" stroke="currentColor"
             stroke-width="1.8" stroke-linecap="round"/><circle cx="15.5" cy="11" r="1.1" fill="currentColor"/><circle cx="17.5" cy="13.2"
             r="1.1" fill="currentColor"/></svg></button>
-          <button type="button" class="side-collapse" id="side-search-open" aria-pressed="false"
-            aria-label="${escapeHtml("Search")}" title="${escapeHtml("Search")}"><svg viewBox="0 0 24 24" width="18"
-            height="18" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor"
-            stroke-width="1.8"/><path d="M16 16l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
           <button type="button" class="side-collapse" id="side-full" aria-pressed="false" hidden
             aria-label="${escapeHtml("Full screen")}" title="${escapeHtml("Full screen")}"><svg viewBox="0 0 24 24"
             width="18" height="18" aria-hidden="true"><path class="side-full-out" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"
@@ -4345,30 +4418,12 @@ function renderNotes(force = false) {
             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
         </div>
       </header>
-      <div class="side-search" id="side-search" hidden>
-        <input type="search" id="side-search-input" autocomplete="off"
-          placeholder="${escapeHtml("Search the chat and notifications")}" aria-label="${escapeHtml("Search the chat and notifications")}">
-        <div class="side-search-hits" id="side-search-hits"></div>
-      </div>
-      <div class="side-notes-slot" id="side-notes-slot"><div class="side-notes-drop" id="side-notes-drop">
-        <div class="side-notes-body" id="side-notes-body" hidden></div>
-        <div class="side-notes-bar">
-          <button type="button" class="side-notes-handle" id="side-notes-handle" aria-expanded="false" aria-controls="side-notes-body"
-            title="${escapeHtml(sideWords("Show notifications"))}"><svg class="side-notes-arrow" viewBox="0 0 24 24" width="16" height="16"
-            aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-            stroke-linejoin="round"/></svg><span>${escapeHtml(sideWords("Notifications"))}</span><span class="side-notes-new"
-            id="side-notes-new" hidden></span></button>
-          <button type="button" class="side-notes-auto" id="side-notes-auto" aria-pressed="true"><svg viewBox="0 0 24 24"
-            width="15" height="15" aria-hidden="true"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor"
-            stroke-width="1.8"/><path d="M12 9v4l2.6 1.8M9.5 2.8h5" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round"/><path class="side-notes-auto-off" d="M4 4l16 16" stroke="currentColor"
-            stroke-width="1.8" stroke-linecap="round"/></svg></button>
-        </div>
-        <div class="side-notes-grip" id="side-notes-grip" role="separator" aria-orientation="horizontal"
-          title="${escapeHtml(sideWords("Drag to change how far they come down; a double click puts it back"))}"></div>
-      </div></div>
-      <div class="notes-scroll"></div>`;
+      <div class="notes-views"><div class="notes-scroll"></div></div>`;
     page.querySelector(".notes-scroll").appendChild(SIDE_LOG);
+    // THE NOTIFICATIONS' HISTORY, A VIEW OVER THE WHOLE CHAT (the user, 2026-12-13: "弹出的notification panel是覆盖整个的
+    // （就和切换view一样)"): in the chat's own place, over it - the chat under it kept as it was, scrolled where it was.
+    const history = document.getElementById("side-notes-history");
+    if (history) page.querySelector(".notes-views").appendChild(history);
     // THOSE WAITING THEIR TURN, AT THE CHAT'S END (sideQueueDraw): under its last line, scrolled with it.
     if ($("#side-queue")) page.querySelector(".notes-scroll").appendChild($("#side-queue"));
     if (SIDE_NOTES_LOG) $("#side-notes-body").appendChild(SIDE_NOTES_LOG);
@@ -4381,41 +4436,29 @@ function renderNotes(force = false) {
     // The cards beside what they ask, again as the chat or the panel changes size.
     window.addEventListener("resize", sideLayoutAskedSoon);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(sideLayoutAskedSoon).observe(SIDE_LOG);
-    $("#side-search-open").onclick = () => sideSearchOpen($("#side-search").hidden);
     // PRIVATE MODE ON OR OFF, HERE (sidePrivate; the user, 2026-11-23: "要有一个P按钮").
     $("#side-private-mode").onclick = () => sidePrivateToggle();
     // THE PLAY VIEW (play.js): the agent's world of the user's days - a view of its own, over the chat.
     $("#side-play-open").onclick = () => { if (typeof playToggle === "function") playToggle(); };
     $("#side-full").onclick = () => sideFull($("#side-full").getAttribute("aria-pressed") !== "true");
     sideFull();
-    $("#side-search-input").addEventListener("input", sideSearchTyped);
-    $("#side-search-input").addEventListener("keydown", (event) => { if (event.key === "Escape") sideSearchOpen(false); });
-    // CTRL+F (⌘F) OPENS THE SEARCH (the user, 2026-12-08: "side panel 也是ctrl + F 弹出搜索框") - in the drawer's own
-    // window, the Work list's search when it shows (sideWorkSearchHtml); open already, its words chosen to type over.
+    // CTRL+F (⌘F) IN THE DRAWER'S OWN WINDOW: the Work list's search when it shows (sideWorkSearchHtml) - its words chosen
+    // to type over; pressed again, let go of. The side panel's own search is gone (the user, 2026-12-21: "sidebar的搜索功能
+    // 可以删掉").
     document.addEventListener("keydown", (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (!SIDE_DRAWER_PAGE || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       if (String(event.key || "").toLowerCase() !== "f") return;
-      const work = document.querySelector(".side-work-search input");
-      const box = SIDE_DRAWER_PAGE ? (work && work.getClientRects().length ? work : null) : $("#side-search-input");
-      if (!box) return;
+      const box = document.querySelector(".side-work-search input");
+      if (!box || !box.getClientRects().length) return;
       event.preventDefault();
-      // PRESSED AGAIN, IT SHUTS (the user, 2026-12-08: "ctrl + F 打开搜索框，再一次要关闭"); the Work list's box, always
-      // there, is let go of.
-      if (!SIDE_DRAWER_PAGE && !$("#side-search").hidden) { sideSearchOpen(false); return; }
-      if (SIDE_DRAWER_PAGE && document.activeElement === box) { box.blur(); return; }
-      if (!SIDE_DRAWER_PAGE) sideSearchOpen(true);
+      if (document.activeElement === box) { box.blur(); return; }
       box.focus();
       box.select();
     }, true);
-    $("#side-search-hits").addEventListener("click", (event) => {
-      const hit = event.target.closest("[data-hit]");
-      if (hit && hit.dataset.hitView === "notes") sideJumpToNote(hit.dataset.hit);
-      else if (hit) sideJumpTo(hit.dataset.hit);
-    });
     sidePinned();
   }
   const rows = notesState.sections.flatMap((part) => (part.rows || []).map((row) => ({ row, kind: part.name,
-    ink: ["notifications", "summaries", "recommendations", "headsup"].includes(part.kind) ? part.kind : "notifications" })));
+    ink: ["notifications", "summaries", "recommendations", "headsup", "agentchat"].includes(part.kind) ? part.kind : "notifications" })));
   const count = $("#side-count");
   if (count) count.textContent = "";
   const here = new Set(rows.map((one) => one.row.id));
@@ -4437,16 +4480,13 @@ function renderNotes(force = false) {
     line.dataset.drawn = drawn;
     line.innerHTML = notesCard(row, kind);
     sideFoldHead(line, row);
-    // ADD TO COLLECTION, ON EVERY ONE (agent/collection.py; the user, 2026-11-22): its words as it was told.
-    sideCollectAdd(line, { id: row.id, title: row.title, detail: row.said || row.detail || "", url: row.url });
-    line._reactions = [...(row.reactions || [])];
-    line._bad = Boolean(row.bad);
-    line._good = Boolean(row.good);
     if (node) { line.dataset.at = node.dataset.at; node.replaceWith(line); }
     else {
       sideInsert(line, row.at);
       added = true;
       if (sideNotesDrawn) sideTypeOut(line);        // come now, of itself: said as if spoken
+      // COME NOW, IT POPS FROM THE WATERMELON (sidePopQueue) - those there as the panel opened only in the history.
+      if (sideNotesDrawn) sidePopQueue(row, kind, ink);
     }
   });
   // Something new: followed to the end only when the user is at it already - never pulled away from what they read.
@@ -4468,7 +4508,6 @@ function sideSeen(ids) {
   ids.filter((id) => !sideSeenSent.has(id)).forEach((id) => sidePending.add(id));
   [...sidePending].forEach((id) => { if (!ids.includes(id)) sidePending.delete(id); });   // read elsewhere
   if (Date.now() - sideLookedAt < 60000 && !document.hidden) sideSeenFlush();
-  sideUnreadDraw();
 }
 function sideLooked() {
   sideLookedAt = Date.now();
@@ -4477,7 +4516,6 @@ function sideLooked() {
 function sideSeenFlush() {
   const fresh = [...sidePending].filter((id) => !sideSeenSent.has(id));
   sidePending.clear();
-  sideUnreadDraw();
   if (!fresh.length) return;
   fresh.forEach((id) => sideSeenSent.add(id));
   api.post("/api/notifications/seen", { ids: fresh }).catch(() => fresh.forEach((id) => {
@@ -4485,9 +4523,9 @@ function sideSeenFlush() {
     sidePending.add(id);
   }));
 }
-function sideUnreadDraw() {
-  $("#notes-close")?.classList.toggle("has-unread", sidePending.size > 0);
-}
+/* NO DOT ON THIS TAB (the user, 2026-12-23: "现在这个蓝点，好像没新消息呀"; "打开一次侧边面板之后蓝点就灭"): it is seen only
+   with the panel out, what it shows in front of the user; put away, the tab at the screen's edge has the dot (ui/desktop.py
+   _side_tab_unread) - something new since. */
 
 async function loadNotes(force = false) {
   let said;
@@ -4498,6 +4536,9 @@ async function loadNotes(force = false) {
   const here = new Set(notesState.sections.flatMap((part) => (part.rows || []).map((row) => row.id)));
   notesState.leaving.forEach((id) => { if (!here.has(id)) notesState.leaving.delete(id); });
   renderNotes(force);
+  // THOSE THERE AT THE FIRST LOAD ARE NOT POPPED (sidePopQueue): only what comes after it - not every waiting one again
+  // each time the panel's page is drawn anew.
+  sidePop.ready = true;
   sidePrivate(notesState.private);
   // THE LAST ONE ANSWERED, IT GOES (the user, 2026-11-13: "waiting notification没有内容了之后不会自动关闭了") -
   // opened with nothing in it, it stays.
@@ -4562,6 +4603,9 @@ function sideMarkSpeakersIn(log) {
   [...log.children].forEach((one) => {
     if (!one.classList.contains("side-msg")) return;
     const who = one.dataset.who === "you" || one.classList.contains("you") ? "you" : "agent";
+    // ONE THAT POPS IS SAID BY THE WATERMELON BELOW IT (the user, 2026-12-15: "感觉像右下角这个chat说的话（箭头从这个agent
+    // 发出)"): no face and name over it; the agent's next words begin under their own.
+    if (one.classList.contains("side-pop")) { delete one.dataset.starts; last = ""; return; }
     if (who === "agent" && last !== "agent") {
       one.dataset.starts = "1";
       one.dataset.name = sideAgent.name || "Agent";
@@ -4576,9 +4620,30 @@ async function sideAgentFace() {
     if (said.png) document.documentElement.style.setProperty("--side-agent-face", `url("${said.png}")`);
   } catch (_err) { /* its name alone */ }
   sideMarkSpeakers();
+  sideLogoFace();
+}
+/* THE NOTIFICATIONS' BUTTON WEARS THE AVATAR CHOSEN (the user, 2026-12-13: "你这个logo形象要根据你选择的avatar来"): its
+   face as the tray's is drawn (/api/avatar/icon), twice as large as it is shown so it stays sharp - drawn again when
+   another is chosen (the stream's "character"). FROM THE START (the user, 2026-12-20: "每次打开的时候都会先加载初始的西瓜样子，
+   再跳到现在的。这个要改"): the page's own picture is that face (/api/avatar/icon.png, notes.html), so it is asked for
+   again only when another is chosen - not at the start, when the watermelon's own stood there till the answer came;
+   the watermelon's own if the face cannot be had. */
+const SIDE_LOGO_FACE = "/api/avatar/icon.png?size=80";
+let sideLogoShown = false;
+function sideLogoFace() {
+  const picture = document.querySelector("#side-notes-logo img");
+  if (!picture) return;
+  if (!sideLogoShown) {
+    sideLogoShown = true;
+    const plain = () => { if (!picture.src.endsWith("/watermelon-logo.png")) picture.src = "/watermelon-logo.png"; };
+    picture.addEventListener("error", plain);
+    if (picture.complete && !picture.naturalWidth) plain();
+    return;
+  }
+  picture.src = `${SIDE_LOGO_FACE}&v=${Date.now()}`;
 }
 if (SIDE_LOG) {
-  // THE NOTIFICATIONS' OWN LOG (the pull-down) the same: its cards' buttons, faces and names as the chat's.
+  // THE NOTIFICATIONS' OWN LOG (their history) the same: its cards' buttons, faces and names as the chat's.
   sideLogs().forEach((log) => new MutationObserver(() => sideMarkSpeakers()).observe(log, { childList: true }));
   sideLogs().forEach((log) => log.addEventListener("click", (event) => {
     const reply = event.target.closest && event.target.closest(".side-quick-reply");
@@ -4589,6 +4654,10 @@ if (SIDE_LOG) {
       const own = reply.closest(".side-msg");
       if (own && !own.classList.contains("side-note") && !own.classList.contains("side-thread-msg")
           && !reply.closest(".side-thread, .side-report-thread") && typeof sideSend === "function") {
+        // ABOUT THE ANSWER IT IS UNDER (the user, 2026-12-17: "所有chat的快速回复，说的时候都是自动以原内容做reference (等同于
+        // chat about this (原内容), 然后跟上快速回复的内容"): as if "Chat about this" had been pressed on it first.
+        const about = sideQuickReplyAbout(own);
+        if (about) sideChatAbout(about);
         sideSend(reply.dataset.reply || reply.textContent || "");
         return;
       }
@@ -4614,39 +4683,11 @@ if (SIDE_LOG) {
       return;
     }
     if (event.target.closest && event.target.closest(".side-reply-box")) { event.stopPropagation(); return; }
-    const good = event.target.closest && event.target.closest(".side-good");
-    if (good) {
-      event.stopPropagation();
-      const line = good.closest(".side-msg");
-      if (line) sideGood(line, good.getAttribute("aria-pressed") !== "true");
-      return;
-    }
-    const bad = event.target.closest && event.target.closest(".side-bad");
-    if (bad) {
-      event.stopPropagation();
-      const line = bad.closest(".side-msg");
-      if (line) sideBad(line, bad.getAttribute("aria-pressed") !== "true");
-      return;
-    }
-    const add = event.target.closest && event.target.closest(".side-react-add");
-    const chip = event.target.closest && event.target.closest(".side-react-chip");
-    if (add) { event.stopPropagation(); sideReactPick(add); return; }
-    if (chip) {
-      event.stopPropagation();
-      const line = chip.closest(".side-msg");
-      if (line) sideReact(line, chip.dataset.react, false);
-      return;
-    }
     const mark = event.target.closest && event.target.closest(".side-extra");
     if (!mark) return;
     event.stopPropagation();                      // a mark, not the message it is under
     sideExtraPressed(mark);
   }));
-  document.addEventListener("click", (event) => {
-    if (!event.target.closest || !event.target.closest(".side-react-pick, .side-react-add")) {
-      document.querySelector(".side-react-pick")?.remove();
-    }
-  });
   sideAgentFace();
 }
 const SIDE_KEPT = "side.conversation";
@@ -4680,9 +4721,13 @@ function sideToEnd() {
   const scroll = document.querySelector("#notes-page .notes-scroll");
   // TAKEN TO ITS END FROM FAR UP, WHO DID IT - in a Debugger build's trail only (the user, 2026-12-04: "unread 变成read
   // 之后会重新刷新到底部" - the whole chat, the moment the blue goes, while reading old messages; not found by reading).
-  if (scroll && SIDE_TRAIL_ON === true && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 300) {
-    sideTrail(`chat taken to its end from ${Math.round(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight)} px up`,
-      { readAgo: SIDE_READ.lastAt ? Date.now() - SIDE_READ.lastAt : null });
+  // A POP SHOWN, ANY PULL FELT (2026-12-15: a tall pop "会被强制拉下来"): from 24 px up, with its note.
+  let popNote = "";
+  try { popNote = sidePop.now ? String(sidePop.now.dataset.note || "") : ""; } catch (_err) { popNote = ""; }
+  const far = scroll ? scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight : 0;
+  if (scroll && SIDE_TRAIL_ON === true && (far > 300 || (popNote && far >= 24))) {
+    sideTrail(`chat taken to its end from ${Math.round(far)} px up`,
+      { readAgo: SIDE_READ.lastAt ? Date.now() - SIDE_READ.lastAt : null, pop: popNote });
   }
   sideFoldRoom(0);                                 // the room a fold left (sideFoldKept): the end is the chat's own
   if (scroll) scroll.scrollTop = scroll.scrollHeight;
@@ -4765,16 +4810,36 @@ function sideFoldRoomTrim() {
    显示出来"): what grows after the chat was taken to its end - a reply written into its line, its time and its
    buttons, a picture come in, a line under it - keeps it at its end; scrolled up by the user, it is left where it is
    read. */
+const SIDE_UP_LETS_GO_MS = 600;
 function sideStickToEnd() {
   const scroll = document.querySelector("#notes-page .notes-scroll");
   if (!scroll || !SIDE_LOG || sideChat.sticking || typeof ResizeObserver === "undefined") return;
   sideChat.sticking = true;
+  // SCROLLED UP BY THE USER, LET GO AT ONCE (the user, 2026-12-15: a pop taller than the screen "不能上翻（会被强制拉下来)"):
+  // a wheel's first step up, or a key's, is still within 48 px of the end - counted as at the end, and the next thing
+  // grown pulled the view back down. An upward wheel or key lets go of the end; it is taken again only once the chat has
+  // stood near its end for a moment with nothing more sent up.
+  sideChat.upAt = 0;
+  const up = () => { sideChat.upAt = Date.now(); sideChat.atEnd = false; };
+  scroll.addEventListener("wheel", (event) => { if (event.deltaY < 0) up(); }, { passive: true });
+  scroll.addEventListener("keydown", (event) => {
+    if (["ArrowUp", "PageUp", "Home"].includes(event.key) && !event.target.closest("input, textarea, select")) up();
+  });
   scroll.addEventListener("scroll", () => {
     sideFoldRoomTrim();
-    sideChat.atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+    sideChat.atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48
+      && Date.now() - sideChat.upAt > SIDE_UP_LETS_GO_MS;
   }, { passive: true });
   const keep = new ResizeObserver(() => {
-    if (sideChat.atEnd) scroll.scrollTop = scroll.scrollHeight;
+    if (!sideChat.atEnd) return;
+    const far = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+    scroll.scrollTop = scroll.scrollHeight;
+    // EVERY PULL TO THE END THAT IS FELT, IN A DEBUGGER BUILD'S TRAIL - with a pop shown, its note: if the chat is still
+    // pulled down, which path did it (none else of them is far enough to be in the trail).
+    if (SIDE_TRAIL_ON === true && far >= 24) {
+      sideTrail(`chat kept at its end by a resize, ${Math.round(far)} px down`,
+        { pop: sidePop.now ? sidePop.now.dataset.note : "", upAgo: sideChat.upAt ? Date.now() - sideChat.upAt : null });
+    }
   });
   keep.observe(SIDE_LOG);
   keep.observe(scroll);                            // the chat's own box grown or shrunk (its input dragged taller)
@@ -4784,11 +4849,18 @@ function sideStickToEnd() {
    bar, 可以不带context的给agent回复（就只针对这个信息）也没有图片input什么的"): the replies its answer ended with as buttons,
    and a box under it - what is sent from either goes to this message alone (/api/chat/reply_only), answered under it. */
 function sideRepliesOf(words) {
-  const text = String(words || "");
-  const found = text.match(/\n?[ \t]*(?:quick replies|快速回复)[ \t]*[:：][ \t]*([^\n]+)[ \t]*$/i);
-  if (!found) return { words: text, replies: [] };
-  const replies = found[1].split(/[|｜]/).map((one) => one.trim()).filter(Boolean).slice(0, 4);
-  return { words: text.slice(0, found.index).trimEnd(), replies };
+  // ITS "Used: r3, r7" LINE NEVER SHOWN (common/used_results.py; the user, 2026-12-14) - while it is still being written
+  // too; the answer kept has it taken off already.
+  const text = String(words || "").replace(/^[ \t]*used[ \t]*[:：][ \t]*(?:(?:r\d{0,5}[ \t,，、;]*)*|none)[ \t]*$\n?/gim, "");
+  // ITS LINE TAKEN OFF WHEREVER IT IS, NOT ONLY LAST (the user, 2026-12-22, an answer with a line written after it: its
+  // replies shown as words) - the last such line; what is around it stays.
+  const lines = text.split("\n");
+  const head = /^[ \t]*(?:quick replies|快速回复)[ \t]*[:：][ \t]*/i;
+  let at = -1;
+  lines.forEach((line, index) => { if (head.test(line)) at = index; });
+  if (at < 0) return { words: text, replies: [] };
+  const replies = lines[at].replace(head, "").split(/[|｜]/).map((one) => one.trim()).filter(Boolean).slice(0, 4);
+  return { words: lines.filter((_, index) => index !== at).join("\n").trimEnd(), replies };
 }
 function sideReplyHtml(replies, inline = false, bare = false) {
   // A CARD'S BOX SHOWN AT ONCE, NO ARROW TO PRESS FIRST (the user, 2026-11-22: "为什么要点一下箭头，你那个chat框直接弹出不行吗").
@@ -4808,8 +4880,36 @@ function sideChatAboutHtml(about, label = "Chat about this") {
   return `<button type="button" class="small secondary side-chat-about" data-chat-about="${escapeHtml(JSON.stringify(about || {}))}">${
     escapeHtml(sideWords(label))}</button>`;
 }
+/* WHAT THE USER DID WITH A NOTIFICATION, KEPT FOR THE REFLECTION (common/reactions.py; the user, 2026-12-14):
+   its pop seen or gone unseen (how long it was on the screen, shut by hand or not), the pointer resting on it and how
+   long, talked of in the chat, replied to (a quick reply too), its link opened (the link's own call says that). */
+function sideNoticeReaction(note, how, detail = "") {
+  if (!note) return;
+  api.post("/api/notifications/reaction", { note: String(note), how, detail }).catch(() => {});
+}
+/* THE POINTER RESTING ON A NOTIFICATION (the user, 2026-12-16: "用户的鼠标有没有悬停，悬停了多久"): kept when it
+   leaves, if it rested a second or more - passing over is not looking. */
+const SIDE_HOVER_LEAST_MS = 1000;
+const sideHover = { note: "", since: 0 };
+function sideHoverFlush() {
+  const { note, since } = sideHover;
+  sideHover.note = "";
+  sideHover.since = 0;
+  const rested = since ? Date.now() - since : 0;
+  if (note && rested >= SIDE_HOVER_LEAST_MS) sideNoticeReaction(note, "hover", `${(rested / 1000).toFixed(1)}s`);
+}
+document.addEventListener("pointerover", (event) => {
+  const on = event.target && event.target.closest ? event.target.closest(".side-note[data-note]") : null;
+  const note = on ? String(on.dataset.note || "") : "";
+  if (note === sideHover.note) return;
+  sideHoverFlush();
+  if (note) { sideHover.note = note; sideHover.since = Date.now(); }
+});
+document.addEventListener("pointerleave", sideHoverFlush);
+window.addEventListener("blur", sideHoverFlush);
 function sideChatAbout(about) {
   sideChat.about = about && (about.note || about.id || about.key || about.ref || about.event || about.message) ? about : null;
+  if (sideChat.about && sideChat.about.note) sideNoticeReaction(sideChat.about.note, "chat_about");
   if (sideChat.about) sideChat.replyTo = null;
   // TALKED OF IN THE CHAT, WHATEVER IT IS (the user, 2026-12-06: "统一在 Chat 回复"): a notification's card too.
   const chip = $("#side-replying");
@@ -4832,6 +4932,12 @@ document.addEventListener("click", (event) => {
   const line = button.closest(".side-msg:not(.side-thread-msg)") || button.closest(".side-msg");
   if (line && ["card", "report_item"].includes(about.kind || "card") && !about.note && line.dataset.note) about.note = line.dataset.note;
   if (!about.kind) about.kind = "card";
+  // A WORK'S LINE: THE WORK ITSELF (sideOngoingLink; the user, 2026-12-16) - its thing, where it stands, what it waits for
+  // and what it handed (agent/chat_about.py `_task`), not the line's words alone.
+  if (about.kind === "message" && line && line.dataset.workLine) {
+    about = { kind: "task", id: String(line.dataset.workLine),
+      title: (String(line._workSaid || line._said || "").split("\n").map((one) => one.trim()).find(Boolean) || "").slice(0, 160) };
+  }
   // ONE OF THE CHAT'S OWN ANSWERS (sideAboutAdd): its id and its first line, as the line has them now.
   if (about.kind === "message" && line) {
     about.message = about.message || line.dataset.message || "";
@@ -4846,6 +4952,14 @@ document.addEventListener("click", (event) => {
   // IN A DRAWER'S OWN WINDOW, THE PANEL'S CHAT (the user, 2026-12-12: "我可以在主界面问"): told to the side panel's page.
   if (SIDE_DRAWER_PAGE) sideApartSay({ chatAbout: about }); else sideChatAbout(about);
 });
+/* What a quick reply under one of the chat's own answers is about: that answer - or, under a work's line, the work -
+   as "Chat about this" there would give it (above). None: an answer not yet kept, said as before. */
+function sideQuickReplyAbout(line) {
+  const first = (words) => (String(words || "").split("\n").map((one) => one.trim()).find(Boolean) || "").slice(0, 160);
+  if (line.dataset.workLine) return { kind: "task", id: String(line.dataset.workLine), title: first(line._workSaid || line._said) };
+  const message = String(line.dataset.message || "");
+  return message ? { kind: "message", message, title: first(line._said || line.textContent) } : null;
+}
 /* Over a message said about a card: which card. */
 function sideAboutLabel(line, about) {
   if (!line || !about || line.querySelector(":scope > .side-about-label")) return;
@@ -4871,6 +4985,8 @@ async function sideReplyOnly(line, text, into = null, shown = "") {
   const id = line.dataset.message || line.dataset.id || "";
   const note = line.dataset.note || "";
   if ((!id && !note) || !text) return;
+  // REPLIED TO - typed, or a quick reply pressed (kept for the reflection, sideNoticeReaction).
+  if (note) sideNoticeReaction(note, "replied", String(shown || text).slice(0, 120));
   let thread = into || line.querySelector(":scope > .side-thread");
   if (!thread) { thread = document.createElement("div"); thread.className = "side-thread"; line.appendChild(thread); }
   const mine = document.createElement("div");
@@ -5054,34 +5170,27 @@ function sideWrite(line, words, kind = "", fresh = true) {
   // ITS QUICK REPLIES, AS BUTTONS (agent/two_speed.py REPLIES_NOTE; the user, 2026-11-20): taken off its last line.
   const { words: told, replies } = line.dataset.who === "agent" && kind !== "working" ? sideRepliesOf(ruled) : { words: ruled, replies: [] };
   // ITS PATHS PRESSED TO OPEN (the user, 2026-12-02: "这个要改") - a work's file, found by the server without its run.
-  line.innerHTML = sideLinkPaths(linkify(escapeHtml(told))) + sideExtras([{ key: "rules", label: "Rules used", html: sideRulesList(rules) }])
+  // THE AGENT'S WORDS LAID OUT AS MARKDOWN (the user, 2026-12-16: a work's report in the chat, its table one long line of
+  // "| To | Result |" - "好"): bold, lists, tables, code blocks and links drawn (sideMdHtml); the user's own as typed.
+  const body = line.dataset.who === "agent"
+    ? `<div class="side-md side-handed-md">${sideLinkPaths(sideMdHtml(told))}</div>`
+    : sideLinkPaths(linkify(escapeHtml(told)));
+  line.innerHTML = body + sideExtras([{ key: "rules", label: "Rules used", html: sideRulesList(rules) }])
     // IN A CARD'S CONVERSATION, NO ARROW UNDER EACH ANSWER (the user, 2026-11-22: "为什么你每次都要我点一下那个箭头才会出来
     // chat"): the card's own box is there already; its quick replies still are.
-    + (line.dataset.who === "agent" ? sideReplyHtml(replies, false, Boolean(line.closest(".side-thread")))
-       + sideReactHtml(line._reactions || [], line._bad, line._good) : "");
-  // ADD TO COLLECTION UNDER EVERY REPLY TOO (agent/collection.py; the user, 2026-11-22): its words as they stand.
+    + (line.dataset.who === "agent" ? sideReplyHtml(replies, false, Boolean(line.closest(".side-thread"))) : "");
+  // CHAT ABOUT THIS UNDER EVERY REPLY (sideAboutAdd): its words as they stand.
   if (line.dataset.who === "agent" && kind !== "failed" && !line.classList.contains("side-note")) {
     line._said = told;
-    sideCollectAdd(line);
     sideAboutAdd(line);
   }
   line._view = view;
-  // THE AGENT'S PICTURE IN THE CHAT ITSELF (the user, 2026-11-22: "现在模型的图片就直接在chat里输出"): drawn under its words;
-  // marks on a picture of the small screen still go there.
-  if (view && !["marks", "name"].includes(view.kind) && typeof sideDraw === "function") {
+  // THE AGENT'S PICTURE IN THE CHAT ITSELF (the user, 2026-11-22: "现在模型的图片就直接在chat里输出"): drawn under its words.
+  if (view && typeof sideDraw === "function") {
     const box = document.createElement("div");
     box.className = "side-msg-viz";
     line.appendChild(box);
     requestAnimationFrame(() => { if (!sideDraw(box, view)) box.remove(); });
-  } else if (view) {
-    // Beside the line, not in it: its word is the panel's, translated (the line's are not).
-    const mark = line._mark || document.createElement("button");
-    mark.type = "button";
-    mark.className = "small secondary side-msg-view";
-    mark.textContent = "Picture";
-    mark.onclick = () => sideShowView(view);
-    if (!line._mark) { line._mark = mark; line.after(mark); }
-    if (fresh) sideShowView(view);
   }
 }
 
@@ -5221,22 +5330,19 @@ function sideGrip() {
   const rail = document.createElement("div");
   rail.className = "side-rail";
   const icons = {
-    // A picture with a pen on it: the small screen, to draw on (side-board.js).
-    picture: '<rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 13.5l4-4 3 3 2-2 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 21.5l1-3.5 6-6 2.5 2.5-6 6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     images: '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M3 17l5-5 4 4 3-3 6 6" fill="none" stroke="currentColor" stroke-width="2.2"/>',
     told: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>',
     // A shield with a tick: what waits for the user's click (sideActionsDraw).
     actions: '<path d="M12 3l7 3v5c0 4.6-3 8.3-7 10-4-1.7-7-5.4-7-10V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.5 12.2l2.4 2.4 4.6-4.9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
-    // A bookmark: what was collected (sideCollectionsDraw).
-    collections: SIDE_COLLECT_MARK_PATH,
     // A clipboard with lines: the instructions handed over to check (sideHandedPane) - it had none (the user,
     // 2026-11-23: "instructions 没有图标").
     handed: '<rect x="5" y="4" width="14" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 3h6v3H9z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.5 11h7M8.5 15h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
     // A briefcase: the work, and what it waits for you on (sideOngoingList; the user, 2026-11-26: "work 按钮的标志换一下").
     ongoing: '<rect x="3" y="7" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3 12.5h18M11 12.5v2h2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
-    // A page of a calendar, its two rings and its days: the calendar the agent keeps (sideCalendarList; the user,
-    // 2026-11-24: "这排按钮加一个calender 按钮").
-    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7.5 14h2M11 14h2M14.5 14h2M7.5 17.2h2M11 17.2h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    // A clock's face: the calendar the agent keeps (sideCalendarList; the user, 2026-11-24: "这排按钮加一个calender
+    // 按钮") - round, not a page: a page with a bar on top was too like Work's and the instructions' (2026-12-22:
+    // "这个logo (日历)的换一个，看起来和work还有panel太像了").
+    calendar: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.2V12l3.2 2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   };
   Object.keys(SIDE_DRAWERS).filter((which) => !SIDE_RAIL_LEFT_OUT.has(which)).forEach((which) => {
     const tab = document.createElement("button");
@@ -5251,6 +5357,21 @@ function sideGrip() {
     tab.addEventListener("click", () => sideDrawer(which));
     rail.appendChild(tab);
   });
+  // A CHAT OF ITS OWN, IN A WINDOW OF ITS OWN, ABOVE THE MAIN PANEL (ui/desktop.py chat_pop; the user, 2026-12-06: "一个新的、
+  // 分开的对话"; 2026-12-13: "chat按钮放到左上一堆按钮的地位，放在panel按钮的上面" - its place above the box is the
+  // watermelon's): the same bubble as it had there.
+  const chatPop = document.createElement("button");
+  chatPop.type = "button";
+  chatPop.id = "side-chat-pop";
+  chatPop.title = "Open a chat of its own in a window";
+  chatPop.setAttribute("aria-label", "Open a chat of its own in a window");
+  chatPop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-4.5 3.5v-3.5H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  // PRESSED AGAIN WHILE IT IS SEEN, PUT AWAY - as Work's and Calendar's buttons shut their drawers (the user, 2026-12-15:
+  // "这个chat按钮也是和work/calender 按钮一样，已经有在首页的内容再点一下会把chat消失"); hidden or behind another, shown.
+  chatPop.addEventListener("click", () => {
+    api.post("/api/side/chat_pop", { toggle: true }).catch((err) => toast(err.message, "error"));
+  });
+  rail.appendChild(chatPop);
   // THE MAIN PANEL, WHERE THE REPORT WAS (the user, 2026-12-03: "你把report 做成一个panel, 然后本来打开report的地方变成
   // 打开panel (右键logo只有exit, 没有main panel了)"): the app's window at its Overview - the report a panel in it.
   const main = document.createElement("button");
@@ -5260,7 +5381,9 @@ function sideGrip() {
   main.setAttribute("aria-label", "Main panel");
   main.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 9h18M9 9v11" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
   main.addEventListener("click", () => {
-    api.post("/api/instruction/open", { tab: "overview" })
+    // OPEN ALREADY, IT COMES TO THE FRONT AS IT WAS LEFT (the user, 2026-12-22: "不切换到overview (就保持当前内容)");
+    // only a window made new opens at the Overview.
+    api.post("/api/instruction/open", { tab: "overview", as_left: true })
       .catch((err) => { if (typeof toast === "function") toast(err.message, "error"); });
   });
   rail.appendChild(main);
@@ -5332,11 +5455,11 @@ function sidePeeking(peeking) {
     document.querySelectorAll(".side-rail button, .side-task-tab").forEach((one) => one.setAttribute("aria-pressed", "false"));
   }
   if (!SIDE_DRAWER_PAGE) sideSleep(peeking);
+  // PUT AWAY, WHAT POPS GOES (sidePopEnd): those it held are in the history alone, as when it is put away before.
+  if (peeking && typeof sidePopEnd === "function") sidePopEnd();
   const tab = $("#notes-close");
   if (!tab) return;
-  if (typeof sideUnusedSettle === "function") sideUnusedSettle();   // the time out counted, before it is put away
   tab.textContent = peeking ? "«" : "»";
-  if (typeof sideUnusedSettle === "function") sideUnusedSettle();   // and from now, as it now stands
   tab.title = peeking ? "Open" : "Collapse";
   tab.setAttribute("aria-label", tab.title);
 }
@@ -5349,24 +5472,10 @@ function sideComing(words) {
   return at >= 0 ? String(words).slice(0, at).trimEnd() : String(words || "");
 }
 
-/* The picture's column: drawn, and the panel made wide for it - or, where the desktop cannot widen it, put
-   above the chat. Closed, the panel is as narrow as before. */
-async function sideShowView(view) {
-  // In the small screen, for the user to draw on (side-board.js).
-  if (typeof sideBoardShowView === "function") { sideBoardShowView(view); return; }
-  const body = $("#side-visual-body");
-  if (!body) return;
-  sidePick("picture");
-  await sideOpenColumn();
-  // Drawn now, its width read from the layout just set - not at the next frame, which a panel put away
-  // never has.
-  if (!sideDraw(body, view)) sideHideView();
-}
-
 /* THE SECOND LAYER OPENED, LEFT OF THE CHAT: the panel made wide for it - or, where the desktop cannot widen it, put
    above the chat. */
 // The calendar too, quick to open and shut (the user, 2026-11-24: "快速打开关闭的那种").
-const SIDE_POP_DRAWERS = new Set(["handed", "actions", "collections", "ongoing", "calendar", "task"]);
+const SIDE_POP_DRAWERS = new Set(["handed", "actions", "ongoing", "calendar", "task"]);
 /* -- OUT TO THE LEFT OF THE PANEL, OUTSIDE IT (the user, 2026-11-24: "我觉得所有这些弹出来的instruction什么的，不要弹在
    sidebar里，弹在sidebar左边" - "弹在sidebar左边空间更大"): every drawer of the rail (SIDE_POP_DRAWERS) opens as a roomy
    column - as wide as the panel at least (SIDE_LEFT), as tall as it - on the desktop left of the panel, the chat whole
@@ -5378,7 +5487,7 @@ const SIDE_POP_DRAWERS = new Set(["handed", "actions", "collections", "ongoing",
    --side-chat-w: the page's width before it opened) - so the drawer is just as wide as what the window gains, nothing
    at first, never a frame of the chat stretched. Closed (its ×, Esc, its rail button again), the window narrow again at
    once, the drawer gone with it (sideLeftShut). Narrowed by anything else meanwhile (put away to its tab, pinned, its
-   screen changed), shut too; Play or the small screen opened, shut. Where the desktop cannot (a Mac, Linux, the panel
+   screen changed), shut too; Play opened, shut. Where the desktop cannot (a Mac, Linux, the panel
    over the whole screen, no room left of it): the small panel over the chat, as before (sideOpenPop). -- */
 const SIDE_LEFT = { least: 600, most: 960, room: 4, shutMs: 400 };
 const sideLeft = { chat: 0, seenWide: false, closing: null };
@@ -5569,7 +5678,16 @@ async function sideOpenAside(extra) {
   if (SIDE_DRAWER_PAGE) { column.hidden = false; return false; }        // the drawer's own window: it is the drawer
   if (sideLeft.closing) await sideLeft.closing;
   const body = document.body;
-  if (sideApart.on) { sideApartSay({ open: sideDrawerNow, ...(extra || {}) }); return true; }   // another in its window
+  // ANOTHER IN ITS WINDOW, THE WINDOW BROUGHT IN FRONT AGAIN (the user, 2026-12-21: "打开open what it handed you 没反应" -
+  // a browser opened since stood over it, and only what was in it changed): told which, as before - its page puts the
+  // window at that drawer's own place (sideDrawerSizeSet) - and only brought to the front here, never placed: placed
+  // from here too, two placings at once left its page drawn where the other drawer stands, a white edge left and top
+  // (the user, 2026-12-21: "为什么现在旁边有白色边框").
+  if (sideApart.on) {
+    sideApartSay({ open: sideDrawerNow, ...(extra || {}) });
+    api.post("/api/side/drawer_front", {}).catch(() => {});
+    return true;
+  }
   if (sideLeftOn() || body.classList.contains("side-pop")) { column.hidden = false; return false; }   // in its place
   if (body.classList.contains("side-wide") || body.classList.contains("side-stacked")
       || body.classList.contains("side-playing")) { sideOpenPop(); return false; }
@@ -5762,7 +5880,6 @@ function sideDrawerPageOpen(which, said) {
     if (said && said.note) sideHandedPane(said.note);
     else if (!$("#side-drawer-handed .side-handed")) sideHandedList();
   }
-  if (which === "collections") sideCollectionsLoad(true);
   if (which === "ongoing") {
     if (said && said.ongoing) sideOngoingOpen(String(said.ongoing));
     // TOLD AGAIN WHILE ITS LIST IS STILL BEING READ - the panel says "open" once more as the window is shown
@@ -5860,13 +5977,11 @@ async function sideOpenColumn() {
 
 /* ITS LAYERS (the user, 2026-11-16: "再展开一层sidebar（放在原先sidebar的左边)。里面有各种功能，包括刚刚的image"): one
    shown at a time, by its tab on the panel's left edge. */
-// ONE BUTTON (the user, 2026-11-17: "所以你现在3个按钮，本质上只需要一个按钮"): the small screen (side-board.js) - the
-// conversation's pictures are put in it from its own bar; what was told is in the chat.
-// WHAT WAITS FOR THE USER'S CLICK, A TAB OF ITS OWN BELOW THEM (the user, 2026-11-22: "sidebar上专门有个小panel (在collection
-// 旁边), 里面是pending的按钮请求 (给出context和原因)"); and WHAT WAS COLLECTED, beside it (the user, 2026-11-22: "侧边栏有个
-// collections按钮") - read only, the newest first (sideCollectionsDraw). And THE CALENDAR THE AGENT KEEPS, last (the user,
-// 2026-11-24: "这排按钮加一个calender 按钮，显示agent现在manage的calender") - sideCalendarList.
-const SIDE_DRAWERS = { picture: "Draw on screen", handed: "Handed to you", actions: "Approvals", collections: "Collections",
+// WHAT WAITS FOR THE USER'S CLICK, A TAB OF ITS OWN (the user, 2026-11-22: "sidebar上专门有个小panel (在collection
+// 旁边), 里面是pending的按钮请求 (给出context和原因)"). And THE CALENDAR THE AGENT KEEPS, last (the user,
+// 2026-11-24: "这排按钮加一个calender 按钮，显示agent现在manage的calender") - sideCalendarList. (The small screen, "Draw on
+// screen", and the collections went 2026-12-21.)
+const SIDE_DRAWERS = { handed: "Handed to you", actions: "Approvals",
   // "Work" (the user, 2026-11-25: "ongiong work变成work").
   ongoing: "Work", calendar: "Calendar",
   // A TASK ASKED IN THE CHAT, ITS PROGRESS (sideTaskOpen): opened from its own button under the collapse tab, not the rail.
@@ -5877,8 +5992,8 @@ const SIDE_DRAWERS = { picture: "Draw on screen", handed: "Handed to you", actio
 const SIDE_RAIL_LEFT_OUT = new Set(["handed", "actions", "task"]);     // the approvals: in the Work drawer (2026-11-26)
 let sideDrawerNow = "";
 /* Each drawer's section of the manual (resources/manual/), for its "?". */
-const SIDE_DRAWER_HELP = { picture: "small-screen", handed: "handed-panel", actions: "approvals-and-questions",
-  collections: "side-calendar-collections", ongoing: "work-panel", calendar: "side-calendar-collections", task: "chat-tasks" };
+const SIDE_DRAWER_HELP = { handed: "handed-panel", actions: "approvals-and-questions",
+  ongoing: "work-panel", calendar: "side-calendar-collections", task: "chat-tasks" };
 function sidePick(which) {
   // OPENED AFRESH: what is new is marked anew (sideWorkNew) - kept marked while it stays open, though counted seen.
   if (which === "ongoing" && sideDrawerNow !== "ongoing") { sideWorkNew.clear(); sideActions.newAtOpen.clear(); }
@@ -5906,16 +6021,22 @@ async function sideDrawer(which) {
   if (which === "actions") which = "ongoing";       // the approvals are a category of the Work drawer (2026-11-26)
   const column = $("#side-visual");
   if (!column) return;
-  // THE SMALL SCREEN, OVER THE TOP OF THE CHAT (side-board.js) - the panel not made wider.
-  if (which === "picture" && typeof sideBoardToggle === "function") {
-    if ($("#notes-close")?.textContent === "«") {
-      try { await api.post("/api/notifications/panel_toggle", {}); sidePeeking(false); } catch (_err) { /* as it is */ }
+  if (sideDrawerNow === which && (sideApart.on || !column.hidden)) {
+    // NOT WHEN ITS WINDOW IS OUT OF SIGHT (the user, 2026-12-16: the Work panel behind the browser, its button pressed,
+    // "他还是直接关了work panel, 而不是移到最前" - "改"): as a task's button does (sideTaskOpen) - the desktop asked
+    // first: under another window, brought to the front; not shown at all, opened again; seen, shut as before.
+    let shut = true;
+    if (sideApart.on) {
+      let said = null;
+      try { said = await api.post("/api/side/drawer_front", {}); } catch (_err) { said = null; }
+      if (said && said.in_sight === false) {
+        sideTrail(`a drawer's button pressed: its window out of sight (${said.why || ""}) - ${said.brought ? "brought to the front" : "opened again"}`, { which });
+        if (said.brought) return;
+        shut = false;
+      }
     }
-    if (sideLeftOn() && sideDrawerNow) await sideHideView();   // over the chat alone: the drawer at its left shut first
-    sideBoardToggle();
-    return;
+    if (shut) { sideHideView(); return; }
   }
-  if (sideDrawerNow === which && (sideApart.on || !column.hidden)) { sideHideView(); return; }
   if (sideLeft.closing) await sideLeft.closing;      // one shutting: shut first, then this one opened
   // Put away to its tab: brought back first.
   if ($("#notes-close")?.textContent === "«") {
@@ -5924,9 +6045,6 @@ async function sideDrawer(which) {
   if (which === "ongoing") sideOngoingBox();         // its box made before it is picked
   if (which === "calendar") sideCalendarBox();
   sidePick(which);
-  if (which === "picture" && !$("#side-visual-body").children.length) {
-    $("#side-visual-body").innerHTML = `<p class="side-drawer-empty">${escapeHtml("No picture yet - the agent draws one beside an answer when it helps.")}</p>`;
-  }
   if (which === "images") sideDrawImages();
   // OUT TO THE PANEL'S LEFT, THE CHAT WHOLE BESIDE IT (the user, 2026-11-24: "弹在sidebar左边"), quickly - not the old
   // widening (2026-11-23: "每次展开都很卡") - and with nothing flashing ("能不能有不闪的方法"): in the drawer's own window,
@@ -5936,7 +6054,6 @@ async function sideDrawer(which) {
   if (which === "told") sideDrawTold();
   if (which === "actions") sideActionsLoad();
   if (which === "handed" && !$("#side-drawer-handed .side-handed")) sideHandedList();
-  if (which === "collections") sideCollectionsLoad(true);
   if (which === "ongoing") { sideOngoingFresh(); sideOngoingList(); }
   if (which === "calendar") sideCalendarList();     // read again each time it opens (the user, 2026-11-24)
 }
@@ -6331,7 +6448,7 @@ function sideRunHtml(one) {
    with Approve and Decline; pressed, it says so and goes when it is no longer waited for. The same card is in Approvals. */
 function sideScreenAsksDraw() {
   if (SIDE_DRAWER_PAGE || !SIDE_LOG) return;
-  const waiting = sideActions.pending.filter((one) => one.kind === "screen" || one.kind === "run");
+  const waiting = sideActions.pending.filter((one) => one.kind === "screen" || one.kind === "run" || one.kind === "browser");
   const ids = new Set(waiting.map((one) => one.id));
   SIDE_LOG.querySelectorAll(".side-screen-ask").forEach((card) => {
     if (!ids.has(card.dataset.screenAsk) && !card.dataset.pressed) card.remove();
@@ -6340,9 +6457,24 @@ function sideScreenAsksDraw() {
     if (SIDE_LOG.querySelector(`.side-screen-ask[data-screen-ask="${CSS.escape(one.id)}"]`)) return;
     const card = document.createElement("div");
     const run = one.kind === "run";
-    card.className = `side-screen-ask${run ? " side-run-ask" : ""}`;
+    // A STEP IN THE USER'S CHROME (runtime/chrome_guard.py; the user, 2026-12-21): no screen held - what it does, where
+    const browser = one.kind === "browser";
+    // A STEP OF CLAUDE CODE'S OWN, WHAT ITS AUTO MODE ASKS (agent/chat_commands.py own_ask; the user, 2026-12-21): the step
+    // as it is - no folder, no shell, no "always allow" (its own mode decides the rest).
+    const own = run && Boolean((one.asks || {}).tool);
+    card.className = `side-screen-ask${run || browser ? " side-run-ask" : ""}${browser ? " side-browser-ask" : ""}`;
     card.dataset.screenAsk = one.id;
-    card.innerHTML = run ? `<p class="side-screen-ask-head">${escapeHtml(sideWords("Run this command?"))}</p>
+    card.innerHTML = browser ? `<p class="side-screen-ask-head">${escapeHtml(sideWords("Do this in your Chrome?"))}</p>
+      <p class="chat-message">${escapeHtml(one.what || "")}</p>
+      <p class="chat-message">${escapeHtml(one.why || "")}</p>
+      <p class="muted side-screen-ask-note">${escapeHtml(one.does || "")}</p>
+      <div class="side-action-buttons"><button type="button" class="small" data-screen-approve="${escapeHtml(one.id)}">${escapeHtml(sideWords("Approve"))}</button>
+        <button type="button" class="small secondary" data-screen-decline="${escapeHtml(one.id)}">${escapeHtml(sideWords("Decline"))}</button></div>` : own ? `<p class="side-screen-ask-head">${escapeHtml(sideWords("Let Claude Code take this step?"))}</p>
+      <p class="chat-message">${escapeHtml(sideWords(one.why || ""))}</p>
+      <pre class="side-run-command chat-message">${escapeHtml((one.asks || {}).shows || one.what || "")}</pre>
+      <p class="muted side-screen-ask-note">${escapeHtml(sideWords("Takes exactly this step, once."))}</p>
+      <div class="side-action-buttons"><button type="button" class="small" data-screen-approve="${escapeHtml(one.id)}">${escapeHtml(sideWords("Approve"))}</button>
+        <button type="button" class="small secondary" data-screen-decline="${escapeHtml(one.id)}">${escapeHtml(sideWords("Decline"))}</button></div>` : run ? `<p class="side-screen-ask-head">${escapeHtml(sideWords("Run this command?"))}</p>
       <p class="chat-message">${escapeHtml(one.why || "")}</p>
       ${sideRunHtml(one)}
       <p class="muted side-screen-ask-note">${escapeHtml(sideWords("It runs in the background, once - your mouse and keyboard stay yours."))}</p>
@@ -6371,8 +6503,9 @@ document.addEventListener("click", async (event) => {
     const always = approve && run && Boolean(card.querySelector("[data-run-always]")?.checked);
     await api.post(`/api/action-requests/${encodeURIComponent(id)}/${approve ? "approve" : "decline"}`, always ? { always } : {});
     card.dataset.pressed = "1";
+    const browser = card.classList.contains("side-browser-ask");
     card.querySelector(".side-action-buttons").innerHTML = `<span class="side-action-said">${escapeHtml(sideWords(approve
-      ? (run ? "Approved - running it now" : "Approved - let go of the mouse and keyboard") : "Declined"))}</span>`;
+      ? (browser ? "Approved - doing it now" : run ? "Approved - running it now" : "Approved - let go of the mouse and keyboard") : "Declined"))}</span>`;
     card.querySelector(".side-commands-always")?.remove();
     setTimeout(() => card.remove(), approve ? 6000 : 3000);
     sideActionsLoad();
@@ -6561,350 +6694,17 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-/* -- ADD TO COLLECTION ON EVERY MESSAGE, AND WHAT WAS COLLECTED (agent/collection.py; the user, 2026-11-22: "add to
-   collection要保留, 每个message都可以add to collection, 侧边栏有个collections按钮"): a bookmark under each thing the agent
-   says here - a notification's card and a reply alike - kept with its words, its link and why it was said (POST
-   /api/recommend/collection, one kept already is kept again as it was); the Collections tab beside Approvals lists
-   them, the newest first, each with its link (GET /api/collection). THE APP'S COLLECTIONS TAB GONE (item 13; the user,
-   2026-11-22, the redesign's section 9: "Collections tab (side panel)"), what it let the user do is here: searched by
-   its words and the day it was added, each one removed, and its groups - renamed, deleted, added, an item moved. -- */
-const SIDE_COLLECT_MARK_PATH = '<path d="M7 3.5h10a1 1 0 0 1 1 1V21l-6-4-6 4V4.5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>';
-const sideCollection = { kept: new Set(), loaded: false, items: [], groups: null, again: 0, folded: new Set(),
-                         moving: "", renaming: "", adding: false };
-function sideCollectHash(text) {
-  let hash = 5381;
-  for (const one of String(text || "")) hash = ((hash * 33) ^ one.codePointAt(0)) >>> 0;
-  return hash.toString(36);
-}
 /* CHAT ABOUT THIS UNDER EACH OF THE CHAT'S OWN ANSWERS (the user, 2026-12-13: "每个chat都可以refer (chat about this), 会给
-   chat的内容，时间等做为context"): beside its bookmark; its id taken when pressed - the answer's words, its time and what it
+   chat的内容，时间等做为context"): its id taken when pressed - the answer's words, its time and what it
    answered given to the chat with what is said next (agent/chat_about.py "message"). Not in a card's own thread.
    A BAR ACROSS THE FOOT OF THE MESSAGE, ITS WORDS ON IT (the user, 2026-12-13: "message下面有一个横档，按钮写chat about
-   this" - as a card's): over its time and bookmark. */
+   this" - as a card's): over its time. (The bookmark beside it went with the collections, 2026-12-21.) */
 function sideAboutAdd(line) {
   if (!line || line.closest(".side-thread")) return;
   line.querySelector(":scope > .side-msg-about")?.remove();
   line.insertAdjacentHTML("beforeend", `<button type="button" class="small secondary side-chat-about side-msg-about"
     data-chat-about="${escapeHtml(JSON.stringify({ kind: "message" }))}">${escapeHtml(sideWords("Chat about this"))}</button>`);
 }
-/* What a press keeps of a line: a card's own parts, or a reply's words - its first line its title, its first link. */
-function sideCollectItem(line) {
-  const given = line._collect || {};
-  const words = String(given.detail || line._said || "").trim();
-  const title = String(given.title || "").trim() || words.split("\n").map((one) => one.trim()).find(Boolean) || "";
-  const url = String(given.url || "").trim() || ((words.match(/https?:\/\/[^\s<>"')\]]+/) || [])[0] || "");
-  const id = String(given.id || line.dataset.note || line.dataset.message || line.dataset.id || "")
-    || (words ? `said:${sideCollectHash(words)}` : "");
-  return { id, title: title.slice(0, 160), detail: words.slice(0, 4000), url };
-}
-/* What a bookmark keeps: its own thing when it is one of a card's things (data-collect-item), else its line's. */
-function sideCollectOf(button, line) {
-  if (button && button.dataset.collectItem) {
-    try { return JSON.parse(button.dataset.collectItem); } catch (_err) { /* its line's */ }
-  }
-  return sideCollectItem(line);
-}
-/* `item`: a thing of a card alone (sideItemAnswersHtml, a report's thing) - kept with its own words and link. */
-function sideCollectHtml(kept, item = null) {
-  const label = kept ? "Remove from collection" : "Add to collection";
-  return `<button type="button" class="side-collect${item ? " side-collect-item" : ""}"${item ? ` data-collect-item="${escapeHtml(JSON.stringify(item))}"` : ""}
-    aria-pressed="${kept ? "true" : "false"}" title="${escapeHtml(label)}"
-    aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">${SIDE_COLLECT_MARK_PATH}</svg></button>`;
-}
-/* Its bookmark put under a line the agent said (`item`: a card's id, title, words and link; none for a reply). */
-function sideCollectAdd(line, item) {
-  if (!line) return;
-  if (item) line._collect = item;
-  line.querySelector(":scope > .side-collect")?.remove();
-  const ident = sideCollectItem(line).id;
-  if (!ident) return;
-  line.insertAdjacentHTML("beforeend", sideCollectHtml(sideCollection.kept.has(ident)));
-  if (!sideCollection.loaded) sideCollectionsLoad(false);
-}
-function sideCollectMarks() {
-  if (!SIDE_LOG) return;
-  sideInLogs(".side-collect").forEach((button) => {
-    const line = button.closest(".side-msg");
-    if (!line) return;
-    const kept = sideCollection.kept.has(sideCollectOf(button, line).id);
-    button.setAttribute("aria-pressed", kept ? "true" : "false");
-    const label = kept ? "Remove from collection" : "Add to collection";
-    button.title = label;
-    button.setAttribute("aria-label", label);
-  });
-}
-async function sideCollectionsLoad(draw) {
-  sideCollection.loaded = true;
-  let said;
-  try { said = await api.get("/api/collection"); } catch (_err) { sideCollection.loaded = false; return; }
-  sideCollection.items = (said.items || []).slice().sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
-  sideCollection.kept = new Set(sideCollection.items.map((one) => String(one.id)));
-  // ITS GROUPS (agent/feedback/list_groups.py), as the Collections tab had them - asked again while a grouping goes on.
-  sideCollection.groups = said.groups || null;
-  sideCollectMarks();
-  if (draw || sideDrawerNow === "collections") sideCollectionsDraw();
-  clearTimeout(sideCollection.again);
-  if (sideCollection.groups && sideCollection.groups.grouping && sideDrawerNow === "collections") {
-    sideCollection.again = setTimeout(() => sideCollectionsLoad(false), 3000);
-  }
-}
-/* By its words alone (no dates since 2026-11-23): every word asked is in it. */
-function sideCollectedFound(items, words) {
-  const asked = String(words || "").toLowerCase().split(/\s+/).filter(Boolean);
-  return items.filter((one) => {
-    const said = [one.text, one.detail, one.because, one.page, one.url].join(" ").toLowerCase();
-    return asked.every((word) => said.includes(word));
-  });
-}
-function sideCollectionsDraw() {
-  const box = $("#side-drawer-collections");
-  if (!box) return;
-  // ITS SEARCH, DRAWN ONCE: what is typed in it stays as the list under it is drawn again.
-  if (!box.querySelector(".side-collected-list")) {
-    box.innerHTML = `<p class="side-drawer-note">${escapeHtml("What you kept of what the agent told you, the newest first.")}</p>
-      <div class="side-collected-search">
-        <input type="search" data-collected-words placeholder="${escapeHtml("Search by word")}" aria-label="${escapeHtml("Search by word")}">
-      </div>
-      <div class="side-collected-list"></div>`;
-  }
-  const list = box.querySelector(".side-collected-list");
-  // Not under a group's name or a choice being made in it.
-  if (list.contains(document.activeElement) && document.activeElement.matches("input, select")) return;
-  box.querySelector(".side-collected-search").hidden = !sideCollection.items.length;
-  // BY WORD ALONE (the user, 2026-11-23: "collections 只用search by keyword就行") - no days to pick, nothing to clear.
-  const words = box.querySelector("[data-collected-words]").value;
-  const searching = Boolean(words.trim());
-  const items = searching ? sideCollectedFound(sideCollection.items, words) : sideCollection.items;
-  if (!sideCollection.items.length) {
-    list.innerHTML = `<p class="side-drawer-empty">${escapeHtml("Nothing collected yet. \"Add to collection\" under anything the agent says keeps it here.")}</p>`;
-  } else if (!items.length) {
-    list.innerHTML = `<p class="side-drawer-empty">${escapeHtml("Nothing found.")}</p>`;
-  } else {
-    // SEARCHED, FLAT: what was found, whatever its group.
-    list.innerHTML = searching ? items.map(sideCollectedRow).join("") : sideCollectedGrouped(items);
-  }
-}
-/* One kept: when, its words, its link - and Remove; Move, where the collection is grouped. */
-function sideCollectedRow(one) {
-  const words = (text) => `<span class="chat-message">${escapeHtml(text)}</span>`;
-  const detail = String(one.detail || "").trim();
-  const shown = detail.length > 320 ? `${detail.slice(0, 320).trimEnd()}…` : detail;
-  const url = String(one.url || "").trim();
-  const id = String(one.id);
-  const grouped = Boolean(sideCollection.groups);
-  return `<div class="side-collected" data-collected="${escapeHtml(id)}">
-    <div class="side-collected-head muted">${escapeHtml(notesAt(one.at))}</div>
-    ${one.text ? `<div class="side-collected-title">${words(one.text)}</div>` : ""}
-    ${shown && shown !== one.text ? `<div class="side-collected-detail">${words(shown)}</div>` : ""}
-    ${url ? `<p class="side-collected-link chat-message"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></p>` : ""}
-    <div class="side-collected-actions"><button type="button" class="small secondary" data-collected-remove="${escapeHtml(id)}">${
-      escapeHtml("Remove")}</button>${grouped ? ` <button type="button" class="small secondary" data-collected-move="${
-      escapeHtml(id)}">${escapeHtml("Move")}</button>` : ""}</div>
-    ${grouped && sideCollection.moving === id ? sideCollectedMover(id) : ""}
-  </div>`;
-}
-/* IN ITS GROUPS (the user, 2026-11-04: grouped as To do is): a heading for each - its name, renamed in place, the group
-   deleted - then its kept ones, the newest first; the new ones, not grouped yet; "Others" last; "+ Add group". Any one
-   no group names is with the new ones, never left out. */
-function sideCollectedGrouped(items) {
-  const grouped = sideCollection.groups;
-  const names = ((grouped && grouped.groups) || []).filter((one) => !one.others).map((one) => one.name);
-  if (!grouped || (!names.length && !grouped.grouping)) {
-    return items.map(sideCollectedRow).join("") + (grouped ? sideCollectedAdder() : "");
-  }
-  const byId = new Map(items.map((one) => [String(one.id), one]));
-  const placed = new Set();
-  const newest = (ids) => ids.map((id) => byId.get(String(id))).filter(Boolean)
-    .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
-  const out = [];
-  const section = (name, kind, here) => {
-    here.forEach((one) => placed.add(String(one.id)));
-    const folded = sideCollection.folded.has(`${kind}:${name}`);
-    out.push(sideCollectedHead(name, kind, here.length, folded));
-    if (folded) return;
-    if (here.length) out.push(here.map(sideCollectedRow).join(""));
-    else if (kind === "group") {
-      out.push(`<p class="side-drawer-empty ov-group-empty">${escapeHtml("Nothing in it yet - use Move on one kept.")}</p>`);
-    }
-  };
-  let rest = [];
-  for (const group of grouped.groups || []) {
-    const here = newest(group.items || []);
-    if (group.others) rest = here;
-    else section(group.name, "group", here);
-  }
-  rest.forEach((one) => placed.add(String(one.id)));
-  // The new ones - and any no group names - the newest first, as `items` are.
-  const fresh = items.filter((one) => !placed.has(String(one.id)));
-  if (fresh.length) section("", "new", fresh);
-  if (rest.length || names.length) section("", "others", rest);
-  out.push(sideCollectedAdder());
-  return out.join("");
-}
-function sideCollectedHead(name, kind, count, folded) {
-  if (kind === "group" && sideCollection.renaming === name) {
-    return `<div class="ov-group-head"><input type="text" class="ov-group-name" data-collected-rename-text maxlength="60"
-        value="${escapeHtml(name)}">
-      <button type="button" class="small" data-collected-rename-save="${escapeHtml(name)}">${escapeHtml("Save")}</button>
-      <button type="button" class="small secondary" data-collected-rename-cancel>${escapeHtml("Cancel")}</button></div>`;
-  }
-  const grouping = Boolean(sideCollection.groups && sideCollection.groups.grouping);
-  // A group's name is the user's or the model's: never looked up to be translated (.chat-message).
-  const title = kind === "new" ? escapeHtml(grouping ? "New - being grouped…" : "Not grouped yet")
-    : kind === "others" ? escapeHtml("Others") : `<span class="chat-message">${escapeHtml(name)}</span>`;
-  const says = folded ? "Show this group" : "Hide this group";
-  const tools = kind === "group"
-    ? ` <button type="button" class="ov-group-rename" data-collected-rename="${escapeHtml(name)}"
-        title="${escapeHtml("Rename this group")}" aria-label="${escapeHtml("Rename this group")}">&#9998;</button>
-      <button type="button" class="ov-group-rename ov-group-delete" data-collected-delete="${escapeHtml(name)}"
-        title="${escapeHtml(count ? "Delete this group - its items go to Others" : "Delete this group")}"
-        aria-label="${escapeHtml("Delete this group")}">&#128465;</button>` : "";
-  return `<div class="ov-group-head${kind === "group" ? "" : " ov-group-other"}${folded ? " ov-group-folded" : ""}">
-    <button type="button" class="ov-group-fold" data-collected-fold="${escapeHtml(`${kind}:${name}`)}"
-      aria-expanded="${folded ? "false" : "true"}" title="${escapeHtml(says)}"><span class="ov-group-caret"
-      aria-hidden="true">${folded ? "&#9656;" : "&#9662;"}</span><span class="ov-group-title">${title}</span>
-      <span class="ov-group-count">${count}</span></button>${tools}</div>`;
-}
-function sideCollectedMover(id) {
-  const grouped = sideCollection.groups || {};
-  const names = (grouped.groups || []).filter((one) => !one.others).map((one) => one.name);
-  const others = grouped.others || "Others";
-  return `<span class="ov-group-mover" data-collected-mover="${escapeHtml(id)}">
-    <select data-collected-mover-to aria-label="${escapeHtml("Move it to")}">
-      ${names.map((name) => `<option value="g:${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}
-      <option value="g:${escapeHtml(others)}">${escapeHtml("Others")}</option>
-      <option value="new">${escapeHtml("A new group…")}</option></select>
-    <input type="text" data-collected-mover-new maxlength="60" placeholder="${escapeHtml("The new group's name")}" hidden>
-    <button type="button" class="small" data-collected-mover-go>${escapeHtml("Move")}</button>
-    <button type="button" class="small secondary" data-collected-mover-cancel>${escapeHtml("Cancel")}</button></span>`;
-}
-function sideCollectedAdder() {
-  if (sideCollection.adding) {
-    return `<div class="ov-group-add"><span class="ov-group-new-name">
-      <input type="text" data-collected-add-text maxlength="60" placeholder="${escapeHtml("The new group's name")}">
-      <button type="button" class="small" data-collected-add-save>${escapeHtml("Add")}</button>
-      <button type="button" class="small secondary" data-collected-add-cancel>${escapeHtml("Cancel")}</button></span></div>`;
-  }
-  return `<div class="ov-group-add"><button type="button" class="small secondary" data-collected-add>${
-    escapeHtml("+ Add group")}</button></div>`;
-}
-document.addEventListener("input", (event) => {
-  if (event.target.closest && event.target.closest("#side-drawer-collections .side-collected-search")) sideCollectionsDraw();
-});
-document.addEventListener("change", (event) => {
-  const chosen = event.target.closest && event.target.closest("#side-drawer-collections [data-collected-mover-to]");
-  if (!chosen) return;
-  const name = chosen.closest("[data-collected-mover]").querySelector("[data-collected-mover-new]");
-  name.hidden = chosen.value !== "new";
-  if (!name.hidden) name.focus();
-});
-/* What the Collections tab's buttons did, here: Clear the search; Remove one (POST /api/recommend/collection, keep
-   false - as the tab did); its groups changed (POST /api/lists/groups/..., the list "collection"). */
-document.addEventListener("click", async (event) => {
-  const at = event.target.closest && event.target.closest("#side-drawer-collections button");
-  if (!at || at.disabled) return;
-  const said = at.dataset;
-  // A press is done with what was typed for it: drawn again, not held back as if a name were still being typed.
-  const redraw = () => {
-    const now = document.activeElement;
-    if (now && now.closest && now.closest("#side-drawer-collections")) now.blur();
-    sideCollectionsDraw();
-  };
-  const groups = async (path, body) => {
-    try {
-      const done = await api.post(path, Object.assign({ list: "collection" }, body));
-      sideCollection.groups = done.groups || sideCollection.groups;
-      return true;
-    } catch (err) {
-      toast(err.message, "error");
-      return false;
-    }
-  };
-  if (said.collectedRemove) {
-    at.disabled = true;
-    try {
-      await api.post("/api/recommend/collection", { story: said.collectedRemove, keep: false });
-    } catch (err) {
-      toast(err.message, "error");
-    }
-    if (sideCollection.moving === said.collectedRemove) sideCollection.moving = "";
-    await sideCollectionsLoad(true);
-  } else if (said.collectedMove) {
-    sideCollection.moving = sideCollection.moving === said.collectedMove ? "" : said.collectedMove;
-    redraw();
-  } else if (said.collectedMoverGo !== undefined) {
-    const mover = at.closest("[data-collected-mover]");
-    const chosen = mover.querySelector("[data-collected-mover-to]").value;
-    const name = mover.querySelector("[data-collected-mover-new]").value.trim();
-    if (chosen === "new" && !name) { mover.querySelector("[data-collected-mover-new]").focus(); return; }
-    if (await groups("/api/lists/groups/move", { item: mover.dataset.collectedMover,
-                                                  to: chosen === "new" ? name : chosen.slice(2) })) {
-      sideCollection.moving = "";
-    }
-    redraw();
-  } else if (said.collectedMoverCancel !== undefined) {
-    sideCollection.moving = "";
-    redraw();
-  } else if (said.collectedFold) {
-    if (sideCollection.folded.has(said.collectedFold)) sideCollection.folded.delete(said.collectedFold);
-    else sideCollection.folded.add(said.collectedFold);
-    redraw();
-  } else if (said.collectedRename) {
-    sideCollection.renaming = said.collectedRename;
-    redraw();
-    const box = $("#side-drawer-collections [data-collected-rename-text]");
-    if (box) { box.focus(); box.select(); }
-  } else if (said.collectedRenameSave) {
-    const to = ($("#side-drawer-collections [data-collected-rename-text]") || {}).value || "";
-    if (await groups("/api/lists/groups/rename", { from: said.collectedRenameSave, to })) sideCollection.renaming = "";
-    redraw();
-  } else if (said.collectedRenameCancel !== undefined) {
-    sideCollection.renaming = "";
-    redraw();
-  } else if (said.collectedDelete) {
-    await groups("/api/lists/groups/delete", { name: said.collectedDelete });
-    redraw();
-  } else if (said.collectedAdd !== undefined) {
-    sideCollection.adding = true;
-    redraw();
-    $("#side-drawer-collections [data-collected-add-text]")?.focus();
-  } else if (said.collectedAddSave !== undefined) {
-    const box = $("#side-drawer-collections [data-collected-add-text]");
-    const name = ((box || {}).value || "").trim();
-    if (!name) { box?.focus(); return; }
-    if (await groups("/api/lists/groups/add", { name })) sideCollection.adding = false;
-    redraw();
-  } else if (said.collectedAddCancel !== undefined) {
-    sideCollection.adding = false;
-    redraw();
-  }
-});
-document.addEventListener("click", async (event) => {
-  const at = event.target.closest && event.target.closest(".side-collect");
-  if (!at || at.disabled) return;
-  const line = at.closest(".side-msg");
-  if (!line) return;
-  const item = sideCollectOf(at, line);
-  if (!item.id || !item.title) return;
-  // PRESSED AGAIN: TAKEN OUT (the user, 2026-11-25: "第二次点击本来就是单独的remove from collection") - not the panel.
-  const kept = sideCollection.kept.has(item.id);
-  at.disabled = true;
-  try {
-    if (kept) {
-      await api.post("/api/recommend/collection", { story: item.id, keep: false });
-      sideCollection.kept.delete(item.id);
-    } else {
-      await api.post("/api/recommend/collection", { story: item.id, title: item.title, detail: item.detail, url: item.url });
-      sideCollection.kept.add(item.id);
-    }
-    sideCollectMarks();
-    sideCollectionsLoad(false);
-  } catch (err) {
-    toast(err.message, "error");
-  } finally {
-    at.disabled = false;
-  }
-});
 /* THE PICTURES OF THIS CONVERSATION: those sent with messages and those of the screen that went with them. */
 function sideDrawImages() {
   const box = $("#side-drawer-images");
@@ -6928,7 +6728,8 @@ async function sideDrawTold() {
   if (!box) return;
   let said;
   try { said = await api.get("/api/side/told"); } catch (_err) { return; }
-  const ink = { "Summaries": "summaries", "Overview": "summaries", "Report": "summaries", "Recommended content": "recommendations", "Heads up": "headsup", "Needs you": "needs" };
+  const ink = { "Summaries": "summaries", "Overview": "summaries", "Report": "summaries", "Recommended content": "recommendations", "Heads up": "headsup", "Needs you": "needs",
+    "Agent chat": "agentchat" };
   box.innerHTML = (said.told || []).map((one) => `<div class="side-told ink-${ink[one.kind] || "notifications"}">
       <div class="side-told-head">${escapeHtml(one.kind)} · ${escapeHtml(notesAt(one.at))}</div>
       ${one.said ? `<div class="chat-message">${linkify(escapeHtml(one.said))}</div>${one.url && !one.said.includes(one.url) ? sideContentHtml({ url: one.url }) : ""}`
@@ -6966,14 +6767,14 @@ async function sideHideView() {
 }
 
 /* ONE CHAT (the user, 2026-12-06: "就留一个chat"): what is typed is said in the chat. A notification's lines are marked
-   theirs (data-view, a card by its class) and kept in the pull-down's own log (sideLogFor). */
+   theirs (data-view, a card by its class) and kept in their history's own log (sideLogFor). */
 const SIDE_VIEW = "chat";
 let sideLineView = "";                             // set while a line of the notifications is drawn
 function sideViewOfLine(node) {
   return node && node.nodeType === 1 && (node.classList.contains("side-note") || node.dataset.view === "notes")
     ? "notes" : "chat";
 }
-/* THE NOTIFICATIONS' HISTORY, ONCE, the first time they are pulled down - SIDE_NOTES_MOST cards, the newest. */
+/* THE NOTIFICATIONS' HISTORY, ONCE, the first time it is opened - SIDE_NOTES_MOST cards, the newest. */
 async function sideNotesLoad() {
   if (sideChat.notesLoaded) return;
   // being loaded: the same load waited for (a search's hit among them, sideJumpToNote)
@@ -6997,14 +6798,13 @@ async function sideNotesLoadNow() {
   sideChat.notesEarlier = Boolean(notes.earlier);
   if (sideNotesDrop.open) sideNotesPin();
 }
-/* THE PULL-DOWN: a bar under the panel's head with an arrow pointing down; pressed, the notifications take the larger
-   part of the panel above the chat, the bar at their foot with the arrow up - pressed again, put up. Kept as it was
-   left. OPENS BY ITSELF after SIDE_UNUSED_MS of the chat unused (sideUnusedTick) unless its box is unticked. */
-const sideNotesDrop = { open: false, auto: true };
-try {
-  sideNotesDrop.open = localStorage.getItem("pa.sideNotesOpen") === "1";
-  sideNotesDrop.auto = localStorage.getItem("pa.sideNotesAuto") !== "0";
-} catch (_err) { /* put up, opening by itself */ }
+/* THE NOTIFICATIONS' HISTORY, FROM THE WATERMELON (the user, 2026-12-13: "我现在要把notification panel去掉 ... 我点击西瓜
+   logo, 会弹出现在的notification channel, 让我可以在历史里选chat about this"): no pull-down under the panel's head any
+   more - the watermelon at the panel's bottom right turns the chat's place to their history, over the whole of it as a
+   view of its own ("覆盖整个的（就和切换view一样)"), the watermelon lit while it shows ("点击之后logo有底色"); pressed
+   again, the x, Esc, or a message sent (a card's Chat about this keeps them shown till then), back to the chat. Shut
+   each time the panel is drawn. */
+const sideNotesDrop = { open: false };
 function sideNotesScroller() { return document.getElementById("side-notes-body"); }
 function sideNotesNearEnd() {
   const scroll = sideNotesScroller();
@@ -7012,7 +6812,7 @@ function sideNotesNearEnd() {
 }
 function sideNotesToEnd() {
   const scroll = sideNotesScroller();
-  if (scroll && !scroll.hidden) scroll.scrollTop = scroll.scrollHeight;
+  if (scroll && sideNotesDrop.open) scroll.scrollTop = scroll.scrollHeight;
 }
 /* AT THEIR END AS THEY OPEN, AND KEPT THERE WHILE THEY ARE STILL BEING DRAWN (the user, 2026-12-06: "notifications自动展开
    的时候，没有自动跳到最下面"): the cards loaded, their pictures and follow-ups drawn after the first scroll made them
@@ -7025,141 +6825,33 @@ function sideNotesPin() {
   requestAnimationFrame(sideNotesToEnd);
 }
 function sideNotesFollow() { if (Date.now() < sideNotesPinUntil) sideNotesToEnd(); }
+/* Opened: what pops goes (it is in the history they look at), and the watermelon's number is 0 - "每次展开历史记录之后未读
+   数字清零". `keep` is no longer used (it kept the pull-down's state unsaved). */
 function sideNotesOpen(open, why = "", keep = false) {
-  if (typeof sideUnusedSettle === "function") sideUnusedSettle();   // the time before, counted as it was
   sideNotesDrop.open = Boolean(open);
-  if (typeof sideUnusedSettle === "function") sideUnusedSettle();
-  const drop = document.getElementById("side-notes-drop");
-  const body = sideNotesScroller();
-  const handle = document.getElementById("side-notes-handle");
-  const slot = document.getElementById("side-notes-slot");
-  const bar = drop && drop.querySelector(".side-notes-bar");
-  if (slot && bar && bar.offsetHeight > 0) slot.style.setProperty("--side-notes-closed-h", `${bar.offsetHeight + 2}px`);
-  if (slot) slot.classList.toggle("open", sideNotesDrop.open);
-  if (drop) drop.classList.toggle("open", sideNotesDrop.open);
-  if (body) body.hidden = !sideNotesDrop.open;
-  sideNotesHeightApply();
-  if (handle) {
-    handle.setAttribute("aria-expanded", String(sideNotesDrop.open));
-    handle.title = sideWords(sideNotesDrop.open ? "Hide notifications" : "Show notifications");
-  }
-  if (!keep) { try { localStorage.setItem("pa.sideNotesOpen", sideNotesDrop.open ? "1" : "0"); } catch (_err) { /* this time */ } }
+  const box = document.getElementById("side-notes-history");
+  if (box) box.hidden = !sideNotesDrop.open;
+  const logo = document.getElementById("side-notes-logo");
+  if (logo) logo.setAttribute("aria-expanded", String(sideNotesDrop.open));
   if (sideNotesDrop.open) {
+    sidePopEnd();
+    sidePopUnreadSet(0);
     sideNotesPin();
     sideNotesLoad();
   }
   if (typeof sideLayoutAskedSoon === "function") sideLayoutAskedSoon();
-  if (why && typeof sideTrail === "function") sideTrail(`notifications ${sideNotesDrop.open ? "pulled down" : "put up"} by ${why}`);
+  if (why && typeof sideTrail === "function") sideTrail(`notifications ${sideNotesDrop.open ? "opened" : "shut"} by ${why}`);
 }
-/* HOW FAR THEY COME DOWN, DRAGGED (the user, 2026-12-06: "这个notifications 下拉到哪里，鼠标是可以resize的"): the line at
-   their foot alone dragged up or down, kept for next time; a double click back to the share it
-   has (SIDE_NOTES_SHARE of the panel under the head). Never less than SIDE_NOTES_LEAST, nor over the panel's last
-   SIDE_NOTES_CHAT_ROOM.
-   OVER THE CHAT, NOT PUSHING IT DOWN (the user, 2026-12-06: "notification expand的时候，应该正常是把之前chat挡住，而不是直接
-   把chat的内容下移"): opened, they lie over the chat (styles.css .side-notes-slot.open) - the closed bar's room kept where
-   it was, so the chat under them never moves. */
-const SIDE_NOTES_LEAST = 120, SIDE_NOTES_CHAT_ROOM = 48, SIDE_NOTES_SHARE = 0.62, SIDE_NOTES_HEIGHT_KEY = "pa.sideNotesHeight";
-let sideNotesHeight = 0;
-try { sideNotesHeight = Number(localStorage.getItem(SIDE_NOTES_HEIGHT_KEY)) || 0; } catch (_err) { /* the share it has */ }
-function sideNotesZoom() { return parseFloat(getComputedStyle(document.documentElement).zoom) || 1; }
-/* The room under the bar's top down to the panel's foot (its page's own pixels). */
-function sideNotesRoom() {
-  const slot = document.getElementById("side-notes-slot");
-  const page = slot && slot.parentElement;
-  return slot && page ? page.clientHeight - (slot.offsetTop - page.offsetTop) : 0;
-}
-function sideNotesHeightFit(height) {
-  const room = sideNotesRoom();
-  const most = room > 0 ? Math.max(SIDE_NOTES_LEAST, room - SIDE_NOTES_CHAT_ROOM) : height;
-  return Math.round(Math.max(SIDE_NOTES_LEAST, Math.min(most, height)));
-}
-function sideNotesHeightApply() {
-  const slot = document.getElementById("side-notes-slot");
-  if (!slot) return;
-  if (!sideNotesDrop.open) { slot.style.removeProperty("--side-notes-open-h"); return; }
-  const wanted = sideNotesHeight > 0 ? sideNotesHeight : sideNotesRoom() * SIDE_NOTES_SHARE;
-  slot.style.setProperty("--side-notes-open-h", `${sideNotesHeightFit(wanted)}px`);
-}
-function sideNotesGripStart() {
-  const drop = document.getElementById("side-notes-drop");
-  const grip = document.getElementById("side-notes-grip");
-  if (!drop || !grip) return;
-  let start = null;
-  const press = (event) => {
-    if (!sideNotesDrop.open || event.button !== 0 || event.target.closest("button")) return;
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch (_err) { /* followed as it goes */ }
-    start = { y: event.clientY, height: drop.offsetHeight, moved: false };
-    event.preventDefault();
-  };
-  const move = (event) => {
-    if (!start) return;
-    const by = (event.clientY - start.y) / sideNotesZoom();
-    if (!start.moved && Math.abs(by) < 3) return;
-    start.moved = true;
-    document.body.classList.add("side-notes-sizing");
-    sideNotesHeight = sideNotesHeightFit(start.height + by);
-    sideNotesHeightApply();
-    sideNotesFollow();
-  };
-  const done = () => {
-    if (!start) return;
-    const moved = start.moved;
-    start = null;
-    document.body.classList.remove("side-notes-sizing");
-    if (!moved) return;
-    try { localStorage.setItem(SIDE_NOTES_HEIGHT_KEY, String(sideNotesHeight)); } catch (_err) { /* this time only */ }
-    if (typeof sideLayoutAskedSoon === "function") sideLayoutAskedSoon();
-  };
-  const back = (event) => {
-    if (event.target.closest("button")) return;
-    sideNotesHeight = 0;
-    try { localStorage.removeItem(SIDE_NOTES_HEIGHT_KEY); } catch (_err) { /* this time only */ }
-    sideNotesHeightApply();
-  };
-  // only the line at its foot (the user, 2026-12-06: "resize的生效区域只有最下面的那个线，而不是整个notifications这个bar都有")
-  for (const one of [grip]) {
-    if (!one) continue;
-    one.addEventListener("pointerdown", press);
-    one.addEventListener("pointermove", move);
-    one.addEventListener("pointerup", done);
-    one.addEventListener("pointercancel", done);
-    one.addEventListener("dblclick", back);
-  }
-  // The panel made smaller: never so far down the chat's box has no room.
-  window.addEventListener("resize", sideNotesHeightApply);
-}
-/* Its bar's buttons, once the panel's page is drawn (renderNotes). */
+/* Its buttons, once the panel's page is drawn (renderNotes). */
 function sideNotesDropStart() {
-  const handle = document.getElementById("side-notes-handle");
-  const auto = document.getElementById("side-notes-auto");
+  const logo = document.getElementById("side-notes-logo");
   const body = sideNotesScroller();
-  if (handle) handle.onclick = () => sideNotesOpen(!sideNotesDrop.open, "the user");
-  // THE WHOLE BAR PUTS THEM UP OR DOWN (the user, 2026-12-08: "整个bar都可以，不只是Notification那几个字"): a press
-  // anywhere on it but its auto-open button is the Notifications button's.
-  const bar = handle && handle.closest(".side-notes-bar");
-  if (bar) bar.onclick = (event) => {
-    if (event.target.closest("button")) return;
-    sideNotesOpen(!sideNotesDrop.open, "the user");
-  };
-  // OPENING BY ITSELF, ON OR OFF - A BUTTON BESIDE IT (the user, 2026-12-06: "notification是按钮放在中间，另外旁边有一个按钮，
-  // 点击之后会开启/关闭auto-expand"): a clock, struck through while off; what it does said as the pointer rests on it.
-  const autoShow = () => {
-    if (!auto) return;
-    auto.setAttribute("aria-pressed", String(sideNotesDrop.auto));
-    const words = sideWords(sideNotesDrop.auto ? "Opens by itself after 20 minutes of the chat unused - press to turn off"
-      : "Opening by itself is off - press to turn on");
-    auto.title = words;
-    auto.setAttribute("aria-label", words);
-  };
-  if (auto) {
-    autoShow();
-    auto.onclick = () => {
-      sideNotesDrop.auto = !sideNotesDrop.auto;
-      try { localStorage.setItem("pa.sideNotesAuto", sideNotesDrop.auto ? "1" : "0"); } catch (_err) { /* this time */ }
-      if (typeof sideUnusedSettle === "function") sideUnusedSettle();
-      autoShow();
-    };
-  }
+  if (logo) logo.onclick = () => sideNotesOpen(!sideNotesDrop.open, "the user");
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && sideNotesDrop.open) sideNotesOpen(false, "Esc");
+  });
+  // A CARD'S CHAT ABOUT THIS: the reference waits over the box, the notifications still shown - back to the chat only
+  // once something is sent (sideSend; the user, 2026-12-13: "先不要切回主屏幕，只有发送了才切回主屏幕").
   if (body) body.addEventListener("scroll", () => { if (body.scrollTop < 80) sideLoadEarlier(true); }, { passive: true });
   // Scrolled by the user: left where they put it.
   if (body) ["wheel", "touchstart", "keydown", "pointerdown"].forEach((kind) =>
@@ -7171,10 +6863,242 @@ function sideNotesDropStart() {
   if (SIDE_NOTES_LOG && typeof MutationObserver !== "undefined") {
     new MutationObserver(sideNotesFollow).observe(SIDE_NOTES_LOG, { childList: true, subtree: true });
   }
-  sideNotesGripStart();
-  sideNotesOpen(sideNotesDrop.open, "", true);
+  sidePopUnreadSet(sidePopUnread());
+  sideNotesOpen(false, "", true);
 }
-/* SOMETHING NEW AMONG THE NOTIFICATIONS: the bar's dot, never pulled down by itself for it. */
+
+/* A NOTIFICATION POPS FROM THE WATERMELON (the user, 2026-12-13: "有notification的时候从logo里弹出来，类似chat, 但是只持续比如
+   30s或者1分钟。然后就消失（可以弹下一个)"; "1分钟吧，要有倒计时显示还有多久消失"; "这个气泡只是看着是气泡，实际上显示的和chat
+   的一样（只是特殊标识，然后会消失)。不存在chat记录里，但是可以通过chat about this 引用之后讨论就会存在chat历史记录里"): each one
+   that comes while the panel is out stands over the chat above the watermelon for SIDE_POP_MS, drawn as the chat's
+   words are, its kind's colour at its edge and a countdown on it - only its words and Chat about this (the user: "不用，
+   就内容，和add to collection, 或者chat about this (add to collection只对recommended content有)"), no quick replies. Then
+   it goes and the next waiting pops. It is never a line of the chat; its card is in the history as ever. The pointer
+   on it holds the count. The panel put away, hidden, or the history open: none pops ("侧边栏收起时 ... 不弹，只进历史").
+   POPPED WHILE THE USER WAS AWAY (the user, 2026-12-13: "不在电脑前的时候弹出的内容，加入未读（logo显示几个未读)。然后每次展开
+   历史记录之后未读数字清零"): one whose minute went by with no key or move of the mouse anywhere in the last
+   SIDE_POP_IDLE_S (/api/side/idle, asked every SIDE_POP_ASK_MS), the pointer never on it and the panel never focused,
+   adds 1 to the watermelon's number - kept by this page till the history is opened. */
+const SIDE_POP_MS = 60000, SIDE_POP_TICK_MS = 250, SIDE_POP_ASK_MS = 5000, SIDE_POP_IDLE_S = 60;
+const SIDE_POP_UNREAD_KEY = "pa.sidePopUnread";
+const sidePop = { queue: [], now: null, left: 0, last: 0, timer: 0, seen: false, hover: false, askedAt: 0, told: new Set(),
+  ready: false };
+function sidePopUnread() {
+  try { return Math.max(0, Number(localStorage.getItem(SIDE_POP_UNREAD_KEY)) || 0); } catch (_err) { return 0; }
+}
+function sidePopUnreadSet(count) {
+  const n = Math.max(0, Number(count) || 0);
+  try { localStorage.setItem(SIDE_POP_UNREAD_KEY, String(n)); } catch (_err) { /* this page only */ }
+  const shown = document.getElementById("side-notes-logo-count");
+  if (shown) { shown.hidden = !n; shown.textContent = n > 99 ? "99+" : String(n); }
+  const logo = document.getElementById("side-notes-logo");
+  if (logo) {
+    const words = n ? `${sideWords("Notifications")} (${n})` : sideWords("Notifications");
+    logo.title = words;
+    logo.setAttribute("aria-label", words);
+  }
+}
+function sidePopQueue(row, kind, ink) {
+  if (SIDE_DRAWER_PAGE || !row || !row.id || sidePop.told.has(row.id)) return;
+  sidePop.told.add(row.id);
+  // ONE REPORT, ONE POP (the user, 2026-12-14: "为什么倒计时结束了还有这个"): the report's own card, told a second after
+  // its summary, is in the notifications only - the summary's See details opens it there.
+  // EVERY WAY A POP GOES, IN THE TRAIL (the user, 2026-12-14: "recommended content之类的都没有在chat框弹出" - one at 10:34
+  // left no word of what became of it).
+  if (sideReportWhole(row)) { sideTrail("pop: not popped - a report's own card", { note: row.id }); return; }
+  if (!sidePop.ready || sideNotesDrop.open || sidePanelAway()) {
+    sideTrail("pop: not popped", { note: row.id, ink, ready: sidePop.ready, history: sideNotesDrop.open,
+      hidden: document.hidden, putAway: sidePanelAway() && !document.hidden });
+    return;
+  }
+  sidePop.queue.push({ row, kind, ink });
+  sideTrail("pop: queued", { note: row.id, ink, showing: sidePop.now ? sidePop.now.dataset.note : "",
+    hover: sidePop.hover, left: sidePop.now ? Math.round(sidePop.left / 1000) : null, waiting: sidePop.queue.length });
+  if (!sidePop.now) sidePopNext();
+}
+/* Its words as the chat draws the agent's (sideSaidHtml), its own reply buttons taken off them; else what it is. */
+function sidePopHtml(row, kind) {
+  const { words } = sideRepliesOf(String(row.said || ""));
+  const url = String(row.url || "").trim();
+  const body = words
+    ? `<div class="notes-text chat-message">${sideSaidHtml(words)}</div>${url && !words.includes(url) ? sideContentHtml({ url }) : ""}`
+    : (row.structured ? sideStructuredHtml(row, kind) : sideContentHtml(row));
+  // WHAT A WORK HANDED, OPENED FROM THE POP TOO (the user, 2026-12-21: "为什么这里没有open instruction 按钮" - "只补打开
+  // 按钮"): the same one button as its card in the notifications (sideDeliveredCard), opening the same panel.
+  const handed = row.delivered && row.delivered.run ? sideMadeOpenHtml(String(row.delivered.run), row.delivered.items || []) : "";
+  return `<div class="side-pop-head"><span class="notes-kind">${escapeHtml(kind)}</span>
+      <span class="side-pop-left" title="${escapeHtml(sideWords("Then it closes by itself - it stays in the notifications, behind the watermelon"))}"></span>
+      <button type="button" class="side-pop-close" aria-label="${escapeHtml(sideWords("Close"))}"
+        title="${escapeHtml(sideWords("Close"))}">×</button></div>
+    ${body}
+    ${handed ? `<ul class="side-delivered">${handed}</ul>` : ""}
+    <div class="side-pop-foot">${sidePopIssue(row) ? `<button type="button" class="small secondary side-pop-details">${
+      escapeHtml(sideWords("See details"))}</button>` : ""}${sideChatAboutHtml({ kind: "card", note: String(row.id || ""),
+      title: String(row.title || words || "").slice(0, 160) })}</div>
+    <div class="side-pop-bar" aria-hidden="true"><i></i></div>`;
+}
+/* A SUMMARY OF A REPORT, ITS ISSUE (the user, 2026-12-14: "每个item 我怎么才能看详情"): each thing whole is on the report's
+   own card in the notifications. */
+function sidePopIssue(row) {
+  return row && row.daily_report && row.daily_report.link_only ? String(row.daily_report.issue || "") : "";
+}
+/* See details, or one of its things pressed: the notifications shown, at the report's card - looked for while they
+   load, then left where it is (not taken to their end). */
+function sidePopDetails(issue) {
+  sideNotesOpen(true, "See details");
+  const until = Date.now() + 4000;
+  const find = () => {
+    const at = document.querySelector(`#side-notes-body [data-report-load="${CSS.escape(issue)}"]`);
+    const card = at && at.closest(".side-msg");
+    if (card) {
+      sideNotesPinUntil = 0;
+      card.scrollIntoView({ block: "start" });
+      card.classList.add("side-report-found");
+      setTimeout(() => card.classList.remove("side-report-found"), 1600);
+      return;
+    }
+    if (Date.now() < until && sideNotesDrop.open) setTimeout(find, 150);
+  };
+  setTimeout(find, 0);
+}
+function sidePopNext() {
+  if (sidePop.now) return;
+  const next = sidePop.queue.shift();
+  if (!next) return;
+  if (!SIDE_LOG || sideNotesDrop.open || sidePanelAway()) {
+    sideTrail("pop: dropped with those waiting", { note: next.row.id, history: sideNotesDrop.open, hidden: document.hidden,
+      waiting: sidePop.queue.length });
+    sidePop.queue = [];
+    return;
+  }
+  const { row, kind, ink } = next;
+  const line = document.createElement("div");
+  line.className = `side-msg agent side-note side-pop ink-${ink}`;
+  line.dataset.note = row.id;                     // Chat about this: which card
+  const issue = sidePopIssue(row);
+  if (issue) line.dataset.issue = issue;
+  line.setAttribute("role", "status");
+  line.innerHTML = sidePopHtml(row, kind);
+  line.addEventListener("pointerenter", () => { sidePop.hover = true; sidePop.seen = true; });
+  line.addEventListener("pointerleave", () => { sidePop.hover = false; });
+  line.addEventListener("click", (event) => {
+    const on = event.target.closest ? event.target : null;
+    if (!on) return;
+    sidePop.seen = true;
+    if (on.closest(".side-pop-close")) { sidePopDone(); return; }
+    if (issue && (on.closest(".side-pop-details") || (on.closest(".side-ov-points li") && !on.closest("a")))) {
+      sidePopDetails(issue);
+      return;
+    }
+    // SAID ABOUT IN THE CHAT (the click is the chat's own, sideChatAbout): it goes, the reference over the box.
+    if (on.closest(".side-chat-about")) setTimeout(sidePopDone, 0);
+  });
+  // AT THE CHAT'S END, AS ITS NEXT MESSAGE (the user, 2026-12-14: "而是chat里的一个内容（只是时间到了会撤回)") - never kept
+  // in the chat's history; followed to the end if the chat was there.
+  const atEnd = sideNearEnd();
+  SIDE_LOG.appendChild(line);
+  if (atEnd) sideToEnd();
+  line._poppedAt = Date.now();
+  Object.assign(sidePop, { now: line, left: SIDE_POP_MS, last: Date.now(), seen: false, hover: false, askedAt: 0,
+    onScreen: false, ink });
+  sideTrail("pop: shown at the chat's end", { note: row.id, ink, atEnd, onScreen: sidePopOnScreen(line) });
+  sidePopTick();
+  sidePop.timer = setInterval(sidePopTick, SIDE_POP_TICK_MS);
+}
+/* THE CHAT'S FOOT SAYS ONE IS BELOW (the user, 2026-12-14: "↓ 1 条新推荐"): shown while the one popped is out of view,
+   pressed it is brought into view - the chat is never moved for it by itself. `line` null: hidden. */
+function sidePopBelow(line) {
+  const views = document.querySelector("#notes-page .notes-views");
+  let chip = document.getElementById("side-pop-below");
+  if (!line) { if (chip) chip.hidden = true; return; }
+  if (!views) return;
+  if (!chip) {
+    chip = document.createElement("button");
+    chip.type = "button";
+    chip.id = "side-pop-below";
+    chip.className = "side-pop-below";
+    chip.addEventListener("click", () => {
+      const now = sidePop.now;
+      sideTrail("pop: brought into view by the user", { note: now ? now.dataset.note : "" });
+      if (now) now.scrollIntoView({ block: "end" });
+      chip.hidden = true;
+    });
+    views.appendChild(chip);
+  }
+  const words = sidePop.ink === "recommendations" ? "↓ A new recommendation" : "↓ A new notification";
+  if (chip.dataset.words !== words) { chip.dataset.words = words; chip.textContent = sideWords(words); }
+  chip.hidden = false;
+}
+/* Whether any of it is within the chat's scrolled view (for the trail: a pop added below what is read is never seen). */
+function sidePopOnScreen(line) {
+  const scroll = sideScroller();
+  if (!scroll || !line.isConnected) return false;
+  const box = scroll.getBoundingClientRect(), its = line.getBoundingClientRect();
+  return its.top < box.bottom && its.bottom > box.top;
+}
+/* At the computer: a key or a move of the mouse anywhere lately (the system's own count). */
+async function sidePopPresent() {
+  try {
+    const said = await api.get("/api/side/idle");
+    if (said.idle !== null && said.idle !== undefined && Number(said.idle) < SIDE_POP_IDLE_S) sidePop.seen = true;
+  } catch (_err) { /* not known: not counted as seen */ }
+}
+function sidePopTick() {
+  const line = sidePop.now;
+  if (!line) return;
+  const now = Date.now();
+  // ITS MINUTE ONLY WHILE IT IS ON THE SCREEN (the user, 2026-12-14: one added below what was being read went unseen
+  // and was taken back): scrolled out of view, it waits, and the chat's foot says it is there (sidePopBelow).
+  const onScreen = !document.hidden && sidePopOnScreen(line);
+  sidePopBelow(onScreen ? null : line);
+  if (onScreen && !sidePop.onScreen) sideTrail("pop: on the screen - its minute runs", { note: line.dataset.note });
+  sidePop.onScreen = onScreen;
+  if (onScreen && !sidePop.hover) sidePop.left -= now - sidePop.last;   // the pointer on it holds the count
+  sidePop.last = now;
+  // SEEN ONLY WHEN IT WAS ON THE SCREEN - the panel in front is not enough.
+  if (onScreen && document.hasFocus()) sidePop.seen = true;
+  if (onScreen && !sidePop.seen && now - sidePop.askedAt >= SIDE_POP_ASK_MS) { sidePop.askedAt = now; sidePopPresent(); }
+  const left = Math.max(0, sidePop.left);
+  const seconds = Math.ceil(left / 1000);
+  const shown = line.querySelector(".side-pop-left");
+  // SAID WHAT IT COUNTS (the user, 2026-12-14: "取消时间要更明确的说倒计时是什么意思"): the time till it closes itself.
+  if (shown) shown.textContent = sideWords(`Closes in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+  const bar = line.querySelector(".side-pop-bar i");
+  if (bar) bar.style.transform = `scaleX(${left / SIDE_POP_MS})`;
+  if (left <= 0) sidePopDone();
+}
+/* Its minute gone, or shut: it goes - unseen, the watermelon's number one more - and the next pops. */
+function sidePopDone() {
+  const line = sidePop.now;
+  if (!line) return;
+  clearInterval(sidePop.timer);
+  sidePopBelow(null);
+  sideTrail("pop: gone", { note: line.dataset.note, left: Math.round(Math.max(0, sidePop.left) / 1000), seen: sidePop.seen,
+    stillInChat: line.isConnected });
+  const shownFor = Math.round((Date.now() - (line._poppedAt || Date.now())) / 1000);
+  const shut = Math.round(Math.max(0, sidePop.left) / 1000);
+  sideNoticeReaction(line.dataset.note, sidePop.seen ? "pop_seen" : "pop_unseen",
+    `on the screen ${shownFor}s; ${shut > 0 ? `shut by hand, ${shut}s left` : "its time ran out"}`);
+  sidePop.now = null;
+  if (!sidePop.seen) sidePopUnreadSet(sidePopUnread() + 1);
+  line.classList.add("side-pop-going");
+  setTimeout(() => line.remove(), 200);
+  setTimeout(sidePopNext, 260);
+}
+/* The history opened, or the panel put away: the one shown and those waiting are in the history alone. */
+function sidePopEnd() {
+  if (sidePop.now || sidePop.queue.length) sideTrail("pop: ended - the history opened or the panel put away",
+    { note: sidePop.now ? sidePop.now.dataset.note : "", waiting: sidePop.queue.length });
+  sidePop.queue = [];
+  if (!sidePop.now) return;
+  clearInterval(sidePop.timer);
+  sidePopBelow(null);
+  // Never on the screen till it went: one more on the watermelon (the history opened sets it to 0 at once).
+  if (!sidePop.seen) sidePopUnreadSet(sidePopUnread() + 1);
+  sidePop.now.remove();
+  sidePop.now = null;
+}
+/* SOMETHING NEW AMONG THE NOTIFICATIONS: never opened by itself for it (it pops, sidePopQueue). */
 sideLogs().forEach((log) => {
   new MutationObserver((changes) => {
     changes.forEach((change) => change.addedNodes.forEach((node) => {
@@ -7232,11 +7156,8 @@ function sideUnreadApply(said) {
     const on = Boolean((id && SIDE_READ.ids.has(id)) || (note && SIDE_READ.notes.has(note)));
     if (on !== node.classList.contains("side-unread-line")) node.classList.toggle("side-unread-line", on);
   });
-  // THE PULL-DOWN'S BAR: how many of the notifications are not read yet - its dot stays while any is.
-  const fresh = SIDE_READ.counts.notes || 0;
-  document.getElementById("side-notes-handle")?.classList.toggle("side-view-new", fresh > 0);
-  const count = document.getElementById("side-notes-new");
-  if (count) { count.hidden = !fresh; count.textContent = fresh ? String(fresh) : ""; }
+  // NO DOT ON THE WATERMELON FOR THESE (the user, 2026-12-13: "logo上要不要显示未读 ... 不要"): its number is only of
+  // those popped while the user was away (sidePopDone).
 }
 async function sideUnreadLook() {
   if (SIDE_READ.asking) { SIDE_READ.again = true; return; }
@@ -7264,7 +7185,6 @@ function sideReadNode(node, ids, notes) {
   });
   SIDE_READ.seen.delete(node);
   SIDE_READ.long.delete(node);
-  if (typeof sideUsed === "function" && sideViewOfLine(node) === "chat") sideUsed("read");   // read in the chat: in use
   const view = sideViewOfLine(node);
   SIDE_READ.counts[view] = Math.max(0, (SIDE_READ.counts[view] || 0) - 1);
 }
@@ -7337,73 +7257,8 @@ function sideJumpWatch() {
   }, { passive: true });
 }
 setTimeout(sideJumpWatch, 1000);
-/* BACK TO NOTIFICATIONS WHEN THE CHAT IS LEFT (the user, 2026-12-03: "如果我在用电脑，连续20min不用chat/instruction (包括没有
-   读/移动chat/instruction的东西), 自动把显示panel切回notification。这个只对side panel expand的时候生效，如果side panel是
-   collapose状态是不生效的"): Chat or Instruction shown and the panel out - SIDE_UNUSED_MS of that with nothing done in
-   it (no press, wheel, key or words typed, nothing read; the pointer only passing over it is not use) and it turns to
-   Notifications. Counted only while that holds: put away, it waits; anything done in it, it starts again. Never with
-   words in the box not sent. (At the computer or not no longer asked - see sideUnusedTick.) */
-const SIDE_UNUSED_MS = 20 * 60 * 1000, SIDE_UNUSED_TICK_MS = 30 * 1000;
-const SIDE_UNUSED = { left: 0, at: Date.now() };
-function sideUsed(why = "") {
-  if (SIDE_UNUSED.left > 0) sideUnusedSay(`set back to 0 by ${why || "?"} in ${SIDE_VIEW}, ${Math.round(SIDE_UNUSED.left / 1000)} s counted`);
-  SIDE_UNUSED.left = 0;
-}
-/* WHAT SET IT BACK, AND WHEN IT TURNED - IN THE LOG, IN A DEBUGGER BUILD ONLY (the user, 2026-12-03: "想确认到底是哪一下清零
-   的...这个可以的"): each time counted time is set back to 0, why and how much; each turn. Only where the side pages keep
-   their trail (SIDE_TRAIL_ON, /api/side/trail_on) - a released build sends and runs none of it. */
-function sideUnusedSay(what) {
-  if (typeof SIDE_TRAIL_ON === "undefined" || SIDE_TRAIL_ON !== true) return;
-  api.post("/api/side/unused_trail", { what: String(what).slice(0, 200) }).catch(() => {});
-}
-// NOT THE POINTER PASSING OVER IT (the user, 2026-12-03: "仅仅是鼠标移动到sidebar上不停止自动切换notification计时"): the panel
-// stands at the screen's edge, crossed on the way to anything there - a move over it set the count back each time, and
-// it never turned. A press, the wheel, a key or words typed are its use.
-// PUTTING IT AWAY OR BRINGING IT BACK IS NOT ITS USE (the user, 2026-12-03: "collapose/extend 侧边栏，不取消计时，只是collapose
-// 状态的时间不计入计时"): a press on its » / « tab leaves the count as it is.
-["pointerdown", "wheel", "keydown", "input"].forEach((kind) => document.addEventListener(kind, (event) => {
-  if (event.target && event.target.closest && event.target.closest("#notes-close")) return;
-  sideUsed(kind);
-}, { passive: true, capture: true }));
-// (No "scroll": the panel scrolls itself as something comes - the wheel and the scroll bar pressed are the user's.)
-// COUNTED AT THE COMPUTER OR NOT (the user, 2026-12-03: "这个是不是太严格了。要不不要这个设定吧"): a minute without a key
-// or a move, reading, stopped the count - it is counted whenever the panel is out on Chat or Instruction.
-// THE TIME OUT, AND ONLY IT (sideUnusedSettle): the time since the count was last brought up to date is added only if the
-// panel stood out on Chat or Instruction then - brought up to date at each tick and whenever it is put away or brought
-// back (sidePeeking) or hidden or shown, so a stretch put away is never counted and the count is kept across it.
-let sideUnusedCounting = null;
-function sideUnusedNow() {
-  // NOT WHILE THEY ARE PULLED DOWN, NOR WITH OPENING BY ITSELF TURNED OFF (the bar's box; 2026-12-06: "可以关掉").
-  return Boolean(SIDE_LOG) && sideNotesDrop.auto && !sideNotesDrop.open && !sidePanelAway();
-}
-function sideUnusedSettle() {
-  try {
-    const now = Date.now();
-    if (sideUnusedCounting) SIDE_UNUSED.left += now - SIDE_UNUSED.at;
-    SIDE_UNUSED.at = now;
-    sideUnusedCounting = sideUnusedNow();
-  } catch (_err) { /* called while the page is still being read, before the count stands: nothing to settle */ }
-}
-document.addEventListener("visibilitychange", sideUnusedSettle);
-async function sideUnusedTick() {
-  sideUnusedSettle();
-  if (!sideUnusedCounting) return;
-  if (SIDE_UNUSED.left < SIDE_UNUSED_MS) return;
-  if (String(document.getElementById("side-input")?.value || "").trim()) return;   // words not sent: left as it is
-  sideUnusedSay(`turned to Notifications (pulled down) from ${SIDE_VIEW} after ${Math.round(SIDE_UNUSED.left / 60000)} min unused`);
-  SIDE_UNUSED.left = 0;
-  sideAutoTurn();
-}
-/* TURNED, SEEN TO TURN (the user, 2026-12-03: "自动切回要加个动画好了"): the notifications pulled down, sliding in from
-   the bar - at once where motion is turned down. */
-function sideAutoTurn() {
-  sideNotesOpen(true, "the chat unused");
-  const drop = document.getElementById("side-notes-drop");
-  if (!drop || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  drop.classList.add("side-notes-dropping");
-  setTimeout(() => drop.classList.remove("side-notes-dropping"), 1200);
-}
-sideEvery(sideUnusedTick, SIDE_UNUSED_TICK_MS);
+/* NO TURNING TO THE NOTIFICATIONS BY ITSELF ANY MORE: their pull-down is gone (2026-12-13, sideNotesOpen) - each
+   one pops from the watermelon as it comes, so the chat left unused for 20 minutes opens nothing. */
 
 /* PRESSED, READ - however it stands. */
 document.addEventListener("pointerdown", (event) => {
@@ -7497,7 +7352,7 @@ function sideShowPast(said) {
     if (meta.origin === "compacted") { sideCompacted(one); continue; }
     // SAID BY THE APPLICATION IN THE USER'S PLACE - a work's hand-over, a screen card approved later: one grey line,
     // never their own blue (the user, 2026-11-30: "是不是用暗色gray, 说收到XX什么的，就一个message就行").
-    if (["work_handover", "screen_approved", "command_approved"].includes(meta.origin)) { sideAppLine(one); continue; }
+    if (["work_handover", "screen_approved", "command_approved", "browser_approved"].includes(meta.origin)) { sideAppLine(one); continue; }
     if (!(one.role === "user" || one.role === "assistant") || !String(one.content || "").trim()) continue;
     if (meta.queued && [...sideChat.queue.values()].some((held) => held.id === one.id)) continue;   // over the box
     sideChat.used = true;
@@ -7509,9 +7364,6 @@ function sideShowPast(said) {
     line.dataset.id = one.id;
     line._json = one;
     line._followups = asked.get(one.id) || [];
-    if (one.role === "assistant" && ((meta.reactions || []).length || meta.bad_content || meta.good_content)) {
-      sideReactDraw(line, meta.reactions || [], Boolean(meta.bad_content), Boolean(meta.good_content));
-    }
     if (one.role === "assistant") line.dataset.message = one.id;
     if (one.role === "user") sideFilesShown(line, meta.attachments || [], true);   // its pictures once near the view
     if (one.role === "user" && meta.about) sideAboutLabel(line, meta.about);      // the card it was said about
@@ -7525,7 +7377,7 @@ function sideShowPast(said) {
 
 /* SCROLLED TO THE TOP, THE STRETCH BEFORE IT - the chat kept where it was read. */
 async function sideLoadEarlier(notes = false) {
-  // EACH ITS OWN HISTORY: the notifications' back from their oldest (their pull-down scrolled up), the chat's from its.
+  // EACH ITS OWN HISTORY: the notifications' back from their oldest (their history scrolled up), the chat's from its.
   const oldest = notes ? sideChat.notesOldest : sideChat.oldest;
   const earlier = notes ? sideChat.notesEarlier : sideChat.earlier;
   if (sideChat.loadingEarlier || !earlier || !oldest) return;
@@ -7562,7 +7414,7 @@ const SIDE_FAR_MS = 200;
 let sideFarTimer = 0;
 function sideScroller() { return document.querySelector("#notes-page .notes-scroll"); }
 /* HOW WIDE THE CHAT'S SCROLLBAR IS, as --side-bar-w (the user, 2026-12-08: "还在输入框上面，只是不要像之前一样挡住右侧的
-   拉动条"): the chat window's tab above the box stands left of it (styles.css .side-chat-pop). Measured on a scroller of its
+   拉动条"): the watermelon above the box stands left of it (styles.css .side-notes-logo). Measured on a scroller of its
    own, always scrolling, so the width is the same whether the chat scrolls yet or not; inside #notes-page, as the panel
    hides any other child of the body. */
 function sideBarWidth() {
@@ -7729,70 +7581,9 @@ function sideLazyPicture(picture, address, later = false) {
   sideLazySeen.observe(picture);
 }
 
-/* SEARCHED, AS WECHAT SEARCHES A CHAT (the user, 2026-11-17: "要支持搜索功能，可以做exact match找到之前的聊天内容并且
-   display in chat context"): the messages with the words, exactly, the newest first; pressed, the chat goes to it,
-   what was said round it drawn - from before it on, scrolled either way. */
-let sideSearchTimer = 0;
-function sideSearchOpen(open) {
-  const box = $("#side-search");
-  if (!box) return;
-  box.hidden = !open;
-  $("#side-search-open")?.setAttribute("aria-pressed", String(open));
-  if (open) $("#side-search-input")?.focus();
-  else { const hits = $("#side-search-hits"); if (hits) hits.innerHTML = ""; }
-}
-function sideSearchTyped() {
-  clearTimeout(sideSearchTimer);
-  sideSearchTimer = setTimeout(async () => {
-    const words = String($("#side-search-input")?.value || "").trim();
-    const hits = $("#side-search-hits");
-    if (!hits) return;
-    if (!words) { hits.innerHTML = ""; return; }
-    let said;
-    try { said = await api.get(`/api/side/search?q=${encodeURIComponent(words)}`); } catch (_err) { return; }
-    // THE NOTIFICATIONS' TOO, EACH SAID TO BE ONE (the user, 2026-12-08: "能不能都有效"): pressed, they are pulled down at it.
-    hits.innerHTML = (said.hits || []).map((one) => `<button type="button" class="side-search-hit" data-hit="${escapeHtml(one.id)}"
-        data-hit-view="${one.view === "notes" ? "notes" : "chat"}">
-        <span class="side-search-who">${one.view === "notes" ? `<span class="side-search-where">${escapeHtml(sideWords("Notifications"))}</span> · ` : ""}${
-          escapeHtml(one.role === "user" ? "You" : (sideAgent.name || "Agent"))} · ${escapeHtml(notesAt(one.created_at))}</span>
-        <span class="side-search-words chat-message">${escapeHtml(one.before)}<mark>${escapeHtml(one.found)}</mark>${escapeHtml(one.after)}</span></button>`).join("")
-      || `<p class="side-search-none">${escapeHtml("Nothing found")}</p>`;
-  }, 250);
-}
-async function sideJumpTo(id) {
-  if (!SIDE_LOG || !id) return;
-  const find = () => SIDE_LOG.querySelector(`[data-id="${CSS.escape(String(id))}"]`);
-  // LET GO OF, FAR ABOVE (sideFarTidy): drawn again where it was, first.
-  const held = SIDE_LOG.querySelector(`.side-unloaded[data-unloaded-id="${CSS.escape(String(id))}"]`);
-  if (held) sideRedraw(held);
-  let line = find();
-  if (!line) {
-    try {
-      const said = await api.get(`/api/side/conversation?around=${encodeURIComponent(id)}`
-        + (sideChat.oldest ? `&before=${encodeURIComponent(sideChat.oldest)}` : ""));
-      sideShowPast(said);
-      if (said.from) sideChat.oldest = said.from;
-      sideChat.earlier = Boolean(said.earlier);
-    } catch (_err) { return; }
-    line = find();
-  }
-  if (!line) return;
-  line.scrollIntoView({ block: "center" });
-  // The small screen over the top of the chat (side-board.js): the hit in the middle of what is left below it.
-  const board = document.getElementById("side-board");
-  const scroller = line.closest(".notes-scroll");
-  if (board && !board.hidden && scroller) {
-    const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-    const below = board.getBoundingClientRect().bottom, end = scroller.getBoundingClientRect().bottom;
-    const at = line.getBoundingClientRect();
-    scroller.scrollTop += ((at.top + at.height / 2) - (below + end) / 2) / zoom;
-  }
-  line.classList.add("side-found");
-  setTimeout(() => line.classList.remove("side-found"), 2400);
-}
-/* A SEARCH'S HIT AMONG THE NOTIFICATIONS (the user, 2026-12-08: "能不能都有效"): they are pulled down, their history
+/* A SEARCH'S HIT AMONG THE NOTIFICATIONS (the user, 2026-12-08: "能不能都有效"): their history is opened and
    loaded, the stretch around it brought in when it is further back, and it is shown in the middle of them, marked as a
-   hit of the chat is (sideJumpTo) - never taken to their end meanwhile (sideNotesPin let go). */
+   a hit is - never taken to their end meanwhile (sideNotesPin let go). */
 async function sideJumpToNote(id) {
   if (!SIDE_NOTES_LOG || !id) return;
   if (!sideNotesDrop.open) sideNotesOpen(true, "a search's hit");
@@ -7834,7 +7625,7 @@ const SIDE_HAN_MS = 55;
 function sideTypeOut(line) {
   if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, { acceptNode: (node) =>
-    node.parentElement && node.parentElement.closest(".side-extras, .side-note-head, .side-react-row, button")
+    node.parentElement && node.parentElement.closest(".side-extras, .side-note-head, button")
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
   const parts = [];
   while (walker.nextNode()) parts.push(walker.currentNode);
@@ -7847,98 +7638,23 @@ function sideTypeOut(line) {
   line.classList.add("side-typing");
   let at = 0;
   let bit = 0;
-  const scroll = document.querySelector("#notes-page .notes-scroll");
+  // FOLLOWED IN ITS OWN LIST ONLY, AND ONLY WHILE THAT IS READ AT ITS END (the user, 2026-12-15: a pop taller than the
+  // screen "不能上翻（会被强制拉下来)"): a notification come now is written a word at a time into the notifications'
+  // history behind the watermelon - and each word took the CHAT to its end whenever it stood within 120 px of it, the
+  // fifteen seconds a long summary takes: a wheel's step up pulled straight back. The chat's line follows the chat while
+  // it is at its end (sideChat.atEnd: let go by the user's first step up); the history's, the history, while open.
+  const inNotes = Boolean(SIDE_NOTES_LOG && SIDE_NOTES_LOG.contains(line));
   const step = () => {
     while (at < queue.length && bit >= queue[at].bits.length) { at += 1; bit = 0; }
     if (at >= queue.length) { line.classList.remove("side-typing"); return; }
     const said = queue[at].bits[bit];
     queue[at].node.textContent += said;
     bit += 1;
-    if (scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120) sideToEnd();
+    if (inNotes) { if (sideNotesDrop.open && sideNotesNearEnd()) sideNotesToEnd(); }
+    else if (sideChat.atEnd) sideToEnd();
     setTimeout(step, han.test(said) ? SIDE_HAN_MS : SIDE_WORD_MS);
   };
   step();
-}
-
-/* QUICK REACTIONS, AS SLACK HAS THEM (the user, 2026-11-17: "agent的每个回复，有一个快速emoji功能，代表用户对这个的反应（里面有
-   emoji代表good content和bad content)"): under each thing the agent said, those given, and a face to add one. */
-// Expressions only ("emoji 只是用户的expression"); whether it was good or bad content is its own pair of thumbs beside
-// them (the user, 2026-11-20: "所有content, good 和bad 都放在快速栏，(大拇指和倒拇指)， 其它的是emoji").
-const SIDE_REACTIONS = [["\u2764\uFE0F", "Heart"], ["\u{1F602}", "Laughing"],
-  ["\u{1F62E}", "Surprised"], ["\u{1F622}", "Sad"], ["\u{1F914}", "Thinking"], ["\u{1F389}", "Celebrating"]];
-const SIDE_REACT_FACE = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.4 9.4c.7 1 1.6 1.5 2.6 1.5s1.9-.5 2.6-1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="6" cy="6.6" r=".8" fill="currentColor"/><circle cx="10" cy="6.6" r=".8" fill="currentColor"/></svg>`;
-/* BAD CONTENT AS A MARK, NOT WORDS (the user, 2026-11-17: "bad content也用一个logo"): a thumb down, said by its title. */
-const SIDE_BAD_MARK = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.2 9.6H3.4a1.2 1.2 0 0 1-1.2-1.4l.8-4.3A1.3 1.3 0 0 1 4.3 2.8h5.5v6.6L7.6 13.4a1 1 0 0 1-1.8-.5zM9.8 2.8h2.6a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H9.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
-/* GOOD CONTENT, ITS THUMB UP (the user, 2026-11-20: "good 和bad是代表好推送和坏推送"). */
-const SIDE_GOOD_MARK = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M9.8 6.4h2.8a1.2 1.2 0 0 1 1.2 1.4l-.8 4.3a1.3 1.3 0 0 1-1.3 1.1H6.2V6.6l2.2-4a1 1 0 0 1 1.8.5zM6.2 13.2H3.6a1 1 0 0 1-1-1V7.6a1 1 0 0 1 1-1h2.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
-function sideReactHtml(given, bad = false, good = false) {
-  // TAKEN AWAY (the user, 2026-11-22: "你那个emoji, thum up and down 取消"): quick replies say it instead (sideCardQuickHtml).
-  if (!SIDE_REACTIONS_SHOWN) return "";
-  const named = new Map(SIDE_REACTIONS);
-  // A thumbs up given before the thumbs had their own buttons: good content.
-  good = good || (given || []).includes("\u{1F44D}");
-  return `<div class="side-react-row">${(given || []).filter((one) => named.has(one)).map((one) => `<button type="button"
-      class="side-react-chip" data-react="${escapeHtml(one)}" aria-pressed="true" title="${escapeHtml(named.get(one))}">${one}</button>`).join("")}
-    <span class="side-react-tools"><button type="button" class="side-react-add" aria-label="${escapeHtml("React")}"
-      title="${escapeHtml("React")}">${SIDE_REACT_FACE}</button><button type="button" class="side-good"
-      aria-pressed="${good && !bad ? "true" : "false"}" title="${escapeHtml("Good content")}"
-      aria-label="${escapeHtml("Good content")}">${SIDE_GOOD_MARK}</button><button type="button" class="side-bad"
-      aria-pressed="${bad ? "true" : "false"}" title="${escapeHtml("Bad content")}" aria-label="${escapeHtml("Bad content")}">${SIDE_BAD_MARK}</button></span></div>`;
-}
-const SIDE_REACTIONS_SHOWN = false;
-function sideReactDraw(line, given, bad = line._bad, good = line._good) {
-  if (!SIDE_REACTIONS_SHOWN) { line.querySelector(":scope > .side-react-row")?.remove(); return; }
-  line._reactions = [...(given || [])];
-  line._bad = Boolean(bad);
-  line._good = Boolean(good) && !line._bad;
-  const row = line.querySelector(":scope > .side-react-row");
-  if (row) row.outerHTML = sideReactHtml(line._reactions, line._bad, line._good);
-  else line.insertAdjacentHTML("beforeend", sideReactHtml(line._reactions, line._bad, line._good));
-}
-function sideReactPick(button) {
-  document.querySelector(".side-react-pick")?.remove();
-  const line = button.closest(".side-msg");
-  if (!line) return;
-  const pick = document.createElement("div");
-  pick.className = "side-react-pick";
-  pick.innerHTML = SIDE_REACTIONS.map(([one, what]) => `<button type="button" data-pick="${escapeHtml(one)}"
-    title="${escapeHtml(what)}" aria-label="${escapeHtml(what)}">${one}</button>`).join("");
-  button.closest(".side-react-row").appendChild(pick);
-  pick.addEventListener("click", (event) => {
-    const chosen = event.target.closest("[data-pick]");
-    if (!chosen) return;
-    event.stopPropagation();
-    pick.remove();
-    sideReact(line, chosen.dataset.pick, !(line._reactions || []).includes(chosen.dataset.pick));
-  });
-}
-/* BAD CONTENT, A PRESS (the user, 2026-11-17: "要在emoji旁边加一个快速的bad content"): learned from, as the emoji are. */
-async function sideBad(line, on) {
-  sideReactDraw(line, line._reactions || [], on, on ? false : line._good);
-  try {
-    await api.post("/api/side/react", { id: line.dataset.id || line.dataset.message || "", note: line.dataset.note || "",
-      bad: true, on });
-  } catch (_err) { /* shown; kept the next time */ }
-}
-/* GOOD CONTENT, A PRESS (2026-11-20): the thumb up - the thumb down taken off, as the desktop keeps them. */
-async function sideGood(line, on) {
-  sideReactDraw(line, (line._reactions || []).filter((one) => one !== "\u{1F44D}"), on ? false : line._bad, on);
-  try {
-    await api.post("/api/side/react", { id: line.dataset.id || line.dataset.message || "", note: line.dataset.note || "",
-      good: true, on });
-    if (!on && (line._reactions || []).length !== (line._reactions || []).filter((one) => one !== "\u{1F44D}").length) {
-      await api.post("/api/side/react", { id: line.dataset.id || line.dataset.message || "", note: line.dataset.note || "",
-        emoji: "\u{1F44D}", on: false });
-    }
-  } catch (_err) { /* shown; kept the next time */ }
-}
-async function sideReact(line, emoji, on) {
-  const now = (line._reactions || []).filter((one) => one !== emoji);
-  sideReactDraw(line, on ? [...now, emoji] : now);
-  try {
-    await api.post("/api/side/react", { id: line.dataset.id || line.dataset.message || "", note: line.dataset.note || "",
-      emoji, on });
-  } catch (_err) { /* shown; kept the next time */ }
 }
 
 /* SUMMARISED, AS CLAUDE'S CLI SAYS IT (the user, 2026-11-17: "总结这个用claude cli 一样的显示，不作为一个notification提醒用户，
@@ -7982,7 +7698,8 @@ function sidePastNote(one) {
   const meta = one.metadata || {};
   if (!SIDE_LOG || !meta.notification_id) return;
   if (sideInLogs(".side-note").some((node) => node.dataset.note === meta.notification_id)) return;
-  const ink = { "Summaries": "summaries", "Overview": "summaries", "Report": "summaries", "Recommended content": "recommendations", "Heads up": "headsup", "Needs you": "needs" }[meta.category]
+  const ink = { "Summaries": "summaries", "Overview": "summaries", "Report": "summaries", "Recommended content": "recommendations", "Heads up": "headsup", "Needs you": "needs",
+    "Agent chat": "agentchat" }[meta.category]
     || "notifications";
   // KEPT BEFORE ITS PARTS WERE (2026-11-16: "recommendation content怎么都变成untitled了"): its words as they were said
   // then - the message itself, its first line (for the model) left out.
@@ -7996,10 +7713,10 @@ function sidePastNote(one) {
   line.dataset.time = notesAt(one.created_at);   // under it, as every other message's
   line.innerHTML = notesCard({ id: meta.notification_id, at: one.created_at, why: meta.why || "",
     title: meta.title || "", detail: meta.words || "", url: meta.url || "", said: meta.said || spoken,
-    rules: meta.rules || [], reactions: meta.reactions || [], bad: Boolean(meta.bad_content),
+    rules: meta.rules || [],
     // ITS QUICK REPLIES STAY UNTIL IT IS ANSWERED (the user, 2026-11-23: "所有reminder, recommendation都有快速回复按钮"):
     // answered = a reply in its own thread (routes.py chat_reply_only keeps "thread" on the message).
-    good: Boolean(meta.good_content), answered: Boolean(meta.thread),
+    answered: Boolean(meta.thread),
     // answered on another card, or asked again in a newer one (2026-11-24): said so, no buttons (sideAnsweredElsewhere)
     answered_elsewhere: meta.answered_elsewhere || null, folded_under: meta.folded_under || null, ended: meta.ended || null,
     report: Array.isArray(meta.report_groups) ? meta.report_groups : null,
@@ -8017,12 +7734,6 @@ function sidePastNote(one) {
     meta.category || "");
   sideFoldHead(line, { id: meta.notification_id, title: meta.title || "", said: meta.said || spoken, detail: meta.words || "",
                        structured: meta.structured && typeof meta.structured === "object" ? meta.structured : null });
-  // Told before, it may be kept all the same (agent/collection.py; the user, 2026-11-22: "每个message都可以add to collection").
-  sideCollectAdd(line, { id: meta.notification_id, title: meta.title || "", detail: meta.said || meta.words || spoken,
-    url: meta.url || "" });
-  line._reactions = [...(meta.reactions || [])];
-  line._bad = Boolean(meta.bad_content);
-  line._good = Boolean(meta.good_content);
   sideInsert(line, one.created_at);
   // ITS THREAD AS IT WAS (sideThreadRestore): what was said about it, and about each thing of it.
   if (meta.thread) sideThreadRestore(line, String(meta.thread));
@@ -8128,17 +7839,10 @@ function sideQueueOut(ones, since) {
 
 async function sideSend(text) {
   const files = sideFilesSent();
-  // WHAT THE SMALL SCREEN HOLDS, DRAWN ON, goes with it (side-board.js) - not with a reply to one that waits.
-  let board = { ids: [], shown: [], words: "" };
-  if (!sideChat.replyTo && typeof sideBoardForMessage === "function") {
-    try { board = await sideBoardForMessage(); } catch (err) { toast(err.message, "error"); }
-  }
-  files.ids.push(...board.ids);
-  files.shown.push(...board.shown);
-  if (board.words) text = text ? `${text}
-
-${board.words}` : board.words;
   if (!text && !files.ids.length) return;
+  // SENT WHILE THE NOTIFICATIONS SHOW, BACK TO THE CHAT (the user, 2026-12-13: "chat about this选中之后，先不要切回主屏幕，
+  // 只有发送了才切回主屏幕"): what was said is seen where it goes.
+  if (sideNotesDrop.open) sideNotesOpen(false, "a message sent");
   // A REPLY TO ONE THAT WAITS (its Reply pressed): said in the chat, and given to it - as its own box gave it.
   if (sideChat.replyTo && text) {
     const { id, action } = sideChat.replyTo;
@@ -8149,13 +7853,6 @@ ${board.words}` : board.words;
     return;
   }
   sideChat.used = true;
-  // WHAT THE USER MARKED ON THE PICTURE goes with what they say (side-visual.js) - shown with it, so what
-  // the agent is told is what they see; the marks then cleared.
-  const marked = typeof sideMarksSaid === "function" ? sideMarksSaid() : "";
-  if (marked) {
-    text = text ? `${text}\n\n${marked}` : marked;
-    sideMarksClear();
-  }
   // ABOUT A CARD (Chat about this): sent with it, shown over the message, the reference let go.
   const about = sideChat.about;
   if (about) sideChatAbout(null);
@@ -8249,6 +7946,9 @@ const SIDE_STEP_WORDS = {
   search_messages: "Searching messages", extension_link: "Finding the extension's link",
   // NOT ITS TOOL'S NAME (the user, 2026-11-27: the line said "waiting for user", read as the chat waiting for them).
   waiting_for_user: "Checking what waits for you", search_context: "Searching what it saw",
+  // THE MODEL'S OWN TOOLS (the user, 2026-12-17: seventeen look-ups on the web, the line saying "Thinking… 44s" alone).
+  WebSearch: "Searching the web", WebFetch: "Reading a page", Read: "Reading", Grep: "Looking through files",
+  Glob: "Looking for files", read_found: "Reading what it found",
 };
 function sideStepWords(step) {
   const tool = String((step && step.tool) || "");
@@ -8256,13 +7956,18 @@ function sideStepWords(step) {
   const about = String((step && step.about) || "").trim();
   return about ? `${said}: ${about.length > 40 ? `${about.slice(0, 39)}…` : about}` : said;
 }
+/* WHAT IT DOES IN PLACE OF "Thinking…", and for how long (the user, 2026-12-17: "把 "Thinking... 44s" 换成"正在查 ChatGPT 的记忆怎
+   么做"" - "这个可以"): nothing known of it, it thinks. */
+function sideThinkingSaid(line, since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  return line.dataset.doing ? `${line.dataset.doing} · ${seconds}s` : `${sideWords("Thinking…")} ${seconds}s`;
+}
 function sideThinking(line, since = Date.now()) {
   if (!line) return;
   const at = Number(since) || Date.now();
   let every = null;
   const say = () => {
     if (!line.isConnected || !line.classList.contains("working")) { clearInterval(every); return; }
-    const doing = line.dataset.doing ? ` · ${line.dataset.doing}` : "";
     let words = line.querySelector(":scope > .side-thinking-words");
     if (!words) {
       line.textContent = "";
@@ -8270,7 +7975,7 @@ function sideThinking(line, since = Date.now()) {
       words.className = "side-thinking-words";
       line.appendChild(words);
     }
-    words.textContent = `${sideWords("Thinking…")} ${Math.max(0, Math.floor((Date.now() - at) / 1000))}s${doing}`;
+    words.textContent = sideThinkingSaid(line, at);
     sideStopMark(line);
   };
   every = setInterval(say, 1000);
@@ -8390,6 +8095,21 @@ async function sideTurn(turn) {
   if (state.state === "running" && Array.isArray(state.steps) && state.steps.length) {
     line.dataset.doing = sideStepWords(state.steps[state.steps.length - 1]);
   }
+  if (state.state === "running" && state.quick) {
+    // THE QUICK VOICE'S WORDS FIRST, TILL THE ANSWER IS WHOLE (agent/two_speed.py `_quick_first`; the user, 2026-12-17:
+    // "可以先显示它，完整答案好了再替换"): under them what is being done, for how long, and its X; the answer then written
+    // into the same line.
+    if (line._quick !== state.quick) {
+      line._quick = state.quick;
+      sideWrite(line, sideRepliesOf(state.quick).words, "quick-first", false);
+      if (!sideInThread(line)) sideToEnd();
+    }
+    sideThinkingTail(line, state.started ? state.started * 1000 : Date.now());
+    const tail = line.querySelector(":scope > .side-thinking-tail");
+    if (tail && !line.querySelector(":scope > .side-stop")) sideStopMark(line);
+    sideRunningToEnd(line);
+    return;
+  }
   if (state.state === "running") {
     // ITS FIRST WORDS ONCE THEY MAKE SENSE (2026-11-18: a reply shown as its first letter alone, "I", under its
     // buttons): "Looking into it…" until a few words have come, then the reply as it is written.
@@ -8422,7 +8142,7 @@ async function sideTurn(turn) {
   } else line.remove();                            // nothing to add, or taken up with the next message
   if (!sideInThread(line)) sideToEnd();
 }
-/* STILL THINKING, SAID UNDER ITS WORDS: "Thinking… 42s · what it does" - the same count as before its words came
+/* STILL THINKING, SAID UNDER ITS WORDS (sideThinkingSaid) - the same count as before its words came
    (sideThinking), gone with the line's words once its answer is whole (sideWrite writes it anew). */
 function sideThinkingTail(line, since) {
   if (!line || !line.isConnected) return;
@@ -8435,8 +8155,7 @@ function sideThinkingTail(line, since) {
   }
   const say = () => {
     if (!tail.isConnected) { clearInterval(line._thinkingEvery); line._thinkingEvery = null; return false; }
-    const doing = line.dataset.doing ? ` · ${line.dataset.doing}` : "";
-    tail.textContent = `${sideWords("Thinking…")} ${Math.max(0, Math.floor((Date.now() - line._thinkingSince) / 1000))}s${doing}`;
+    tail.textContent = sideThinkingSaid(line, line._thinkingSince);
     return true;
   };
   clearInterval(line._thinkingEvery);
@@ -8556,6 +8275,8 @@ function notesListen() {
   line.addEventListener("notes", () => { loadNotes(); sideCalendarAgain(); });
   // WHAT WAITS FOR THE USER'S CLICK CHANGED (app.py `_action_requested`, the watch on what is pending): the tab's count.
   line.addEventListener("actions", () => sideActionsLoad());
+  // ANOTHER AVATAR CHOSEN (app.py, "character.changed"): its face and name in the chat, and on the notifications' button.
+  line.addEventListener("character", () => sideAgentFace());
   // AN ACHIEVEMENT MET (agent/achievements.py; the user, 2026-12-03: "会解锁成就（变亮），并且会弹框"): its popup, once
   // (achievements.js) - and those waiting while the panel was put away, as it is opened.
   line.addEventListener("achievements", () => { if (typeof achievementsPopups === "function") achievementsPopups(); });
@@ -8568,11 +8289,25 @@ function notesListen() {
     if ($("#side-drawer-ongoing .side-ongoing-list") && sideDrawerNow === "ongoing") sideOngoingList();
     else sideOngoingLoad();
     sideTasksLoad();                               // a task's button: its dot, or gone once it ended
-    if (said.said && said.message && (!said.conversation || said.conversation === sideChat.id)
-        && !SIDE_LOG.querySelector(`[data-id="${CSS.escape(String(said.message))}"]`)) {
-      const told = sideSay("agent", String(said.said));
+    // A ROUTINE'S WORD IS THE NOTIFICATIONS' (chat_work.py _in_chat; the user, 2026-12-18): drawn there once their
+    // history is loaded - till then it comes with it (sideNotesLoad).
+    const inNotes = Boolean(said.conversation) && said.conversation === sideChat.notesId;
+    const kept = `[data-id="${CSS.escape(String(said.message || ""))}"]`;
+    if (said.said && said.message && (!said.conversation || said.conversation === sideChat.id || (inNotes && sideChat.notesLoaded))
+        && !SIDE_LOG.querySelector(kept) && !(SIDE_NOTES_LOG && SIDE_NOTES_LOG.querySelector(kept))) {
+      let told = null;
+      sideLineView = inNotes ? "notes" : "";
+      try { told = sideSay("agent", String(said.said)); } finally { sideLineView = ""; }
       if (told) { told.dataset.id = said.message; told._workSaid = String(said.said); sideOngoingLink(told, said.work, said.opens); }
     }
+  });
+  // A SYSTEM NOTIFICATION PRESSED (app.py open_note; the user, 2026-12-18: "点它就打开侧栏，并跳到通知页里那张卡片"): the
+  // notifications shown, at its card - not found, at their end.
+  line.addEventListener("open_note", (event) => {
+    let said = {};
+    try { said = JSON.parse(event.data); } catch (_err) { said = {}; }
+    if (said.message) sideJumpToNote(String(said.message));
+    else if (!sideNotesDrop.open) sideNotesOpen(true, "a system notification");
   });
   // AN ANSWER SAID, COUNTING DOWN - OR DONE, OR STOPPED (agent/work/waiting_items.py; the user, 2026-11-24).
   line.addEventListener("held_answer", (event) => {
@@ -8614,15 +8349,6 @@ function notesListen() {
     // Its keys pressed while it is pinned: the keys to the chat's box (ui/desktop.py _keys_to_the_side_chat).
     if (said.focus) setTimeout(() => sideKeysHome(), 0);
   });
-  // THE SCREEN MARKED UP, SENT FROM THE OVERLAY (ui/annotate.py): its picture with the words, as a message of the user's.
-  line.addEventListener("annotated", (event) => {
-    let said = {};
-    try { said = JSON.parse(event.data); } catch (_err) { said = {}; }
-    if (!said.file || !said.file.id) return;
-    sideFiles.push(Object.assign({ picture: true }, said.file));
-    if (typeof sideFilesDraw === "function") sideFilesDraw();
-    sideSend(String(said.text || "").trim() || "Look at what I marked on the screen.");
-  });
   // THE INSTRUCTIONS OF WHAT WAS HANDED OVER, HERE AS A PAGE (ui/desktop.py _show_handed_note; the user, 2026-11-22).
   // WHY NO PICTURE WENT, WITH THE LINE AT ONCE (2026-11-25: it came seconds after the line). The picture itself is told
   // only once the agent looked at it (the user, 2026-12-12: "发出时不显示截图，只在 agent 看了以后才补上" - api/routes.py).
@@ -8639,13 +8365,6 @@ function notesListen() {
     // again what it had kept): only one told in the last few seconds opens.
     if (said.at && Date.now() / 1000 - Number(said.at) > 15) return;
     if (said.note) sideHandedPane(said.note);
-  });
-  // A PART OF THE SCREEN CUT OUT FOR THE SMALL SCREEN (ui/desktop.py _snip_into_the_board): taken in, or why not said.
-  line.addEventListener("board", (event) => {
-    let said = {};
-    try { said = JSON.parse(event.data); } catch (_err) { said = {}; }
-    if (said.error) { toast(said.error, "error"); return; }
-    if (typeof sideBoardInbox === "function") sideBoardInbox();
   });
   // THE AGENT HAS THE SCREEN (agent/screen_control.py; the user, 2026-11-18: "sidebar边框红色不断闪烁"): the panel's edge
   // flashing red while it does, a line across its top saying how to take it back; each step it says, a message of its
@@ -8980,7 +8699,8 @@ function sideControlStep(run, words, at, id, output) {
 /* THE AGENT'S QUESTION WHILE IT HAS THE SCREEN (agent/screen_control.py ask; the user, 2026-11-29: "如果一定要停，可以给我弹出
    一个问题 ... 我按了回车就继续"; "允许他给多个选择（类似claude的主动询问功能, 也允许我手动输入答案"; "可以临时开一个panel做这个，
    就和claude cli一样"; "不需要时间了吧，一直放着就行"): in place of the box while it waits, as Claude's CLI asks - the question,
-   why, its choices (the recommended one marked, Enter takes the one marked: ↑ ↓ or 1-4 move it), the user's own words
+   why, its choices (none marked recommended - the user, 2026-12-21: "所有弹出框，都不要recommended"; Enter takes the one
+   chosen - the first, or the agent's `pick` - ↑ ↓ or 1-4 move it), the user's own words
    (Enter sends them), Esc skips the step, and STOP - a press of its own button alone ("固定按键or鼠标，有一个就行"), never
    reached by Enter. Meanwhile the user's hands are theirs. Answered here alone (POST /api/side/control/answer, a person's
    press); the question and the answer are steps of this time's folding block. -- */
@@ -8996,7 +8716,7 @@ function sideAskDraw(asking) {
   }
   if (sideAsk.now && sideAsk.now.id === asking.id && panel) return;
   sideAsk.now = asking;
-  sideAsk.pick = Math.min(Math.max(0, Number(asking.recommended) || 0), Math.max(0, (asking.choices || []).length - 1));
+  sideAsk.pick = Math.min(Math.max(0, Number(asking.pick) || 0), Math.max(0, (asking.choices || []).length - 1));
   sideAsk.shownAt = Date.now();
   sideAsk.sending = false;
   if (!panel) {
@@ -9012,7 +8732,6 @@ function sideAskDraw(asking) {
   if (asking.review) { sideReviewDraw(panel, asking); return; }
   const choices = (asking.choices || []).map((one, i) => `<button type="button" class="side-ask-choice" data-ask-choice="${i}">
       <span class="side-ask-key">${i + 1}</span><span class="side-ask-label"><span class="chat-message">${escapeHtml(one.label)}</span>${
-        i === Number(asking.recommended || 0) ? ` <span class="side-ask-best">${escapeHtml("Recommended")}</span>` : ""}${
         one.means ? `<span class="side-ask-means chat-message">${escapeHtml(one.means)}</span>` : ""}</span></button>`).join("");
   // WHAT CAME MEANWHILE THAT IT ASKS ABOUT (agent/screen_control.py about; the user, 2026-11-29: "和这次操作有关的通知可以
   // 弹 ... 在操作session内类似confirm的形式"): its card here - an approval with its own buttons, the user's press alone.
@@ -9302,20 +9021,13 @@ function sideShot(line, picture) {
   shot.className = "side-shot";
   const words = picture.withheld
     ? `${"No picture of your screen went with it"} (${picture.withheld})`
-    : picture.how === "sent" ? "Sent with it, a picture of your screen:"
-      : picture.how === "words" ? "Sent with it, the words read in this picture of your screen (this model sees no pictures):"
+    : picture.how === "sent" ? "Sent with it, a picture of your screen"
+      : picture.how === "words" ? "Sent with it, the words read in a picture of your screen (this model sees no pictures)"
         : `${"Not sent with it"}${picture.why ? ` (${picture.why})` : ""}`;
   const said = document.createElement("div");
   said.textContent = words;
   shot.appendChild(said);
-  if (picture.url) {
-    const small = document.createElement("img");
-    // Only drawn when scrolled to (2026-11-20, memory); away from the chat's end, once near the view (2026-11-24).
-    sideLazyPicture(small, picture.url, !sideNearEnd());
-    small.alt = "";
-    small.onclick = () => sideLarger(picture.url);
-    shot.appendChild(small);
-  }
+  // THE PICTURE ITSELF NOT SHOWN (the user, 2026-12-16: "你这个哪怕看了屏幕，也不用显示图片"): the line alone says it went.
   // IN THE MESSAGE IT WENT WITH (the user, 2026-11-17: "这个picture应该attach在那个chat旁边（包括如果我send with
   // file/attachment, 都应该attach在chat上)"): in its bubble, with its files - not a block of its own under it.
   line.appendChild(shot);
@@ -9466,7 +9178,7 @@ function sideAnchor(line, about, range) {
   const words = String(about || "").trim();
   if (!words) return null;
   const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, { acceptNode: (node) =>
-    node.parentElement && node.parentElement.closest(".side-extras, .side-react-row, .side-note-head, mark, button")
+    node.parentElement && node.parentElement.closest(".side-extras, .side-note-head, mark, button")
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
   const probe = words.slice(0, 80);
   while (walker.nextNode()) {
@@ -9488,7 +9200,7 @@ function sideLayoutAskedSoon() {
   cancelAnimationFrame(sideAskedFrame);
   sideAskedFrame = requestAnimationFrame(sideLayoutAsked);
 }
-/* Each log its own: the chat's, and the notifications' in their pull-down (a card's follow-ups beside it there). */
+/* Each log its own: the chat's, and the notifications' in their history (a card's follow-ups beside it there). */
 function sideLayoutAsked() {
   sideLogs().forEach(sideLayoutAskedIn);
 }
@@ -9695,10 +9407,7 @@ if (NOTES_SOLO) {
     fit();
     sideSend(text);
   });
-  // A CHAT OF ITS OWN, IN A WINDOW OF ITS OWN (ui/desktop.py chat_pop; the user, 2026-12-06: "一个新的、分开的对话").
-  $("#side-chat-pop")?.addEventListener("click", () => {
-    api.post("/api/side/chat_pop", { show: true }).catch((err) => toast(err.message, "error"));
-  });
+  // (A chat of its own, in a window of its own: its button is in the rail - sideGrip.)
   sideBarWidth();
   // FILES AND PICTURES: "+", pasted, dropped on the panel.
   $("#side-attach")?.addEventListener("click", () => $("#side-file")?.click());
@@ -9787,7 +9496,7 @@ if (NOTES_SOLO) {
     const now = document.activeElement;
     // ANY OF THE HEAD'S BUTTONS (the user, 2026-11-20: "打开sidebar之后焦点自动回到Play上（显示play这个字)" - the first button
     // is Play's now, and the keys went to it): the box has them, or the world while Play is open.
-    if (!now || now === document.body || now.id === "side-search-open" || (now.closest && now.closest(".side-head-buttons"))) sideKeysHome();
+    if (!now || now === document.body || (now.closest && now.closest(".side-head-buttons"))) sideKeysHome();
   }, 30));
   // SLID BACK IN: what waits now, at once.
   // UNCOVERED AGAIN (another window over it, then not - WebView2 calls that hidden): what waits looked at, nothing drawn
@@ -9800,7 +9509,10 @@ if (NOTES_SOLO) {
     if (!link) return;
     event.preventDefault();
     let said = null;
-    try { said = await api.post("/api/notifications/open_link", { url: link.href }); } catch (_err) { said = null; }
+    // WHICH ANSWER IT WAS IN, for the reflection (the user, 2026-12-17) - a notification's by its own id, as before.
+    const line = link.closest(".side-msg"), note = line?.dataset.note || "";
+    const message = note ? "" : line?.dataset.message || line?.dataset.id || "";
+    try { said = await api.post("/api/notifications/open_link", { url: link.href, note, message }); } catch (_err) { said = null; }
     if (!said || !said.opened) window.open(link.href, "_blank", "noopener");
   });
   document.addEventListener("click", (event) => {

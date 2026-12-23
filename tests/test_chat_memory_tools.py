@@ -15,8 +15,6 @@ from support import TemporaryAgent
 from personalized_agent.agent.core import memory_tools as mt
 from personalized_agent.agent.core.agent_core import SYSTEM_PROMPT
 from personalized_agent.agent.two_speed import QUICK_RULES
-from personalized_agent.heartbeat.states import task_projects as tp
-from personalized_agent.heartbeat.states.tasks import Kept, Task
 
 
 def _iso(moment: datetime) -> str:
@@ -44,18 +42,6 @@ class _WithData(unittest.TestCase):
             "created_at, updated_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?)",
             (ident, title, detail, source, about, _iso(start), _iso(start + timedelta(minutes=30)),
              _iso(start), _iso(start), json.dumps({"kind": kind})))
-
-    def project(self, ident, title, line, tasks=(), archived=False):
-        row = Task(id=ident, number=abs(hash(ident)) % 1000, seat=1)
-        row.profile = {"scheme": tp.SCHEME, "last_seen": _iso(self.now - timedelta(days=1))}
-        row.described = {"title": title, "line": line, "summary": line, "minutes": 120.0,
-                         "kind": "work"}
-        if archived:
-            row.archived_at = _iso(self.now)
-        Kept(self.db, "live").save([row])
-        tp.RunTasks(self.db, "live").add([dict({
-            "minutes": 30.0, "states": [], "ends_at": _iso(self.now - timedelta(days=2)),
-            "project_id": ident, "kind": "work"}, **one) for one in tasks])
 
     def snapshot(self):
         tables = [one["name"] for one in self.db.query(
@@ -114,7 +100,8 @@ class TheToolsAreOfferedToTheFullAgentAlone(_WithData):
         # 2026-11-18: "你填这个job application" answered "我现在没法直接操作你的浏览器".
         self.assertIn("that is the user's word to take it", request.system)
         # 2026-11-18: "快速agent对自己不能handle, 但是完整agent可以handle的事情，要说等完整agent做".
-        self.assertIn("say the full agent is doing it and to wait for it below", request.system)
+        # (Since 2026-12-17 the page says what is being done, the quick words shown meanwhile: nothing to say, none.)
+        self.assertIn("with \"reply\" empty: the page itself says that it is being done", request.system)
         self.assertIn("never that they must first allow it", request.system)
 
     def test_the_prompt_no_longer_says_there_is_no_memory(self) -> None:
@@ -226,7 +213,6 @@ class NothingIsWritten(_WithData):
 
     def test_every_search_only_reads(self) -> None:
         self.state("s1", "The user is plotting the spring tides")
-        self.project("proj_tide", "Tide tables", "A study", tasks=[{"id": "t1", "title": "Plot"}])
         before = self.snapshot()
         for name in mt.NAMES:
             self.app.agent.tools.call(name, {"query": "tide"})

@@ -1,1 +1,0 @@
-"""Application registration and permissions."""

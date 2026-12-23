@@ -69,11 +69,16 @@ class TheThinkingLineTests(unittest.TestCase):
         speed._lock = threading.RLock()
         speed._turns = {"t1": {"state": "running"}, "t2": {"state": "done"}}
         speed._doing = {"c1": ["t1", "t2"]}
+        pushed, speed._told_at = [], {}
+        speed.on_change = pushed.append
         speed.tool_step("find_user_files", {"name": "SOP"})
         speed.tool_step("read_file", {"path": r"C:\Users\x\Statement of Purpose(1).docx"})
         self.assertEqual([(one["tool"], one["about"]) for one in speed._turns["t1"]["steps"]],
                          [("find_user_files", "SOP"), ("read_file", "Statement of Purpose(1).docx")])
         self.assertNotIn("steps", speed._turns["t2"], "a turn done is told nothing")
+        self.assertEqual(pushed, ["t1", "t1"], "the page told at once (2026-12-17)")
+        speed.tool_step("WebFetch", {"url": "https://www.example.org/soups/lentil", "prompt": "how long"})
+        self.assertEqual(speed._turns["t1"]["steps"][-1]["about"], "example.org", "a page by its site")
         root = Path(__file__).resolve().parents[1] / "personalized_agent"
         notes = (root / "api" / "web" / "notes.js").read_text(encoding="utf-8")
         self.assertIn("line.dataset.doing = sideStepWords(state.steps[state.steps.length - 1]);", notes)

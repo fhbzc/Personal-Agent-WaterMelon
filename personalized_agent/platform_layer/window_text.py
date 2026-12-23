@@ -57,8 +57,9 @@ rest. The listener asks for what is in view (`read(..., visible=True)`): the tex
 ranges (GetVisibleRanges), each joined to the one before as it is where they touch, on a new line
 where they do not. Probed on Firefox (2026-12-02, counts only): a 13,225-character page gave 2,754
 in view in 149 ranges, 123 of them touching the one before, in 59 ms, and the part in view follows
-the scroll. A window whose pattern cannot say what is in view is read whole, as before; everything
-else that reads a window (the chat's look at the screen, a trigger's) still reads it whole.
+the scroll. A window whose pattern cannot say what is in view is read whole, as before - but a page of
+Edge's or Chrome's that is slow to say it, or too long to ask, is read by OCR instead (SLOW_IN_VIEW_PROGRAMS);
+everything else that reads a window (the chat's look at the screen, a trigger's) still reads it whole.
 
 Nothing here decides what is worth recording or keeps anything. It reads, and
 hands back what it read.
@@ -66,6 +67,7 @@ hands back what it read.
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import logging
 import re
@@ -165,6 +167,29 @@ def is_wechat_application(application: str) -> bool:
 WHOLE_TEXT_PROGRAMS = frozenset({"wechatappex", "wechatappex.exe"})
 
 
+#: A PAGE OF EDGE'S OR CHROME'S SLOW TO SAY WHAT IS IN VIEW (the user, 2026-12-17, a 2 MB local page that stuttered
+#: while scrolled): asking which of its ranges were in view took 4-6 s a reading, every ten seconds, the browser
+#: stuttering meanwhile; its whole text came in a fraction of that. It was then read whole; NOW BY OCR (the user,
+#: 2026-12-22: "读控件慢就走ocr, 之前读完整代码的删掉"): a 280,000-character page took 6.6 s, another 73 s, to be asked
+#: once. Once asking took SLOW_IN_VIEW_SECONDS or more - or could not be answered (a broken answer, more ranges than
+#: RANGES_AT_MOST) - that page, by its window's title, is not asked again till the agent starts again: what is in view
+#: is read from a picture of its window, later (listener/providers/page_ocr.py), its whole text kept as before. At most
+#: SLOW_IN_VIEW_PAGES pages so remembered, the oldest let go.
+#:
+#: A PAGE'S TEXT AT MOST PAGE_TEXT_AT_MOST CHARACTERS, A LONGER ONE ASKED ONCE (the user, 2026-12-22: "每页最多要前5万字";
+#: "超过页面也就留这5w字就行"): measured on a page of its own, Chrome stood still 0.22 s each time a 2,000,000-character
+#: page's whole text was asked, 0.1 s for 280,000 - every reading, every five seconds; its first 50,000 or fewer came in
+#: a few hundredths. A page of Edge's or Chrome's is asked for that many at most: fewer came, it is the whole page, read
+#: as before; that many came, the page is longer - those are its text, kept (BIG_PAGES_KEPT pages, by title) and never
+#: asked again till the agent starts again, and what is in view of it is read from its picture. Notepad's text and
+#: Word's came in hundredths of a second at 2,000,000 characters: asked as before.
+SLOW_IN_VIEW_PROGRAMS = frozenset({"msedge.exe", "chrome.exe"})
+SLOW_IN_VIEW_SECONDS = 1.0
+SLOW_IN_VIEW_PAGES = 200
+PAGE_TEXT_AT_MOST = 50_000
+BIG_PAGES_KEPT = 20
+
+
 def whole_text_only(application: str) -> bool:
     """Whether this program's documents are asked for their whole text alone (WHOLE_TEXT_PROGRAMS)."""
     return is_wechat_application(application) or (application or "").strip().lower() in WHOLE_TEXT_PROGRAMS
@@ -194,6 +219,9 @@ class WindowText:
     #: was taken, which is the reading's moment.
     finish: Any = None
     captured_at: str = ""
+    #: WHAT IS IN VIEW TO BE READ FROM A PICTURE (SLOW_IN_VIEW_PROGRAMS; the user, 2026-12-22): a page slow to say it.
+    #: `text` has no part of the page then; `whole` has all of it.
+    ocr_wanted: bool = False
     #: THE WHOLE DOCUMENT, when only what is in view was asked for (`text`; module docstring): kept apart by
     #: the listener as before (the user, 2026-11-29: "要改存整页全文"). "" when it is no more than `text`.
     whole: str = ""
@@ -354,6 +382,11 @@ class WindowTextReader:
         #: asked again, the agent running all that time or not.
         self._still_since: Dict[str, datetime] = {}
         self._remembered_in: Optional[Path] = None
+        #: Pages slow to say what is in view (SLOW_IN_VIEW_PROGRAMS): (program, page) - read by OCR from then on, till
+        #: the agent starts again.
+        self._slow_in_view: Dict[tuple, float] = {}
+        #: Pages longer than PAGE_TEXT_AT_MOST: (program, page) -> their first PAGE_TEXT_AT_MOST characters, asked once.
+        self._big_pages: "collections.OrderedDict[tuple, str]" = collections.OrderedDict()
 
     @property
     def stands_still(self) -> Set[str]:
@@ -479,14 +512,31 @@ class WindowTextReader:
                 log.debug("UI Automation could not be made again; the one there is kept", exc_info=True)
 
     # -- reading ------------------------------------------------------------
-    def read(self, handle: int, program: str = "", visible: bool = False) -> Optional[WindowText]:
+    def read(self, handle: int, program: str = "", visible: bool = False, page: str = "") -> Optional[WindowText]:
         """Everything that window will say about what it is showing.
         `program` - its executable's name - is what is remembered when it
         stands still while read (module docstring). `visible`: only what is
-        in view of a document (module docstring) - the listener's reading."""
+        in view of a document (module docstring) - the listener's reading.
+        `page`: the window's title, by which a page slow to say what is in
+        view is known again (SLOW_IN_VIEW_PROGRAMS)."""
         if not self.available or not handle:
             return None
+        key = ((program or "").strip().lower(), BROWSER_SUFFIX.sub("", page or "").strip())
+        self._asked.page = key if key[0] in SLOW_IN_VIEW_PROGRAMS and key[1] else None
+        kept = self._big_pages.get(key) if self._asked.page is not None else None
+        if kept is not None:
+            # A LONG PAGE ALREADY KEPT (PAGE_TEXT_AT_MOST): nothing asked of the browser - not even where its documents
+            # are, which on a 2,000,000-character page held Chrome still 0.3-0.4 s a reading (2026-12-22, measured).
+            self._big_pages.move_to_end(key)
+            self._asked.page = None
+            got = WindowText(handle=int(handle), text="" if visible else kept, how="kept", elements=0,
+                             milliseconds=0.0)
+            if visible:
+                got.whole, got.ocr_wanted = kept, True
+            return got
         self._asked.visible = bool(visible) and not whole_text_only(program)
+        self._asked.ocr = False
+        self._asked.big_given = False
         self._asked.wholes = []
         self._asked.phases = {}
         try:
@@ -496,9 +546,13 @@ class WindowTextReader:
                 got.whole = whole if len(whole) > len(got.text or "") else ""
             if got is not None:
                 got.phases = dict(self._asked.phases)
+                got.ocr_wanted = bool(visible and self._asked.ocr)
             return got
         finally:
             self._asked.visible = False
+            self._asked.ocr = False
+            self._asked.big_given = False
+            self._asked.page = None
             self._asked.wholes = []
             self._asked.phases = {}
 
@@ -635,7 +689,8 @@ class WindowTextReader:
         headers = self._wechat_headers(element, origin)
         capture = parse_wechat_items(picture, box(chat), items, headers)
         text = "\n".join(item["text"].strip() for item in items if item["text"].strip())
-        return text, capture, len(items)
+        # The picture too: the senders' names in a group are read from it (wechat_names.py).
+        return text, capture, len(items), picture
 
     def _wechat_headers(self, element: Any, origin: tuple) -> List[Dict[str, Any]]:
         """The conversation's name label(s) - among ALL the window's texts, not the first 40 (measured
@@ -881,14 +936,41 @@ class WindowTextReader:
                     continue
                 typed = pattern.QueryInterface(getattr(self._uia, interface))
                 if pattern_id == 10014:
-                    whole = typed.DocumentRange.GetText(-1) or ""
+                    page = getattr(self._asked, "page", None)
+                    if page is None:
+                        whole = typed.DocumentRange.GetText(-1) or ""
+                    elif page in self._big_pages:
+                        # Asked once (PAGE_TEXT_AT_MOST) - and given once a reading, not again for each of its documents.
+                        whole = "" if getattr(self._asked, "big_given", False) else self._big_pages[page]
+                        self._asked.big_given = True
+                        self._big_pages.move_to_end(page)
+                    else:
+                        whole = typed.DocumentRange.GetText(PAGE_TEXT_AT_MOST) or ""
+                        if len(whole) >= PAGE_TEXT_AT_MOST:
+                            self._big_pages[page] = whole
+                            self._asked.big_given = True
+                            while len(self._big_pages) > BIG_PAGES_KEPT:
+                                self._big_pages.popitem(last=False)
+                            self._slow_page(None, f"is longer than {PAGE_TEXT_AT_MOST:,} characters (its first kept, "
+                                                  f"not asked again)")
                     if getattr(self._asked, "visible", False):
+                        if page is not None and page in self._slow_in_view:
+                            # NOT ASKED AGAIN, READ BY OCR (SLOW_IN_VIEW_PROGRAMS): its whole kept apart, as below.
+                            self._asked.wholes.append(whole)
+                            self._asked.ocr = True
+                            return ""
                         began = time.perf_counter()
                         shown = self._in_view(typed)
                         self._timed("of which what is in view", began)
                         if shown is not None:
                             self._asked.wholes.append(whole)        # kept apart (`WindowText.whole`)
                             return shown
+                        if page is not None:
+                            # Asked and not answered: by OCR, this reading too.
+                            self._slow_page(None, "could not say what is in view")
+                            self._asked.wholes.append(whole)
+                            self._asked.ocr = True
+                            return ""
                     return whole
                 return typed.CurrentValue or ""
             except Exception:
@@ -914,13 +996,29 @@ class WindowTextReader:
                 phases["ranges in view"] = phases.get("ranges in view", 0) + count
             if count > self.RANGES_AT_MOST:
                 return None
-            began = time.perf_counter()
+            reading = time.perf_counter()
             try:
                 return self._ranges_joined(ranges, count)
             finally:
-                self._timed("of which reading each range", began)
+                self._timed("of which reading each range", reading)
+                # SLOW IN ALL, ASKING AND READING THE RANGES (2026-12-22, measured: a page asked in 0.3 s whose sixty
+                # ranges took 0.8 s more to read was asked every reading).
+                self._slow_page(time.perf_counter() - began)
         except Exception:
             return None
+
+    def _slow_page(self, took: Optional[float], why: str = "") -> None:
+        """A page of Edge's or Chrome's that took SLOW_IN_VIEW_SECONDS or more to say which of its ranges are in view -
+        or (`took` None) `why` it is not asked: read by OCR from the next reading on (SLOW_IN_VIEW_PROGRAMS)."""
+        page = getattr(self._asked, "page", None)
+        if page is None or (took is not None and took < SLOW_IN_VIEW_SECONDS):
+            return
+        if page not in self._slow_in_view:
+            log.info("a page of %s %s: what is in view read by OCR from now on", page[0],
+                     why or f"took {took:.1f} s to say what is in view")
+        self._slow_in_view[page] = time.time()
+        while len(self._slow_in_view) > SLOW_IN_VIEW_PAGES:
+            self._slow_in_view.pop(min(self._slow_in_view, key=self._slow_in_view.get))
 
     def _ranges_joined(self, ranges: Any, count: int) -> str:
         """The ranges' texts, joined where they touch, a new line where they do not (`_in_view`)."""
@@ -1129,13 +1227,14 @@ def text_in_front(visible: bool = False, allowed: Optional[Callable[[Any], bool]
         # not in the reading's milliseconds, said apart (`WindowText.phases`).
         tried_as_a_chat = (time.perf_counter() - began) * 1000
         if found is not None:
-            text, capture, elements = found
+            text, capture, elements, picture = found
             got = WindowText(handle=int(handle), text=text, how="windows_wechat_messages",
                              elements=elements, capture_scope="visible_text_only",
                              wechat_capture=capture,
                              milliseconds=(time.perf_counter() - began) * 1000)
+            got = _senders_named(got, picture)
     if got is None:
-        got = reader().read(handle, application, visible=visible)
+        got = reader().read(handle, application, visible=visible, page=title)
     if got is None:
         return None
     if tried_as_a_chat is not None and got.how != "windows_wechat_messages" \
@@ -1144,6 +1243,39 @@ def text_in_front(visible: bool = False, allowed: Optional[Callable[[Any], bool]
     got.title = title
     got.pid = pid
     got.application = application
+    return got
+
+
+def _senders_named(got: "WindowText", picture: Any) -> "WindowText":
+    """WHO SAID EACH MESSAGE IN A GROUP (wechat_names.py): named at once by the avatars named before; when someone's
+    name is still to be read from the picture, the reading waits for it, read by RapidOCR on the waiting room's
+    thread (listener/providers/deferred_ocr.py) - never on this one: RapidOCR's first reading of a process is
+    seconds (measured 2026-12-22: 9-14 s)."""
+    from dataclasses import replace
+
+    from . import rapid_ocr
+    from .wechat_names import mark_and_kind, read_names, to_read
+    capture = got.wechat_capture or {}
+    try:
+        waiting = to_read(capture) if picture is not None and rapid_ocr.available() else []
+        if not waiting:
+            mark_and_kind(capture)
+            return got
+    except Exception:
+        log.debug("WeChat's senders could not be named", exc_info=True)
+        return got
+
+    def finish() -> "WindowText":
+        took = time.perf_counter()
+        try:
+            read_names(picture, capture)
+        except Exception:
+            log.debug("WeChat's senders could not be read", exc_info=True)
+            mark_and_kind(capture)
+        return replace(got, finish=None, milliseconds=got.milliseconds + (time.perf_counter() - took) * 1000)
+
+    got.captured_at = got.captured_at or datetime.now(timezone.utc).isoformat()
+    got.finish = finish
     return got
 
 

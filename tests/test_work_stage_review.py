@@ -84,7 +84,14 @@ class _SessionModels(_Quick):
                                                 arguments=dict(self.action[1]))])
                 return _reply(json.dumps({"done": True, "report": "Drafted the note to the harbour master.",
                                           "commit": {"title": "Draft the note", "body": []}}))
-        return super().invoke(request, role)
+        said = super().invoke(request, role)
+        # WHAT IT MADE, HANDED OVER: nothing handed, nothing reviewed (the user, 2026-12-22: "没有交卡片就不审查").
+        made = [one for one in (getattr(said, "tool_calls", None) or []) if one.name == "write_file"]
+        if made:
+            said.tool_calls = list(said.tool_calls) + [ToolCall(id="h1", name="hand_over", arguments={
+                "kind": "file", "title": "The email", "path": made[0].arguments["path"],
+                "how": "Open it and send it from your mail.", "check": "The date of the survey."})]
+        return said
 
 
 class _Run(unittest.TestCase):
@@ -94,7 +101,6 @@ class _Run(unittest.TestCase):
         self.agent = TemporaryAgent()
         self.addCleanup(self.agent.cleanup)
         self.app = self.agent.app
-        self.app.work.thorough_open = False
         self.unit = {"id": "task-sess-harb", "name": "Harbour survey - work session", "kind": "task", "why": ""}
         self.app.project_pictures.notes("proj_harbour").write_md(
             "Never write to the harbour master before Friday.\n", "the user's rule, for the test")
@@ -107,7 +113,7 @@ class _Run(unittest.TestCase):
         self.app.work.models = models
         self.app.work.final_checks = final_checks
         said = self.app.work.start(self.unit, "WHAT TO DO NOW:\n  1. to-do td-h1: Send the harbour master the "
-                                              "tide table", way="quick", call_task=call_task,
+                                              "tide table", call_task=call_task,
                                    stage={"project": "proj_harbour", "title": "Harbour survey"})
         self.assertNotIn("error", said, said)
         for _ in range(900):
@@ -202,7 +208,7 @@ class TheSecretaryAloneTests(unittest.TestCase):
         self.book, self.calls, self.said = {}, [], []
         self.answer = {"ask_first": {"needed": False}}
 
-    def check(self, written_before=lambda to: False):
+    def check(self):
         def call(request):
             self.calls.append(request)
             if isinstance(self.answer, Exception):
@@ -212,7 +218,7 @@ class TheSecretaryAloneTests(unittest.TestCase):
         def ask(args):
             return self.requests.request(args["kind"], args["what"], args["why"], args["does"], run="run_u1")
         return reviewer.SecretaryCheck(self.book, call, lambda: "THE RULES", lambda: "THE WORK", self.requests, ask,
-                                       lambda why: None, lambda: None, run_id="run_u1", written_before=written_before)
+                                       lambda why: None, lambda: None, run_id="run_u1")
 
     def test_only_a_society_step_and_only_the_secretarys_question(self) -> None:
         check = self.check()
@@ -223,7 +229,11 @@ class TheSecretaryAloneTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0].system, reviewer.SECRETARY_SYSTEM)
         given = json.loads(self.calls[0].messages[0]["content"])
-        self.assertIs(given["written_to_them_before"], False, "the code's own fact")
+        # WRITING TO SOMEONE FOR THE FIRST TIME IS THE AGENT'S OWN JUDGEMENT (the user, 2026-12-16): not asked of the
+        # secretary, nor a fact it is given.
+        self.assertNotIn("written_to_them_before", given)
+        self.assertNotIn("for the FIRST time", reviewer.SECRETARY_SYSTEM)
+        self.assertIn("for the first time too - is not one of these", reviewer.SECRETARY_SYSTEM)
         self.assertIsNone(check(*SEND), "the same step again: no second call")
         self.assertEqual(len(self.calls), 1)
         self.assertFalse(reviewer.SecretaryCheck.reviews_content, "the Society's own review of the message stays")
@@ -242,7 +252,7 @@ class TheSecretaryAloneTests(unittest.TestCase):
 
     def test_not_to_be_judged_asked_not_guessed(self) -> None:
         self.answer = RuntimeError("no model")
-        held = self.check(written_before=lambda to: True)(*SEND)
+        held = self.check()(*SEND)
         self.assertIn("held", held)
         self.assertIn("could not be judged", self.requests.get(held["held"])["why"])
 

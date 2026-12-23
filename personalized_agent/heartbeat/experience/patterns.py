@@ -24,13 +24,17 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..states.hierarchy import cluster, cut
-from ..states.tasks import FAR as TASK_FAR
-from ..states.tasks import RESUMMARISE_AFTER
 from .store import model_task
 from ...common.languages import in_english
 from .store import ExperienceStore, LIVE, now
 
 log = logging.getLogger(__name__)
+
+#: How far from a task's centre a state still belonged to it, and how much of what a group holds may turn over
+#: before it is named again - the old task grouping's own two lines, kept here when it was deleted (the user,
+#: 2026-12-15: "删掉可以的").
+TASK_FAR = 0.5
+RESUMMARISE_AFTER = 0.3
 
 #: Where the tree of records is cut into patterns - as a distance, 1 minus
 #: the cosine. Wide, so each is the highest-level thing that is still one

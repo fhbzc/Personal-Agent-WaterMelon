@@ -5,8 +5,9 @@ be said at a moment when the user is there, is on something that can be recommen
 about, and is not in the middle of something that should not be broken. This reads that
 off the window being lived in: whether they are working, in the browser or among
 messages (a good place to speak), resting, in a meeting or away; what they are on and
-for how long; and whether it has only just begun, is going steadily, is scattered, or
-has gone on a long time.
+for how long; and whether it is going steadily, is scattered, or has gone on a long time.
+(Whether it had only just begun - read off the project the window was placed in - is no
+longer judged: the user, 2026-12-15: "不要判断是否刚开始，这个刚开始现在有啥用呀".)
 
 Rules over numbers the counting already has; no model is asked.
 
@@ -36,7 +37,6 @@ BUSY_LABELS = ("meeting",)
 #: More than this much of a window idle is a pause, though not yet being away.
 PAUSED_IDLE_SHARE = 0.5
 
-ARRIVING = "arriving"
 FOCUSED = "focused"
 SCATTERED = "scattered"
 WINDING_DOWN = "winding_down"
@@ -49,9 +49,6 @@ SCATTERED_SWITCHES_PER_HOUR = 12
 SCATTERED_PERCENTILE = 0.75
 #: Fewer working windows than this say nothing of what is usual for them.
 LEAST_WINDOWS_FOR_THEIR_OWN_LINE = 40
-#: Just begun: this long on the unit in a row, or this much of it today.
-ARRIVING_ON_UNIT_MIN = 15
-ARRIVING_TODAY_MIN = 20
 #: Gone on this long without a break.
 WINDING_DOWN_MIN = 90
 #: The computer was "just opened" for this long.
@@ -62,11 +59,7 @@ JUST_OPENED_MIN = 20
 class UserState:
     mode: str
     depth: str
-    unit: str                       # the project or task, "" when there is none
-    unit_name: str
     label: str                      # what kind of work the window is
-    on_unit_min: float              # in a row, on that unit
-    today_min: float                # on that unit since midnight
     since_break_min: float
     switch_rate: float
     session_min: float = 0.0        # since the computer was opened (or came back after hours)
@@ -84,23 +77,19 @@ class UserState:
     def says(self) -> str:
         if self.mode == GONE:
             return "away from the computer"
-        what = f"{self.unit_name or self.label}"
+        what = self.label
         if self.mode == RESTING:
             return f"resting ({what})"
         if self.mode == BUSY:
             return f"in a meeting ({what})"
         how = {"working": "working on", "shallow": "browsing or in messages, on"}[self.mode]
-        said = (f"{how} {what}, {self.on_unit_min:.0f} min in a row "
-                f"({self.depth.replace('_', ' ')})")
+        said = f"{how} {what} ({self.depth.replace('_', ' ')})"
         if self.just_opened:
             return f"just opened the computer ({self.session_min:.0f} min ago); {said}"
         return f"{said}; {self.session_min / 60:.1f} h since the computer was opened"
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"mode": self.mode, "depth": self.depth, "unit": self.unit,
-                "unit_name": self.unit_name, "label": self.label,
-                "on_unit_min": round(self.on_unit_min, 1),
-                "today_min": round(self.today_min, 1),
+        return {"mode": self.mode, "depth": self.depth, "label": self.label,
                 "since_break_min": round(self.since_break_min, 1),
                 "switch_rate": round(self.switch_rate, 1),
                 "session_min": round(self.session_min, 1),
@@ -139,25 +128,18 @@ def infer_state(now: Window, scattered_at: float = SCATTERED_SWITCHES_PER_HOUR
         mode = SHALLOW
         reasons.append(f"{now.main} is in front")
 
-    unit = now.project_id or ""
-    on_unit = now.on_project_min if unit else 0.0
-    today = now.project_today_min if unit else 0.0
     if now.switch_rate >= scattered_at:
         depth = SCATTERED
         reasons.append(f"{now.switch_rate:.0f} focus changes an hour")
-    elif unit and (on_unit <= ARRIVING_ON_UNIT_MIN or today <= ARRIVING_TODAY_MIN):
-        depth = ARRIVING
-        reasons.append("only just begun on it")
     elif now.since_break_min >= WINDING_DOWN_MIN:
         depth = WINDING_DOWN
         reasons.append(f"{now.since_break_min:.0f} min without a break")
     else:
         depth = FOCUSED
-    return UserState(mode=mode, depth=depth, unit=unit, unit_name=now.project or "",
-                     label=now.main, on_unit_min=on_unit, today_min=today,
+    return UserState(mode=mode, depth=depth, label=now.main,
                      since_break_min=now.since_break_min, switch_rate=now.switch_rate,
                      session_min=now.session_elapsed_min, reasons=reasons)
 
 
 __all__ = ["UserState", "infer_state", "scattered_line", "WORKING", "SHALLOW", "RESTING", "BUSY", "GONE",
-           "ARRIVING", "FOCUSED", "SCATTERED", "WINDING_DOWN"]
+           "FOCUSED", "SCATTERED", "WINDING_DOWN"]

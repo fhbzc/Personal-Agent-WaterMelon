@@ -6,7 +6,6 @@ places:
   - main:achievements|[data-tab="achievements"]
   - main:achievements|[data-ach-view="growth"]
   - main:achievements|#ach-growth
-  - main:settings|#modules-card
 settings: [module_growth_enabled]
 ---
 ## What it shows
@@ -41,8 +40,8 @@ The points are the two together, between 0 and 100.
 
 ## When the agent evaluates, and what it costs
 
-Once a day, after a heartbeat in the morning (from 5:00), the agent looks back at the day before - only if you were at the computer at least 30 minutes that day. It reads a short summary of the day: your time by kind, your activities with how long each took, what was done, how much you worked with the agent. That is **one model call a day**, on your main model - about 3,000 tokens (some 2,500 read and a few hundred written). Its cost is shown under **Growth** in Settings > Functions and in Usage. If the model cannot be reached or your usage is held, it tries again after a later heartbeat. If the app was off, it looks back up to three days.
+Once a day, after a heartbeat in the morning (from 5:00), the agent looks back at the day before - only if you were at the computer at least 30 minutes that day. It reads a short summary of the day: your time by kind, your activities with how long each took, what was done, how much you worked with the agent. That is **one model call a day**, on your main model - about 3,000 tokens (some 2,500 read and a few hundred written). Its cost is shown under **Growth** in Settings > Usage. If the model cannot be reached or your usage is held, it tries again after a later heartbeat. If the app was off, it looks back up to three days.
 
 ## Turning it off
 
-In **Settings > Functions**, untick **Growth** and press **Save**. No day is evaluated and no model is asked for it. The Growth view still shows your attributes as your own data counts them, with what the agent gave before.
+In **Settings > Usage**, untick **Growth** and press **Save**. No day is evaluated and no model is asked for it. The Growth view still shows your attributes as your own data counts them, with what the agent gave before.

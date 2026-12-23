@@ -46,17 +46,20 @@ MOST_INDEX_CHARS = 400_000
 MOST_LOOKED_UP = 20
 MOST_FOUND_EACH = 5
 
+#: WHO COUNTS (the user, 2026-12-23: "又不是直接对话才算打交道"; "就正常新加就行，提到什么的都行，一起参加活动也行"): a
+#: friend who came to a group meal, seen in the user's own group chats about it, was on few of its states - "only those
+#: the user deals with" read a name in the user's own chats as one only read about.
 INSTRUCTION = """KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES - who they are,
 what they are to the user, and the two lines that say so.
 
-You work from THE PEOPLE IN THE STATES: for each state, who the user dealt
-with in it (a listed contact's id, or a name not listed yet), what they did,
+You work from THE PEOPLE IN THE STATES: for each state, who is in it - dealt
+with, named or taking part (a listed contact's id, or a name not listed yet), what they did,
 and what was seen of who they are, with the events it rests on. Nothing else
 of the screen is given or needed. `open_by_id` reads an event or a state
 whole; `look_up_contacts` reads a contact whole by a name, another name, an
 account or an id. Nothing beyond them can be searched.
 
-FOR EACH PERSON YOU WRITE (the user, 2026-11-25), written again only when what
+FOR EACH PERSON YOU WRITE, written again only when what
 you were given changes them:
   - "relationship_line": one sentence - who they are and how they stand to the
     user ("A sociology professor at the university, the user's advisor").
@@ -72,15 +75,19 @@ you were given changes them:
     with "inferred": true and "basis" saying from what; never from a name or
     a guess beyond what such a person surely knows.
 
-A NAME ON THE SCREEN IS NOT A CONTACT. Someone counts when the user DEALS WITH
-THEM: wrote to or had a message, mail, comment or invitation from; met,
-called, has a meeting with; works with on a document, repository, paper,
-project or task; went to their page as someone they know or are about to deal
-with (a recruiter, a reviewer, a new collaborator). Not someone only READ or
-WATCHED about - in the news, an article, a video; the author of what they
-read; a public figure; a name in search results, a feed, code, data or an
-example; a fictional character - unless the window ALSO shows the user dealing
-with them. In doubt, leave them out. Never the user themselves.
+SOMEONE IN THE USER'S OWN LIFE IS A CONTACT - talking with the user directly is
+not needed. They count when the user wrote to them or had a message, mail,
+comment or invitation from them; met, called, has a meeting with them; works
+with them on a document, repository, paper, project or task; went to their page
+as someone they know or are about to deal with (a recruiter, a reviewer, a new
+collaborator); AND when the user's own chats, mails and channels name them or
+talk of them (a friend a group chat jokes about, a colleague who posted in the
+lab's channel), or they take part in the same thing as the user (a dinner, a
+trip, a meeting, an event). Not someone only READ or WATCHED about - in the
+news, an article, a video; the author of what they read; a public figure; a
+name in search results, a feed, code, data or an example; a fictional
+character - unless they are also in the user's life as above. Never the user
+themselves.
 
 ONLY WHAT THE WINDOW SHOWS, for each:
   - their name as written, other names (an English name, a nickname, a

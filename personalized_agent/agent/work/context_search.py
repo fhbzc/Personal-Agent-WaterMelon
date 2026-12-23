@@ -1,15 +1,18 @@
 """WHAT BEARS ON A PIECE OF WORK HANDED OVER - found, not guessed.
 
 1. WHAT WAS HANDED OVER, IN ENGLISH WORDS: the user's language may be any of
-   five, and what the agent keeps of them - states, tasks' English copies,
-   stages' keywords - is English. One model call turns the text, the folder
-   and file names and the page title into English search keywords.
-2. SEARCHED, BY ITS WORDS (BM25, of the TF-IDF family), over everything still
-   kept - every state, every task, every stage - not the last half hour.
+   five, and the states the agent keeps of them are English. One model call
+   turns the text, the folder and file names and the page title into English
+   search keywords.
+2. SEARCHED, BY ITS WORDS (BM25, of the TF-IDF family), over every state
+   kept - not the last half hour (the tasks and the stages left out, the user, 2026-12-15: "删掉可以的" - nothing has grouped states into tasks since 2026-11-28, and no stage was ever kept).
    Only a match above a RELEVANCE threshold goes in; those that do are ranked
    by relevance weighed by RECENCY (halving every three weeks, never below a
    quarter: an old match that is clearly on the subject still counts), at
-   most twenty states, five tasks and five stages.
+   most twenty states.
+(A work handed over is searched by the one search of the user's record now -
+agent/search/, 2026-11-28; these words and this search are the Agents
+Society's, society/interactive.py, and the Work debugger's.)
 What was found is shown with the high-level plan, which is drafted from it
 alone - quickly (delegate.py); the run is given it as references, and
 searches further itself - the records again (the work tool
@@ -35,7 +38,7 @@ RELEVANT = 0.12
 HALF_LIFE_DAYS = 21.0
 RECENCY_FLOOR = 0.25
 #: At most this many of each.
-MOST = {"state": 20, "task": 5, "stage": 5}
+MOST = {"state": 20}
 #: BM25's two constants, as usual.
 K1, B = 1.2, 0.75
 
@@ -49,8 +52,7 @@ another same own just also very too only both either neither one two user users"
 KEYWORDS_PROMPT = """TURN WHAT THE USER HANDED OVER INTO ENGLISH SEARCH WORDS.
 
 What they handed over may be in any language. What it will be matched
-against - their activity, their tasks, the stages of their past work - is
-kept in English. Give the words those records would use: the subject, the
+against - their activity - is kept in English. Give the words those records would use: the subject, the
 names of things (files, tools, people, places, papers, products - as they are
 written), and the actions. Translate what is not English; keep names as they
 are.
@@ -132,13 +134,11 @@ class Index:
 
 
 def records(db: Any, leave_out: Any = None) -> List[Dict[str, Any]]:
-    """Everything still kept, by its English words: every state, every task
-    (its English copy, else its words), every stage (its English keywords).
+    """Every state kept, by its English words.
 
     With `leave_out` (learning/leave_out.py - a Work debugger way's): none
     that rests on a folder left out - a state by the files and pages it
-    rests on, a task and a stage by those of their states - and of the rest,
-    no word that names one."""
+    rests on - and of the rest, no word that names one."""
     out: List[Dict[str, Any]] = []
     places = _places_of_states(db) if leave_out else {}
     try:
@@ -148,37 +148,6 @@ def records(db: Any, leave_out: Any = None) -> List[Dict[str, Any]]:
                         "detail": str(row["detail"] or "")[:400],
                         "at": row["ends_at"] or row["starts_at"],
                         "places": places.get(row["id"], [])})
-    except Exception:
-        pass
-    try:
-        for row in db.query("SELECT id, members, described, updated_at FROM state_tasks "
-                            "WHERE scope = 'live' AND COALESCE(retired_at, '') = ''"):
-            said = _loads(row["described"])
-            english = said.get("in_english") if isinstance(said.get("in_english"), dict) else {}
-            title = english.get("title") or said.get("title") or ""
-            text = " ".join(str(english.get(k) or said.get(k) or "")
-                            for k in ("title", "summary", "goal", "doing", "status"))
-            # A project's own row: the folders it is worked in, beside its states'.
-            folders = [str(one.get("path") if isinstance(one, dict) else one)
-                       for one in said.get("directories") or []]
-            out.append({"kind": "task", "id": row["id"], "title": str(said.get("title") or title),
-                        "text": text, "detail": str(said.get("summary") or "")[:400],
-                        "at": row["updated_at"],
-                        "places": folders + _of_states(places, row["members"])})
-    except Exception:
-        pass
-    try:
-        for row in db.query("SELECT id, task_id, summary, work, deliverable, states, ended, "
-                            "began FROM experience_stages WHERE scope = 'live'"):
-            work = _loads(row["work"])
-            words = " ".join(str(one) for one in work.get("keywords") or [])
-            if not words:
-                continue
-            out.append({"kind": "stage", "id": row["id"], "title": str(row["summary"] or "")[:200],
-                        "text": words, "detail": str(row["summary"] or "")[:400],
-                        "at": row["ended"] or row["began"],
-                        "places": _of_states(places, row["states"]) + (
-                            _stage_places(work, _loads(row["deliverable"])) if leave_out else [])})
     except Exception:
         pass
     if not leave_out:
@@ -193,9 +162,9 @@ def records(db: Any, leave_out: Any = None) -> List[Dict[str, Any]]:
 
 
 def _places_of_states(db: Any) -> Dict[str, List[str]]:
-    """Each state's files, folders and pages (task_projects.state_places)."""
+    """Each state's files, folders and pages (learning/places.py `state_places`)."""
     from types import SimpleNamespace
-    from ...heartbeat.states.task_projects import state_places
+    from ...learning.places import state_places
     out: Dict[str, List[str]] = {}
     try:
         for row in db.query("SELECT id, metadata FROM states"):
@@ -203,48 +172,6 @@ def _places_of_states(db: Any) -> Dict[str, List[str]]:
     except Exception:
         pass
     return out
-
-
-def _stage_places(work: Dict[str, Any], deliverable: Dict[str, Any]) -> List[str]:
-    """Where a stage's own record says it was: its deliverable's references
-    and its work's locations - a stage of the agent's own work was made of no
-    state, and its record names the repository and the conversation it was
-    in (try 4, 2026-10-24). A commit after a path, a session by "session"."""
-    found: List[str] = []
-
-    def walk(value: Any) -> None:
-        if isinstance(value, dict):
-            for key, inner in value.items():
-                if key == "location" and isinstance(inner, str):
-                    found.append(inner)
-                else:
-                    walk(inner)
-        elif isinstance(value, list):
-            for inner in value:
-                walk(inner)
-
-    walk(deliverable.get("references") or [])
-    walk(work)
-    out = []
-    for one in found:
-        one = one.strip()
-        said = re.search(r"\bsession\s+([0-9a-f][0-9a-f-]{7,})", one, re.IGNORECASE)
-        if said:
-            out.append(f"session {said.group(1)}")
-        elif one:
-            out.append(re.split(r"\s+@\s+|\s+\(", one)[0])
-    return out
-
-
-def _of_states(places: Dict[str, List[str]], ids: Any) -> List[str]:
-    """The places of the states a task or a stage is made of - each as
-    often as its states rest on it."""
-    try:
-        said = json.loads(ids or "[]")
-    except (TypeError, ValueError):
-        said = []
-    return [place for one in said if isinstance(said, list)
-            for place in places.get(str(one), [])]
 
 
 def _loads(raw: Any) -> Dict[str, Any]:

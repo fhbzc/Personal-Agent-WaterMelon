@@ -1,9 +1,10 @@
-"""A BUILDER CALL HANDED OVER BEFORE IT GROWS LONG (the user, 2026-10-28):
-past CALL_MOST_STEPS tool steps or CALL_MOST_MINUTES minutes, the work
-agent writes a handover note, and a fresh call goes on from it - the
-brief as it is now, the note, the files the round wrote. Natively called
-tools are counted and stopped the same way; the note is kept with a
-progress point, and a round gone on from that point goes on from it."""
+"""A CALL HANDED OVER BEFORE IT GROWS LONG (the user, 2026-10-28): past
+CALL_MOST_STEPS tool steps or CALL_MOST_MINUTES minutes of the model's own,
+the quick agent writes a handover note, and a fresh call goes on from it -
+the brief and the note (ALONE_HANDED_OVER). Natively called tools are
+counted and stopped the same way. (The builder's handovers within a round,
+and a round cut off going on from its note, went with the thorough way,
+2026-12-16: "thorough 可以都删掉"; the quick way's are tested here.)"""
 
 from __future__ import annotations
 
@@ -16,20 +17,26 @@ from test_work_runs import _TwoAgents
 from test_work_versions import _RunsBase
 
 from personalized_agent.agent.work import runner as runner_module
-from personalized_agent.agent.work.versions import VersionStore
 
 NOTE = {"card": "", "done": ["notes.md begun"], "next": ["finish the greeting in notes.md"],
         "files": ["notes.md - the greeting, half written"], "problems": [],
         "checks": ["read notes.md: it says hel"]}
 
 
-class _LongBuilder(_TwoAgents):
-    """A work agent that would go on calling tools: each call of a round
-    writes until it is asked for its note - a call that goes on from a
-    note ends its round after `then` tools."""
+def _turn_call(request):
+    """A call of the quick agent's turns - not its questions before it starts, nor its README."""
+    last = request.messages[-1]["content"]
+    said = last if isinstance(last, str) else json.dumps(last)
+    return ("on your own" in (request.system or "") and "WRITE THE README" not in said
+            and "BEFORE YOU START THIS WORK" not in said)
+
+
+class _LongWorker(_TwoAgents):
+    """A quick agent that would go on calling tools: its call writes until
+    it is asked for its note - a call that goes on from a note says it is
+    done after `then` tools."""
 
     def __init__(self, then=2, **kwargs):
-        kwargs.setdefault("full_review", "never")
         super().__init__(**kwargs)
         self.then = then
         self.notes_asked = 0
@@ -37,12 +44,12 @@ class _LongBuilder(_TwoAgents):
 
     def invoke(self, request, role=""):
         from personalized_agent.models.base import ToolCall
+        if not _turn_call(request):
+            return super().invoke(request, role)
         first = request.messages[0]["content"]
         first = first if isinstance(first, str) else json.dumps(first)
         last = request.messages[-1]["content"]
         said = last if isinstance(last, str) else json.dumps(last)
-        if "You review a work agent" in request.system or "WORK ONE ROUND" not in first:
-            return super().invoke(request, role)
         self.asked.append(request)
         if len(request.messages) == 1:
             self.firsts.append(first)
@@ -50,11 +57,9 @@ class _LongBuilder(_TwoAgents):
             self.notes_asked += 1
             self.assertNoTools(request)
             return self._reply(json.dumps({"handover": NOTE}))
-        if "FAILED THE CHECKS" in said or "THE RUN IS PAUSING HERE" in said:
-            return self._reply(json.dumps(self._summary(first)))
         tools_so_far = sum(1 for one in request.messages if one["role"] == "assistant")
         if "GOES ON FROM AN EARLIER CALL" in first and tools_so_far >= self.then:
-            return self._reply(json.dumps(self._summary(first)))
+            return self._reply(json.dumps({"done": True, "report": "wrote notes.md"}))
         return self._reply("", [ToolCall(id=f"c{tools_so_far}", name="write_file",
                                          arguments={"path": "notes.md", "content": "hello"})])
 
@@ -63,74 +68,51 @@ class _LongBuilder(_TwoAgents):
         assert not request.tools, "the note is asked for with no tools"
 
 
+def _handed(run):
+    return [one for one in run["log"] if one.get("what") == "call handed over"]
+
+
 class AtItsCapACallHandsOverTests(_RunsBase):
 
     def _capped(self, steps=3, handovers=None):
         patches = [mock.patch.object(runner_module, "CALL_MOST_STEPS", steps)]
         if handovers is not None:
-            patches.append(mock.patch.object(runner_module, "HANDOVERS_PER_ROUND", handovers))
+            patches.append(mock.patch.object(runner_module, "ALONE_HANDOVERS_MOST", handovers))
         for one in patches:
             one.start()
             self.addCleanup(one.stop)
 
     def test_the_note_asked_for_and_a_fresh_call_goes_on_from_it(self) -> None:
         self._capped(steps=3)
-        models = _LongBuilder()
+        models = _LongWorker()
         run, folder = self._run(models)
         self.assertEqual(run["status"], "done", run["log"][-6:])
         self.assertEqual(models.notes_asked, 1)
-        handed = [one for one in run["log"] if one.get("what") == "builder call handed over"]
+        handed = _handed(run)
         self.assertEqual(len(handed), 1, run["log"][-10:])
         self.assertEqual(handed[0]["steps"], 3, "the cap counted its tool steps")
         self.assertEqual(handed[0]["next"], ["finish the greeting in notes.md"])
-        # The fresh call: one message - the brief, the note, the files the
-        # round wrote, the round's ask - nothing of the call before.
+        # The fresh call: one message - the brief and the note - nothing of the call before.
         fresh = [one for one in models.firsts if "GOES ON FROM AN EARLIER CALL" in one]
         self.assertEqual(len(fresh), 1)
-        self.assertIn("call 2 of this round", fresh[0])
+        self.assertIn("call 2 of this run", fresh[0])
         self.assertIn("finish the greeting in notes.md", fresh[0])
-        self.assertIn("notes.md", fresh[0].split("The files the round wrote so far:")[1])
-        self.assertIn("WORK ONE ROUND", fresh[0])
         self.assertNotIn("THIS CALL HAS GONE ON LONG ENOUGH", fresh[0])
         # Said in the live session.
         events = self.app.work.live(run["id"])["events"]
         self.assertTrue(any(one["kind"] == "handover" for one in events))
-        # Over once the round is: not left in the plan.
-        self.assertNotIn("handover", run["plan"])
 
-    def test_past_the_handovers_a_round_has_the_last_call_finishes(self) -> None:
+    def test_past_the_handovers_a_run_has_the_last_call_finishes(self) -> None:
         self._capped(steps=2, handovers=1)
-        models = _LongBuilder(then=4)
+        models = _LongWorker(then=4)
         run, _folder = self._run(models)
         self.assertEqual(run["status"], "done", run["log"][-6:])
         self.assertEqual(models.notes_asked, 1, "the second call was not capped")
 
     def test_uncapped_without_its_cap(self) -> None:
-        run, _folder = self._run(_TwoAgents(full_review="never"))
-        self.assertFalse([one for one in run["log"]
-                          if one.get("what") == "builder call handed over"])
-
-    def test_a_round_cut_off_after_a_handover_goes_on_from_its_note(self) -> None:
-        from personalized_agent.agent.work.runner import INTERRUPTED
-        run, folder = self._run(_TwoAgents(rounds_to_complete=99, full_review="never"),
-                                limits={"calls": 14, "minutes": 0, "tokens": 0})
-        # Cut off after a call handed over: its note in the run's plan as last kept - gone on with IN PLACE
-        # (2026-11-30: nothing goes back to a save point).
-        import json as _json
-        plan = dict(run["plan"])
-        done = int(plan.get("round") or 0)
-        plan["handover"] = {"round": done + 1, "calls": 2, "note": NOTE, "written": [str(folder / "notes.md")]}
-        self.app.db.execute("UPDATE work_runs SET status = ?, plan = ? WHERE id = ?",
-                            (INTERRUPTED, _json.dumps(plan), run["id"]))
-        agents = _TwoAgents(rounds_to_complete=1)
-        said, _after = self._continue(run["id"], agents)
-        self.assertNotIn("rolled_back", said)
-        told = {str(request.messages[0]["content"]) for request in agents.asked
-                if "GOES ON FROM AN EARLIER CALL" in str(request.messages[0]["content"])}
-        self.assertEqual(len(told), 1, "told once, in the round it was handed over in")
-        text = told.pop()
-        self.assertIn("call 3 of this round", text)
-        self.assertIn("finish the greeting in notes.md", text)
+        run, _folder = self._run(_TwoAgents())
+        self.assertEqual(run["status"], "done", run["log"][-6:])
+        self.assertFalse(_handed(run))
 
 
 class TheMinutesAreTheModelsOwnTests(_RunsBase):
@@ -146,7 +128,7 @@ class TheMinutesAreTheModelsOwnTests(_RunsBase):
     def test_tools_running_long_do_not_hand_it_over(self) -> None:
         import time as _time
         self._cap(0.02)                       # 1.2 s of the model's own
-        models = _LongBuilder(then=3)
+        models = _LongWorker(then=3)
         real = runner_module._run_calls
 
         def slow(tools, batch, **kw):
@@ -161,25 +143,26 @@ class TheMinutesAreTheModelsOwnTests(_RunsBase):
     def test_the_model_taking_long_does(self) -> None:
         import time as _time
         self._cap(0.02)
-        models = _LongBuilder(then=2)
+        # One handover, then the last call is let finish: each call of this model is long.
+        patcher = mock.patch.object(runner_module, "ALONE_HANDOVERS_MOST", 1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        models = _LongWorker(then=2)
         think = models.invoke
 
         def slow(request, role=""):
-            if "WORK ONE ROUND" in json.dumps(request.messages[0]["content"]) \
-                    and "You review a work agent" not in request.system:
+            if _turn_call(request):
                 _time.sleep(0.7)              # the model thinking
             return think(request, role)
         models.invoke = slow
         run, _folder = self._run(models)
         self.assertEqual(run["status"], "done", run["log"][-6:])
         self.assertGreaterEqual(models.notes_asked, 1)
-        handed = [one for one in run["log"] if one.get("what") == "builder call handed over"]
-        self.assertGreaterEqual(handed[0]["model_minutes"], 0.0)
-        self.assertIn("of the model's own", json.dumps(self.app.work.live(run["id"])["events"]))
+        self.assertTrue(_handed(run), run["log"][-10:])
 
 
 class _Finishes:
-    """A builder that ends its round after a few tools, in its first call."""
+    """A quick agent that says it is done after a few tools, in its first call."""
 
     def __init__(self, inner):
         self.inner = inner
@@ -189,19 +172,15 @@ class _Finishes:
 
     def invoke(self, request, role=""):
         from personalized_agent.models.base import ToolCall
-        first = request.messages[0]["content"]
-        first = first if isinstance(first, str) else json.dumps(first)
-        if "You review a work agent" in request.system or "WORK ONE ROUND" not in first:
+        if not _turn_call(request):
             return self.inner.invoke(request, role)
         last = request.messages[-1]["content"]
         said = last if isinstance(last, str) else json.dumps(last)
         if "THIS CALL HAS GONE ON LONG ENOUGH" in said:
             return self.inner.invoke(request, role)
-        if "FAILED THE CHECKS" in said or "THE RUN IS PAUSING HERE" in said:
-            return self.inner.invoke(request, role)
         done = sum(1 for one in request.messages if one["role"] == "assistant")
         if done >= self.inner.calls_without_note:
-            return self.inner._reply(json.dumps(self.inner._summary(first)))
+            return self.inner._reply(json.dumps({"done": True, "report": "wrote notes.md"}))
         return self.inner._reply("", [ToolCall(id=f"c{done}", name="write_file",
                                                arguments={"path": "notes.md", "content": "hello"})])
 
@@ -265,7 +244,8 @@ class ByWhatACallReadsTests(unittest.TestCase):
         source = inspect.getsource(runner_module.Run._alone_turns)
         self.assertIn("cap=(CALL_MOST_STEPS, CALL_MOST_MINUTES)", source)
         self.assertIn("ALONE_HANDED_OVER.format(", source)
-        capped = inspect.getsource(runner_module.Run._ask)
+        # the call's body is `_ask_once` (2026-12-15: `_ask` wraps it, logging its searches as it ends)
+        capped = inspect.getsource(runner_module.Run._ask_once)
         self.assertIn('steps.get("read", 0) >= CALL_MOST_READ_TOKENS', capped)
 
 

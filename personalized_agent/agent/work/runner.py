@@ -1,47 +1,23 @@
-"""Working on a piece of the user's work: an agent that works, and an agent
-that reviews - only when the user starts it.
+"""Working on a piece of the user's work: one model's own loop - only when the user, or what they handed over,
+starts it.
 
 Nothing here runs by itself. The user picks a project, or a task in no
 project, gives a starting instruction (a new piece of work must have one),
-sets the limits, and starts it. Built after Humanize's builder-reviewer
-loop (references/humanize_paper_v1.pdf), with the user's own experience as
-what the reviewer judges by:
+sets the limits, and starts it. The work is done THE QUICK WAY: one agent on
+its own, told everything at the start - the task, the user's words, what was
+learned of how they work - with their files, records and past cases to search,
+and a monitor beside it (`_Monitor`). It works in turns until it says the
+whole task is done; then the final checks (privacy - and quality, for the
+Experience debugger's one model alone) look at what it made, each by a context
+that never saw how it was built, and what they find goes back to it to fix.
+(THE THOROUGH WAY - a builder and a reviewer, a contract of what each
+deliverable must meet, rounds each reviewed, a final review and a deck of the
+results - switched off since 2026-10-31, went, 2026-12-16: "thorough 可以都删掉".)
 
-  A CONTRACT FIRST. The work agent drafts the goal, the scope, what is out
-  of scope, and the deliverables. The reviewer writes each deliverable's
-  ACCEPTANCE CRITERIA from the user's experience - the stages most like the
-  work, the natures reached through them, the patterns and principles above
-  them - each citing what it rests on, and APPROACH NOTES: how the user
-  would go about it, as plain instructions. It approves the contract or
-  sends it back, at most three times. The goal is then locked; deliverables
-  are added later only by an amendment the reviewer approves.
-
-  THEN ROUNDS. In each the work agent takes one card as far as it can and
-  ends with what is now true, each claim with EVIDENCE. Code checks the
-  summary before anyone reads it - evidence that exists, the contract
-  untouched - and sends it straight back if not. The reviewer, in a fresh
-  context with the experience retrieved for that card, opens the evidence
-  and returns findings (a gap in the card, a blocking problem, or one that
-  can wait - which becomes a card), whether the work advanced, stalled or
-  regressed, and whether the goal is met. Every fifth round is a FULL review
-  of every criterion. A second stall in a row brings a prompt to step back;
-  a third ends the run. A card that cannot move without something missing
-  is set aside with what it needs.
-
-  THEN A FINAL REVIEW of everything the work changed, with at most three
-  rounds of fixes, and A DECK of the results - what was produced, where it
-  is, and its key variables explained.
-
-THE WORK AGENT never sees the user's experience: only the criteria and
-approach notes, as plain requirements. THE REVIEWER decides; the user is
-not asked. Choices that were really the user's are logged, with how far
-their past work supported each, for them to check afterwards.
-
-A LIMIT PAUSES THE RUN, it does not rush it: new work stops while some of
-each limit is left, and that remainder goes to the deck of what exists so
-far and a to-do list. The user can CONTINUE it later with new limits, from
-exactly where it stopped. A run going when the application closed is
-marked interrupted, and continued the same way - never by itself.
+A LIMIT PAUSES THE RUN, it does not rush it. The user can CONTINUE it later
+with new limits, from exactly where it stopped. A run going when the
+application closed is marked interrupted, and continued the same way - never
+by itself.
 
 It writes ONLY in the work's own folder under the workspace's `agent_work`,
 and in the folders the user granted - enforced by the runtime, not asked of
@@ -54,43 +30,26 @@ ASKED before each install - the run waits for their answer, and the wait
 does not count against its time - or to let them go in AUTOMATICALLY; either
 way every install is in the log and the report.
 
-A VERSION is saved at each key point - the contract approved, a round that
-advanced, a full review, the final review, the deck, the end of a session -
-holding the work's files and where the run stood (see `versions.py`). The
-run can be continued from ANY of them: an older one rolls the files and the
-state back to it and goes on as a new branch, the later line kept.
+A VERSION is saved after each turn and at the end of a session, holding the
+work's files and where the run stood (see `versions.py`). The run can be
+continued from ANY of them: an older one rolls the files and the state back to
+it and goes on as a new branch, the later line kept.
 
-CONTINUED WITH NEW WORDS - "what to change from here" - the run first
-AMENDS ITS CONTRACT for that line, before any more work: the work agent
-drafts the amended contract from the one it had, the user's words VERBATIM
-and where the work stands - every clause the words do not touch copied word
-for word - and the reviewer checks it against the words, as it checked the
-contract, approving it or sending it back; the user is not asked. The words
-are kept inside the contract, as they were said, so both agents read them
-for the rest of that line; what changed is shown clause by clause; work
-already done that no longer holds under it is opened again. The amended
-contract lives in the plan: the versions after it hold it, and the other
-line keeps its own.
+CONTINUED WITH NEW WORDS - "what to change from here" - the words join the
+task, as they were said.
 
 THE LIVE SESSION is what the page shows while it happens, like a terminal:
-each model turn of the work agent and the reviewer, the tools they call,
-the checks, the verdicts, the versions saved, the installs - drawn from the
-same hooks that keep the log, held in memory (the last few thousand) and
-kept in the run's folder, so a page opened later shows what went before.
-The user can PAUSE the run at any time: it stops at its next safe point -
-before a model call, before a tool call, between rounds - and does nothing
-until resumed, then goes on exactly there, its conversation still in
-memory; paused time is not counted against its minutes. That memory lives
-in the application: closing the page changes nothing, but a run going or
-paused when the APPLICATION closes is interrupted, and continues from its
-latest RESUME POINT - kept after every round the reviewer found advanced
-(versions.py; the user, 2026-10-24), so at most the round it was in is
-lost - or, with none after it, from its last milestone, the latest version.
+each model turn, the tools it calls, the checks, the versions saved, the
+installs - drawn from the same hooks that keep the log, held in memory (the
+last few thousand) and kept in the run's folder, so a page opened later shows
+what went before. The user can PAUSE the run at any time: it stops at its next
+safe point - before a model call, before a tool call, between turns - and does
+nothing until resumed, then goes on exactly there, its conversation still in
+memory; paused time is not counted against its minutes.
 """
 
 from __future__ import annotations
 
-import difflib
 import glob
 import json
 import logging
@@ -105,16 +64,16 @@ from collections import deque
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ...common.sound import DONE as SOUND_DONE, FAILED as SOUND_FAILED
 from ...common.sound import STOPPED as SOUND_STOPPED, play_end_sound
-from ...heartbeat.experience.store import description_of, input_of
+from ...heartbeat.experience.store import input_of
 from ...models.base import ModelRequest, ToolSpec
 from ...models import answers as model_answers
 from ...common.languages import in_display, in_english
 from ...common.md_words import md_line
+from ...common.used_results import USED_FIELD, keep as keep_used
 from ...common.times import shown as time_shown
 
 #: WHICH LANGUAGE A WORK RUN WRITES IN, unless a call says otherwise (the
@@ -146,6 +105,12 @@ JSON object: {{"readme": "the whole README, as Markdown"}}"""
 #: never written over.
 README_MARK = "<!-- written by the agent's run: how to check and use what it made -->"
 
+#: THE README ONLY WHEN THE WORK IS FINISHED (the user, 2026-12-13: "这个要做" - of "README 只在真正做完时写"; agreed
+#: 2026-12-08): a run that only stopped - waiting for an answer, for others, at a limit - writes none; 14 of the 16
+#: READMEs of 12-09..12-13 were written so ($5.52 of $5.66), most replaced when the work went on. What it made stays
+#: due (plan "readme_due") till a run of the same work finishes - that one writes it, though it wrote nothing itself.
+#: (Not "ten minutes after the stop": a run's process of its own ends with it, so nothing would be there to write it.)
+
 WORK_LANGUAGE = in_display(
     "everything you DELIVER - the documents, pages, slides, messages and other files you "
     "make for the work, and the words inside the programs you write that their users "
@@ -158,11 +123,10 @@ from ...runtime.permissions import SecurityViolation, WorkspacePolicy
 from ...runtime.sandbox import SandboxRuntime
 from . import as_of, handed
 from .packages import ASK, AUTO, Installer, PACKAGES_DIR, mode_of, validate
-from .tools import WorkTools, compact_experience, experience_text, stage_key_info
+from .tools import WorkTools
 from ...learning.find import QUESTION_KINDS, Finder
-from ...learning.vocab import DIMENSIONS, Vocabulary
 from .transcript import Transcript, answer_text, ensure_readme, transcript_files
-from .versions import (LOGS_DIR, SLIDES_DIR, VERSIONS_DIR, VersionError, VersionStore,
+from .versions import (LOGS_DIR, SLIDES_DIR, VersionError, VersionStore,
                        file_changes, keep_files, keep_granted, keep_tree, restore_files,
                        restore_granted, restore_tree, sha_of_file, with_message)
 
@@ -197,7 +161,7 @@ TOTAL_TOKENS = "tokens"
 LIMIT_NAMES = {"minutes": "time", "tokens_in": "input token",
                "tokens_out": "output token", TOTAL_TOKENS: "token", "calls": "call"}
 
-#: Kept back from each limit for the wrap-up - the deck and the to-do list:
+#: Kept back from each limit for the wrap-up - the to-do list (the deck went with the thorough way, 2026-12-16):
 #: this share of it, at least the floor, and never more than half.
 RESERVE_SHARE = 0.10
 RESERVE_FLOOR = {"minutes": 5, "tokens_in": 400_000, "tokens_out": 20_000,
@@ -228,8 +192,6 @@ CALL_MOST_READ_TOKENS = 4_000_000
 RESULT_MOST_TOKENS = 60_000
 #: Handovers in one quick-way run before its last call is let finish.
 ALONE_HANDOVERS_MOST = 20
-#: Handovers in one round before the last call is let finish its round.
-HANDOVERS_PER_ROUND = 6
 #: THE REVIEWER'S CHECKS THAT DO NOT DEPEND ON ONE another, side by side
 #: (the user, 2026-10-28): at most this many contexts at once. The code
 #: they run still goes one at a time (their tools' gate, parallel.py).
@@ -239,126 +201,19 @@ _MEASURED = threading.local()
 
 #: `from_version` naming the run's progress point, not a version.
 PROGRESS = "progress"
-#: A PROGRESS POINT every this many minutes of the run's own time (the user,
-#: 2026-10-26: a round takes about 27 minutes - the median of 53 measured -
-#: and a point only at its end was too far apart): in the middle of a round
-#: too, after a tool of the work agent's has finished. Like the point after
-#: a round that advanced, it is the latest only and not a version - nothing
-#: checked it - and a run cut off goes on from it.
-PROGRESS_POINT_MINUTES = 10
 #: The work agent's tools a point in the middle of a round recalls.
 PROGRESS_POINT_TOOLS = 40
 #: The application closing waits at most this long for the runs going to
 #: keep where they stand (`WorkRuns.close`).
 CLOSE_SECONDS = 30
 
-#: A VERSION'S SLIDES are drawn in a few rounds of tools - a handful of
-#: figures, not a second round of work - and with these tools alone: the
-#: reading ones, run_python and write_file to draw (into the version's own
-#: slides folder, the only place they write), and install_packages for what
-#: drawing needs (as the run's packages mode says). No web, no cards.
-SLIDES_TOOL_ROUNDS = 8
-SLIDES_TOOLS = ("list_dir", "read_file", "find_files", "find_in_files", "write_file",
-                "run_python", "install_packages")
-
-#: What one deck of slides may show: so many figures, each so large at
-#: most - each is kept in the version, and carried in the page that shows it.
-MOST_FIGURES = 16
-MOST_FIGURE_BYTES = 6 * 1024 * 1024
-
-#: Times the reviewer may send the contract back before it is approved -
-#: an amendment of it too.
-CONTRACT_REVIEWS = 3
-
 #: The most of the user's words one continue carries.
 INSTRUCTION_CHARS = 4000
 
-#: Times a summary failing the checks goes back within one round.
-GATE_RETRIES = 2
-
-#: THE FULL REVIEW, when the reviewer asks for one (no fixed interval - the
-#: user's decision, 2026-10-18): this many rounds of tools for it in one
-#: answer - and past this many cards touched since the last checkpoint, an
-#: answer a card and one that concludes instead.
-FULL_REVIEW_TOOL_ROUNDS = 36
-FULL_REVIEW_CARDS_AT_ONCE = 6
-#: What the reviewer is told of the rounds and files since the checkpoint.
-FULL_REVIEW_ROUNDS_LISTED = 40
-FULL_REVIEW_FILES_LISTED = 80
-
-#: Stalled or regressed rounds in a row: at the first number the agent is
-#: told to step back; at the second the run ends.
-STEP_BACK_AT = 2
 STALLS_TO_STOP = 3
 
-#: ROUNDS OF FIXES AFTER THE FINAL REVIEW, COUNTED BY WHAT THEY MOVED (the
-#: user, 2026-10-29): with the core promises tried only at the end, what is
-#: found there is fixed there - a run stops after this many rounds of fixes
-#: in a row that left as many promises broken and as much to fix as before,
-#: and after FIX_ROUNDS_MOST in all.
-FIX_ROUNDS = 3
-FIX_ROUNDS_MOST = 10
-
-#: Cards given their criteria at the start of one round.
-CRITERIA_PER_ROUND = 3
-
-#: Times the deck may go back before it is kept as it is.
-DECK_REVIEWS = 2
-
-#: How much of the retrieved experience the reviewer is shown: the rules
-#: whole, each with up to five cases, and the stages as a line each - what
-#: does not fit is left out whole, never cut (tools.experience_text). Cut at
-#: 40,000 characters of whole stages, the rules after them were never seen.
-EXPERIENCE_CHARS = 90000
-
-#: THE USER'S RECORD IS SEARCHED IN ENGLISH, by what matters: what is asked
-#: about - an instruction in the user's words, a card - said first as the
-#: English words the work would be recorded under.
-SEARCH_WORDS = """You turn a piece of work into the words to search a person's record of
-their past work for: what it is about and what could go wrong with it.
-
-Answer with JSON only: {"keywords": ["8 to 15 words or short phrases"]}
-
-Concrete: the kind of
-thing being built or done, its domain, the parts it needs, the risks and
-failure cases that matter for it (money or cost, limits, errors from other
-services, many users at once, data loss, security), how it is checked.
-Not filler, not the person's name, not words any work would have."""
-
-#: THE CORE PROMISES: what the user must get, said as behaviour tried for
-#: real - drafted with the contract, checked first by every review, and
-#: the work not complete until each holds. A run built a polished platform
-#: whose pledge was never a real cap on spending: what the user asked for
-#: had never become something anyone tried.
-CORE_PROMISES_RULES = """THE CORE PROMISES are what the user must get - every requirement in their
-own words, each said as a behaviour they would try themselves ("a donor
-cannot be charged more than they pledged", not "a pledge model exists").
-Each says how it is tried for real and the failures it must survive - those
-that matter to the user: money, limits, errors from the services it uses,
-many users at once, data lost. A requirement the user did not state is not
-a promise.
-
-TIERS: a "core" deliverable is one without which a promise cannot hold;
-"supporting" is what core ones need (setup, data, tests); "polish" is the
-rest - looks, extras, convenience. No polish is worked on until every core
-card is done. Each deliverable names the promises it serves."""
-
-TIERS = ("core", "supporting", "polish")
-
-#: WHAT ONLY THE USER CAN CHECK OR DO - kept as a list, every milestone
-#: adding what it found (the contract, each reviewed round, the tester, the
-#: final review), and kept as short as the work can make it. A promise
-#: that cannot be tried here at all is one of them: it does not hold the
-#: run open - a run that could never try it would go on round after round.
-FOR_USER_NOTE = """FOR THE USER - AS LITTLE AS YOU CAN: "for_user" lists only what the work
-truly cannot do or check itself - a real payment, the user's own account or
-device, a key or access they have not given, a judgement only they can
-make. Before you list one, try what can stand in for it - a test mode, a
-sandbox account, a mock, a local copy - and say in "why" what you tried.
-Everything else the work does itself. Most of the time the list is empty."""
-
-NEEDS_USER = """"needs_user" only for a promise that cannot be tried here at all, even
-with a stand-in: then "user_does" says what the user must do to check it."""
+# (EXPERIENCE_CHARS - how much of the retrieved experience the reviewer was shown - went with the experience
+# retriever no run was given since 2026-10-21, 2026-12-16: "都删掉".)
 
 #: What a run ends as, and which it can be continued from.
 DONE = "done"
@@ -366,7 +221,6 @@ NOT_FINISHED = "not finished"
 STALLED = "stopped: stalled"
 STOPPED_BY_REVIEW = "stopped by the reviewer"
 BLOCKED = "blocked"
-NO_CONTRACT = "no contract"
 INTERRUPTED = "interrupted"
 #: Stopped by the user at once, without wrapping up: where it was in its
 #: round was not said, so it is not gone on from.
@@ -387,7 +241,7 @@ WAITING_ANSWER = "waiting for your answer"
 #: code) wakes the session when it comes, or when its day is past. Never "stalled" for looking again.
 WAITING_OTHERS = "waiting on others"
 CONTINUABLE = (NOT_FINISHED, STALLED, STOPPED_BY_REVIEW, BLOCKED, INTERRUPTED,
-               CHECK_FAILED, "needs the thorough way", STOPPED_AT_ONCE, "failed", WAITING_ANSWER, WAITING_OTHERS)
+               CHECK_FAILED, STOPPED_AT_ONCE, "failed", WAITING_ANSWER, WAITING_OTHERS)
 #: WHAT IS PROGRESS IN A TURN (the same, 2026-11-24): a file written (`Run._changed`), or one of these tools carried out -
 #: something handed over, sent, put on the calendar, installed, fetched, delegated, a reference judged; a question NEW
 #: to the user (ask_user without same_as) and a wait NEW for a to-do (set_waiting). Reading, searching, listing, a web
@@ -404,10 +258,6 @@ CUT_OFF = (INTERRUPTED, STOPPED_AT_ONCE, "failed")
 #: nothing done twice. Going back is the user's own choice of a version alone (from 2026-10-26 to 2026-11-30 a run cut
 #: off went back to its last save point, the work after it given up - and done again, an upload's approval asked twice).
 GOES_BACK: tuple = ()
-
-#: A quick run that found the work too big for the quick way: carried on
-#: the thorough way (`WorkRuns.thorough`), or continued as it is.
-NEEDS_THOROUGH = "needs the thorough way"
 
 #: A run waiting for the user to answer a request to install packages.
 WAITING = "waiting for you"
@@ -697,49 +547,25 @@ class ModelShut(Exception):
     """A wait on the model ended the run - you ended it, or stopped it while
     it waited: no other model call is made in this session."""
 
-#: How long a run takes its project, as the record has it, as it was read:
-#: learning going on beside it adds to it (`Run.live`).
-LIVE_FRESH_SECONDS = 30.0
-
 #: Ids of the user's experience - never passed to the work agent.
 EXPERIENCE_ID = re.compile(r"\b(?:stage|rec|pattern|principle|nature)_[0-9a-zA-Z]{6,}\b"
                            r"|\b[RCJ]-[0-9a-f]{8}\b")
 
-#: THE WAYS A RUN CAN BE MADE - for the Experience debugger, which does the
-#: same work three ways side by side (see `debug_projects.py`):
-#:   FULL - the whole system: the contract, the rounds, a reviewer who
-#:     judges by the user's experience. Every run of the user's own work is
-#:     this, and nothing below changes it.
-#:   NO_CONTEXT - the same builder and reviewer, the contract and the rounds,
-#:     but the reviewer is given NOTHING of the user's experience: no past
-#:     stages, no natures, no patterns or principles, no search of them.
-#:   SINGLE - one model on its own: the task as the user gave it, the same
-#:     tools to read, run, search and write, and no contract, no cards, no
-#:     reviewer. It works until it says it is done.
-#: And of the user's own work, the way chosen when it starts (the user,
-#: 2026-10-26): FULL - "Thorough" - or
-#:   QUICK - one model on its own, as SINGLE, but WITH THE USER'S CONTEXT:
-#:     what was learned of how they work, for the job, given at the start,
-#:     and their files, records and past cases to search. Light work - an
-#:     email, a note - as a session told everything at the start would do
-#:     it, on its own judgement; at its end, only the privacy check.
-FULL = "full"
-NO_CONTEXT = "noctx"
+#: THE WAYS A RUN CAN BE MADE:
+#:   QUICK - the user's own work: one model on its own WITH THE USER'S CONTEXT: what was learned of how they work,
+#:     for the job, given at the start, and their files, records and past cases to search. At its end, only the
+#:     privacy check.
+#:   SINGLE - the Experience debugger's way (see `debug_projects.py`): one model on its own, the task as the user gave
+#:     it, the same tools to read, run, search and write. It works until it says it is done.
+#: (FULL - the thorough way, a builder and a reviewer with a contract, switched off since 2026-10-31 - and NO_CONTEXT,
+#: the debugger's builder and reviewer without the user's context, went, 2026-12-16: "thorough 可以都删掉". A run of
+#: before whose plan says "full" goes on the quick way.)
 SINGLE = "single"
 QUICK = "quick"
-#: The ways with no contract, cards or reviewer: one model's own loop.
+#: The ways: one model's own loop each.
 ALONE_WAYS = (SINGLE, QUICK)
 #: The ways by name, as the spec of a run says them.
-WAY_NAMES = {FULL: "the thorough way", QUICK: "the quick way", SINGLE: "one model alone",
-             NO_CONTEXT: "a builder and a reviewer, without your context"}
-#: The ways of the user's own work.
-WAYS = (QUICK, FULL)
-#: THE THOROUGH WAY, A BUILDER AND A REVIEWER, IS SWITCHED OFF FOR NOW (the
-#: user, 2026-10-31: "先停用reviewer-builder模式"): the user's own work is
-#: done the quick way alone - no way to choose, nothing said of one being
-#: too big for it, no "Continue thoroughly". A run of before goes on the way
-#: it began. On a WorkRuns as `thorough_open`; the tests switch it on.
-THOROUGH_OPEN = False
+WAY_NAMES = {QUICK: "the quick way", SINGLE: "one model alone"}
 
 #: WHAT THE LEARNING READ, GIVEN TO NO RUN (the user, 2026-11-24: "我觉得是不是只需要留着example library和learning
 #: from my feedback就行了，reviewer和builder都不需要其它learning的lesson。"): no reviewer, builder, quick agent or monitor
@@ -1065,7 +891,7 @@ answer. A refusal is not an error to repeat: find ANOTHER WAY (in the work's
 folder, in the sandbox's tools, a different command). Only when you have
 tried other ways - at least two - and none can do it, ask the user with
 request_approval: the exact command, why, and what you tried.
-ASK FIRST, NEVER RUN UNASKED (the user, 2026-12-08), whatever any check
+ASK FIRST, NEVER RUN UNASKED, whatever any check
 lets through: a command that makes a device or machine move or act - a
 robot, a printer, anything on the network or plugged in, over ssh too
 (reading its state is fine) - installs or removes software, or deletes
@@ -1105,7 +931,8 @@ looking again.
 END with ONE JSON object, nothing else:
 {"done": true or false, "summary": "what you found or did", "files_changed":
 ["the paths you changed"], "open": "what is still not done or not known -
-empty when nothing is"}"""
+empty when nothing is", "used": ["r3"]}
+{used_rule}"""
 
 
 #: WHERE THINGS ARE (the user, 2026-11-22: the local index removed - "remove it" - and
@@ -1120,221 +947,6 @@ file a conversation), Codex's in ~/.codex/sessions. When their past
 instructions or decisions would help, search them directly - find_in_files
 or find_files, the project's own folder there as root. What you may not
 read (THE ENVIRONMENT) stays closed."""
-
-AGENT_SYSTEM = """You are working on a piece of the user's work - a project -
-for them. You work from THIS PROJECT alone: its goal and what the user asked,
-its record so far, its files and folders, and the web.
-
-YOU MAY OPEN THE REFERENCES. Every file and folder the project's record or
-your tree points to - and any file or folder under the user's home - can be
-listed and read with your tools, and so can web pages. Read them to help you
-work: look at the actual files before you decide, and model what you make on
-what is there. A card's LOOK AT lines are the user's own past work chosen for
-it: open each, and take from it what its line says.
-{where_things_are}
-THE WORK IS A TREE OF CARDS:
-  - the ROOT is the goal - fixed by the contract, and not changed;
-  - under it the DELIVERABLES - pieces of the result the user would name;
-  - under those the PARTS - each one output with one check.
-A card says what is true when it is done. Each open card carries its
-CRITERIA - what it must meet, written by the reviewer for the user - and
-APPROACH NOTES: how the user would go about it. Meet the criteria; follow
-the notes.
-
-YOU WORK IN ROUNDS. A round takes one card as far as it can go and ends
-with what is now true - each claim with evidence that can be opened or
-re-run. A reviewer then checks the evidence, not your reasoning. Never claim
-a result you did not check.
-
-{environment}
-
-PYTHON PACKAGES can be installed with install_packages - wheels from PyPI
-only, into this run, for run_python to import. {packages}"""
-
-DRAFT_CONTRACT_TEXT = """DRAFT THE CONTRACT for this work, before any of it is done.
-
-Read what you need first - the project's folders, its record. Then return
-ONLY this JSON object:
-{"goal": "what is true when the whole work is done - one or two sentences",
- "scope": ["what this work covers"],
- "out_of_scope": ["what it leaves alone"],
- "already_there": [{"what": "a part of the work that already exists and does what it should, as far as you can tell",
-                    "where": "the files or folders it is in",
-                    "seen": "what you opened or ran that shows it"}],
- "core_promises": [{"id": "P1",
-                    "promise": "what the user gets - a behaviour they would try themselves",
-                    "from_words": "the user's own words it comes from",
-                    "real_condition": "how it is tried for real: as the user would use it, with real data, services and limits",
-                    "fails_if": ["a concrete way it could fail that it must survive"]}],
- "deliverables": [{"ref": "d1", "title": "...",
-                   "type": "code|document|slides|figure|email|message|data|form|meeting|setup|other",
-                   "statement": "what is true when it is done",
-                   "why": "what the goal needs it for",
-                   "tier": "core|supporting|polish",
-                   "handed_as": "how the user gets it, in the form most convenient for what they do with it: an email draft opened in their mail to send, an event for their calendar, text to paste, a file and its format, a folder, an answer",
-                   "promises": ["P1"]}],
- "packages": ["the Python packages, by their PyPI names, the work will import - as far as can be told now; [] when none"]}
-
-CORE_PROMISES_RULES
-
-PLAN ONLY WHAT REMAINS: start from what the user handed over and what is
-already in the work's folders. What already exists and does what it should
-goes in "already_there" - where it is, and what showed it - and is used as
-it is: no deliverable makes it again, and none checks it again on its own -
-it is tried with the rest of the work at the end. The deliverables are the
-work that remains - what is missing, broken or not yet as the goal needs
-it - however little that is: a work almost done is a short plan.
-
-Once approved the goal is locked. Deliverables can be added later, by an
-amendment the reviewer approves - so plan the near ones in detail and leave
-the far ones rough rather than guessing."""
-
-DRAFT_CONTRACT = DRAFT_CONTRACT_TEXT.replace("CORE_PROMISES_RULES", CORE_PROMISES_RULES)
-
-REVISE_CONTRACT = """THE REVIEWER SENT THE CONTRACT BACK:
-{review}
-
-Revise it: return the whole contract JSON again."""
-
-AMEND_CONTRACT = """AMEND THE CONTRACT FOR THIS BRANCH. The user has continued the work
-with new words - THEIR INSTRUCTION, VERBATIM:
-<<<
-{words}
->>>
-
-THE CONTRACT AS IT STANDS ("ref" of a deliverable is its card's id):
-{contract}
-{done}
-Read what you need first - where the work stands, its files. Then return
-ONLY the amended contract, in the same shape:
-{{"goal": "...", "scope": ["..."], "out_of_scope": ["..."],
- "core_promises": [{{"id": "P1", "promise": "...", "from_words": "...",
-                    "real_condition": "...", "fails_if": ["..."]}}],
- "deliverables": [{{"ref": "the card id of a deliverable that stays; d1, d2... for a new one",
-                   "title": "...", "type": "...", "statement": "what is true when it is done",
-                   "why": "...", "tier": "core|supporting|polish", "promises": ["P1"]}}],
- "changed": ["each clause you changed, and which of the user's words call for it"]}}
-
-  - AN AMENDMENT, NOT A REWRITE: every clause the instruction does not touch
-    is copied WORD FOR WORD - the goal, each line of scope, each core
-    promise, each deliverable's title and statement. Change only what the
-    words change; a new requirement in them is a new core promise.
-  - A deliverable left out is dropped from this branch: leave one out only
-    when the words say so.
-  - The user's words are kept in the contract as they said them, by the
-    application: do not copy or paraphrase them into a clause."""
-
-REVIEW_AMENDMENT = """REVIEW THIS AMENDMENT OF THE CONTRACT. The user has continued the
-work with new words - their instruction, verbatim:
-<<<
-{words}
->>>
-
-THE CONTRACT BEFORE:
-{before}
-
-THE AMENDED CONTRACT, as the work agent drafted it:
-{after}
-
-WHAT CHANGED, clause by clause ("-" before, "+" after, the rest unchanged):
-{diff}
-{done}
-Does the amendment follow the user's words - all of them, and only them? Did
-it drop or change any clause the words do not touch? Write the ACCEPTANCE
-CRITERIA and APPROACH NOTES of each deliverable that is new or whose
-statement changed. Return ONLY this JSON object:
-{{"verdict": "approve|revise",
-  "comments": [{{"say": "...", "because": ["ids, or own judgement"]}}],
-  "change": "for revise: what to change",
-  "deliverables": [{{"ref": "...", "criteria": [{criteria}],
-                     "approach": "..."}}],
-  "reopen": [{{"card": "the id of a DONE card listed above",
-              "why": "what of it no longer holds under the amended contract"}}]}}
-
-  - "reopen": the done cards whose work no longer meets the amended
-    contract - they are opened again. Leave out every one it does not touch.
-
-{note}{last}"""
-
-WORK_ROUND = """WORK ONE ROUND.
-
-Take ONE card - an open deliverable or part - and move it as far as you can:
-read, write, run, check. Meet its criteria; follow its approach notes.
-CORE FIRST: while a core card is not done, take a core card - or the
-supporting work a core card needs. A polish card waits until every core
-card is done; one taken before is sent back unreviewed. What the contract
-lists as already there is used as it is, not made again. Then
-stop calling tools and return ONLY this JSON object:
-{"card": "the id of the card you worked on",
- "kind": "plan|execution|evaluation|adjustment|delivery",
- "objective": "the one thing this round set out to do",
- "result": "what you did and what came of it",
- "commit": {"title": "what this round changed, as a commit's title", "body": ["a concrete change"]},
- "claims": [{"claim": "something now true",
-             "evidence": [{"path": "a full path you made or checked"},
-                          {"command": "what you ran", "output": "what it printed"}]}],
- "open": ["what is still left on this card"],
- "decisions": [{"about": "...", "chose": "...", "over": "the alternative", "why": "..."}],
- "cards": [{"ref": "p1", "parent": "a deliverable's id", "title": "...", "type": "...",
-            "statement": "what is true when it is done", "why": "...",
-            "tier": "core|supporting|polish"}],
- "cards_changed": [{"card": "a part's id", "status": "set_aside", "why": "..."}],
- "amend": {"deliverables": [{"ref": "d9", "title": "...", "type": "...",
-                             "statement": "...", "why": "..."}], "why": "..."},
- "blocked": {"card": "...", "missing": "what is missing - access, a tool, data - and why the card cannot move without it"},
- "needs": [{"need": "what the user would need that the contract leaves out", "kind": "implied|needed|nice",
-            "promise": "for implied: the core promise it belongs to", "saw": ["what showed it: a file, a record, a result"]}],
- "questions": ["what you need to know of how the user wants this, that the criteria and notes do not say"],
- "complete": false}
-
-  - Every claim needs evidence that can be opened or re-run.
-  - TESTS AS YOU GO, THE WHOLE SUITE ONCE: while you work, run the tests of
-    what you changed - its test file, or -k - not the whole suite after
-    every change; then the whole suite once, after your last change and
-    before you return this object, and say what it gave. The reviewer runs
-    it again on exactly those files, at no cost: do not run it twice
-    yourself.
-  - "needs": what the work showed the user would need and the contract does
-    not hold - with what showed it. "implied": their own words already call
-    for it; "needed": what they asked would not serve them without it;
-    "nice": it would serve them better. The reviewer decides; none is a
-    core promise of its own. None at all is the usual answer.
-  - "questions": what you need to know of how the USER wants this work -
-    how they would have it look, what they would expect of it - that the
-    criteria and approach notes leave open. The reviewer answers from what
-    it knows of the user. None at all is the usual answer.
-  - "commit": what THIS round changed, said as a good commit message is - the
-    version saved after it is named by it. "title": one line, at most 72
-    characters, in the imperative ("Add the pledge model with two kinds and a
-    per-user token ledger") - what changed, not what was attempted. "body":
-    two to six short lines, each one concrete change (a file, a function, a
-    result, a number).
-  - "decisions": choices the user would have made themselves - the scope,
-    which data, a trade-off between two things they care about - so they
-    can check them afterwards.
-  - "cards": parts under a deliverable. A NEW DELIVERABLE goes in "amend",
-    for the reviewer to approve.
-  - "blocked": only when the card cannot move at all without something you
-    do not have.
-  - "complete": true when you believe the whole goal is met."""
-
-STEP_BACK = """TWO ROUNDS HAVE NOT MOVED THE WORK. Step back before you start:
-re-read the contract and the open cards, say in "objective" what has been in
-the way, and take a different approach - or a different card."""
-
-FIX_FINDINGS = """THE FINAL REVIEW FOUND THESE - FIX THEM in this round (the card
-is whichever each one is about), then return the round JSON:
-{findings}"""
-
-GATE = """THE ROUND SUMMARY FAILED THE CHECKS - nothing was reviewed:
-{problems}
-
-Fix what is needed - open, re-run or write it - and return the whole JSON
-object again."""
-
-PAUSE = """THE RUN IS PAUSING HERE: stop working now. Return the round JSON
-for what you did so far - and in "open", what is left on this card and the
-next thing you would do."""
 
 #: A builder call at its cap (CALL_MOST_STEPS, CALL_MOST_MINUTES).
 HAND_OVER = """THIS CALL HAS GONE ON LONG ENOUGH ({steps} tool calls, {minutes} minutes):
@@ -1359,641 +971,11 @@ each file it read holds and at which lines, so read only the part you need
 read again whole what it read, nor do again what is done. Then answer each
 turn as the task above asks."""
 
-#: A fresh builder call going on from the note of the one before.
-HANDED_OVER = """THIS ROUND GOES ON FROM AN EARLIER CALL OF YOURS, handed over to you
-(call {calls} of this round); the files are as it left them. Its note:
-{note}
-The files the round wrote so far: {files}
-Go on from there - open the files where you need to: its "read" says what
-each file it read holds and at which lines, so read only the part you need
-(read_file from_line and to_line), or find it with find_in_files; do not
-read again whole what it read, nor do again what is done. When the round is
-done, return the round JSON for THE WHOLE ROUND."""
-
-MAKE_DECK = """MAKE THE RESULTS DECK: slides of what this work PRODUCED - not
-how it went.{unfinished}
-
-Open the deliverables first. Then return ONLY this JSON object:
-{{"title": "...",
-  "summary": "two or three sentences: what was produced",
-  "deliverables": [{{"name": "...", "location": "its full path",
-                     "what": "what it is and what it is for",
-                     "card": "the id of its card"}}],
-  "results": [{{"title": "...", "shows": "what this result shows",
-                "figure": "the full path of an image of it, or empty",
-                "table": {{"columns": ["..."], "rows": [["..."]]}},
-                "variables": [{{"name": "...", "meaning": "what it means",
-                                "value": "its value",
-                                "source": "where it comes from: file and line, cell, or the command that printed it"}}]}}]}}
-
-One results slide per KEY result. Its key variables are the numbers,
-settings and names a reader needs to understand it - each explained. Put
-nothing in it you did not see in the files."""
-
-MAKE_PROGRESS_SLIDES = """MAKE THE PROGRESS SLIDES FOR VERSION {version} ({kind}: {label}).
-{round_line}
-A version is saved at each key point of the work, and each carries a short
-PRESENTATION - like a good slide deck, shown to the user: WHERE THE WHOLE WORK
-STANDS NOW, AT THIS VERSION - not only what is new - TOLD IN PICTURES, with
-little text. Every slide but the title carries a visual: a chart of the work's
-real numbers, a diagram of its structure or flow, an image the work produced,
-big numbers, a timeline. The deck of the version before is below: build on it
-- keep what still holds, update what changed - rather than starting over.
-
-{work_note}DRAW THE FIGURES FIRST, with your tools:
-  - YOUR SLIDES FOLDER, THE ONLY PLACE YOU CAN WRITE NOW: {folder}
-    run_python starts there. Save each figure in it as a PNG or SVG file
-    (fig_*.png) - a 16:9 figure (e.g. figsize=(12, 6.75), dpi=110) reads best.
-    matplotlib and the like, if the run has them{packages}.
-  - Charts of REAL NUMBERS from the work - read them from its files (results,
-    logs, tables, data) - never made up. Diagrams of how its parts fit or
-    flow. Images the work already produced can be shown as they are, by
-    their full path in {work}.
-  - The figures of {previous}'s deck: {previous_folder} - reuse what still
-    holds (copy it into your folder, or name it), redraw what changed.
-  - At most {rounds} rounds of tools: a few strong figures, not many.
-
-WHAT THIS VERSION DID, AS ITS MESSAGE SAYS:
-{change}
-
-WHAT CHANGED IN THE WORK'S FILES SINCE {previous}:
-{files}
-
-THE ROUNDS SO FAR:
-{rounds_done}
-
-{findings}THE DECK OF {previous}:
-{before}
-
-THEN RETURN ONLY THIS JSON OBJECT - five to nine slides. The title slide
-names it as the user knows it - {name} - and no other version or round number
-for it:
-{{"title": "a short title for where the work stands",
-  "subtitle": "the state of the whole work in one sentence",
-  "slides": [
-    {{"layout": "title", "title": "...", "subtitle": "...", "notes": {{...}}}},
-    {{"layout": "chart", "title": "what it shows, as a claim", "image": "the full path of a figure you drew", "caption": "a few words",
-      "notes": {{"shows": "what this slide shows, in a sentence or two",
-                "terms": [{{"term": "a word, abbreviation or variable on the slide", "means": "what it means here, plainly"}}],
-                "read": "how to read it: the axes and units, what each colour or shape is, what to compare with what",
-                "takeaway": "what to take from it"}}}},
-    {{"layout": "metrics", "title": "...", "metrics": [{{"value": "83%", "label": "accuracy", "note": "on the held-out set"}}], "notes": {{...}}}},
-    ...]}}
-
-EVERY SLIDE HAS NOTES, shown beside it to the user, who reads the slide with
-them and was not there when it was made: "shows" - what the slide shows;
-"terms" - every key term, abbreviation, variable or name of a file or part
-of the work on it, each with what it means here; "read" - how to read it:
-the axes and their units, what each colour, line or shape stands for, what
-to compare with what; "takeaway" - what to take from it. Plain sentences;
-the slide stays short, the notes say the rest.
-
-THE LAYOUTS - for each slide, the one that SHOWS its point best:
-  title       title, subtitle - the first slide.
-  chart       a chart you drew: image, caption.
-  diagram     structure or flow: image (one you drew), OR "nodes": [{{"id", "label"}}]
-              and "edges": [{{"from", "to", "label"}}] - drawn for you; caption.
-  image       one image or figure: image, caption.
-  image+text  a figure beside at most 4 short points: image, points, caption,
-              "side": "left" or "right" (where the figure is).
-  two-images  two figures side by side - before and after, this and that:
-              "images": [{{"image", "caption"}}, {{"image", "caption"}}].
-  comparison  two or three columns: "columns": [{{"heading", "image", "caption", "points"}}].
-  timeline    dated milestones, done or not: "milestones": [{{"when", "what", "done"}}].
-  metrics     two to four big numbers: "metrics": [{{"value", "label", "note"}}].
-  bullets     ONLY when nothing visual fits: at most 5 short lines, "points".
-Across the deck: what is done and what shows it, what is new since
-{previous}, the results so far, what remains, the open problems, the next
-steps. Titles say the point; captions and points are a few words, never
-paragraphs. Nothing on them you did not see in the work. An image must be a
-file inside {work} - any other is left out."""
-
-#: A VERSION'S SLIDES ARE DRAWN FROM A COPY OF ITS FILES: no larger than
-#: this, or they are drawn from the work's folder as it is.
-VERSION_COPY_MOST_BYTES = 300 * 1024 * 1024
-
-VERSION_COPY_NOTE = """THE WORK AS IT WAS AT {version}: a copy of its files is in {work}. Read the
-work there - its results, logs, data - and draw from it: the work's folder,
-{live}, is already the next step's. A file too large for a version to keep
-is only there. To run the work's own code - to show what it does - run it
-from that copy: what it writes as it runs (a database, a folder of its own)
-is written there and thrown away with it. Figures still go in your slides
-folder.
-{before_note}
-"""
-
-#: THE VERSION BEFORE, TO COMPARE WITH: its files, to read - never to change.
-BEFORE_COPY_NOTE = """THE WORK AS IT WAS AT {previous}, the version before: a copy of its files is
-in {before} - READ them to compare with this version: its results, logs and
-data then and now. You may only read there: nothing in it can be changed -
-code that writes there is refused. These two copies are the only ones: no
-other version's files are kept to read (a folder named for another version
-is not there).
-"""
-
-
-FIX_JSON = """Your answer is not valid JSON - {problem}. Answer again with the same
-JSON object, corrected - every brace and bracket closed once, every string
-closed - and nothing else."""
-
-MAKE_TEXT_SLIDES = """MAKE THE PROGRESS SLIDES FOR VERSION {version} ({kind}: {label}) - IN WORDS.
-The slides of this version could not be drawn ({why}), so they are made in
-words this time. A version is saved at each key point of the work, and each
-carries a short deck: WHERE THE WHOLE WORK STANDS NOW, AT THIS VERSION - not
-only what is new. The deck of the version before is below: build on it -
-keep what still holds, correct what changed - rather than starting over. Use
-only what you know from the work, the files and the record above; you cannot
-open anything now.
-
-WHAT THIS VERSION DID, AS ITS MESSAGE SAYS:
-{change}
-
-WHAT CHANGED IN THE WORK'S FILES SINCE {previous}:
-{files}
-
-THE ROUNDS SO FAR:
-{rounds_done}
-
-{findings}THE DECK OF {previous}:
-{before}
-
-Return ONLY this JSON object - three to six slides' worth, plainly said:
-{{"title": "a short title for where the work stands",
-  "summary": "two or three sentences: the state of the whole work at this version",
-  "done": [{{"what": "a part of the work that is done", "evidence": "the file, result or check that shows it"}}],
-  "new": ["what is new since {previous}, in a line each"],
-  "results": [{{"title": "...", "shows": "what this result shows so far",
-                "figure": "the full path of an image of it, or empty",
-                "table": {{"columns": ["..."], "rows": [["..."]]}},
-                "variables": [{{"name": "...", "meaning": "...", "value": "...",
-                                "source": "where it comes from"}}]}}],
-  "remaining": ["what is still to do for the contract"],
-  "problems": ["an open problem or risk, and what it affects"],
-  "next": ["the next step"]}}"""
-
-GATE_DECK = """THE DECK FAILED THE CHECKS:
-{problems}
-
-Return the whole deck JSON again, fixed."""
-
-REVISE_DECK = """THE REVIEWER SENT THE DECK BACK:
-{review}
-
-Return the whole deck JSON again, revised."""
-
-REVIEWER_SYSTEM = """You review a work agent's work ON THE USER'S BEHALF. You
-know how the user works from what was learned of THEIR OWN work: REASONS -
-why they judge their work as they do, each with when it holds, said by them
-or inferred from what they did - and CASES - pieces of their past work most
-like what is in hand: where the deliverables are, what they look like, and
-every judgment the user made in them. You ask your questions first, and are
-given what bears on them. Judge as the user would.
-
-  - EVERYTHING YOU SAY CITES WHAT IT RESTS ON: the id of a reason, case or
-    judgment you were shown ("because": ["R-...", "C-..."]), the user's own
-    words, a file, a web address - or "own judgement" when it rests on none.
-  - Be specific: what is wrong, and what it should become.
-  - WEIGH A REASON BY WHEN IT WAS LAST SEEN and by whether the user said it:
-    one said by the user comes first; an inferred one is the record's
-    reading; one not seen for a long time may be a way they no longer work -
-    lean on what is recent, and say so when an old one is all there is.
-  - APPLY IT TO THIS JOB: a reason holds where its condition does - say how
-    it bears here. A case shows what the user's work looked like: follow
-    what it shows where no reason says more.
-  - CHECK, DO NOT TRUST: open the files and the evidence. Judge what was
-    made, not the reasons given for it.
-  - THE REASONS ARE HOW THE USER JUDGES, NOT MORE TO BUILD: use them to
-    judge whether the work gives the user what they asked, the way they
-    would want it - never to add work they did not ask for. What they asked
-    comes first: the core promises. A reason that bears on none of them is
-    polish at most.
-  - WHAT YOU WRITE IS YOURS, NOT THE USER'S: a criterion or a need resting
-    on no word or decision of theirs says so.
-  - THE USER'S PAST WORK IS EVIDENCE, NOT A STANDARD. Follow their ways -
-    how they like a thing to look, be laid out, be made and be checked -
-    and use your own judgement as well. What they did before shows what
-    they knew and wanted then. It is not always the best way, and it may
-    have faults they would not want carried over. What counts is a result
-    the user is satisfied with. Where something of theirs falls short for
-    this work - a weakness, a risk, a better way they would take if they
-    saw it - say so, and do not carry it over.
-  - THE USER'S OWN, AND WHAT THEY ENDORSE. Some of what was learned is not
-    their work: someone else's they put in their learning list - a site, a
-    guide, a book - each marked so, with what of it they endorse; a reason
-    adopted from it says where it comes from. It shows what they want, as
-    an example they chose; their own work shows how they do it. Weigh each
-    for what it is.
-  - WHAT THE WORK AGENT READS CARRIES NO IDS: criteria and approach notes
-    are plain requirements and instructions. The user's past work is yours
-    to judge by; the work agent sees of it only the references you choose
-    for a card.
-  - You decide. The user is not asked.
-
-You can open cards, cases and reasons, search the user's files, read files - and run code
-(run_python) to try what was built, as the user would; its tests with run_tests,
-which gives at once the result of the same tests already run on exactly the
-same files - saying first that it is NOT A NEW RUN, and by whom and when it was
-run. Run them again (fresh=true) when you judge you should: a test that may
-pass one time and fail the next, one that measures time, a result you doubt.
-Trying it cannot change the work: the work's folder and
-every folder it was granted are read-only to you, and the code you run can
-write only in your checks folder, {checks}. When the work must write as it
-runs (a database, a cache), copy what it needs there and run it there."""
-
-CRITERIA_SHAPE = """{"text": "a plain requirement the work agent can meet and you can check",
-                 "because": ["ids, or own judgement"],
-                 "backed_by": "check|experience|own judgement",
-                 "serves": "the core promise it serves (P1...), or polish"}"""
-
-CRITERIA_NOTE = """Criteria come from the user's work shown above: the reasons that hold
-for this job - how they judge, what they want the output to be (format,
-content, style), how they go about such work - the cases most like it, and
-the answers to your questions. "backed_by": check - something that can be
-run or opened settles it; experience - the user's past work says so; own
-judgement - neither. Approach notes say how the user would go about it, as
-plain instructions with no ids."""
-
-#: WHAT THE REVIEWER MUST KNOW - asked BEFORE it writes criteria, in an
-#: answer of its own with no tools: the job's terms and its QUESTIONS, each
-#: of a kind (learning/find.QUESTION_KINDS). The full way is then given
-#: what was learned of the user's work for them (learning/find.Finder); the
-#: way with no context, nothing - it answers them itself. Answered as the
-#: criteria are written (ANSWER_RULES), the web too; logged
-#: (work_run_questions), never learned.
-QUESTIONS_STEP = """BEFORE YOU WRITE THE CRITERIA OF {on} - WHAT YOU NEED TO KNOW of the
-user to judge it as they would. Write this job's TERMS and your QUESTIONS;
-they are answered before you write anything else.
-
-THE JOB'S TERMS: from the word list below, the terms this job is in each
-dimension - deliverable, audience (who it is for), presentation (how it
-reaches them), purpose, environment (tools) - as term ids, as specific as
-the list allows. Leave out a dimension the job does not show.
-
-YOUR QUESTIONS, one sentence each, each of a kind:
-{kinds}
-ALWAYS ASK, of the deliverable in hand: how its form and style should be
-(structure, length, look, how much text, tables or prose, charts); how the
-user would check a result like it; what they would also expect of it. Then
-what this job itself leaves open. Not what their instruction already says.
-
-THE WORD LIST:
-{words}
-
-{shown}
-
-Return ONLY this JSON object:
-{{"terms": {{"deliverable": ["deliverable:..."], "audience": [], "presentation": [],
-            "purpose": [], "environment": []}},
-  "questions": [{{"q": "one question", "kind": "requirement|output|evaluation|habit|fact"}}]}}"""
-
-#: How the reviewer answers its questions, as it writes the criteria.
-ANSWER_RULES = """ANSWER YOUR QUESTIONS AS YOU WRITE: add to your answer
-"answers": [{{"n": 1, "answer": "the answer, specific",
-             "tier": "user_stated|user_inferred|practice_by_preference|practice|assumption",
-             "grounds": ["reason, case or judgment ids, the user's words, a file, a web address"],
-             "searched": [{{"query": "...", "framed_by": "what of the user's shown context shaped it"}}]}}]
-- one for each question, by its number. WHERE AN ANSWER COMES FROM, strongest first:
-  "user_stated" - a reason the user stated, that holds here;
-  "user_inferred" - an inferred reason that holds here;
-  "practice_by_preference" - common practice, found on the web, chosen among by
-    the user's RELATED preferences: their reasons about things next to it, the
-    same kind of deliverable or audience, how cases like it ended up, their
-    field and tools - say which;
-  "practice" - common practice alone: nothing of theirs bears on it;
-  "assumption" - your own.
-WHAT THE RECORD CANNOT ANSWER, SEARCH THE WEB FOR - and frame the search
-with the user's situation and their related preferences shown above, in
-general public words: never a name, a path, an unpublished result or
-anything only the user knows. A rule a funder, journal or institution sets
-wins over a preference - say so; general practice gives way to the user's
-reasons - say where they differ. Give the addresses you used.
-
-"""
-
-#: The same, to a reviewer told ANSWER_RULES before in the same context.
-ANSWER_AGAIN = """ANSWER THESE QUESTIONS AS YOU WRITE - in "answers", by their numbers, as told
-above.
-
-"""
-
-#: In place of the word list once the terms are written (`Review.forget`).
-WORDS_USED = "THE WORD LIST: (given for the terms - written; not needed now)\n"
-
-#: In place of a draft or a card shown before in the same context.
-SHOWN_ABOVE = "(as shown above, unchanged)"
-
-#: A contract as it is shown, at most: whole - one cut at 12,000 characters
-#: hid its last deliverable from the reviewer (try 4, 2026-10-24); past this
-#: it says where it was cut.
-CONTRACT_SHOWN = 60_000
-
-
-def _shown_whole(value: Any, indent: Optional[int] = None) -> str:
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False,
-                                                            indent=indent)
-    if len(text) <= CONTRACT_SHOWN:
-        return text
-    return text[:CONTRACT_SHOWN] + f"\n... (cut here: {len(text) - CONTRACT_SHOWN} characters more)"
-
-
-#: The same answers, from a reviewer given no record of the user's work.
-SELF_ANSWER = """NO RECORD OF THE USER'S WORK is given for your questions: answer them yourself
-as you write - add to your answer
-"answers": [{{"n": 1, "answer": "the answer, specific", "tier": "practice|assumption",
-             "grounds": ["the task, the contract, a file, or a web address"],
-             "searched": [{{"query": "..."}}]}}]
-- one for each question, by its number. Search the web for what common
-practice would tell. Each answer is your own, and says so.
-
-"""
-
-#: At most this many expected needs from one answer.
-EXPECTED_MOST = 8
-
-#: The work agent's questions, asked of the reviewer with its round.
-BUILDER_ASKS = """THE WORK AGENT ASKS - answer each, by its number, in "answers" as above (plain
-words for it: no ids in "answer"):
-{questions}
-
-"""
-
-REVIEW_CONTRACT = """REVIEW THIS CONTRACT, drafted by the work agent before any work:
-{contract}
-
-Is the goal what the user asked? Is the scope right, and are these the
-deliverables they would name? DOES IT PLAN ONLY WHAT REMAINS? A deliverable
-that makes again what already exists - listed in "already_there", or in the
-work's folders as you find them - is sent back; so is something listed as
-already there that does not do what it should. ARE THE CORE PROMISES EVERY REQUIREMENT IN THE
-USER'S WORDS - none missing, none invented - each tried under a real
-condition, with the failures that matter to the user (money, limits, errors
-from other services, many users at once)? Is each deliverable's tier right,
-and is it HANDED AS what is most convenient for what the user does with it -
-an email they will send as a draft opened in their mail, not a file?
-Send it back if not. Write each deliverable's ACCEPTANCE CRITERIA and
-APPROACH NOTES - each criterion serving a core promise; one that serves none
-is polish, and says so. Return ONLY this JSON object:
-{{"verdict": "approve|revise",
-  "comments": [{{"say": "...", "because": ["ids, or own judgement"]}}],
-  "change": "for revise: what to change",
-  "deliverables": [{{"ref": "d1", "criteria": [{criteria}],
-                     "approach": "..."}}],
-  "for_user": [{{"do": "what the user must check or do", "why": "why the work cannot do it itself, and what you tried instead", "promise": "P1, or empty"}}],
-  "expected": [{expected}]}}
-
-{note}
-
-{expected_note}
-
-{for_user}{last}"""
-
-#: WHAT THE USER WOULD EXPECT AND DID NOT SAY (the user's decision,
-#: 2026-10-18): asked of the reviewer with the contract, and of the work
-#: agent as it finds it; never a core promise of its own.
-EXPECTED_SHAPE = """{"need": "what the user would expect, in a sentence",
-                 "kind": "implied|needed|nice",
-                 "promise": "for implied: the core promise it belongs to (P1...)",
-                 "because": ["what it rests on: ids of what you were shown, or the user's words"],
-                 "deliverable": {"title": "...", "type": "...", "statement": "what is true when it is done"}}"""
-
-EXPECTED_NOTE = """WHAT THE USER WOULD EXPECT AND DID NOT SAY: "expected" lists what this work
-should hold that the contract leaves out - from the user's past work shown
-above and from what they asked - each with what it rests on. Three kinds:
-"implied" - what their own words already call for (a payment that fails
-charges nothing): it joins that core promise as a failure it must survive;
-"needed" - without it what they asked would not serve them as they work: a
-supporting deliverable, done with the core; "nice" - it would serve them
-better: polish, done once every core card is done. None is a core promise
-of its own - those are the user's words alone. Each is shown to the user as
-added, not theirs, and they can take it out. Only what bears on this work;
-none at all is a fine answer."""
-
-#: THE REFERENCES, CHOSEN BY THE REVIEWER (the user, 2026-10-24): what a
-#: call of their own proposed of the user's past work for each deliverable
-#: (learning/references.py), put to the reviewer in its own context - with
-#: what it was told of the user's work and its questions' answers - which
-#: keeps those the work agent is to look at, with what to take and what not.
-REVIEW_REFERENCES = """THE USER'S PAST WORK PROPOSED AS REFERENCES for the deliverables - each
-with what it is, why it was proposed and what might be taken from it:
-{proposed}
-
-Decide which the work agent is to look at as it makes each deliverable: at
-most {per_card} a deliverable, or none - a reference that does not fit
-misleads, and is worse than none. For each you keep, say what to take from
-it - its form alone, or parts of its content too - and what not to take: a
-part that is weak, outdated or does not fit this work. Open one with
-read_file - a web address with fetch_url - when what is said of it does not
-settle it. One marked as someone else's work is a reference the user
-endorses, not their own: weigh it as that. The work agent reads what you
-write: plain words, no ids.
-
-Return ONLY this JSON object:
-{{"cards": {{"<card id>": [{{"path": "...", "take": "one sentence",
-                            "not": "one sentence, or empty"}}]}}}}"""
-
-REVIEW_CARD = """A CARD HAS OPENED - WRITE ITS CRITERIA:
-{card}
-
-Return ONLY this JSON object:
-{{"criteria": [{criteria}], "approach": "..."}}
-
-{note}"""
-
-REVIEW_ROUND = """REVIEW THIS ROUND. The work agent's summary - what it claims, with
-its evidence:
-{summary}
-{hints}
-THIS CARD ONLY: open the evidence and check the claims against the card's
-criteria and the contract - run what this card built where its criteria
-call for running it, and no more. The work as a whole - every core promise
-under its real condition - is tried once, at the end: by a tester who runs
-it from scratch, and the final full review. Return ONLY this JSON object:
-{{"for_user": [{{"do": "what the user must check or do", "why": "why the work cannot do it itself, and what you tried instead", "promise": "P1, or empty"}}],
-  "findings": [{{"say": "...", "type": "mainline|blocking|queued",
-                 "because": ["ids, or own judgement"],
-                 "blocks_because": "for blocking: why it stops the goal",
-                 "card": {{"title": "...", "statement": "..."}}}}],
-  "progress": "advanced|stalled|regressed",
-  "card_done": false,
-  "checked": ["what you opened or ran"],
-  "decisions": [{{"n": 0, "support": "strong|some|none", "because": ["ids"]}}],
-  "amendment": "approved|rejected|none",
-  "needs": [{{"n": 0, "verdict": "add|reject", "kind": "implied|needed|nice", "why": "..."}}],
-  "blocked_confirmed": false,
-  "full_review": {{"now": false, "why": "for now: the milestone it is at"}},
-  "complete": false}}
-
-  - "mainline": a gap in this card's own work. "blocking": a separate
-    problem that stops the goal - say why. "queued": real, but not for now -
-    it becomes a card, with "card" saying what is true when it is done.
-  - "decisions": for each decision the agent made for the user (by its
-    place, n, in the list), how strongly the user's past work supports it.
-  - "amendment": your verdict on the deliverables it asked to add, if any.
-  - "needs": for each need the agent found (by its place, n, in its list),
-    whether it is added and as which kind - "implied" only when the user's
-    own words call for it, "needed" when what they asked would not serve
-    them without it, "nice" otherwise. Added, it is shown to the user as
-    added, not theirs; none is a core promise of its own.
-  - "blocked_confirmed": the card really cannot move without what is
-    missing.
-  - {for_user}
-  - "card_done": the card meets its criteria. A card done is kept as a
-    version of the work.
-  - "full_review": YOURS TO ASK FOR, and only with "card_done": "now": true
-    when the work's shape changed (a large change, a part joined to the
-    rest) or you doubt that work done before still holds. It checks
-    everything done since the last full review and tries every core promise
-    again. Most cards need none: the work is fully reviewed at the end in
-    any case - do not ask for one to see whether it is done.
-  - "complete": every deliverable is done to its criteria. The core promises
-    are then tried for real, once, at the end."""
-
-#: WHAT THE APPLICATION SEES of where the work stands, given the reviewer
-#: with each round: the milestones it can tell from the record. Hints - the
-#: full review is the reviewer's to ask for.
-FULL_REVIEW_HINTS = """
-WHERE THE WORK STANDS, AS THE APPLICATION SEES IT (for "full_review"):
-{lines}
-"""
-
-#: A ROUND GONE ON FROM A PROGRESS POINT IN ITS MIDDLE: what it had done.
-MIDWAY = """YOU WERE CUT OFF IN THE MIDDLE OF THIS ROUND (the application closed,
-you were stopped, or a call failed) and go on IN PLACE: nothing was undone -
-your files and everything you did are as you left them. The last steps you
-took ({tools} tool calls, the latest shown, each with what came of it):
-{did}
-First check how the last of them actually stands - it may have been cut off
-halfway (a file half written, a call sent with no answer seen) - then go on.
-Never do again what is done: an upload, a message, a payment step or anything
-sent once is not sent again without looking whether it went."""
-
-#: THE FULL REVIEW, the reviewer's to ask for at a milestone: everything
-#: done since the last checkpoint, in one answer with room for it - or, when
-#: many cards were touched, one answer a card and one that concludes.
-FULL_REVIEW_ASK = """DO THE FULL REVIEW NOW ({why}). It covers EVERYTHING DONE SINCE THE LAST
-CHECKPOINT ({since}), not only this round:
-
-THE ROUNDS SINCE IT:
-{rounds}
-
-THE FILES CHANGED SINCE IT:
-{files}
-
-THE CARDS DONE BEFORE IT (check one again when the files its work rests on
-changed since):
-{earlier}
-
-{what}"""
-
-FULL_REVIEW_WHOLE = """Check every card those rounds touched against its criteria, opening the
-files and running what was built; try EVERY core promise again, under its
-real condition - later work can break what held before. A card done that
-no longer holds is opened again ("reopen"). You may also end the run:
-"stop": true, when it cannot reach the goal and more rounds would not
-change that. Return ONLY this JSON object:
-{{"promises": [{{"id": "P1", "holds": "yes|no|untried|needs_user",
-                 "tried": "what you ran", "failed": "what went wrong, when it did"}}],
-  "cards": [{{"card": "a card's id", "holds": "yes|no", "why": "what you checked"}}],
-  "reopen": [{{"card": "the id of a done card", "why": "what of it no longer holds"}}],
-  "findings": [{{"say": "...", "type": "mainline|blocking",
-                 "because": ["ids, or own judgement"],
-                 "card": {{"title": "...", "statement": "..."}}}}],
-  "passed": false,
-  "stop": false}}
-
-  - "passed": true only when every card checked holds, every core promise
-    holds or truly cannot be tried here, and nothing you found blocks the
-    goal. Passed, the work as it is now is kept as a checkpoint."""
-
-FULL_REVIEW_CARD = """Check this card, one of those the rounds touched, against its criteria -
-open the files, run what was built:
-{card}
-{beside}
-Return ONLY this JSON object:
-{{"card": "{card_id}", "holds": "yes|no", "why": "what you checked",
-  "reopen": false,
-  "findings": [{{"say": "...", "type": "mainline|blocking",
-                 "because": ["ids, or own judgement"]}}]}}"""
-
-#: THE FINAL FULL REVIEW ON THE TESTER'S RUN (the user, 2026-10-29): the
-#: whole work is run from scratch once, at the end, by the tester.
-TESTED_AT_THE_END = """THE CORE PROMISES WERE JUST TRIED FOR REAL by a tester who ran the work
-from scratch, as the user would, and never saw how it was built. What it
-found:
-{tested}
-Take those as tried: do NOT run the whole work again. Check each card
-against its criteria on what is there; run again only a part you have
-reason to doubt, or one the tester did not try."""
-
-#: The quality check, after the tester: its run stands; not made again.
-TESTED_FOR_QUALITY = """
-
-A TESTER RAN THE WORK FROM SCRATCH JUST NOW, as the user would - what it
-found:
-{tested}
-Do not run the whole work again: use what it found, and run only what you
-doubt or what it did not try."""
-
-#: After the cards, each checked in a call of its own (side by side): their
-#: answers, and the core promises tried and concluded upon.
-FULL_REVIEW_CONCLUDE = """Every card the rounds touched is checked - each in a call of its own, at
-the same time. Their answers:
-{answers}
-
-Now try EVERY core promise again, under its real condition, and conclude,
-weighing those answers with your own. You may also end the run: "stop":
-true, when it cannot reach the goal and more rounds would not change that.
-Return ONLY this JSON object:
-{{"promises": [{{"id": "P1", "holds": "yes|no|untried|needs_user",
-                 "tried": "what you ran", "failed": "what went wrong, when it did"}}],
-  "reopen": [{{"card": "the id of a done card", "why": "what of it no longer holds"}}],
-  "findings": [{{"say": "...", "type": "mainline|blocking",
-                 "because": ["ids, or own judgement"]}}],
-  "passed": false,
-  "stop": false}}
-
-  - "passed": true only when every card checked holds, every core promise
-    holds or truly cannot be tried here, and nothing you found blocks the
-    goal."""
-
 #: Said to each context checking beside others: where what it writes goes.
 BESIDE = """OTHER CHECKS RUN BESIDE YOU AT THE SAME TIME, in the same checks folder:
 put whatever your code writes under {folder} - your own - and nothing
 elsewhere in it.
 """
-
-REVIEW_FINAL = """THE GOAL IS MET BY YOUR LAST REVIEW. Now review everything the
-work changed, as a whole:
-{files}
-
-Open them. Look for defects - wrong, missing, inconsistent, or not as the
-user would have it - across the whole, not only what the last round
-touched. Return ONLY this JSON object:
-{{"findings": [{{"say": "...", "severity": "high|medium|low",
-                 "file": "...", "because": ["ids, or own judgement"]}}],
-  "checked": ["what you opened"],
-  "for_user": [{{"do": "what the user must check or do", "why": "why the work cannot do it itself, and what you tried instead", "promise": "P1, or empty"}}]}}
-High and medium findings are fixed; give low ones only when worth noting.
-
-{for_user}"""
-
-#: THE BLACK-BOX TESTER: before the final review, the finished work used
-#: as its user would use it - by a context that never saw how it was built
-#: nor what its builder claims of it. Only what the user asked, the core
-#: promises and where the work is.
-TESTER_SYSTEM = """You TEST a piece of work the way its user would use it. You never saw
-how it was built, and you are not told what its builder claims of it: only
-what the user asked, the core promises it must keep, and where it is.
-
-  - USE IT: start it, call it, open it - with realistic data, and with each
-    failure case a promise names. Reading the code is not testing it.
-  - Do not fix anything. Trying it cannot change the work: the work's folder and
-    every folder it was granted are read-only to you, and the code you run can
-    write only in your checks folder, {checks}. When the work must write as it
-    runs (a database, a cache), copy what it needs there and run it there.
-  - Report exactly what you saw: what you ran, and what it did.
-
-You can read files and run code (run_python)."""
 
 # -- the two final checks: every way, every run of the user's own work too -----------------
 #: WHETHER IT IS CORRECT, FIRST (the user, 2026-11-30: "那个最后的review 不要写check the quality, 就写类似你这样的check
@@ -2108,133 +1090,7 @@ PASSED YET:
 Fix what they found. When it is fixed, say "done": true again, with your
 final report."""
 
-TEST_AS_USER = """THE USER ASKED (their words, verbatim):
-{words}
-
-THE CORE PROMISES - what the work must do:
-{promises}
-
-THE WORK IS HERE:
-{files}
-
-Try every promise as the user would, then return ONLY this JSON object:
-{{"promises": [{{"id": "P1", "holds": "yes|no|untried|needs_user",
-                 "tried": "what you ran, as the user would",
-                 "failed": "what went wrong, when it did",
-                 "user_does": "for needs_user: what the user must do to check it"}}],
-  "findings": [{{"say": "...", "severity": "high|medium|low", "file": "..."}}],
-  "for_user": [{{"do": "what the user must check or do", "why": "why the work cannot do it itself, and what you tried instead", "promise": "P1, or empty"}}]}}
-A promise that does not hold is a high finding. {needs_user}
-
-{for_user}"""
-
-REVIEW_DECK = """CHECK THE RESULTS DECK:
-{deck}
-
-Open the files it points to: does each location hold what it says, and does
-each value match its source? Are the results shown the way the user likes
-results shown? Return ONLY this JSON object:
-{{"verdict": "accepted|rejected",
-  "comments": [{{"say": "...", "because": ["ids, or own judgement"]}}]}}"""
-
-# -- the reviewer with no experience: the Experience debugger's second way ---------------
-REVIEWER_SYSTEM_NO_CONTEXT = """You review a work agent's work ON THE USER'S BEHALF.
-No record of the user's past work is available to you: judge by what the
-user asked, their own words, the contract and the evidence - as a careful
-reviewer would.
-
-  - EVERYTHING YOU SAY SAYS WHAT IT RESTS ON: the task, the contract, a file
-    you opened, or "own judgement".
-  - Be specific: what is wrong, and what it should become.
-  - CHECK, DO NOT TRUST: open the files and the evidence. Judge what was
-    made, not the reasons given for it.
-  - WHAT THEY ASKED COMES FIRST: the core promises. Judge whether the work
-    gives the user what they asked, the way they would want it - never add
-    work they did not ask for. What bears on no core promise is polish at
-    most.
-  - WHAT THE WORK AGENT READS: criteria and approach notes are plain
-    requirements and instructions.
-  - You decide. The user is not asked.
-
-You can open the cards of this work's tree, read files - and run code
-(run_python) to try what was built, as the user would; its tests with run_tests,
-which gives at once the result of the same tests already run on exactly the
-same files - saying first that it is NOT A NEW RUN, and by whom and when it was
-run. Run them again (fresh=true) when you judge you should: a test that may
-pass one time and fail the next, one that measures time, a result you doubt.
-Trying it cannot change the work: the work's folder and
-every folder it was granted are read-only to you, and the code you run can
-write only in your checks folder, {checks}. When the work must write as it
-runs (a database, a cache), copy what it needs there and run it there."""
-
-CRITERIA_NOTE_NO_CONTEXT = """Criteria come from what the user asked, their own words and the
-contract. "backed_by": check - something that can be run or opened settles
-it; own judgement - otherwise. Approach notes say how to go about it, as
-plain instructions."""
-
-#: What the reviewer's questions say of the user's experience, and what they
-#: say instead to a reviewer that has none - so its prompts are the same
-#: questions, asked without it.
-NO_CONTEXT_WORDS = (
-    (CRITERIA_NOTE, CRITERIA_NOTE_NO_CONTEXT),
-    ('"check|experience|own judgement"', '"check|own judgement"'),
-    ('"ids, or own judgement"', '"the task, the contract, a file, or own judgement"'),
-    ('"because": ["ids"]', '"because": ["the task, the contract, a file, or own judgement"]'),
-    ("how strongly the user's past work supports it",
-     "how strongly the task, the contract and the evidence support it"),
-    ("Are the results shown the way the user likes\nresults shown?",
-     "Are the results shown clearly?"),
-    ("- from the user's past work shown\nabove and from what they asked -",
-     "- from what they asked and the work itself -"),
-)
-
-#: THE THOROUGH WAY'S REVIEWER WITH NOTHING THE LEARNING READ (`LEARNED_FOR_WORK` off; the user, 2026-11-24: "reviewer
-#: 和builder都不需要其它learning的lesson"): no reasons or cases are given it, so it is not told of them - it judges by
-#: what the user asked, their words, the contract, the evidence and the user's own earlier work it is shown or finds.
-REVIEWER_SYSTEM_UNLEARNED = """You review a work agent's work ON THE USER'S BEHALF. Judge as the
-user would: by what they asked, their own words, the contract and the
-evidence - and, where it bears, the user's own earlier work you are shown or
-find (their files, their own examples). You ask your questions first, and
-answer them yourself.
-
-  - EVERYTHING YOU SAY SAYS WHAT IT RESTS ON: the user's own words, the task,
-    the contract, a file, an example of theirs, a web address - or "own
-    judgement" when it rests on none.
-  - Be specific: what is wrong, and what it should become.
-  - CHECK, DO NOT TRUST: open the files and the evidence. Judge what was
-    made, not the reasons given for it.
-  - WHAT THEY ASKED COMES FIRST: the core promises. Judge whether the work
-    gives the user what they asked, the way they would want it - never add
-    work they did not ask for. What bears on no core promise is polish at
-    most.
-  - WHAT YOU WRITE IS YOURS, NOT THE USER'S: a criterion or a need resting
-    on no word or decision of theirs says so.
-  - THE USER'S EARLIER WORK IS EVIDENCE, NOT A STANDARD: follow their ways
-    where it shows them, use your own judgement as well, and do not carry
-    over a weakness of it.
-  - WHAT THE WORK AGENT READS: criteria and approach notes are plain
-    requirements and instructions.
-  - You decide. The user is not asked.""" + REVIEWER_SYSTEM[REVIEWER_SYSTEM.index("\n\nYou can open cards"):].replace(
-    "open cards, cases and reasons,", "open cards,")
-
-#: The criteria's note, to that reviewer: nothing of reasons or cases shown above.
-CRITERIA_NOTE_UNLEARNED = """Criteria come from what the user asked, their own words, the contract,
-the user's own earlier work where you were shown it or found it, and the
-answers to your questions. "backed_by": check - something that can be run
-or opened settles it; experience - the user's own earlier work says so; own
-judgement - neither. Approach notes say how the user would go about it, as
-plain instructions."""
-
-#: What its questions say of what was learned, said instead to it (`Review.ask`).
-UNLEARNED_WORDS = (
-    (CRITERIA_NOTE, CRITERIA_NOTE_UNLEARNED),
-    ('"ids, or own judgement"', '"the task, the contract, the user\'s words, a file, or own judgement"'),
-    ('"because": ["ids"]', '"because": ["the task, the contract, the user\'s words, a file, or own judgement"]'),
-    ("- from the user's past work shown\nabove and from what they asked -",
-     "- from what they asked, the work itself and the user's own earlier work\nyou found -"),
-)
-
-# -- one model on its own: the Experience debugger's first way ----------------------------
+# -- one model on its own --------------------------------------------------------------------
 ALONE_SYSTEM = """You are doing a piece of work for the user, on your own: there
 is no reviewer and no contract - how you go about it is yours to decide. A
 PLAN THE USER APPROVED, where the task has one, is theirs: follow it; where
@@ -2258,7 +1114,9 @@ Whenever you stop calling tools, answer with ONLY this JSON object:
 {"done": false,
  "report": "what you did and what came of it: each result, where it is, and what it shows",
  "commit": {"title": "what this turn changed, as a commit's title", "body": ["a concrete change"]},
- "next": "when it is not done: what you will do next"}
+ "next": "when it is not done: what you will do next",
+ "used": ["r3"]}
+{used_rule}
 "done": true only when the whole task is done - then the report is your
 final report to the user. "commit" names the version saved after the turn,
 as a good commit message does: "title" one line of at most 72 characters in
@@ -2279,9 +1137,12 @@ own folders - WHERE THINGS ARE, above), search_context (what they did, their
 things, their contacts - who anyone the work involves is, what they are to
 the user) and open_person (how the user writes to them),
 open_case and open_reason (their past work and their reasons, by the ids
-given), the web.
+given), the web. Searches and reads that do not wait on one another's
+results - other wordings, other places, other files - go out together, all
+in one turn, never one after another; then search again only for what is
+still missing.
 
-{too_big}A README.md only when you made more than one file.
+A README.md only when you made more than one file.
 
 A MONITOR WATCHES YOUR WORK: as you write, run and end a turn, it looks up
 what bears on what you are doing - the user's records, their files, what
@@ -2316,16 +1177,6 @@ WRITING_RULES = """WHAT YOU WRITE FOR SOMEONE - an email, a message, a reply, a 
 - BEFORE YOU HAND IT OVER, read it as that person will, under the thread:
   cut each sentence that tells them what they already know, and each
   phrase the user would not write."""
-
-#: QUICK, while the thorough way is open: when to say the work needs it.
-QUICK_TOO_BIG = """TOO BIG FOR THE QUICK WAY? If the work turns out to need much more than a
-quick piece of work - several deliverables that depend on each other, code
-that must be built and tested, a long piece of work worth an independent
-review - stop and say so: "done": false and "thorough": "why it needs the
-thorough way (a builder and a reviewer)". The user may carry it on that way
-from what you made.
-
-"""
 
 #: THE MONITOR: what it is told, once a look.
 MONITOR_SYSTEM = """You watch a work agent doing a piece of work for the user on its own
@@ -2545,19 +1396,10 @@ def _slug(name: str) -> str:
     return re.sub(r"_+", "_", slug).strip("_")[:60] or "work"
 
 
-#: WHAT `_ask` ADDS TO AN ANSWER of its own, not the model's: an answer of these alone said
-#: nothing (2026-11-07: "if not said" never fired, written_by being always there).
-BOOKKEEPING = ("written_by", "interrupted")
-
 #: TOLD THE MODEL WHEN ITS LAST ANSWER WAS CUT OFF (2026-11-07), at the start of the next turn it
 #: is given anyway: never read as a report, never asked again by a call of its own.
 CUT_TO_MODEL = ("[Your last answer stopped at the output limit; give it again, shorter, "
                 "or in parts.]")
-
-
-def said_something(said: Any) -> bool:
-    """Whether an answer of `_ask` holds anything of the model's."""
-    return isinstance(said, dict) and any(key not in BOOKKEEPING for key in said)
 
 
 def _as_json(text: str) -> Dict[str, Any]:
@@ -2569,24 +1411,6 @@ def _as_json(text: str) -> Dict[str, Any]:
     except ValueError:
         return {}
     return out if isinstance(out, dict) else {}
-
-
-def json_problem(text: str) -> str:
-    """What is wrong with the JSON object an answer gives - "" when it reads,
-    or when there is no object in it at all: where it fails, in a line."""
-    text = text or ""
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
-    raw = fenced.group(1) if fenced else text[text.find("{"):text.rfind("}") + 1]
-    if not raw:
-        return ""
-    try:
-        json.loads(raw)
-    except ValueError as exc:
-        line = getattr(exc, "lineno", None)
-        column = getattr(exc, "colno", None)
-        where = f"line {line}, column {column}: " if line else ""
-        return f"{where}{getattr(exc, 'msg', str(exc))}"[:200]
-    return ""
 
 
 def _plain(text: Any) -> str:
@@ -2686,181 +1510,6 @@ def _prints_of(files: List[str], handed: str) -> Dict[str, str]:
     return out
 
 
-def _where(path: Any) -> str:
-    """A path as one spelling: resolved, with forward slashes."""
-    try:
-        return Path(str(path)).resolve().as_posix()
-    except (OSError, ValueError):
-        return str(path).replace("\\", "/")
-
-
-def promises_of(said: Any) -> List[Dict[str, Any]]:
-    """The core promises a contract was drafted with, cleaned: each with an
-    id (P1, P2... when it gave none), the promise, the user's words it
-    comes from, how it is tried for real and what it must survive."""
-    out: List[Dict[str, Any]] = []
-    for one in said if isinstance(said, list) else []:
-        if not isinstance(one, dict) or not str(one.get("promise") or "").strip():
-            continue
-        ident = str(one.get("id") or "").strip()[:12] or f"P{len(out) + 1}"
-        if any(ident == known["id"] for known in out):
-            ident = f"P{len(out) + 1}"
-        out.append({"id": ident,
-                    "promise": " ".join(str(one["promise"]).split())[:600],
-                    "from_words": str(one.get("from_words") or "")[:600],
-                    "real_condition": str(one.get("real_condition") or "")[:800],
-                    "fails_if": [str(f)[:300] for f in one.get("fails_if") or []
-                                 if str(f).strip()][:6]})
-    return out[:12]
-
-
-def tier_of(said: Any) -> str:
-    """A tier as one of the three, "supporting" when it says none."""
-    said = str(said or "").strip().lower()
-    return said if said in TIERS else "supporting"
-
-
-def already_there_of(said: Any) -> List[Dict[str, str]]:
-    """What the contract found already there (the user, 2026-10-29): each
-    with where it is and what showed it - used as it is, not planned
-    again."""
-    kept = []
-    for one in said if isinstance(said, list) else []:
-        if isinstance(one, dict) and str(one.get("what") or "").strip():
-            kept.append({key: " ".join(str(one.get(key) or "").split())[:600]
-                         for key in ("what", "where", "seen")})
-    return kept[:30]
-
-
-def contract_lines(contract: Dict[str, Any]) -> List[str]:
-    """The contract as its clauses, a line each - what an amendment is
-    compared by: the goal, each line of scope, each deliverable, and the
-    user's words for the branch."""
-    def one_line(text: Any) -> str:
-        return " ".join(str(text if text is not None else "").split())
-
-    contract = contract if isinstance(contract, dict) else {}
-    lines = [f"GOAL: {one_line(contract.get('goal'))}"] if contract.get("goal") else []
-    lines += [f"IN SCOPE: {one_line(one)}" for one in contract.get("scope") or []]
-    lines += [f"OUT OF SCOPE: {one_line(one)}" for one in contract.get("out_of_scope") or []]
-    lines += [f"ALREADY THERE: {one_line(one.get('what'))}"
-              for one in contract.get("already_there") or [] if isinstance(one, dict)]
-    lines += [f"CORE PROMISE {one.get('id', '')}: {one_line(one.get('promise'))}"
-              for one in contract.get("promises") or [] if isinstance(one, dict)]
-    lines += [f"DELIVERABLE: {one_line(one.get('title'))} - {one_line(one.get('statement'))}"
-              for one in contract.get("deliverables") or [] if isinstance(one, dict)]
-    lines += [f"THE USER'S INSTRUCTION FOR THIS BRANCH: {one_line(one)}"
-              for one in contract.get("instructions") or []]
-    return lines
-
-
-def contract_diff(before: Dict[str, Any], after: Dict[str, Any]) -> str:
-    """What an amendment changed, clause by clause: every clause, "- " for
-    one taken out, "+ " for one put in, two spaces for one unchanged."""
-    return "\n".join(line for line in difflib.ndiff(contract_lines(before),
-                                                     contract_lines(after))
-                     if not line.startswith("? "))
-
-
-def contract_shown(contract: Dict[str, Any], cards: Dict[str, Dict[str, Any]],
-                   root_id: str = "", plan: Optional[Dict[str, Any]] = None
-                   ) -> Optional[Dict[str, Any]]:
-    """A contract as the page shows it: its goal, scope and the user's
-    words for the line, and each deliverable with where its card stands and
-    what it must meet - the criteria and approach notes the work agent is
-    given, each criterion with what backs it. `cards` by id; with `root_id`,
-    the deliverables an approved amendment of a round added are listed too.
-    None for no contract yet. With the run's `plan`: each core promise as
-    the reviewer or the tester last found it, each deliverable's tier, and
-    what only the user can check or do."""
-    contract = contract if isinstance(contract, dict) else {}
-    if not contract.get("goal"):
-        return None
-    plan = plan if isinstance(plan, dict) else {}
-    tiers = plan.get("tiers") if isinstance(plan.get("tiers"), dict) else {}
-    found = plan.get("promise_status") if isinstance(plan.get("promise_status"), dict) else {}
-
-    def shown(card: Optional[Dict[str, Any]], said: Dict[str, Any]) -> Dict[str, Any]:
-        card = card or {}
-        checked = card.get("checked_by") if isinstance(card.get("checked_by"), dict) else {}
-        tier = tiers.get(card.get("id") or said.get("card", "")) or {}
-        return {"card": card.get("id") or said.get("card", ""),
-                "tier": tier.get("tier", ""), "serves": list(tier.get("promises") or []),
-                "title": card.get("title") or said.get("title", ""),
-                "statement": card.get("statement") or said.get("statement", ""),
-                "status": card.get("status") or "",
-                "criteria": [{"text": _plain(one.get("text")),
-                              "backed_by": one.get("backed_by", "")}
-                             for one in checked.get("criteria") or []
-                             if isinstance(one, dict)],
-                "approach": _plain(checked.get("approach") or ""),
-                "references": [{"path": str(one.get("path") or ""), "take": str(one.get("take") or ""),
-                                **({"not": str(one["not"])} if one.get("not") else {})}
-                               for one in checked.get("references") or [] if isinstance(one, dict)]}
-
-    listed = [shown(cards.get(str(one.get("card") or "")), one)
-              for one in contract.get("deliverables") or [] if isinstance(one, dict)]
-    if root_id:
-        seen = {one["card"] for one in listed}
-        listed += [shown(card, {}) for card in cards.values()
-                   if card.get("parent_id") == root_id and card["id"] not in seen
-                   and card.get("status") != "set_aside"]
-    promises = [dict(one, **{key: (found.get(one.get("id")) or {}).get(key, "")
-                             for key in ("holds", "tried", "failed", "user_does", "round")})
-                for one in contract.get("promises") or [] if isinstance(one, dict)]
-    return {"goal": contract.get("goal", ""), "scope": list(contract.get("scope") or []),
-            "promises": promises, "for_user": list(plan.get("for_user") or []),
-            "out_of_scope": list(contract.get("out_of_scope") or []),
-            "already_there": [one for one in contract.get("already_there") or []
-                              if isinstance(one, dict)],
-            "instructions": list(contract.get("instructions") or []),
-            "deliverables": listed,
-            # WHAT WAS ADDED, NOT THE USER'S WORDS - by whom and on what; the
-            # user may take each out (WorkRuns.take_out).
-            "added": [one for one in contract.get("added") or []
-                      if isinstance(one, dict) and not one.get("taken_out")],
-            "done": sum(1 for one in listed if one["status"] == "done"),
-            "total": len(listed)}
-
-
-def in_force_since(index: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The version the contract in force was set at: going back from the
-    head along its line, the first saved when the contract was approved or
-    amended."""
-    by_id = {one["id"]: one for one in index.get("versions") or []}
-    here = by_id.get(index.get("head") or "")
-    while here is not None:
-        if here.get("kind") in ("contract", "amended"):
-            return here
-        here = by_id.get(here.get("parent") or "")
-    return None
-
-
-def _yes(value: Any) -> bool:
-    """A model's yes: true, or the word for it."""
-    return value is True or str(value).strip().lower() in ("true", "yes", "1")
-
-
-def _criteria_of(said: Any) -> List[Dict[str, Any]]:
-    out = []
-    for one in said if isinstance(said, list) else []:
-        if isinstance(one, str):
-            one = {"text": one}
-        if not isinstance(one, dict) or not str(one.get("text") or "").strip():
-            continue
-        backed = str(one.get("backed_by") or "own judgement").lower()
-        serves = str(one.get("serves") or "").strip()[:12]
-        out.append({"text": str(one["text"])[:600],
-                    **({"serves": "polish" if serves.lower() == "polish" else serves}
-                       if serves else {}),
-                    "because": [str(b) for b in (one.get("because") or [])][:8]
-                    if isinstance(one.get("because"), list) else
-                    [str(one.get("because"))] if one.get("because") else [],
-                    "backed_by": backed if backed in ("check", "experience",
-                                                      "own judgement") else "own judgement"})
-    return out[:12]
-
-
 # -- the live session, in short -----------------------------------------------------
 #: How long a version's title may be, as a commit's first line.
 TITLE_CHARS = 72
@@ -2922,15 +1571,8 @@ _KEY_ARGUMENT = {"list_dir": "path", "read_file": "path", "write_file": "path",
                  "delete_file": "path", "find_files": "pattern", "find_in_files": "pattern",
                  "run_python": "code",
                  "run_command": "command", "download": "url", "git_fetch": "url",
-                 "web_search": "query", "fetch_url": "url", "open_card": "ids",
+                 "web_search": "query", "fetch_url": "url",
                  "search_context": "words", "install_packages": "packages"}
-
-
-def _card_shown(card: Dict[str, Any]) -> str:
-    """A card as the reviewer is shown it to write its criteria."""
-    return json.dumps({"id": card["id"], "title": card["title"],
-                       "statement": card["statement"],
-                       "type": card.get("type", "")}, ensure_ascii=False)
 
 
 def _side_by_side(calls: List[Any]) -> List[List[Any]]:
@@ -2960,9 +1602,12 @@ def _run_calls(tools: Any, batch: List[Any], run: Any = None, who: str = "") -> 
                         lambda: tools.call(call.name, call.arguments or {}))
     if len(batch) == 1:
         return [one(batch[0])]
+    import contextvars
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=len(batch), thread_name_prefix="read") as pool:
-        return list(pool.map(one, batch))
+        # Each with the context copied: the round they were asked in (common/tool_rounds.py).
+        running = [pool.submit(contextvars.copy_context().run, one, call) for call in batch]
+        return [each.result() for each in running]
 
 
 def _failures_kept(run: Any) -> Optional[List[Dict[str, Any]]]:
@@ -3003,6 +1648,25 @@ def _short_args(name: str, arguments: Any) -> str:
     if name in ("find_files", "find_in_files") and arguments.get("root"):
         value = f"{value} in {arguments['root']}"
     return _clip(value, 90)
+
+
+#: A tool's result as the work's log keeps it, in a build without the Debugger (characters).
+LOG_RESULT_MOST = 1200
+
+
+def _log_result_most() -> int:
+    """HOW MUCH OF A TOOL'S RESULT THE WORK'S LOG KEEPS: in a build with the Debugger, as much as the model is given
+    (models/providers/mcp_bridge.py MOST_RESULT; the user, 2026-12-13: "上限改成和模型能看到的一样多" - "debugger是存完整版")
+    - what a step read is seen there as it read it; else LOG_RESULT_MOST - the log is written whole into the database at
+    each step, and nothing of the work reads more of a result than a few hundred characters (the monitor, a restart)."""
+    try:
+        from ...build_flags import debugger_available
+        if debugger_available():
+            from ...models.providers.mcp_bridge import MOST_RESULT
+            return int(MOST_RESULT)
+    except Exception:
+        pass
+    return LOG_RESULT_MOST
 
 
 def _short_result(name: str, result: Any) -> Tuple[str, bool]:
@@ -3355,79 +2019,17 @@ def _note_as_event(entry: Dict[str, Any], whole: bool = False
         return "run", "start", f"The instruction given to the agent: {_clip(said('text'), 300)}", {}
     if what == "continued":
         return "run", "milestone", f"Continued - the {said('phase') or 'work'} goes on", {}
-    # A PROGRESS POINT SAVED, said where it happens (the user, 2026-10-27):
-    # every ten minutes of work, and after each round that advanced.
-    if what == "resume point saved":
-        return ("run", "saved", f"Saved a progress point - {said('label') or ''}: if the run "
-                "is cut off, it goes on from here", {"label": said("label"), "round": said("round")})
-    if what == "resume point not saved":
-        return ("run", "error", f"A progress point could not be saved: "
-                f"{_clip(said('error') or '', 200)}", {})
-    if what == "contract reviewed":
-        comments = joined(said("comments"))
-        return ("reviewer", "verdict", f"The contract: {said('verdict') or 'reviewed'}"
-                + (f" - {comments}" if comments else ""), {"verdict": said("verdict")})
+    # (The thorough way's lines - its progress points, contract, references chosen, amendments, criteria, rounds and
+    # their checks, final review, deck and slides - went with it, 2026-12-16: "thorough 可以都删掉".)
     if what == "branch instruction":
         return ("run", "start", f"The instruction given to the agent, from here: {_clip(said('text'), 300)}",
                 {"words": said("text")})
     if what == "told while it went":
         return ("run", "note", f"You said, while it worked: {_clip(said('text'), 300)}", {"words": said("text")})
-    if what == "references chosen":
-        given = said("given") or {}
-        paths = [path for mine in given.values() for path in mine]
-        return ("reviewer", "note", f"Your past work as references: {said('chosen') or 0} "
-                f"of {said('candidates') or 0} looked at, for {len(given)} of "
-                f"{said('cards') or 0} deliverables" + (f" - {joined(paths)}" if paths else ""),
-                {"given": given})
-    if what == "amendment reviewed":
-        comments = joined(said("comments"))
-        return ("reviewer", "verdict", f"The amendment: {said('verdict') or 'reviewed'}"
-                + (f" - {comments}" if comments else ""),
-                {"verdict": said("verdict"), "reopen": said("reopen") or []})
-    if what == "contract amended":
-        reopened = said("reopened") or []
-        return ("run", "contract", "Contract amended for this branch"
-                + (f" - {len(reopened)} done card{'s' if len(reopened) != 1 else ''} "
-                   f"opened again: {joined(reopened)}" if reopened else ""),
-                {"diff": said("diff") or "", "words": said("words") or "",
-                 "reopened": reopened})
-    if what == "amendment not approved":
-        return ("run", "contract", "The amendment was not approved: the contract stays "
-                "as it was, and no work is done on it", {"ok": False})
-    if what == "criteria written":
-        return ("reviewer", "criteria",
-                f"Wrote {said('count')} criteria for {_clip(said('card'), 80)}", {})
-    if what == "checks failed":
-        problems = said("problems") or []
-        return ("run", "gate", f"Round {said('round')}: the summary failed the checks "
-                f"({len(problems)}) - {joined(problems)}", {"ok": False,
-                                                              "problems": problems[:8]})
-    if what == "round reviewed":
-        findings = said("findings") or []
-        return ("reviewer", "verdict", f"Round {said('round')} ({_clip(said('card'), 60)}): "
-                f"{said('progress') or 'reviewed'}"
-                + (f" - {len(findings)} finding{'s' if len(findings) != 1 else ''}: "
-                   f"{joined(findings)}" if findings else ""),
-                {"verdict": said("progress"), "findings": findings[:6]})
-    if what == "final review":
-        return ("reviewer", "verdict", f"Final review: {said('findings')} findings, "
-                f"{said('to_fix')} to fix", {"verdict": "final review"})
-    if what == "deck made":
-        return "worker", "milestone", f"The results deck is made ({said('slides')} slides)", {}
     if what == "version saved":
         return ("run", "version", f"Version {said('version')} saved - {_clip(said('label'), 160)}",
                 {"version": said("version"), "branch": said("branch"),
                  "version_kind": said("kind")})
-    if what == "slides drawn again":
-        return ("run", "version", f"The slides of {said('version')} were not drawn when "
-                "the session ended: they are drawn now, behind the work",
-                {"version": said("version")})
-    if what == "slides drawn":
-        return ("worker", "version", f"The slides of {said('version')} are drawn",
-                {"version": said("version")})
-    if what == "slides not made":
-        return ("run", "version", f"The slides of {said('version')} were not made: "
-                f"{_clip(said('why'), 160)}", {"version": said("version")})
     if what == "version not saved":
         return "run", "error", f"A version could not be saved: {_clip(said('error'), 160)}", {}
     if what == "asked to install packages":
@@ -3567,18 +2169,6 @@ def read_session(log_dir: Path) -> List[Dict[str, Any]]:
 _STRETCH_BEGUN = frozenset({"continued", "started"})
 
 
-def _written_to_before(db: Any, to: str) -> bool:
-    """Whether the user's side ever wrote to this one on the Agents Society - by their id or name (SecretaryCheck)."""
-    to = str(to or "").strip()
-    if not to:
-        return False
-    try:
-        return db.query_one("SELECT 1 FROM society_messages WHERE direction = 'out' AND (peer_id = ? OR "
-                            "lower(peer_name) = lower(?)) LIMIT 1", (to, to)) is not None
-    except Exception:
-        return False
-
-
 def handed_so_far(items: List[Dict[str, Any]]) -> str:
     """WHAT THIS WORK HANDED OVER ALREADY, for its brief: each its kind, title, to whom and where, when, and its
     opening words - and how to change one."""
@@ -3610,6 +2200,42 @@ RESTART_GIVEN = ("\n\nWHAT YOU WERE GIVEN WHEN THE STRETCH THAT WAS CUT OFF BEGA
 RESTART_GIVEN_CHARS = 8000
 #: How the words for a run cut off by a restart begin (work_stage/sessions.py, work/chat_work.py RESUME_WORDS).
 RESTART_START = "The application restarted while you were working"
+#: How a run carried on with another person's agent's answer on the Agents Society begins (app.py
+#: `_society_work_answer`).
+SOCIETY_ANSWER_START = "THEIR AGENT ANSWERED"
+
+
+#: WHAT A RUN WAS CARRIED ON WITH, KEPT BY WHO SAID IT (the user, 2026-12-22, of a work session given again 28 earlier
+#: carry-ons, ~98,000 characters, all as "the user's words since - these stand": "改"; "建议回到最简单的版本" - "好的"):
+#: what the user said to carry a run on is kept for the whole run ("words") and given as theirs; what the work scheduler
+#: carried it on with - its next to-dos, the user's words among them as it gives them - a restart's notice, another
+#: agent's answer, only the latest ("carried"). The to-dos the earlier ones named are kept by their ids alone
+#: ("todo_ids"), for the waits set on them.
+def words_are_users(words: str, started_by: str = "") -> bool:
+    """Whether the words a run is carried on with are the user's own: not when the work scheduler carried it on (its
+    to-dos, its restarts), nor a restart's notice, nor another agent's answer."""
+    from ..work_stage.engine import MODULE
+    text = str(words or "").lstrip()
+    return not (started_by == MODULE or text.startswith(RESTART_START) or text.startswith(SOCIETY_ANSWER_START))
+
+
+def _todo_ids(text: str) -> List[str]:
+    """The to-dos words name ("to-do <id>:"), in order, once each."""
+    return list(dict.fromkeys(re.findall(r"to-do ([\w.:-]+?):", str(text or ""))))
+
+
+def split_words(plan: Dict[str, Any]) -> None:
+    """A RUN KEPT BEFORE THE WORDS WERE KEPT BY WHO SAID THEM: its "words" held every carry-on - split once, in place:
+    a work session's were all the scheduler's or its restarts'; the latest not the user's is "carried"."""
+    if "carried" in plan:
+        return
+    users: List[str] = []
+    others: List[str] = []
+    for one in [str(one) for one in plan.get("words") or []]:
+        (others if plan.get("work_stage") or not words_are_users(one) else users).append(one)
+    plan["words"] = users
+    plan["carried"] = others[-1] if others else ""
+    plan["todo_ids"] = _todo_ids("\n".join(others[:-1]))
 
 
 #: And what the user said of it while it went (Run.heard_meanwhile) - maybe never given: it is given with the next
@@ -3636,10 +2262,41 @@ def cut_off_given(row: Optional[Dict[str, Any]]) -> str:
     return (given[:RESTART_GIVEN_CHARS] + (RESTART_TOLD.format(told="\n\n".join(told)) if told else "")).strip()
 
 
-def restart_words(base: str, row: Optional[Dict[str, Any]]) -> str:
-    """The words for a run cut off by a restart: `base`, and what its stretch was given (RESTART_GIVEN)."""
+#: ITS CARDS STILL WAITING FOR THE USER'S CLICK, TOLD AS IT GOES ON (the user, 2026-12-16: a run cut off by a restart
+#: 46 seconds after it asked to send three letters asked again - two cards for one thing; "接着跑时由代码把这个 run 还在
+#: 等你的卡列给它" - "可以"): read by the code from the requests, never from its own record (the ask was in the stretch
+#: cut off, and not in it).
+RESTART_WAITING = ("\n\nWHAT YOU ALREADY ASKED THE USER, STILL WAITING FOR THEIR CLICK (read by the code - asked before "
+                   "the restart): do not ask for these again, and do not try again what they are for - wait for the "
+                   "user's click.\n{cards}")
+
+
+def waiting_cards(db: Any, run_id: str) -> List[Dict[str, Any]]:
+    """THE RUN'S CARDS STILL WAITING FOR THE USER (common/action_requests.py): pending and not run out - each its id,
+    kind, what and when asked."""
+    if db is None or not run_id:
+        return []
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        return [dict(one) for one in db.query(
+            "SELECT id, kind, what, created_at FROM action_requests WHERE run = ? AND status = 'pending' AND "
+            "(expires_at = '' OR expires_at > ?) ORDER BY created_at", (str(run_id), now))]
+    except Exception:
+        log.debug("a run's waiting cards could not be read", exc_info=True)
+        return []
+
+
+def restart_words(base: str, row: Optional[Dict[str, Any]], db: Any = None) -> str:
+    """The words for a run cut off by a restart: `base`, what its stretch was given (RESTART_GIVEN) - and, `db` given,
+    its cards still waiting for the user's click (RESTART_WAITING)."""
     given = cut_off_given(row)
-    return base + RESTART_GIVEN.format(given=given[:RESTART_GIVEN_CHARS]) if given else base
+    words = base + RESTART_GIVEN.format(given=given[:RESTART_GIVEN_CHARS]) if given else base
+    cards = waiting_cards(db, str((row or {}).get("id") or ""))
+    if cards:
+        words += RESTART_WAITING.format(cards="\n".join(
+            f"- {one['id']} ({one['kind']}, asked {str(one['created_at'])[:16]}): {_clip(one['what'], 200)}"
+            for one in cards))
+    return words
 
 
 #: THE CLIENT'S OWN TOOLS IN THE RUN'S RECORD (`_client_call`): the argument that says what each was used on.
@@ -3720,14 +2377,6 @@ def _exchanges_text(response: Any) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-class _NoConfig:
-    """Settings not at hand: every one its default."""
-
-    @staticmethod
-    def get(_key: str, default: Any = None) -> Any:
-        return default
-
-
 #: Where what a run did on an approved plan is kept, in its folder (`Run._evidence`).
 EVIDENCE_DIR = "evidence"
 
@@ -3801,9 +2450,6 @@ class WorkRuns:
         #: own process, and written into the run's plan (`work_stage.chat`): its run has no reviewer and no monitor
         #: (the user, 2026-11-30: "对chat 发起的工作，不需要审核/监督，对后台work还是审核监督").
         self.chat_owned: Optional[Callable[[str], bool]] = None
-        #: THE THOROUGH WAY OPEN (THOROUGH_OPEN): off, the user's own work is
-        #: done the quick way alone - the tests switch it on (tests/support.py).
-        self.thorough_open = THOROUGH_OPEN
         self.paths: Any = None
         #: How much of the computer the runs may have (governor.py), and the
         #: runs asked for while there was no room, first asked first started
@@ -4046,14 +2692,12 @@ class WorkRuns:
             network=False)
 
     def results_of(self, row: Dict[str, Any], most: int = 6) -> List[Dict[str, Any]]:
-        """WHAT A RUN MADE, TO OPEN (the user, 2026-10-27): the deliverables
-        its results deck lists, then the folder its result was asked into,
-        then its work's folder - each one that is there and the run's to
-        show, once. What it handed over (an email, an event...) is opened
-        from `handed` instead."""
+        """WHAT A RUN MADE, TO OPEN (the user, 2026-10-27): the folder its result was asked into, then its work's
+        folder - each one that is there and the run's to show, once. What it handed over (an email, an event...) is
+        opened from `handed` instead. (The deliverables a thorough run's results deck listed went with it, 2026-12-16:
+        "thorough 可以都删掉".)"""
         plan = row.get("plan") or {}
-        places = [str(one.get("location") or "") for one in
-                  (plan.get("deck") or {}).get("deliverables") or [] if isinstance(one, dict)]
+        places: List[str] = []
         # Handed over with no folder of the user's: its own output folder
         # (delegate.py, `output_folder_for`).
         held = {}
@@ -4328,23 +2972,19 @@ class WorkRuns:
     def start(self, unit: Dict[str, Any], instruction: str = "",
               limits: Any = None, packages: Any = None,
               sound: Any = False, given_room: bool = False,
-              unconfined: Any = False, way: Any = FULL,
+              unconfined: Any = False,
               folder: str = "", tree: str = "", attempt: int = 0,
               started_by: str = "", call_task: str = "", live_key: str = "",
-              stage: Any = None, from_chat: Any = False) -> Dict[str, Any]:
+              stage: Any = None, from_chat: Any = False, routine: str = "") -> Dict[str, Any]:
         """Start a run. `stage`: a work session's ({"project", "title"} - agent/work_stage/): its reviewer, its
         waits and its design loop (`Run._session_parts`). `from_chat`: handed over from the chat - its every call
         foreground (`Run._call`; the user, 2026-11-23). `packages` is "ask" - the user approves each install,
         the default - or "auto". `sound`: a sound is played when this
         session ends (see `Run._ring`). `given_room`: started from the
-        queue, its turn come (`start_waiting`). `way`: QUICK or FULL - the
-        user's own work only; a debugger way is its own. A TRY of a to-do
+        queue, its turn come (`start_waiting`). The user's own work is done the quick way; a debugger way is its
+        own. A TRY of a to-do
         handed over again (the user, 2026-10-31): `attempt` its number,
         `folder` and `tree` its own - beside the work's, never in them."""
-        way = str(way or FULL) if str(way or FULL) in WAYS else FULL
-        # THE THOROUGH WAY SWITCHED OFF: the user's own work, the quick way.
-        if not self.thorough_open and not unit.get("debug"):
-            way = QUICK
         # WITHOUT THE SANDBOX: the user's own work only, never a debugger way.
         unconfined = bool(unconfined) and not unit.get("debug")
         apart = self._way_apart("start", unit, given_room, {
@@ -4371,17 +3011,18 @@ class WorkRuns:
                                            # a work session's (agent/work_stage/): its calls' task, its live key
                                            ("call_task", call_task), ("live_key", live_key),
                                            ("stage", stage if isinstance(stage, dict) else None),
-                                           ("from_chat", bool(from_chat))) if v}
+                                           ("from_chat", bool(from_chat)), ("routine", str(routine or ""))) if v}
                 return self._apart("start", unit, instruction=instruction,
                                    limits=limits, packages=packages, sound=sound,
-                                   unconfined=unconfined, way=way, **tried)
+                                   unconfined=unconfined, **tried)
             folder = Path(folder) if folder else self.folder_of(unit)
             run = Run(self, unit, instruction, self._runtime(unit, folder),
                       limits_of(limits), packages=mode_of(packages) if packages not in (None, "") else None,
-                      sound=wants_sound(sound), unconfined=unconfined, way=way,
+                      sound=wants_sound(sound), unconfined=unconfined,
                       tree=str(tree or ""), attempt=int(attempt or 0),
                       call_task=str(call_task or ""), live_key=str(live_key or ""),
-                      stage=stage if isinstance(stage, dict) else None, from_chat=bool(from_chat))
+                      stage=stage if isinstance(stage, dict) else None, from_chat=bool(from_chat),
+                      routine=str(routine or ""))
             self._running[run.id] = run
             if started_by:                   # its calls, by their run: that module's
                 from ...common.observability.started import mark
@@ -4391,40 +3032,7 @@ class WorkRuns:
                     "packages": run.packages_mode, "sound": run.sound,
                     "unconfined": run.unconfined, "way": run.variant}
 
-    def thorough(self, run_id: str, unit: Dict[str, Any], limits: Any = None,
-                 packages: Any = None, sound: Any = False,
-                 unconfined: Any = False) -> Dict[str, Any]:
-        """CONTINUE THOROUGHLY: a quick run's work carried on the thorough
-        way - a run of its own, in the same folder, from what the quick one
-        made: told what was asked, what it reported and why it was too big
-        for the quick way, if it said so."""
-        if not self.thorough_open:
-            return {"error": "the thorough way is switched off for now"}
-        row = self.run(run_id)
-        if row is None:
-            return {"error": "no such run"}
-        if row["unit_id"] != unit["id"]:
-            return {"error": "that run is of other work"}
-        plan = row.get("plan") or {}
-        if plan.get("way") != QUICK:
-            return {"error": "only a quick run is carried on the thorough way"}
-        live = self._running.get(run_id)
-        if live is not None and live.alive():
-            return {"error": "it is still going - stop or pause it first"}
-        report = str(plan.get("last_report") or (row.get("final") or {}).get("answer") or "")
-        instruction = "\n".join(filter(None, [
-            str(row.get("instruction") or "").strip(), "",
-            f"THIS WORK WAS BEGUN THE QUICK WAY (run {run_id}), by one agent on its own; "
-            f"what it made is in {row['folder']}. Carry it on thoroughly from there - "
-            "look at what it made before you plan.",
-            f"WHY IT NEEDS THE THOROUGH WAY: {plan['thorough']}" if plan.get("thorough") else "",
-            f"WHAT IT REPORTED LAST:\n{report[:8000]}" if report else ""]))
-        # A try carried on thoroughly stays that try: its folder, its tree.
-        tried = {"folder": str(row.get("folder") or ""), "tree": tree_of(row),
-                 "attempt": int(plan.get("attempt") or 0)} if plan.get("attempt") else {}
-        return self.start(unit, instruction, limits=limits,
-                          packages=packages, sound=sound, unconfined=unconfined, way=FULL,
-                          **tried)
+    # (CONTINUE THOROUGHLY - a quick run's work carried on the thorough way - went, 2026-12-16: "thorough 可以都删掉".)
 
     def continue_run(self, run_id: str, unit: Dict[str, Any],
                      limits: Any = None, packages: Any = None,
@@ -4438,10 +3046,7 @@ class WorkRuns:
         ends - never carried over from the session before.
 
         `instruction`: what the user wants changed from here, in their own
-        words. Given, the run first AMENDS ITS CONTRACT for the line it goes
-        on - from an older version, the new branch; from the latest, the
-        same line, the versions before it keeping the contract they had -
-        and only then goes on with the work (see `Run._amend`).
+        words: they join the task, as said (see `Run._alone`).
 
         `from_version`: continue from that version instead. One that is not
         the latest ROLLS BACK first - the work's files and the run's state
@@ -4451,8 +3056,7 @@ class WorkRuns:
 
         A FINISHED RUN goes on from where it finished only with new words -
         the next thing to do, building on what is done (a new task on top of
-        it): its contract is amended by them, the goal too if they call for
-        it, and the work is taken up again. With nothing said, there is
+        it): the work is taken up again with them. With nothing said, there is
         nothing to go on with.
 
         A RUN THAT DID NOT STOP CLEANLY - interrupted (the application
@@ -4539,6 +3143,7 @@ class WorkRuns:
                       packages=mode_of(packages) if packages not in (None, "") else None,
                       amend=instruction, sound=wants_sound(sound), unconfined=unconfined,
                       approved_plan=approved_plan, call_task=str(call_task or ""))
+            run.amend_users = words_are_users(run.amend_words, started_by)
             self._running[run.id] = run
             if started_by:
                 from ...common.observability.started import mark
@@ -4825,8 +3430,7 @@ class WorkRuns:
         point = store.resume_point()
         return {"run": run_id, "head": index["head"], "branch": index["branch"],
                 "branches": index["branches"],
-                "versions": [_slides_settled(with_message(one), alive)
-                             for one in index["versions"]],
+                "versions": [with_message(one) for one in index["versions"]],
                 # The latest progress point after the head - not a version:
                 # nothing checked it.
                 "progress": ({"label": point.get("label", ""), "at": point.get("at", ""),
@@ -4836,116 +3440,17 @@ class WorkRuns:
                              if point is not None else None),
                 "alive": alive, "status": row["status"]}
 
-    def take_out(self, run_id: str, unit: Dict[str, Any], added_id: str) -> Dict[str, Any]:
-        """WHAT WAS ADDED AND IS NOT THE USER'S WORDS, taken out by them (the
-        user's decision, 2026-10-18): its deliverable set aside, or the
-        failure it added to a core promise dropped - on a run not working
-        now; the contract keeps that it was added and taken out."""
-        from ...heartbeat.experience.store import ExperienceStore
-        with self._lock:
-            going = self._running.get(run_id)
-            if going is not None and going.alive():
-                return {"error": "pause or stop the run first - it is working on it"}
-            rows = self.db.query("SELECT * FROM work_runs WHERE id = ?", (run_id,))
-            if not rows:
-                return {"error": "no such run"}
-            row = self._row(rows[0])
-            if row["unit_id"] != unit.get("id"):
-                return {"error": "that run is of other work"}
-            plan = row.get("plan") or {}
-            contract = plan.get("contract") or {}
-            entry = next((one for one in contract.get("added") or []
-                          if isinstance(one, dict) and one.get("id") == added_id), None)
-            if entry is None or entry.get("taken_out"):
-                return {"error": "nothing added by that name to take out"}
-            if entry.get("card"):
-                ExperienceStore(self.db, work_scope(row["unit_id"], tree_of(row))).update_card(
-                    entry["card"], {"status": "set_aside",
-                                    "status_why": "taken out by you: it was added, "
-                                                  "not your words"})
-                contract["deliverables"] = [one for one in contract.get("deliverables") or []
-                                            if not (isinstance(one, dict)
-                                                    and one.get("card") == entry["card"])]
-            if entry.get("promise"):
-                for promise in contract.get("promises") or []:
-                    if isinstance(promise, dict) and promise.get("id") == entry["promise"]:
-                        promise["fails_if"] = [one for one in promise.get("fails_if") or []
-                                               if not str(one).startswith(entry["need"])]
-            entry["taken_out"] = _now()
-            plan["contract"] = contract
-            self.db.execute("UPDATE work_runs SET plan = ?, updated_at = ? WHERE id = ?",
-                            (json.dumps(plan, ensure_ascii=False, default=str), _now(), run_id))
-            try:
-                runtime = self._runtime(unit, Path(row["folder"]))
-                relative = (self.run_dir_of(row) / "contract.json").relative_to(Path(row["folder"]))
-                runtime.write_text(str(relative), json.dumps(contract, ensure_ascii=False, indent=2))
-            except Exception:              # pragma: no cover - the plan holds it
-                log.debug("could not write the contract of %s", run_id, exc_info=True)
-            return {"ok": True, "taken_out": entry["id"],
-                    "added": [one for one in contract.get("added") or []
-                              if isinstance(one, dict) and not one.get("taken_out")]}
-
-    def contract_in_force(self, row: Dict[str, Any], index: Dict[str, Any],
-                          latest: bool = True) -> Optional[Dict[str, Any]]:
-        """THE CONTRACT IN FORCE for a run: the one in its plan - the line it
-        is on - with each deliverable's card as it stands now, the line, and
-        the version it holds since; amended, the user's words and what
-        changed from the contract before. `latest`: the run is its work's
-        latest, whose tree is the one in the database - an older run's
-        deliverables are shown by its contract alone."""
-        from ...heartbeat.experience.store import ExperienceStore
-        contract = (row.get("plan") or {}).get("contract") or {}
-        if not contract.get("goal"):
-            return None
-        root_id = ""
-        cards: Dict[str, Dict[str, Any]] = {}
-        # The work's tree is its latest run's - rolled back with it - so an
-        # older run's cards there may stand where another run left them.
-        if latest:
-            try:
-                store = ExperienceStore(self.db, work_scope(row["unit_id"], tree_of(row)))
-                cards = {one["id"]: one for one in store.cards()}
-                root = store.root(row["unit_id"])
-                root_id = root["id"] if root else ""
-            except Exception:        # pragma: no cover - shown by the contract alone
-                log.debug("could not read the cards of %s", row.get("id"), exc_info=True)
-        said = contract_shown(contract, cards, root_id, row.get("plan") or {})
-        since = in_force_since(index) or {}
-        said.update(run=row.get("id", ""), branch=index.get("branch") or "",
-                    head=index.get("head") or "",
-                    since=since.get("id", ""), since_kind=since.get("kind", ""),
-                    amended=since.get("amended") or None)
-        return said
-
     def version(self, run_id: str, version_id: str) -> Dict[str, Any]:
         """One version: its files, the agent's files in granted folders, and
-        where the run stood - the contract's goal, the to-do list, the deck."""
+        where the run stood - the to-do list. (Its contract, its deck and its slides went with the thorough way,
+        2026-12-16: "thorough 可以都删掉".)"""
         row, store = self._store_of(run_id)
         manifest = store.manifest(version_id)
         state = store.get_json(str(manifest.get("state") or "")) or {}
         plan = state.get("plan") or {}
-        # Its contract as it was then - each deliverable as that version's
-        # own tree had it - for the page to show beside, never as, the one
-        # in force.
-        cards: Dict[str, Dict[str, Any]] = {}
-        try:
-            from ...heartbeat.experience.store import ExperienceStore
-            for sha in (state.get("tree") or {}).get("experience_cards") or []:
-                one = store.get_json(sha)
-                if isinstance(one, dict) and one.get("id"):
-                    cards[one["id"]] = ExperienceStore._card(one)
-        except VersionError:
-            cards = {}
-        wanted = {str(one.get("card") or "") for one in
-                  (plan.get("contract") or {}).get("deliverables") or [] if isinstance(one, dict)}
-        contract = contract_shown(plan.get("contract") or {},
-                                  {k: v for k, v in cards.items() if k in wanted},
-                                  plan=plan)
         return {"run": run_id, "head": store.index()["head"] == version_id,
-                "contract": contract, "amended": manifest.get("amended") or None,
                 "message": with_message(manifest)["message"],
-                **{k: manifest[k] for k in ("round", "progress", "full_review")
-                   if k in manifest},
+                **{k: manifest[k] for k in ("round", "progress") if k in manifest},
                 **{k: manifest.get(k) for k in ("id", "n", "parent", "branch", "label",
                                                 "kind", "at", "summary")},
                 "files": [{"path": path, "size": one.get("size", 0)}
@@ -4953,94 +3458,16 @@ class WorkRuns:
                 "granted": [{"path": path, "size": one.get("size", 0)} for path, one
                             in sorted((manifest.get("granted") or {}).items())],
                 "skipped": manifest.get("skipped") or [],
-                "goal": (plan.get("contract") or {}).get("goal", ""),
                 "phase": plan.get("phase", ""), "status": state.get("status", ""),
-                "todo": plan.get("todo") or {}, "rounds": plan.get("rounds") or [],
-                "deck": bool(plan.get("deck")),
-                # ITS SLIDES: where the whole work stood at it, as the work
-                # agent showed it then - drawn by the deck's own renderer,
-                # its figures as this version holds them. A version saved
-                # before versions had slides has none; one whose slides could
-                # not be made says so.
-                "slides": self._version_slides(store, run_id, version_id, state, manifest,
-                                               alive=self._alive(run_id))}
+                "todo": plan.get("todo") or {}, "rounds": plan.get("rounds") or []}
 
     def _alive(self, run_id: str) -> bool:
         live = self._running.get(run_id)
         return bool(live and live.alive())
 
-    @staticmethod
-    def _version_slides(store: VersionStore, run_id: str, version_id: str,
-                        state: Dict[str, Any], manifest: Dict[str, Any],
-                        alive: bool = False) -> Dict[str, Any]:
-        from urllib.parse import quote
-        from .deck import count_of, data_uri, is_visual, render
-        deck = state.get("slides") if isinstance(state, dict) else None
-        if isinstance(deck, dict) and deck:
-            # ITS FIGURES AS THE VERSION KEPT THEM - drawn into the version's
-            # slides folder, or images the work had made - carried in the
-            # page itself: whatever has happened to the files since, a past
-            # version shows the slides it had. Slides kept before figures
-            # were kept with them name files the version holds, served by
-            # the app as before.
-            figures = deck.get("figures") if isinstance(deck.get("figures"), dict) else {}
-
-            def image(path: str) -> str:
-                entry = figures.get(path)
-                if isinstance(entry, dict):
-                    try:
-                        return data_uri(store.get(str(entry.get("sha") or "")), path)
-                    except VersionError:
-                        return ""
-                return (f"/api/work/file?run={quote(run_id)}&path={quote(path)}"
-                        f"&version={quote(version_id)}")
-            page = render(deck, image)
-            return {"status": "made", "count": count_of(page),
-                    "title": str(deck.get("title") or ""), "page": page,
-                    # Drawn, or in words - and if in words, whether because
-                    # the figures could not be made.
-                    "format": "drawn" if is_visual(deck) else "words",
-                    **({"fallback": str(deck.get("fallback"))} if deck.get("fallback")
-                       else {})}
-        summary = (manifest.get("summary") or {}) if isinstance(manifest, dict) else {}
-        said = summary.get("slides")
-        if said == "drawing":
-            return ({"status": "drawing"} if alive else
-                    {"status": "not made", "why": "the run ended before they were drawn"})
-        if said == "not made":
-            return {"status": "not made", "why": str(summary.get("slides_why") or "")}
-        return {"status": "skipped" if said == "skipped" else "none"}
-
-    def version_deck(self, run_id: str, version_id: str) -> Optional[Dict[str, Any]]:
-        """The deck as it was at a version; None if it had none."""
-        _row, store = self._store_of(run_id)
-        manifest = store.manifest(version_id)
-        state = store.get_json(str(manifest.get("state") or "")) or {}
-        return (state.get("plan") or {}).get("deck") or None
-
-    def version_file(self, run_id: str, version_id: str, path: str) -> Optional[bytes]:
-        """A file as a version holds it - by its path inside the work's
-        folder, or its full path there or in a granted folder; None if the
-        version does not hold it."""
-        row, store = self._store_of(run_id)
-        manifest = store.manifest(version_id)
-        folder = Path(row["folder"])
-        wanted = Path(str(path or ""))
-        entry = None
-        if wanted.is_absolute():
-            try:
-                entry = (manifest.get("files") or {}).get(
-                    wanted.resolve().relative_to(folder.resolve()).as_posix())
-            except (ValueError, OSError):
-                # Kept under its full resolved path, as the agent wrote it.
-                entry = (manifest.get("granted") or {}).get(str(wanted.resolve()))
-        else:
-            entry = (manifest.get("files") or {}).get(wanted.as_posix())
-        return store.get(entry["sha"]) if entry else None
-
     def stop(self, run_id: str, now: bool = False) -> bool:
-        """Stop a run: it wraps up - the deck of what exists and the to-do
-        list - unless told to stop now."""
+        """Stop a run: it wraps up - the to-do list - unless told to stop now. (The deck of what exists went
+        with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
         run = self._running.get(run_id)
         if run is None:
             return False
@@ -5100,18 +3527,19 @@ class WorkRuns:
                 log.debug("a stopped work's command could not be let go", exc_info=True)
         return stopped
 
-    def tell(self, run_id: str, words: str) -> bool:
+    def tell(self, run_id: str, words: str, todo: bool = True) -> bool:
         """WORDS FOR A RUN WHILE IT GOES - as one types into a Claude CLI session at work (the user, 2026-11-29): given
-        with its next tool's result. False when it is not going here (then it is carried on with them instead)."""
+        with its next tool's result. False when it is not going here (then it is carried on with them instead).
+        `todo`: shown on its to-do list till its next (`heard_meanwhile`) - not a card's answer."""
         run = self._running.get(str(run_id or ""))
         if run is None or not run.alive() or not str(words or "").strip():
             return False
         telling = getattr(run, "tell_words", None)              # a run in a process of its own (child.py)
         if callable(telling):
-            return bool(telling(words))
+            return bool(telling(words, todo))
         heard = getattr(run, "heard_meanwhile", None)
         if callable(heard):
-            return bool(heard(words))
+            return bool(heard(words, todo))
         tools = getattr(run, "tools", None)
         if tools is None:
             return False
@@ -5210,13 +3638,7 @@ class WorkRuns:
         used = session.get("used") or {}
         index = VersionStore(run_dir).index() if run_dir else {"versions": [], "head": ""}
         head = next((one for one in index["versions"] if one["id"] == index["head"]), None)
-        summary = (head or {}).get("summary") or {}
         state = LIVE_INTERRUPTED if row["status"] == INTERRUPTED else LIVE_ENDED
-        # The latest of its own tree - a try's beside the work's.
-        latest = next((one["id"] for one in (self._row(each) for each in self.db.query(
-            "SELECT * FROM work_runs WHERE unit_id = ? ORDER BY started_at DESC LIMIT 30",
-            (row["unit_id"],))) if tree_of(one) == tree_of(row)), "") == run_id
-        in_force = self.contract_in_force(row, index, latest) if row.get("folder") else None
         return {"run": run_id, "events": events[-SESSION_BATCH:],
                 "last": max([since, *[int(one["seq"]) for one in events]]),
                 "calls": calls_after(plan, calls), "todos": todos_view(plan),
@@ -5225,8 +3647,6 @@ class WorkRuns:
                 "progress": {"stage": plan.get("phase", ""), "phase": plan.get("phase", ""),
                              "round": int(plan.get("round") or 0),
                              "rounds_done": len(plan.get("rounds") or []),
-                             "cards": summary.get("cards"),
-                             "cards_done": summary.get("cards_done"),
                              "used": {"minutes": session.get("minutes"),
                                       "tokens": int(used.get("tokens_in") or 0)
                                       + int(used.get("tokens_out") or 0),
@@ -5237,7 +3657,6 @@ class WorkRuns:
                              "sound": bool(session.get("sound")),
                              "activity": "", "pause_asked": False, "held": False,
                              "stopping": False},
-                "contract": _contract_brief(in_force),
                 # Where Continue goes on from: for a run the application
                 # closed on, its latest round that advanced, else its last
                 # milestone.
@@ -5301,9 +3720,8 @@ class WorkRuns:
                 log.debug("a run's change of status could not be told", exc_info=True)
 
     def save(self, run: "Run") -> None:
-        # A version's slides are drawn on a thread of their own while the
-        # reviewer reviews: what one thread changes in the plan as the other
-        # writes it down is read again, not a failure.
+        # Its threads - a helper's, the monitor's, the checks' - may change the plan as one writes it down: read
+        # again, not a failure.
         for attempt in range(5):
             try:
                 plan = json.dumps(run.plan, ensure_ascii=False, default=str)
@@ -5370,21 +3788,11 @@ class WorkRuns:
             head = next((one for one in index["versions"] if one["id"] == index["head"]),
                         {})
             entry["versions"] = {"count": len(index["versions"]), "head": index["head"],
-                                 "branch": index["branch"],
-                                 # Whose slides are still being drawn - the
-                                 # tree is asked for again as each is added.
-                                 "drawing": sum(1 for one in index["versions"]
-                                                if (one.get("summary") or {}).get("slides")
-                                                == "drawing") if entry["alive"] else 0}
+                                 "branch": index["branch"]}
             # Its last milestone - where Continue goes on from for a run the
             # application closed on.
             entry["milestone"] = (_resumes_from(self.run_dir_of(entry), head)
                                   if head else None)
-            # The contract in force, with where each deliverable stands - the
-            # work's tree is its latest run's, the first listed of its work.
-            latest = not any(one["unit_id"] == entry["unit_id"]
-                             and one["tree"] == entry["tree"] for one in out)
-            entry["contract_in_force"] = self.contract_in_force(entry, index, latest)
             # WHAT IT MADE, to open (the user, 2026-10-27: not the logs alone).
             entry["results"] = self.results_of(entry)
             # THE FULL TRANSCRIPT, as the files it is kept in - and where
@@ -5575,51 +3983,6 @@ class WorkRuns:
             entry["status"] = live.status
         return entry
 
-    def tree(self, unit: Dict[str, Any], tree: str = "") -> Dict[str, Any]:
-        """The work's own tree, as the page draws it: its cards in order,
-        every stage with its summaries and reviews, and the edges. `tree`:
-        a try's own instead (`work_scope`)."""
-        from ...heartbeat.experience.stages import StageWriter, level_of
-        from ...heartbeat.experience.store import ExperienceStore
-        scope = work_scope(unit["id"], tree)
-        store = ExperienceStore(self.db, scope)
-        if store.root(unit["id"]) is None:
-            return {"unit": unit, "cards": [], "stages": [], "edges": []}
-        writer = StageWriter(self.db, None, None, scope=scope)
-        work_unit = _work_unit(unit, "")
-        root, cards = writer.tree(work_unit)
-        children: Dict[str, List[Dict[str, Any]]] = {}
-        for card in cards.values():
-            if card["id"] != root["id"]:
-                children.setdefault(card["parent_id"], []).append(card)
-        ordered: List[Dict[str, Any]] = []
-
-        def walk(card: Dict[str, Any], depth: int) -> None:
-            ordered.append(dict(card, depth=depth, level=level_of(depth)))
-            for child in children.get(card["id"], []):
-                walk(child, depth + 1)
-
-        walk(root, 0)
-        stages = store.stages([unit["id"]])
-        from ...heartbeat.experience.index import StageIndex, found_by
-        found = found_by(StageIndex(self.db, scope), [s["id"] for s in stages])
-        for stage in stages:
-            stage["found_by"] = found.get(stage["id"], {"words": [], "places": []})
-        return {"unit": unit, "cards": ordered, "stages": stages,
-                "edges": store.edges([s["id"] for s in stages])}
-
-
-def _contract_brief(in_force: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The contract in force in a line, for the live session's head: its
-    goal, the line, and its deliverables done of all."""
-    if not in_force:
-        return None
-    return {"goal": str(in_force.get("goal") or ""), "branch": in_force.get("branch", ""),
-            "since": in_force.get("since", ""), "done": in_force.get("done", 0),
-            "total": in_force.get("total", 0),
-            "amended": bool(in_force.get("instructions"))}
-
-
 #: The longest command asked on a card: shown whole, and what is shown is what runs.
 OUTSIDE_SHOWN_MOST = 6000
 
@@ -5662,16 +4025,6 @@ def _requests_in_brief(plan: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             out[one["id"]] = {"status": one.get("status", ""), "note": one.get("note", ""),
                               "kind": "action"}
     return out
-
-
-def _slides_settled(entry: Dict[str, Any], alive: bool) -> Dict[str, Any]:
-    """A version as the tree shows it: slides still "drawing" for a run that
-    is no longer going were never drawn - the session ended first."""
-    summary = entry.get("summary") or {}
-    if alive or summary.get("slides") != "drawing":
-        return entry
-    return dict(entry, summary=dict(summary, slides="not made",
-                                    slides_why="the run ended before they were drawn"))
 
 
 def plan_waits(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -5759,18 +4112,6 @@ def _approval_as_permission(request: Dict[str, Any]) -> Dict[str, Any]:
                      "not count against its minutes.")}
 
 
-def _work_unit(unit: Dict[str, Any], instruction: str) -> Dict[str, Any]:
-    """The work's own tree is kept under the unit's id, as a unit of one."""
-    return {"id": unit["id"], "kind": unit.get("kind", "project"),
-            "name": unit.get("name", ""),
-            "why": instruction or unit.get("why", ""), "status": "",
-            "tasks": [SimpleNamespace(id=unit["id"], members=[], described={})]}
-
-
-#: Versions that get no slides: a contract's - there is no work to show yet.
-NO_SLIDES_FOR = ("contract", "amended")
-
-
 #: What the agent wrote, as the monitor is shown it whole: a file written or
 #: changed, a thing handed to the user (an email, a message), at most this long.
 MONITOR_DRAFT = 3000
@@ -5825,8 +4166,7 @@ class _Monitor:
         self.said: List[str] = []
         self.stopped = False
         self.tools = WorkTools(run._checking_runtime(),
-                               log=lambda name, said: run._tool_used(name, said, who="monitor"),
-                               cards=None, find=None, stages=None)
+                               log=lambda name, said: run._tool_used(name, said, who="monitor"))
         self.tools.only = MONITOR_TOOLS
         self.tools.records_db = run.tools.records_db
         self.tools.leave_out = run.tools.leave_out
@@ -5937,61 +4277,9 @@ class _Monitor:
         self._wake.set()
 
 
-class _SlidesBehind:
-    """THE VERSIONS' SLIDES, DRAWN BEHIND THE WORK: each saved version's,
-    one at a time and in order - each deck builds on the one before - on a
-    thread of their own, while the run goes on with its next step; each is
-    added to its version when it is drawn. The run waits for them only when
-    its session ends."""
-
-    def __init__(self, run: "Run") -> None:
-        self.run = run
-        self._jobs: deque = deque()
-        self._lock = threading.Lock()
-        self._idle = threading.Event()
-        self._idle.set()
-        self._thread: Optional[threading.Thread] = None
-        #: The version being drawn now, and those waiting their turn.
-        self.drawing = ""
-
-    def add(self, job: Dict[str, Any]) -> None:
-        with self._lock:
-            self._jobs.append(job)
-            self._idle.clear()
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._go, name=f"{self.run.id}-slides",
-                                                daemon=True)
-                self._thread.start()
-
-    def waiting(self) -> List[str]:
-        with self._lock:
-            return ([self.drawing] if self.drawing else []) + [
-                one["entry"]["id"] for one in self._jobs]
-
-    def _go(self) -> None:
-        while True:
-            with self._lock:
-                if not self._jobs:
-                    self.drawing = ""
-                    self._thread = None
-                    self._idle.set()
-                    return
-                job = self._jobs.popleft()
-                self.drawing = job["entry"]["id"]
-            try:
-                self.run._draw_behind(job)
-            except BaseException:      # the thread's own: said, not raised
-                log.warning("the slides of %s could not be drawn behind the work",
-                            self.run.id, exc_info=True)
-
-    def wait(self) -> None:
-        self._idle.wait()
-
-
 class Run:
-    """One run: a contract, rounds of work each checked and reviewed, a
-    final review, and the deck of its results - paused, not rushed, when a
-    limit comes, and continued from there."""
+    """One run: one model's own loop of turns, its final checks and its README - paused, not rushed, when a limit
+    comes, and continued from there."""
 
     #: Seconds spent waiting for the user's answers (set per run, below).
     waited = 0.0
@@ -6006,27 +4294,19 @@ class Run:
                  packages: Optional[str] = None, amend: str = "",
                  sound: bool = False, unconfined: bool = False,
                  approved_plan: str = "",
-                 way: str = FULL, tree: str = "", attempt: int = 0,
+                 tree: str = "", attempt: int = 0,
                  call_task: str = "", live_key: str = "",
-                 stage: Optional[Dict[str, Any]] = None, from_chat: bool = False) -> None:
-        from ...heartbeat.experience.stages import StageWriter
-        from ...heartbeat.experience.store import ExperienceStore, LIVE
+                 stage: Optional[Dict[str, Any]] = None, from_chat: bool = False, routine: str = "") -> None:
         self.owner = owner
         self.unit = unit
         #: A WAY OF THE EXPERIENCE DEBUGGER (see `debug_projects.py`), not a
         #: piece of the user's own work: nothing of it is looked up in, or
-        #: written to, the user's learned experience - the full way only
-        #: READS it, as the reviewer of their own work does. Any other run is
-        #: FULL, exactly as it always was.
+        #: written to, the user's learned experience.
         debug = unit.get("debug") if isinstance(unit.get("debug"), dict) else {}
         self.debug = bool(debug)
-        # The user's own work: the way chosen when it started (QUICK or
-        # FULL), kept in its plan - a run continued goes on the same way.
-        chosen = str(((resumed or {}).get("plan") or {}).get("way") or FULL) \
-            if resumed else str(way or FULL)
-        self.variant = str(debug.get("variant") or FULL) if debug else \
-            (chosen if chosen in WAYS else FULL)
-        self.alone = self.variant in ALONE_WAYS
+        # The user's own work: the quick way - a run of before whose plan says "full" goes on the quick way too (the
+        # thorough way went, 2026-12-16: "thorough 可以都删掉"). A debugger way: one model alone.
+        self.variant = (str(debug.get("variant")) if debug.get("variant") in ALONE_WAYS else SINGLE) if debug else QUICK
         #: The single model's tool calls so far - a turn with none, that does
         #: not say it is done, has not moved the work.
         self._worker_tools = 0
@@ -6034,18 +4314,12 @@ class Run:
         #: something, questions new to the user - a turn that moved none of them only looked again.
         self._writes_made = 0
         self._progress_marks = 0
-        #: The run's own minutes at its last progress point, and where in
-        #: the log the round in progress began (None between rounds).
-        self._point_minutes = 0.0
-        self._round_log_from: Optional[int] = None
-        self._point_lock = threading.Lock()
         self.instruction = instruction.strip()
-        #: The user's words this session was continued with - the contract
-        #: is amended by them before any more work. Only a continued run has
-        #: a contract to amend.
+        #: The user's words this session was continued with - they join the task, as said. Only a continued run has
+        #: them.
         self.amend_words = str(amend or "").strip()[:INSTRUCTION_CHARS] if resumed else ""
-        #: An amendment approved, waiting for the version that carries it.
-        self._amended: Optional[Dict[str, Any]] = None
+        #: Whether they are the user's own (`words_are_users`) - set by who carries the run on.
+        self.amend_users = words_are_users(self.amend_words)
         self.runtime = runtime
         self.limits = limits
         #: A SOUND WHEN THIS SESSION ENDS - the user's choice for it alone:
@@ -6087,15 +4361,10 @@ class Run:
         #: counted once, however many wait together (`_waiting_ends`).
         self._model_waiters = 0
         self._model_waiting_since = 0.0
-        #: THE VERSIONS' SLIDES, drawn behind the work (`_SlidesBehind`).
-        self._behind = _SlidesBehind(self)
         #: THE QUICK WAY'S MONITOR - made once its tools are (`_alone`) - and
         #: how often an end said was held for its reminders.
         self.monitor: Optional[_Monitor] = None
         self._held_for_monitor = 0
-        #: WHAT WAS LEARNED FOR THE NEXT CARDS' CRITERIA, looked up while the
-        #: reviewer reviews a round (`_criteria_ahead`).
-        self._ahead: Optional[threading.Thread] = None
         #: PAUSING. Clear while the user has the run paused: the run looks at
         #: it at each safe point - before a model call, before a tool call,
         #: between rounds - and is held there, doing nothing, until it is set
@@ -6112,9 +4381,6 @@ class Run:
         #: What it is doing this moment, and which part of the run it is in.
         self.activity = ""
         self.stage_now = ""
-        self._cards_seen: Tuple[float, Dict[str, int]] = (0.0, {})
-        #: The contract in force in a line, as last counted (see `_count_cards`).
-        self._contract_seen: Optional[Dict[str, Any]] = None
         if resumed:
             for one in read_session(self.log_dir):
                 self._events.append(one)
@@ -6137,38 +4403,25 @@ class Run:
         self.attempt = int(((resumed or {}).get("plan") or {}).get("attempt") or 0) \
             if resumed else int(attempt or 0)
         self.scope = work_scope(unit["id"], self.tree)
-        self.store = ExperienceStore(owner.db, self.scope)
-        self.writer = StageWriter(owner.db, None, None, scope=self.scope)
-        self.work_unit = _work_unit(unit, self.instruction)
-        # THE LEARNING STARTED AGAIN (2026-10-21): the record of stages the
-        # project was learned into is no longer read - nor are its stages
-        # searched, nor lesson cards (learning/ in their place).
-        self._live_unit = None
-        self._live_at = time.time()
-        self.live_writer = None
-        self.retriever = None
-        self.lessons = None
-        self.lessons_kept = False
-        self.lessons_shown: Dict[str, Dict[str, Any]] = {}
+        # (ITS TREE OF CARDS, written by the thorough way alone, went with it, 2026-12-16: "thorough 可以都删掉".)
         #: WHAT WAS LEARNED OF THE USER'S WORK (learning/find.py): asked by
-        #: the full way's reviewer - a debugger way's too; nothing for the
-        #: way with no context. Nothing a run does is learned. A debugger
+        #: the quick agent (the full way's reviewer, and the way with no context,
+        #: went with the thorough way, 2026-12-16). Nothing a run does is learned. A debugger
         #: way is given nothing of its project's folders (debug "leave_out"),
         #: and nothing learned after its try began (`_user_db`). NONE WHILE `LEARNED_FOR_WORK` IS OFF (the user,
         #: 2026-11-24): what the learning read is given to no reviewer or builder.
         self.finder = Finder(self._user_db(), _left_out(unit)) \
-            if LEARNED_FOR_WORK and self.variant in (FULL, QUICK) and \
+            if LEARNED_FOR_WORK and self.variant == QUICK and \
             self._user_db() is not None else None
         #: The questions asked last and not answered yet: their number in
         #: the asking answer -> their row in work_run_questions.
         self._asked: Dict[int, int] = {}
-        #: The job's terms, as the reviewer last wrote them.
+        #: The job's terms, as they were last written.
         self._facets: Dict[str, List[str]] = {}
         self.plan: Dict[str, Any] = dict(resumed["plan"]) if resumed else {
-            "phase": "contract", "round": 0, "stalls": 0, "fix_rounds": 0,
-            "rounds": [], "decisions": [], "blocked": [], "amendments": [],
-            "changed_files": [], "sessions": [],
+            "phase": "alone", "round": 0, "rounds": [], "changed_files": [], "sessions": [],
             "total": {"calls": 0, "tokens_in": 0, "tokens_out": 0}}
+        split_words(self.plan)
         self.plan["limits"] = limits
         if self.tree:
             self.plan["tree"] = self.tree
@@ -6188,6 +4441,10 @@ class Run:
         # call foreground in the subscription's room (`_call`). Kept in the plan: a run carried on stays so.
         if from_chat and not self.debug:
             self.plan["started_from"] = "chat"
+        # A ROUTINE'S RUN (agent/routines.py): reviewed at its end as a work session's is (`_final_checks`) - kept in the
+        # plan.
+        if routine and not self.debug:
+            self.plan["routine"] = str(routine)
         # ITS PROJECT, FOR ITS REVIEWER, ITS WAITS AND ITS DESIGN LOOP (agent/work_stage/, item 2b) - kept in the plan:
         # a run carried on keeps it.
         if stage and not self.debug:
@@ -6216,12 +4473,8 @@ class Run:
         book.setdefault("installed", [])
         _settle_requests(self.plan, "the run ended while it waited")
         self.installer = owner.installer_for(runtime.policy)
-        #: One pip at a time into the run's packages; and the contract's
-        #: packages installing in the background, with their names
-        #: (`_prefetch`).
+        #: One pip at a time into the run's packages.
         self._install_lock = threading.Lock()
-        self._prefetch_thread: Optional[threading.Thread] = None
-        self._prefetching: Set[str] = set()
         self.plan["used"] = self.used
         #: WITHOUT THE SANDBOX (unconfined.py): this session's choice - the
         #: user's own work only. Kept with the session, and as the run's now.
@@ -6245,15 +4498,9 @@ class Run:
         if self.resumed:
             self._reopen()
         # The single model has the work agent's tools to read, run, search the
-        # web and write - and no cards or stages, which it has none of.
-        alone = self.alone
+        # web and write - and no cards, which it has none of.
         self.tools = WorkTools(runtime, log=self._tool_used,
-                               cards=None if alone else self._open_cards,
-                               find=None if alone or self.retriever is None
-                               else self._find_in_project,
-                               changed=self._changed, install=self._install,
-                               stages=None if alone or self.retriever is None
-                               else self._open_stages)
+                               changed=self._changed, install=self._install)
         # A wait for one of its jobs ends when the run is stopped.
         self.tools.stopped = lambda: self.stop_now or self.stopping
         # WHAT THE USER GETS, AND HOW (handed.py): kept in the plan.
@@ -6262,7 +4509,7 @@ class Run:
         # Neither for the single model, nor for the way with no context: what is
         # compared there is what the user's own context brings. (Their own files
         # are searched directly - no local index any more: the user, 2026-11-22.)
-        local = self.variant not in (SINGLE, NO_CONTEXT)
+        local = self.variant != SINGLE
         self.tools.records_db = self._user_db() if local else None
         # A debugger way's: nothing that rests on its project's folders, the
         # agent's own, or those the user named (debug "leave_out").
@@ -6360,42 +4607,19 @@ class Run:
         self.tools.packages_dir = self.packages_dir
         # The user's own instruction: the addresses in it exist.
         self.tools.know_addresses(self.instruction)
-        # No reviewer searches past stages any more (the learning started
-        # again): what was learned is opened by case and reason (`learned`).
-        self.review_tools = WorkTools(self._checking_runtime(),
-                                      log=lambda name, said: self._tool_used(
-                                          name, said, who="reviewer"),
-                                      cards=self._open_cards, find=None, stages=None)
-        self.review_tools.locked = list(self.tools.locked)
-        self.review_tools.searcher = self.tools.searcher       # the one search of the user's record
-        self.review_tools.runs_code = ("run_python", "run_tests")
-        # Tests that ran on exactly the same files: the work agent's, given
-        # the reviewer, and the reviewer's, the work agent (tools.TestRuns).
-        self.tools.label, self.review_tools.label = "the work agent", "the reviewer"
-        self.review_tools.test_runs = self.tools.test_runs
-        # And code that ran, by what it ran on (reuse.py) - the same way.
-        self.review_tools.python_runs = self.tools.python_runs
-        # The user's example library, as the work agent has it (a work session's run; item 9).
-        self.review_tools.examples = getattr(self.tools, "examples", None)
-        if self.finder is not None:
-            self.review_tools.learned = _Learned(self.finder, lambda: self._facets)
-            if self.variant == QUICK:
-                # No reviewer: the quick model opens them itself.
-                self.tools.learned = self.review_tools.learned
-        self.review_tools.know_addresses(self.instruction)
-        # The user's words for this line - said now, or when it was amended
-        # before - are theirs too: the addresses in them exist.
-        for words in [self.amend_words, *self._branch_words()]:
-            self.tools.know_addresses(words)
-            self.review_tools.know_addresses(words)
+        # (THE REVIEWER'S TOOLS went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
+        self.tools.label = "the work agent"
+        if self.finder is not None and self.variant == QUICK:
+            # What was learned, opened by case and reason: the quick model opens them itself.
+            self.tools.learned = _Learned(self.finder, lambda: self._facets)
+        # The user's words this session was continued with are theirs too: the addresses in them exist.
+        self.tools.know_addresses(self.amend_words)
         # HELPER AGENTS (the user, 2026-10-25): the work agent's explore or
-        # work; the reviewer's only explore. A helper has none of its own.
+        # work. A helper has none of its own.
         self._helpers = {"going": 0, "worker": False, "made": 0}
         self._helpers_lock = threading.Lock()
         self.tools.delegate = lambda args: self._delegate(self.tools, ("explore", "worker"),
                                                           args)
-        self.review_tools.delegate = lambda args: self._delegate(self.review_tools,
-                                                                 ("explore",), args)
         # WITHOUT THE SANDBOX (unconfined.py): the work agent's - and its
         # helpers' - commands on this computer, judged; asking the user.
         self._judged: Dict[str, Tuple[str, str]] = {}
@@ -6446,91 +4670,14 @@ class Run:
         return self.plan["packages"]["mode"]
 
     # -- packages ------------------------------------------------------------------
-    def _prefetch(self, packages: Any) -> None:
-        """THE CONTRACT'S PACKAGES, READY BEFORE THEY ARE NEEDED (the user,
-        2026-10-28): installed in the background as the rounds begin - asked
-        once, for all of them, when the user wants to be asked - so no round
-        stops on pip. What is installed already is not asked for again."""
-        allowed, _refused = validate([str(one) for one in packages or []
-                                      if isinstance(one, str)][:40])
-        have = {_package_name(one.get("name", "")) for one in
-                self.plan["packages"].get("installed") or []}
-        wanted = [one for one in allowed if _package_name(one) not in have]
-        if not wanted:
-            return
-        book = self.plan["packages"]
-        request = {"id": f"req_{uuid.uuid4().hex[:10]}", "packages": wanted,
-                   "why": "the packages the contract names, installed before the rounds "
-                          "need them",
-                   "asked_at": _now(), "mode": book["mode"], "ahead": True,
-                   "status": PENDING if book["mode"] == ASK else APPROVED}
-        book["requests"].append(request)
-        event: Optional[threading.Event] = None
-        if book["mode"] == ASK:
-            # Asked once, beside the work - which goes on meanwhile.
-            event = threading.Event()
-            with self._answer_lock:
-                self._answers[request["id"]] = event
-            self._note("asked to install packages", packages=wanted, why=request["why"],
-                       request=request["id"])
-        self._prefetching = {_package_name(one) for one in wanted}
-        self._prefetch_request = request
-
-        def install() -> None:
-            try:
-                if event is not None:
-                    while not event.wait(WAIT_STEP):
-                        if self.stop_now or self.stopping:
-                            with self._answer_lock:
-                                if request["status"] == PENDING:
-                                    request.update(status=UNANSWERED, answered_at=_now(),
-                                                   note="the run was stopped while it waited")
-                            return
-                    if request["status"] != APPROVED:
-                        return
-                with self._install_lock:
-                    said = self.installer.install(self.run_dir, wanted)
-                self._installed(request, wanted, said, ahead=True)
-            except Exception:                  # pragma: no cover - asked for again in a round
-                log.warning("the contract's packages could not be installed ahead",
-                            exc_info=True)
-            finally:
-                with self._answer_lock:
-                    self._answers.pop(request["id"], None)
-                self._prefetching = set()
-        self._prefetch_thread = threading.Thread(target=install, daemon=True,
-                                                 name=f"work-packages-{self.id}")
-        self._prefetch_thread.start()
-
-    def _wait_for_prefetch(self, allowed: List[str]) -> List[str]:
-        """Packages asked for while the contract's install: that install
-        waited for, not another pip - what is still missing after it."""
-        ahead = self._prefetch_thread
-        names = {_package_name(one) for one in allowed}
-        if ahead is not None and ahead.is_alive() and names & self._prefetching:
-            self._note("waiting for the packages installing since the contract was approved",
-                       packages=list(allowed))
-            # Not answered yet (Ask): the run waits for the user, and says so.
-            request = getattr(self, "_prefetch_request", None) or {}
-            asking = request.get("status") == PENDING
-            if asking:
-                self.status = WAITING
-                self.activity = "waiting for you: install " + _clip(
-                    ", ".join(request.get("packages") or []), 100)
-                self.owner.save(self)
-            try:
-                while ahead.is_alive() and not (self.stop_now or self.stopping):
-                    ahead.join(WAIT_STEP)
-            finally:
-                if asking:
-                    self.status = PAUSED if self.pause_asked else "running"
-                    self.activity = ""
+    def _not_installed(self, allowed: List[str]) -> List[str]:
+        """Of the packages asked for, those not installed already. (The contract's packages, installed ahead of the
+        rounds and waited for here, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
         have = {_package_name(one.get("name", "")) for one in
                 self.plan["packages"].get("installed") or []}
         return [one for one in allowed if _package_name(one) not in have]
 
-    def _installed(self, request: Dict[str, Any], allowed: List[str], said: Dict[str, Any],
-                   ahead: bool = False) -> None:
+    def _installed(self, request: Dict[str, Any], allowed: List[str], said: Dict[str, Any]) -> None:
         """An install's outcome, kept on its request and the run's list."""
         book = self.plan["packages"]
         request.update(status=FAILED if said.get("error") else INSTALLED,
@@ -6541,8 +4688,8 @@ class Run:
                                  if kept.get("name", "").lower() != one["name"].lower()]
             book["installed"].append(dict(one, at=_now(), request=request["id"],
                                           asked=book["mode"] == ASK))
-        self._note(("installed packages" if not said.get("error") else "install failed")
-                   + (" ahead of the rounds" if ahead else ""),
+        # (Installed ahead of the rounds, the contract's, went with the thorough way, 2026-12-16.)
+        self._note("installed packages" if not said.get("error") else "install failed",
                    packages=allowed, mode=book["mode"],
                    installed=[f"{one['name']} {one['version']}"
                               for one in said.get("installed") or []],
@@ -6572,7 +4719,7 @@ class Run:
         if not npm:
             # Installing already, since the contract: waited for, not asked
             # again - and what it installed is not installed twice.
-            left = self._wait_for_prefetch(allowed)
+            left = self._not_installed(allowed)
             if not left:
                 return {"installed": [one for one in self.plan["packages"]["installed"]
                                       if _package_name(one.get("name", ""))
@@ -6710,19 +4857,9 @@ class Run:
             return dict(request)
 
     def _reopen(self) -> None:
-        """Continued: what made it stop is put aside - its stalls, the
-        cards it set aside as blocked - and the to-do list is where the
-        first round starts."""
-        self.plan["stalls"] = 0
+        """Continued: the to-do list is where it starts. (Its stalls and the cards it set aside as blocked, put
+        aside here, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
         self.plan["resumed_from"] = self.plan.get("todo") or {}
-        for blocked in self.plan.get("blocked") or []:
-            card = self.store.card(blocked.get("card", ""))
-            if card is not None and card["status"] == "set_aside":
-                self.store.update_card(card["id"], {
-                    "status": "open", "status_why": "reopened when the run was continued"})
-        self.plan["blocked"] = []
-        if self.plan.get("phase") in ("presenting", "done"):
-            self.plan["phase"] = "rounds"
 
     def alive(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
@@ -6773,10 +4910,9 @@ class Run:
         if shown is not None:
             whole = _note_as_event(entry, whole=True)
             self._event(*shown[:3], **dict(shown[3], full=whole[2] if whole else shown[2]))
-        self._count_cards()
         self.owner.save(self)
 
-    def heard_meanwhile(self, words: str) -> bool:
+    def heard_meanwhile(self, words: str, todo: bool = True) -> bool:
         """WHAT THE USER SAID OF THIS WORK WHILE IT GOES (WorkRuns.tell, child.py): given with the next tool of the
         agent's - and kept in its record at once (the user, 2026-12-12: "为什么重启后的继续没带上我的要求"), so that a
         restart before it is given does not lose it (cut_off_given). Whether it was taken."""
@@ -6787,9 +4923,13 @@ class Run:
         with tools._log_lock:
             tools.incoming.append(words)
         try:
-            # ON ITS TO-DO LIST FOR THE USER TILL ITS OWN LIST IS GIVEN AFTER IT (`todos_view`) - never given to it
-            told = list(self.plan.get("todos_told") or [])[-(TODOS_TOLD_MOST - 1):]
-            self.plan["todos_told"] = told + [{"at": _now(), "text": _told_gist(words)}]
+            # ON ITS TO-DO LIST FOR THE USER TILL ITS OWN LIST IS GIVEN AFTER IT (`todos_view`) - never given to it.
+            # ONLY WHAT IS HANDED TO IT (the user, 2026-12-16: a card declined - "YOU ASKED THE USER: Send the same
+            # WaterMelon update ... THEY DECLINED IT" - stood on the list as a to-do after the letters went; "只有你在聊天
+            # 里交给它的话才进 To do" - "做"): a card's or a question's answer, a screen step's end, never (`todo`).
+            if todo:
+                told = list(self.plan.get("todos_told") or [])[-(TODOS_TOLD_MOST - 1):]
+                self.plan["todos_told"] = told + [{"at": _now(), "text": _told_gist(words)}]
         except Exception:
             log.debug("words told to a run could not be put on its to-do list", exc_info=True)
         try:
@@ -6849,7 +4989,7 @@ class Run:
         timing = said.get("timing") if isinstance(said.get("timing"), dict) else None
         self.log.append({"at": _now(), "what": "tool", "tool": name,
                          "arguments": said.get("arguments"),
-                         "result": result[:1200],
+                         "result": result[:_log_result_most()],
                          **({"timing": timing} if timing else {})})
         if "result" not in said:
             # Refused before it ran (a search or a page): said as it is.
@@ -6866,39 +5006,6 @@ class Run:
         # THE QUICK WAY'S MONITOR: told of each tool that writes or runs.
         if who == "worker" and self.monitor is not None:
             self.monitor.seen(tool=name)
-        # A tool of the work agent's finished, in a round: a progress point,
-        # when the last is ten minutes of work behind.
-        if (who == "worker" and self._round_log_from is not None
-                and self._minutes() - self._point_minutes >= PROGRESS_POINT_MINUTES
-                and self._point_lock.acquire(blocking=False)):
-            # Tools may finish on several threads at once: one point.
-            try:
-                self._progress_point()
-            finally:
-                self._point_lock.release()
-
-    def _progress_point(self, closing: str = "") -> Optional[Dict[str, Any]]:
-        """A PROGRESS POINT in the middle of a round: the files as they are
-        after the tool that just finished, and what the work agent did in
-        the round so far - for a round cut off to go on from, not done
-        again. Its round is the one in progress: gone on from, it is begun
-        again with that told. `closing`: the application closing - kept now,
-        on this thread, whatever the minutes since the last."""
-        number = int(self.plan.get("round") or 0) + 1
-        did = []
-        start = self._round_log_from
-        if start is None:
-            start = getattr(self, "_round_log_start", None) or 0
-        for entry in self.log[start:]:
-            if entry.get("what") == "tool":
-                did.append(f"{entry.get('tool')}("
-                           f"{_short_args(str(entry.get('tool')), entry.get('arguments'))})")
-        when = datetime.now().strftime("%H:%M")
-        return self._save_point(
-            f"in round {number}, at {when}" + (f", {closing}" if closing else ""),
-            {"round": number - 1, "in_round": number},
-            {"resumed_mid_round": {"round": number, "did": did[-PROGRESS_POINT_TOOLS:],
-                                   "tools": len(did)}}, behind=not closing)
 
     def close_for(self, why: str) -> bool:
         """THE APPLICATION CLOSING - Quit, or an update taken up (the user,
@@ -6908,26 +5015,9 @@ class Run:
         note with the plan); between rounds, after the last. Its status is
         left as it is: the next start marks it interrupted, and it goes on
         when the user continues it - never by itself, nothing told - from
-        here, not from a point before. True when a point was kept."""
-        if not self.alive() or self.alone:
-            return False
-        self._unpaused.clear()
-        self._event("run", "closing", f"The application is closing ({why}): where the run "
-                    "stands is kept now - continued, it goes on from here")
-        saving = getattr(self, "_saving", None)
-        if saving is not None and saving.is_alive():
-            saving.join(CLOSE_SECONDS)       # the point being kept, then this one
-        closing = f"when the application closed ({why})"
-        point: Optional[Dict[str, Any]] = None
-        number = int(self.plan.get("round") or 0)
-        if self._round_log_from is not None or getattr(self, "_round_log_start", None) is not None:
-            point = self._progress_point(closing=closing)
-        elif number >= 1 and self.plan.get("phase") != "done":
-            point = self._save_point(f"after round {number}, {closing}", {"round": number})
-        self._note("closed cleanly" if point else "closed", why=why,
-                   point=str((point or {}).get("label") or ""))
-        self.owner.save(self)
-        return point is not None
+        here, not from a point before. True when a point was kept. A run of one model keeps none: it goes on from its
+        last turn (the thorough way's rounds and their progress points went, 2026-12-16: "thorough 可以都删掉")."""
+        return False
 
     # -- the live session ----------------------------------------------------------------
     def _event(self, who: str, kind: str, text: str, **detail: Any) -> Dict[str, Any]:
@@ -6964,8 +5054,7 @@ class Run:
         return entry
 
     def _stage(self, stage: str, text: str) -> None:
-        """A part of the run begins: the contract, a round, the final review,
-        the deck."""
+        """A part of the run begins: a turn, the final checks, the README."""
         self.stage_now = stage
         self._event("run", "milestone", text, stage=stage)
 
@@ -7099,8 +5188,8 @@ class Run:
         if not self.alive():
             return
         self._event("you", "stop", "You stopped the run now: it ends at once" if now
-                    else "You stopped the run: it wraps up - the deck of what "
-                         "exists, and a to-do list")
+                    else "You stopped the run: it wraps up - a to-do list")
+        # (The deck went with the thorough way - the user, 2026-12-16: "停下后会收尾，留下一份待办清单" - "好的".)
 
     def _set_status(self) -> None:
         """The status as it is now, written alone - from the page's thread,
@@ -7137,38 +5226,6 @@ class Run:
         if not (self.stop_now or self.stopping):
             self._event("run", "resume", f"Going on {where.replace('before ', 'with ', 1)}",
                         where=where)
-
-    def _count_cards(self) -> None:
-        """How many cards the work has, and how many are done - counted by
-        the run's own thread each time it records a step (a few times a
-        round, not per tool call), so the page asking often reads only what
-        was counted, and nothing is read from the tree on its thread."""
-        counted = self._cards_seen[1]
-        if self.alone:
-            # The single model has no cards: none is counted, and none shown.
-            self._cards_seen = (time.time(), {})
-            return
-        try:
-            root, cards = self._tree()
-            parts = [one for one in cards.values() if one["id"] != root["id"]]
-            counted = {"cards": len(parts),
-                       "cards_done": sum(1 for one in parts if one["status"] == "done")}
-            # The contract in force in a line - its deliverables done of all,
-            # its line and the version it holds since.
-            contract = self.plan.get("contract") or {}
-            if contract.get("goal") and getattr(self, "versions", None) is not None:
-                deliverables = [one for one in parts if one.get("parent_id") == root["id"]
-                                and one["status"] != "set_aside"]
-                index = self.versions.index()
-                since = in_force_since(index) or {}
-                self._contract_seen = {
-                    "goal": str(contract["goal"]), "branch": index.get("branch", ""),
-                    "since": since.get("id", ""), "total": len(deliverables),
-                    "done": sum(1 for one in deliverables if one["status"] == "done"),
-                    "amended": bool(contract.get("instructions"))}
-        except Exception:        # pragma: no cover - shown without them
-            log.debug("could not count the cards of %s", self.id, exc_info=True)
-        self._cards_seen = (time.time(), counted)
 
     def waiting_for(self) -> str:
         """What the run waits for you about, in a few words - "" when it
@@ -7221,8 +5278,6 @@ class Run:
                              "phase": plan.get("phase", ""),
                              "round": int(plan.get("round") or 0),
                              "rounds_done": len(plan.get("rounds") or []),
-                             "cards": self._cards_seen[1].get("cards"),
-                             "cards_done": self._cards_seen[1].get("cards_done"),
                              "used": {"minutes": round(self._minutes(), 1),
                                       "tokens": int(used.get("tokens_in") or 0)
                                       + int(used.get("tokens_out") or 0),
@@ -7237,7 +5292,6 @@ class Run:
                              "pause_asked": alive and self.pause_asked,
                              "held": bool(self._held_since),
                              "stopping": alive and self.stopping},
-                "contract": self._contract_seen,
                 "resumes_from": None}
 
     def _changed(self, action: str, paths: List[str], said: Dict[str, Any]) -> None:
@@ -7248,9 +5302,6 @@ class Run:
         changed = self.plan.setdefault("changed_files", [])
         if paths:
             self._writes_made = int(getattr(self, "_writes_made", 0) or 0) + 1      # progress (PROGRESS_TOOLS)
-        if not hasattr(self, "_round_writes"):
-            self._round_writes = set()
-        self._round_writes.update(_where(one) for one in paths)
         for path in paths:
             if path not in changed and "/runs/" not in path.replace("\\", "/"):
                 changed.append(path)
@@ -7285,276 +5336,41 @@ class Run:
             message["title"] = message.get("title") or commit_title(label)
             message["files"] = file_changes(self._parent_files(), files)
             label = message["title"]
-            # THE VERSION'S SLIDES: where the whole work stands at it, drawn
-            # by the builder with its tools (or, failing that, in words) and
-            # told what this version did - DRAWN BEHIND THE WORK: the version
-            # is saved now, the next step begins at once, and the slides are
-            # added to it when they are drawn (`_SlidesBehind`).
-            # The single model makes no slides: a call it was never asked for
-            # would be spent on its account.
-            alone = self.alone
-            # A CONTRACT'S VERSION HAS NONE: no work to show yet.
-            no_slides = kind in NO_SLIDES_FOR
-            slides_why = ""
-            if not (alone or no_slides) and self._model_shut:
-                slides_why = _clip(f"the model could not be used - {self._model_shut}", 200)
-            drawing = not (alone or no_slides or slides_why)
-            # What the slides tell of the run, as it stands NOW - not as it
-            # will when they are drawn.
-            seen = self._slides_seen() if drawing else None
-            slides = None
+            # (A VERSION'S SLIDES - drawn behind the work by the builder, never for a run of one model - its cards, its
+            # deck and what a milestone found for the user went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
             plan = json.loads(json.dumps(self.plan, ensure_ascii=False, default=str))
             # The model calls are what happened, as the logs are: kept with
             # the run, whichever version it goes on from - not in each one.
             plan.pop("calls", None)
-            for_user = list(getattr(self, "_for_user_new", None) or [])
-            self._for_user_new = []
             state = self.versions.put_json({
                 "plan": plan, "status": self.status, "final": self.final,
-                "instruction": self.instruction, "slides": slides,
+                "instruction": self.instruction, "slides": None,
                 "tree": keep_tree(self.versions, self.owner.db, self.scope)})
-            root, cards = self._tree()
-            parts = [one for one in cards.values() if one["id"] != root["id"]]
             todo = plan.get("todo") or {}
             summary = {"rounds": len(plan.get("rounds") or []),
-                       "cards": None if alone else len(parts),
-                       "cards_done": None if alone else
-                       sum(1 for one in parts if one["status"] == "done"),
                        # The to-do list is written when a session ends
                        # unfinished; any other time one in the plan is an
                        # earlier session's.
                        "todo": len(todo.get("next") or []) if kind in UNFINISHED_ENDS
                        else 0,
-                       "deck": bool(plan.get("deck")), "phase": plan.get("phase", ""),
-                       # What this milestone found only the user can check
-                       # or do; the run's whole list is in its plan.
-                       "for_user": for_user,
+                       "phase": plan.get("phase", ""),
                        "status": self.status,
-                       # Made, or not made (the model could not be asked):
-                       # either way the version is saved. The single model's
-                       # have none.
-                       "slides": "none" if alone else "skipped" if no_slides
-                       else "drawing" if drawing else "not made",
-                       **({"slides_why": slides_why} if slides_why else {}),
                        # What the whole run has spent up to this version -
                        # what went in and what came out, apart.
                        **self._tokens_so_far()}
-            # The first version after an amendment carries it: the words and
-            # what changed, for the tree to show on this line.
-            amended, self._amended = self._amended, None
             # What each installed environment held (left out of the files).
             from .versions import environments_of
             environments = environments_of(self.folder, self.id)
             details = dict(details, environments=environments or None)
             entry = self.versions.save(kind, label, files, granted, skipped, state, summary,
-                                       amended=amended, message=message, details=details)
+                                       message=message, details=details)
         except Exception as exc:
             log.warning("could not save a version of %s", self.id, exc_info=True)
             self._note("version not saved", kind=kind, error=str(exc)[:300])
             return None
         self._note("version saved", version=entry["id"], kind=kind, label=label,
                    branch=entry["branch"])
-        if drawing:
-            self._behind.add({"entry": entry, "kind": kind, "label": label, "files": files,
-                              "message": message, "seen": seen})
         return entry
-
-    def _resume_point(self, number: int, card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """WHERE A RUN CUT OFF GOES ON FROM: after this round, which the
-        reviewer found advanced - the work's files, the agent's files in
-        granted folders and where the run stands, as a version holds them,
-        but no version: no slides, not a checkpoint of the full review. The
-        latest only (versions.py), shown as a progress point, not checked.
-        The single model saves each turn as a version already."""
-        return self._save_point(f"after round {number}: {card.get('title', '')}",
-                                {"round": number})
-
-    def _save_point(self, label: str, details: Dict[str, Any],
-                    plan_extra: Optional[Dict[str, Any]] = None,
-                    behind: bool = False) -> Optional[Dict[str, Any]]:
-        """The run's progress point, in place of the one before it.
-
-        `behind`: LIGHT, OFF THE WORK'S THREAD (the user, 2026-10-27) - where
-        the run stands is taken now, in a moment; its files are kept by a
-        thread of their own, the work going on meanwhile (a file changed
-        while they are kept may be kept half written: the point is not
-        checked). One at a time; dropped if a version is saved meanwhile."""
-        if self.alone:
-            return None
-        self._point_minutes = self._minutes()
-        try:
-            plan = json.loads(json.dumps(self.plan, ensure_ascii=False, default=str))
-            plan.pop("calls", None)
-            plan.update(plan_extra or {})
-            state = self.versions.put_json({
-                "plan": plan, "status": self.status, "final": self.final,
-                "instruction": self.instruction, "slides": None,
-                "tree": keep_tree(self.versions, self.owner.db, self.scope)})
-            written = dict(self.plan.get("granted_writes") or {})
-            head = self.versions.index()["head"]
-        except Exception as exc:
-            self._point_not_saved(details, exc)
-            return None
-
-        def keep() -> Optional[Dict[str, Any]]:
-            try:
-                files, skipped = keep_files(self.versions, self.folder, self.id)
-                granted = keep_granted(self.versions, written,
-                                       self.runtime.policy.extra_writable)
-                if self.versions.index()["head"] != head:
-                    return None          # a version saved meanwhile: it is where it goes on
-                from .versions import environments_of
-                environments = environments_of(self.folder, self.id)
-                point = self.versions.save_resume(
-                    label, files, granted, skipped, state,
-                    dict(details, **({"environments": environments} if environments else {})))
-            except Exception as exc:
-                self._point_not_saved(details, exc)
-                return None
-            self._note("resume point saved",
-                       round=details.get("in_round") or details.get("round"),
-                       label=point["label"])
-            return point
-
-        if not behind:
-            return keep()
-        if getattr(self, "_saving", None) is not None and self._saving.is_alive():
-            return None                  # the last one is still being kept
-        self._saving = threading.Thread(target=keep, name=f"progress-point-{self.id}",
-                                        daemon=True)
-        self._saving.start()
-        return None
-
-    def _point_not_saved(self, details: Dict[str, Any], exc: BaseException) -> None:
-        log.warning("could not save a resume point of %s", self.id, exc_info=True)
-        self._note("resume point not saved",
-                   round=details.get("in_round") or details.get("round"), error=str(exc)[:300])
-
-    def _slides_seen(self, plan: Optional[Dict[str, Any]] = None,
-                     status: Optional[str] = None) -> Dict[str, Any]:
-        """What a version's slides tell of the run, taken when the version is
-        saved - or, for one whose slides were never drawn, from the plan it
-        kept (`plan`, `status`): its rounds so far, the reviewer's last
-        findings, the goal, whether it is finished."""
-        kept = plan is not None
-        plan = self.plan if plan is None else plan
-        rounds = [f"  {one.get('n')}. {one.get('card')}: {one.get('objective')} - "
-                  f"{one.get('progress')}" for one in plan.get("rounds") or []]
-        final = (plan.get("final_review") or {}).get("findings") or []
-        last = "\n".join(f"  - ({one.get('type', '')}) {_plain(one.get('say', ''))}"
-                         for one in ((plan.get("findings") or {}).get("findings") or [])[:12])
-        findings = ""
-        if final or last:
-            findings = ("THE REVIEWER'S LAST FINDINGS:\n" + "\n".join(
-                [f"  - ({one.get('severity', '')}) {_plain(one.get('say', ''))}"
-                 for one in final if isinstance(one, dict)][:12]
-                or [last]) + "\n\n")
-        goal = str((plan.get("contract") or {}).get("goal") or "") if kept else ""
-        if not kept:
-            try:
-                root, _cards = self._tree()
-                goal = root.get("statement", "")
-            except Exception:        # pragma: no cover - drawn without it
-                goal = ""
-        return {"rounds_done": "\n".join(rounds[-20:]) or "  (none yet)",
-                "findings": findings, "goal": goal,
-                "finished": (status if status is not None else self.status) == DONE}
-
-    def _slides_left_behind(self) -> None:
-        """A SESSION THAT ENDED BEFORE ITS VERSIONS' SLIDES WERE DRAWN - the
-        computer went off, the application closed - leaves versions saved
-        with none: continued, their slides are drawn first, behind the work,
-        each from its own version's files and the plan it kept."""
-        try:
-            index = self.versions.index()
-        except Exception:        # pragma: no cover - nothing to draw
-            return
-        for entry in index.get("versions") or []:
-            if (entry.get("summary") or {}).get("slides") != "drawing":
-                continue
-            try:
-                manifest = self.versions.manifest(entry["id"])
-                state = self.versions.get_json(str(manifest.get("state") or "")) or {}
-            except VersionError:
-                continue
-            self._note("slides drawn again", version=entry["id"])
-            self._behind.add({"entry": entry, "kind": entry.get("kind") or "round",
-                              "label": entry.get("label") or "",
-                              "files": manifest.get("files") or {},
-                              "message": entry.get("message") or {},
-                              "seen": self._slides_seen(state.get("plan") or {},
-                                                        state.get("status") or "")})
-
-    def _draw_behind(self, job: Dict[str, Any]) -> None:
-        """ONE VERSION'S SLIDES, drawn behind the work and added to it: from
-        A COPY OF THE VERSION'S OWN FILES - the work's folder is already the
-        next step's - after the version before it has its own."""
-        entry = job["entry"]
-        number, version_id = int(entry["n"]), entry["id"]
-        parent = entry.get("parent") or ""
-        copy = self._version_copy(version_id)
-        # And the version before it on its line, to compare with: a copy of
-        # its own, beside - only to read.
-        before_root = self.slides_root / ".work" / f"before-{version_id}"
-        before = (self._version_copy(parent, into=before_root / parent)
-                  if parent and copy is not None else None)
-        try:
-            slides = self._progress_slides(job["kind"], job["label"], job["files"],
-                                           job["message"], number=number,
-                                           parent=parent, seen=job["seen"], work=copy,
-                                           before_work=before,
-                                           round_no=entry.get("round"))
-        finally:
-            import shutil
-            if copy is not None:
-                shutil.rmtree(copy, ignore_errors=True)
-            shutil.rmtree(before_root, ignore_errors=True)
-        why = ""
-        if isinstance(slides, dict) and "not_made" in slides:
-            why, slides = str(slides["not_made"]), None
-        if not slides and not why:
-            why = "nothing came of the call"
-        try:
-            self.versions.set_slides(version_id, slides or None,
-                                     {"slides": "made" if slides else "not made",
-                                      **({"slides_why": why} if why else {})})
-        except Exception as exc:
-            log.warning("could not add the slides of %s %s", self.id, version_id,
-                        exc_info=True)
-            self._note("slides not made", version=version_id,
-                       why=_clip(f"they could not be kept: {exc}", 200))
-            return
-        self._note("slides drawn" if slides else "slides not made", version=version_id,
-                   why=why)
-
-    def _version_copy(self, version_id: str, into: Optional[Path] = None) -> Optional[Path]:
-        """THE WORK AS IT WAS AT A VERSION, copied from the version's own
-        files beside its slides folder, for them to be drawn from - None
-        when it cannot be (too large, or a file missing): then they are
-        drawn from the work's folder as it is."""
-        try:
-            manifest = self.versions.manifest(version_id)
-            files = manifest.get("files") or {}
-            if sum(int((one or {}).get("size") or 0) for one in files.values()) \
-                    > VERSION_COPY_MOST_BYTES:
-                return None
-            copy = into or self.slides_root / ".work" / version_id
-            import shutil
-            shutil.rmtree(copy, ignore_errors=True)
-            from ...common.agent_writes import mark_written
-            mark_written(str(copy))
-            for relative, one in files.items():
-                parts = Path(str(relative)).parts
-                if not parts or Path(relative).is_absolute() or ".." in parts:
-                    continue
-                target = copy.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(self.versions.get(str(one.get("sha") or "")))
-            return copy
-        except Exception:
-            log.warning("could not copy version %s of %s for its slides", version_id,
-                        self.id, exc_info=True)
-            return None
 
     def _tokens_so_far(self) -> Dict[str, int]:
         """Tokens spent by every session of the run so far, in and out."""
@@ -7574,324 +5390,6 @@ class Run:
         except VersionError:
             return {}
 
-    def _previous_slides(self, parent: Optional[str] = None
-                         ) -> Tuple[str, Optional[Dict[str, Any]], Dict[str, Any]]:
-        """The version this one comes after - `parent`, or the head: its
-        id, its slides and its files - "" and nothing for the first."""
-        head = parent if parent is not None else self.versions.index().get("head") or ""
-        if not head:
-            return "", None, {}
-        try:
-            manifest = self.versions.manifest(head)
-            state = self.versions.get_json(str(manifest.get("state") or "")) or {}
-        except VersionError:
-            return head, None, {}
-        slides = state.get("slides") if isinstance(state, dict) else None
-        return head, slides if isinstance(slides, dict) else None, manifest.get("files") or {}
-
-    def _progress_slides(self, kind: str, label: str, files: Dict[str, Dict[str, Any]],
-                         message: Optional[Dict[str, Any]] = None,
-                         number: Optional[int] = None, parent: Optional[str] = None,
-                         seen: Optional[Dict[str, Any]] = None,
-                         work: Optional[Path] = None,
-                         before_work: Optional[Path] = None,
-                         round_no: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        """THE PROGRESS SLIDES OF A VERSION: where the whole work stands at
-        it - what is done with its evidence, what is new since the version
-        before, the results so far, what remains, the open problems and the
-        next steps - SHOWN, as a presentation is: the builder draws the
-        figures with its tools (`_drawn_slides`) and lays them out as 16:9
-        slides from a fixed set of layouts, given the deck of the version
-        before to build on.
-
-        When they cannot be drawn - the tools or the figures failed, or the
-        run has no room left for new work - they are made in WORDS, as they
-        were before, in one call from the reserve, and say so. None when not
-        even that could be made - stopped, out of room, the model
-        unavailable, or nothing said; the version is saved anyway, marked
-        so. Every call counted in the run's use and kept in its transcript,
-        as the slides of that version.
-
-        Drawn behind the work (`_draw_behind`): `parent` the version it came
-        after, `seen` the run as it stood when it was saved, `work` a copy
-        of its files to draw from."""
-        if self._model_shut:
-            # Not even asked: the model could not be used.
-            return {"not_made": _clip(f"the model could not be used - {self._model_shut}", 200)}
-        try:
-            previous, before, before_files = self._previous_slides(parent)
-            number = number or len(self.versions.index().get("versions") or []) + 1
-            seen = seen or self._slides_seen()
-            added = sorted(set(files) - set(before_files))
-            removed = sorted(set(before_files) - set(files))
-            changed = sorted(one for one in set(files) & set(before_files)
-                             if (files[one] or {}).get("sha")
-                             != (before_files[one] or {}).get("sha"))
-            listed = ([f"  added: {one}" for one in added[:60]]
-                      + [f"  changed: {one}" for one in changed[:60]]
-                      + [f"  removed: {one}" for one in removed[:60]])
-            shown_before = ({k: v for k, v in before.items() if k not in ("figures", "dropped")}
-                            if before else None)
-            message = message or {}
-            change = "\n".join([f"  {message.get('title') or label}"]
-                               + [f"    - {one}" for one in message.get("body") or []])
-            # Its id, as everything else names it, and its round.
-            version_name = f"v{number}"
-            round_line = (f"It is ROUND {round_no} of the work: the title slide says "
-                          f"\"{version_name} - round {round_no}\".\n" if round_no else "")
-            record = {"version": version_name, "kind": kind, "label": label,
-                      "round_line": round_line,
-                      "name": f"{version_name} - round {round_no}" if round_no else version_name,
-                      "change": change,
-                      "previous": previous or "the start",
-                      "files": "\n".join(listed) or "  (none)",
-                      "rounds_done": seen["rounds_done"],
-                      "findings": seen["findings"],
-                      "before": json.dumps(shown_before, ensure_ascii=False)[:12000]
-                      if shown_before else "(none - no version before this one has slides)"}
-            base = {"kind": "progress", "version": version_name, "version_kind": kind,
-                    "label": label, "since": previous, "goal": seen["goal"],
-                    "finished": bool(seen["finished"])}
-        except Exception as exc:
-            log.warning("could not make the slides of a version of %s", self.id,
-                        exc_info=True)
-            return {"not_made": _clip(f"{type(exc).__name__}: {exc}", 200)}
-        folder = self.slides_root / f"v{number}"
-        # What a figure is kept as - its path in the work's folder, its
-        # bytes in the version's store - and what was left out, and why.
-        figures: Dict[str, Dict[str, Any]] = {}
-        dropped: List[str] = []
-
-        def keep(path: str) -> str:
-            return self._slide_figure(path, folder, figures, dropped)
-
-        self._part = f"slides of v{number}"
-        if threading.current_thread() is self._thread:
-            self.activity = f"worker: the slides of version v{number}"
-        try:
-            try:
-                said, why = self._drawn_slides(record, folder, previous, keep, work=work,
-                                               before_work=before_work)
-            except Exception as exc:
-                log.warning("could not draw the slides of a version of %s", self.id,
-                            exc_info=True)
-                said, why = None, _clip(f"{type(exc).__name__}: {exc}", 200)
-            if said is None and not why:
-                why = "the builder said nothing"
-            elif said is None:
-                # IN WORDS, from the reserve: as the slides were before.
-                self._note("slides not drawn", version=f"v{number}", why=why)
-                messages = [{"role": "user", "content": self._brief() + "\n\n"
-                             + MAKE_TEXT_SLIDES.format(why=why, **record)}]
-                answer = self._ask(self._system(), messages, self.tools, writing=False,
-                                   rounds=1, work=False)
-                said = self._worded_slides(answer, keep)
-                if said is not None:
-                    said["fallback"] = why
-                else:
-                    why += "; and none came in words either"
-        except Exception as exc:
-            log.warning("could not make the slides of a version of %s", self.id,
-                        exc_info=True)
-            return {"not_made": _clip(f"{type(exc).__name__}: {exc}", 200)}
-        finally:
-            self._part = ""
-            # A folder nothing was drawn in is not left behind.
-            try:
-                folder.rmdir()
-            except OSError:
-                pass
-        if said is None:
-            # WHY THERE ARE NONE, kept with the version and shown with it.
-            return {"not_made": why or "nothing came of the call"}
-        if dropped:
-            said["dropped"] = dropped[:30]
-            self._note("slide images left out", version=f"v{number}", images=dropped[:10])
-        said.update(base, figures=figures)
-        return said
-
-    def _drawn_slides(self, record: Dict[str, Any], folder: Path, previous: str,
-                      keep: Any, work: Optional[Path] = None,
-                      before_work: Optional[Path] = None
-                      ) -> Tuple[Optional[Dict[str, Any]], str]:
-        """THE SLIDES, DRAWN: a few rounds of tools in which the builder
-        draws its figures into the version's slides folder, then the SLIDE
-        SPEC it answers with - each slide one of the deck's layouts, each
-        image it names kept through `keep` (or left out). The deck, and ""
-        - or None and why they could not be drawn, for the slides in words;
-        None and "" when the builder said nothing at all, which words would
-        not mend.
-
-        Spent like the work: from what is left for new work, never from the
-        reserve kept for the wrap-up - a run with no room left gets its
-        slides in words, from the reserve, in one call."""
-        from .deck import place_images, shows_something, visual_spec
-        if not self._going(work=True, quiet=True):
-            return None, "the run had no room left for new work"
-        tools = self._slides_tools(folder, work, before_work)
-        before_folder = self.slides_root / previous if previous else None
-        packages = (" - or install what drawing needs with install_packages"
-                    if tools.install is not None else "")
-        # The version's own files, copied: the work's folder is already the
-        # next step's.
-        before_note = (BEFORE_COPY_NOTE.format(previous=record["previous"], before=str(before_work))
-                       if before_work is not None else "")
-        work_note = (VERSION_COPY_NOTE.format(version=record["version"], work=str(work),
-                                              live=str(self.folder), before_note=before_note)
-                     if work is not None else "")
-        prompt = MAKE_PROGRESS_SLIDES.format(
-            folder=str(folder), work=str(work or self.folder), packages=packages,
-            work_note=work_note,
-            previous_folder=str(before_folder) if before_folder is not None
-            and before_folder.is_dir() else "(none)",
-            rounds=SLIDES_TOOL_ROUNDS, language=self.language, **record)
-        messages = [{"role": "user", "content": self._brief() + "\n\n" + prompt}]
-        said = self._ask(self._system(), messages, tools, writing=True,
-                         rounds=SLIDES_TOOL_ROUNDS, work=True, quiet=True)
-        if not said:
-            # Cut off before it answered: stopped, or out of room.
-            return None, "the run was stopped or ran out of room while they were drawn"
-        said = {k: v for k, v in said.items() if k not in ("written_by", "interrupted")}
-        if not said:
-            # IT ANSWERED, BUT NOT IN JSON THAT READS - a brace too many in a
-            # deck of fifteen slides: sent back once to be corrected, with
-            # where it fails. Not corrected, the slides are made in words.
-            problem = json_problem(getattr(self._local_state(), "answer", "")) or (
-                "it stopped at the output limit before the JSON was closed"
-                if self._last_cut else "")
-            if not problem:
-                return None, "its answer held no slides"
-            self._note("slides not valid JSON", why=problem)
-            messages.append({"role": "user", "content": FIX_JSON.format(problem=problem)})
-            fixed = self._ask(self._system(), messages, tools, writing=False, rounds=1,
-                              work=True, quiet=True)
-            said = {k: v for k, v in (fixed or {}).items()
-                    if k not in ("written_by", "interrupted")}
-            if not said:
-                return None, (f"its answer was not valid JSON ({problem}), "
-                              "and not when it was asked to correct it")
-        if isinstance(said.get("slides"), list):
-            spec = visual_spec(said)
-            slides = place_images(spec, keep)
-            if not shows_something(slides):
-                return None, "no figure could be shown"
-            return {"format": "drawn", "title": spec["title"], "subtitle": spec["subtitle"],
-                    "slides": slides, "folder": folder.relative_to(self.folder).as_posix()}, ""
-        # Answered in words - the slides as they were before: kept so.
-        worded = self._worded_slides(said, keep)
-        return (worded, "") if worded is not None else (None, "")
-
-    def _worded_slides(self, said: Dict[str, Any], keep: Any) -> Optional[Dict[str, Any]]:
-        """Slides in words - the title, the state, what is done, what is
-        new, the results, what remains - as the builder said them; None if
-        it said none of it. A result's figure is kept through `keep`, or
-        left out: never shown broken."""
-        said = {k: v for k, v in (said or {}).items() if k not in ("written_by", "interrupted")}
-        if not any(said.get(one) for one in ("title", "summary", "done", "results")):
-            return None
-        for result in said.get("results") or []:
-            if isinstance(result, dict) and result.get("figure"):
-                result["figure"] = keep(str(result["figure"]))
-        said["format"] = "words"
-        return said
-
-    def _slides_tools(self, folder: Path, work: Optional[Path] = None,
-                      before: Optional[Path] = None) -> WorkTools:
-        """THE TOOLS A VERSION'S SLIDES ARE DRAWN WITH: the builder's own,
-        under a policy NARROWER than the work's - it writes in the version's
-        slides folder and NOWHERE ELSE (not the work's folder, not a granted
-        one: those it may only read, as it always could), and everything
-        else as the work's policy has it: no network from code it runs, the
-        same sealed, closed and protected folders, the same guard and
-        operating-system confinement around that code. No web, no cards: only
-        `SLIDES_TOOLS`."""
-        policy = self.runtime.policy
-        self.runtime.mkdir(folder)
-        from ...common.agent_writes import mark_written
-        mark_written(str(folder))
-        # The work's folder and the granted ones, NAMED - even under a wider
-        # readable root (the home). An Experience debugger way's folder is
-        # sealed from the other ways: what it inherits from above stops at
-        # it, and only a grant of its own opens it. Folded into the home's,
-        # the slides' code was refused every file of the work it drew.
-        readable = list(policy.readable_paths)
-        for one in [self.folder, *policy.extra_writable]:
-            if not any(Path(one).resolve() == Path(held).resolve() for held in readable):
-                readable.append(Path(one))
-        # And THE COPY OF THE VERSION it is drawn from (`_version_copy`), when
-        # there is one: the work's own code, run there to show it - an app
-        # that makes its folder or its database as it starts - writes in a
-        # copy thrown away once the slides are drawn, never in the work.
-        # And the copy of THE VERSION BEFORE, to compare with: to read only.
-        if before is not None:
-            readable.append(Path(before))
-        narrowed = replace(policy, writable_root=folder.resolve(),
-                           extra_writable=[work.resolve()] if work is not None else [],
-                           readable_paths=readable)
-        runtime = SandboxRuntime(
-            narrowed, platform=getattr(self.runtime, "platform", None),
-            sandbox_enabled=getattr(self.runtime, "sandbox_enabled", True),
-            observability=getattr(self.runtime, "observability", None),
-            bus=getattr(self.runtime, "bus", None), tracer=getattr(self.runtime, "tracer", None))
-        tools = WorkTools(runtime, log=self._tool_used, changed=self._changed,
-                          install=self._install)
-        tools.only = SLIDES_TOOLS
-        tools.locked = [one for one in self.tools.locked if one != self.slides_root]
-        tools.packages_dir = self.packages_dir
-        return tools
-
-    def _slide_figure(self, path: str, folder: Path, figures: Dict[str, Dict[str, Any]],
-                      dropped: List[str]) -> str:
-        """An image a slide names, KEPT WITH THE VERSION: what it is kept
-        as - its path inside the work's folder - or "" with why it was left
-        out. Only an image file inside the work's folder (its outputs, the
-        version's slides folder) that the work's policy lets it read: not
-        the run logs, not the saved versions, the installed packages or an
-        older run's session; at most `MOST_FIGURES`, each at most
-        `MOST_FIGURE_BYTES`. A relative path is the slides folder's first -
-        where its code ran - then the work's folder's."""
-        from ...runtime.filesystem import validate_read_path
-        from .deck import IMAGE_TYPES
-        raw = str(path or "").strip()
-        if not raw:
-            return ""
-        target = Path(raw).expanduser()
-        tried = [target] if target.is_absolute() else [folder / target, self.folder / target]
-        found = next((one for one in tried if one.is_file()), None)
-        why, key, whole = "", "", None
-        if found is None:
-            why = "not found"
-        else:
-            try:
-                whole = found.resolve()
-                parts = whole.relative_to(self.folder.resolve()).parts
-            except (OSError, ValueError):
-                parts, why = (), "not inside the work's folder"
-            if not why:
-                key = "/".join(parts)
-                if whole.suffix.lower() not in IMAGE_TYPES:
-                    why = "not an image"
-                elif parts[:1] == (LOGS_DIR,) or (
-                        len(parts) > 2 and parts[0] == "runs"
-                        and parts[2] in (VERSIONS_DIR, PACKAGES_DIR, SESSION_DIR)):
-                    why = "not a file of the work"
-                elif whole.stat().st_size > MOST_FIGURE_BYTES:
-                    why = "too large to show"
-                elif key not in figures and len(figures) >= MOST_FIGURES:
-                    why = "too many figures"
-                else:
-                    try:
-                        validate_read_path(str(whole), self.runtime.policy)
-                    except SecurityViolation:
-                        why = "not readable"
-        if why:
-            dropped.append(f"{raw}: {why}")
-            return ""
-        if key not in figures:
-            sha, size = self.versions.put_file(whole)
-            figures[key] = {"sha": sha, "size": size}
-        return key
-
     def _end_version(self) -> None:
         """The version a session ends with - finished, paused at a limit,
         stopped, or ended otherwise - named for how it ended."""
@@ -7906,8 +5404,6 @@ class Run:
         # that stopped, paused or ran out is not: it goes on from where it
         # is, as a pause does, or - cut off - from its last checkpoint.
         # The single model has no review: each of its turns is its own.
-        if self.status != DONE and not self.alone:
-            return
         if self.status == DONE:
             kind = "finished"
         elif reason == "stopped":
@@ -7960,30 +5456,12 @@ class Run:
         return True
 
     # -- the record the agents read ----------------------------------------------------------
-    def _open_cards(self, ids: List[str]) -> Dict[str, Any]:
-        """Cards of the work's tree, or of the project's record."""
-        said = self.writer.open_cards(self.work_unit, ids)
-        missing = [one["id"] for one in said["cards"] if one.get("error")]
-        if missing and self.live and self.live_writer is not None:
-            more = {one["id"]: one for one in
-                    self.live_writer.open_cards(self.live, missing)["cards"]}
-            said["cards"] = [more.get(one["id"], one) if one.get("error") else one
-                             for one in said["cards"]]
-        return said
+    # (_find, _find_in_project, _find_anywhere and _open_stages - past stages searched and opened through the
+    # experience retriever, which no run was given since 2026-10-21 - went with it, 2026-12-16: "都删掉".)
 
-    def _find(self, query: str, kind: str, only_project: bool) -> Dict[str, Any]:
-        if self.retriever is None:
-            return {"error": "no record to search"}
-        profile = {"text": query, "kinds": [kind] if kind else [],
-                   "tasks": self.project_tasks}
-        if only_project:
-            profile["only_tasks"] = self.project_tasks or ["-"]
-        return compact_experience(self.retriever.find(profile))
-
-    # -- what the reviewer was given for a card, kept ---------------------------------
+    # -- what was given of the user's past work, kept ---------------------------------
     def experience_given(self, key: str) -> Optional[Dict[str, Any]]:
-        """What the reviewer was given of the user's past work for this card
-        and use the first time (`Review`), or None."""
+        """What was given of the user's past work for this use the first time (`_quick_learned`), or None."""
         if not key:
             return None
         rows = self.owner.db.query("SELECT found FROM work_run_experience "
@@ -8005,33 +5483,9 @@ class Run:
                 "VALUES (?, ?, ?, ?)",
                 (self.id, key, json.dumps(found, ensure_ascii=False, default=str), _now()))
         except Exception:                      # pragma: no cover - retrieved again then
-            log.debug("could not keep what the reviewer was given", exc_info=True)
+            log.debug("could not keep what was given", exc_info=True)
 
-    # -- the reviewer's questions --------------------------------------------------------
-    def learned_given(self, key: str) -> str:
-        """What the reviewer was given for its questions about this card, or
-        the contract - the same text every time (reopened, reviewed again,
-        carried on after the application closed); "" when nothing yet."""
-        keys = [key] if key else []
-        if key.startswith("round:"):
-            keys.append("criteria:" + key.split(":", 1)[1])
-        keys.append("contract")
-        #: What the text gives - its reasons and cases (`Review` names them
-        #: and does not give them again).
-        self.learned_found = {}
-        if not LEARNED_FOR_WORK:
-            # What was given of the learning before - kept with a run begun earlier - is given no more (the user,
-            # 2026-11-24).
-            return ""
-        for one in keys:
-            said = self.experience_given(one)
-            if said and said.get("text"):
-                if said.get("facets"):
-                    self._facets = dict(said["facets"])
-                self.learned_found = dict(said.get("found") or {})
-                return str(said["text"])
-        return ""
-
+    # -- the user's contacts and records --------------------------------------------------
     def _contacts(self) -> Any:
         """The user's contacts, from their database - None where it cannot be had."""
         db = getattr(self.owner, "db", None)
@@ -8055,7 +5509,8 @@ class Run:
             return live
         if not hasattr(self, "_as_of_db"):
             ref = str(debug.get("project") or "")
-            units = [f"{ref}:{variant}" for variant in (SINGLE, NO_CONTEXT, FULL)]
+            # The ways a try had before the builder and reviewer went ("noctx", "full") - their runs still in the record.
+            units = [f"{ref}:{variant}" for variant in (SINGLE, "noctx", "full")]
             try:
                 started = [row["started_at"] for row in live.query(
                     "SELECT started_at FROM work_runs WHERE unit_id IN (?, ?, ?)", units)]
@@ -8065,11 +5520,11 @@ class Run:
         return self._as_of_db
 
     def _learned_ask(self, system: str, content: str, most: int) -> Dict[str, Any]:
-        """A short call of the reviewer's, with no tools: whether reasons hold."""
+        """A short call, with no tools: whether reasons hold."""
         try:
             return self._ask(system + "\n\n" + zone_rule(), [{"role": "user", "content": content}],
-                             NoTools(self.review_tools), writing=False, rounds=1, work=False,
-                             quiet=True, who="learned" if self.alone else "reviewer",
+                             NoTools(self.tools), writing=False, rounds=1, work=False,
+                             quiet=True, who="learned",
                              language=in_english("the answer"))
         except Exception:                      # pragma: no cover - the code's verdicts then
             log.debug("could not ask whether the reasons hold", exc_info=True)
@@ -8093,206 +5548,7 @@ class Run:
             self._asked = asked
         return asked
 
-    # -- what was learned for the next cards, looked up ahead ---------------------------
-    def _criteria_ahead(self) -> None:
-        """THE CARDS A ROUND OPENED, their questions asked and what was
-        learned found for them while the reviewer reviews the round - the
-        full way's slowest step before the next round's work, done beside
-        the review instead of before the work. The same steps as
-        `_write_criteria` takes, kept as it keeps them; the criteria are
-        written by it as always, then. Only the full way: the others look
-        nothing up."""
-        if getattr(self, "variant", FULL) != FULL or self.finder is None \
-                or (self._ahead is not None and self._ahead.is_alive()):
-            return
-        root, cards = self._tree()
-        waiting = [card for card in self._open(cards, root)
-                   if not (card.get("checked_by") or {}).get("criteria")
-                   and not self.experience_given(f"criteria:{card['id']}")
-                   ][:CRITERIA_PER_ROUND]
-        if not waiting:
-            return
-        # Made here, on the run's own thread: making one sets what the run
-        # knows of the job's facets - as they were, then, for the review.
-        facets, found = self._facets, getattr(self, "learned_found", None)
-        reviews = [(dict(card), Review(self, self._card_profile(card, {}),
-                                       self._reviewer_context(card),
-                                       same_as=f"criteria:{card['id']}"))
-                   for card in waiting]
-        self._facets, self.learned_found = facets, found
-
-        def look() -> None:
-            for card, review in reviews:
-                if self.stop_now or not self._going(quiet=True):
-                    return
-                try:
-                    self._what_to_know(review, "THIS CARD", _card_shown(card), card, ahead=True)
-                    self._note("looked up ahead", card=card.get("title", ""))
-                except Exception:              # looked up when the criteria are written
-                    log.debug("what was learned could not be looked up ahead", exc_info=True)
-
-        self._ahead = threading.Thread(target=look, name=f"criteria-ahead-{self.id}",
-                                       daemon=True)
-        self._ahead.start()
-
-    def _wait_ahead(self) -> None:
-        ahead = self._ahead
-        if ahead is not None and ahead.is_alive():
-            self.activity = "reviewer: what was learned for the next cards"
-            ahead.join()
-        self._ahead = None
-
-    def _ahead_still_holds(self, card: Dict[str, Any]) -> None:
-        """What was looked up ahead for a card is used only if the card is
-        still what it was then; otherwise it is looked up again."""
-        key = f"criteria:{card.get('id', '')}"
-        kept = self.experience_given(key)
-        if kept and kept.get("ahead_for") and kept["ahead_for"] != _card_shown(card):
-            try:
-                self.owner.db.execute("DELETE FROM work_run_experience WHERE run_id = ? "
-                                      "AND key = ?", (self.id, key))
-            except Exception:                  # pragma: no cover - used as it is then
-                log.debug("could not drop what was looked up ahead", exc_info=True)
-            self._note("looked up again", card=card.get("title", ""),
-                       why="the card changed since it was looked up ahead")
-
-    def _what_to_know(self, review: "Review", on: str, shown: str,
-                      card: Optional[Dict[str, Any]], ahead: bool = False) -> str:
-        """STEP 1 OF WRITING CRITERIA: the reviewer's QUESTIONS of the user,
-        and the job's terms, asked in an answer of their own with no tools;
-        then what was learned of the user's work for them (the full way), or
-        nothing (the way with no context) - the text put before the criteria
-        are asked for, with how they are to be answered (ANSWER_RULES).
-
-        `ahead` (`_criteria_ahead`): looked up and kept for a card while the
-        reviewer reviews a round - the run's own facets and questions, which
-        that review is using, left as they are."""
-        key = f"criteria:{card.get('id', '')}" if card else (
-            "contract" if "AMENDED" not in on else f"amendment:{int(time.time())}")
-        # What was kept of the learning for it before, not given while `LEARNED_FOR_WORK` is off (2026-11-24).
-        kept = self.experience_given(key) if not review.plain and getattr(self, "finder", None) is not None \
-            else None
-        if kept and kept.get("text"):
-            if ahead:
-                return ""
-            self._facets = dict(kept.get("facets") or {})
-            if kept.get("asked"):
-                # Looked up ahead: its questions, as they were logged.
-                self._asked = {int(n): ident for n, ident in kept["asked"].items()}
-            # The same as the first time - and already in its context when
-            # it was made for this card.
-            return "" if review.attached else str(kept["text"])
-        kinds = "\n".join(f'  "{name}" - {words}' for name, words in QUESTION_KINDS.items())
-        # The way with no context is shown the fixed words alone: what was
-        # added to them came from the user's work.
-        words = self.finder.word_list() if self.finder is not None and not review.plain \
-            else Vocabulary.fixed_listing(DIMENSIONS)
-        review.once(shown, "")
-        said = review.ask(QUESTIONS_STEP.format(on=on, kinds=kinds, words=words, shown=shown),
-                          tools=NoTools(self.review_tools), rounds=1)
-        # The word list was for the terms, now written: not sent again.
-        review.forget(f"THE WORD LIST:\n{words}\n", WORDS_USED)
-        questions = [{"q": _clip(one.get("q") or one.get("question"), 400),
-                      "kind": str(one.get("kind") or "requirement")}
-                     for one in (said.get("questions") or []) if isinstance(one, dict)
-                     and str(one.get("q") or one.get("question") or "").strip()][:12]
-        numbered = "YOUR QUESTIONS:\n" + "\n".join(
-            f"  {n}. ({one['kind']}) {one['q']}" for n, one in enumerate(questions, 1))
-        if review.plain or self.finder is None:
-            self._log_questions(on, "reviewer", questions, {"given": "nothing"})
-            return numbered + "\n\n" + SELF_ANSWER
-        facets = self.finder.job_facets(said.get("terms"))
-        if not ahead:
-            self._facets = facets
-        # The description, not when it is the instruction word for word.
-        job = " ".join(filter(None, [self.instruction,
-                                     self._description_text() and self._description()]))[:3000]
-        try:
-            package = self.finder.answer(job, facets, questions, ask=self._learned_ask,
-                                         had=review.given, explain=self.debug)
-        except Exception:                      # pragma: no cover - none given then
-            log.warning("what was learned could not be found", exc_info=True)
-            package = {"text": "NOTHING LEARNED OF THE USER'S WORK COULD BE READ NOW.",
-                       "found": {}}
-        # Kept whole, to be given alone later; given now without what its
-        # context holds already.
-        asked = self._log_questions(on, "reviewer", questions, package.get("found") or {},
-                                    keep=not ahead)
-        self.keep_experience_given(key, {
-            "text": numbered + "\n\n" + package.get("whole", package["text"]) + "\n\n"
-            + ANSWER_RULES, "found": package.get("found") or {}, "facets": facets,
-            **({"ahead_for": _card_shown(card), "asked": {str(n): ident for n, ident
-                                                          in asked.items()}}
-               if ahead and card else {})})
-        text = numbered + "\n\n" + package["text"] + "\n\n" + (
-            ANSWER_AGAIN if review.rules_given else ANSWER_RULES)
-        review.took(package.get("found"))
-        review.rules_given = True
-        self._note("questions asked", on=on, questions=len(questions),
-                   reasons=len((package.get("found") or {}).get("reasons") or []),
-                   cases=len((package.get("found") or {}).get("cases") or []))
-        return text
-
-    def _builder_questions(self, summary: Dict[str, Any], review: Optional["Review"] = None) -> str:
-        """The work agent's questions of the round, for the reviewer to
-        answer: with what was learned for them (the full way) - without
-        what `review`'s context holds already."""
-        questions = [{"q": _clip(one, 400), "kind": "output"}
-                     for one in summary.get("questions") or [] if str(one or "").strip()][:6]
-        if not questions:
-            self._asked = {}
-            return ""
-        numbered = "\n".join(f"  {n}. {one['q']}" for n, one in enumerate(questions, 1))
-        found: Dict[str, Any] = {"given": "nothing"}
-        extra = SELF_ANSWER
-        if self.finder is not None:
-            try:
-                package = self.finder.answer(self.instruction[:3000], self._facets, questions,
-                                             ask=self._learned_ask,
-                                             had=review.given if review is not None else None,
-                                             explain=self.debug)
-                found = package.get("found") or {}
-                extra = package["text"] + "\n\n" + (
-                    ANSWER_AGAIN if review is not None and review.rules_given else ANSWER_RULES)
-                if review is not None:
-                    review.took(found)
-                    review.rules_given = True
-            except Exception:                  # pragma: no cover - answered without
-                log.debug("could not find what bears on the work agent's questions",
-                          exc_info=True)
-        self._log_questions(f"round {int(self.plan.get('round') or 0) + 1}", "work agent",
-                            questions, found)
-        return BUILDER_ASKS.format(questions=numbered) + extra
-
-    def _answers_kept(self, said: Any, card: Optional[Dict[str, Any]]) -> None:
-        """The answers to the questions just asked, logged beside them
-        (work_run_questions) - for reading back; never learned."""
-        if not isinstance(said, dict) or not self._asked:
-            return
-        from ...learning.store import LearningStore
-        store = LearningStore(self.owner.db)
-        given = []
-        for one in said.get("answers") or []:
-            if not isinstance(one, dict):
-                continue
-            try:
-                number = int(one.get("n") or 0)
-            except (TypeError, ValueError):
-                continue
-            row = self._asked.get(number)
-            if row is None:
-                continue
-            answer = {key: one.get(key) for key in ("answer", "tier", "grounds", "searched")}
-            answer["criterion_of"] = (card or {}).get("title", "the contract")
-            try:
-                store.answer_question(self.id, row, answer)
-            except Exception:                  # pragma: no cover - a log
-                log.debug("could not log an answer", exc_info=True)
-            given.append({"q": number, "answer": _plain(str(one.get("answer") or ""))[:600]})
-        self._asked = {}
-        if given:
-            self.plan["answers"] = given
-
+    # -- where it may not read; the checks' own folder ---------------------------------
     def _unreadable(self) -> Optional[List[str]]:
         """Every place this run may not read, worked out once a run - None
         when they are too many to list (no reading tools of the client's)."""
@@ -8334,80 +5590,6 @@ class Run:
             bus=getattr(self.runtime, "bus", None), tracer=getattr(self.runtime, "tracer", None))
         return self._checking
 
-    def _in_english(self, profile: Dict[str, Any]) -> Dict[str, Any]:
-        """A question to the user's record, its words said as the English
-        words the work would be recorded under (SEARCH_WORDS) - asked once
-        for each text in a run. Each question is ranked on its own: a stage
-        handed over for another card is not held against this one - each
-        reviewer's call is new, and holds none of what an earlier one was
-        given."""
-        asked = dict(profile)
-        # THE WORK'S GOAL beside each question, as English words too: a
-        # stage from a project like this one is ranked above one that only
-        # shares its words (retrieve.LIKENESS["like_this"]).
-        goal = str(self._contract_profile().get("text") or "").strip()
-        if goal:
-            asked["goal_text"] = " ".join(self._english_words(goal)) or goal
-        text = str(profile.get("text") or "").strip()
-        if not text:
-            return asked
-        words = self._english_words(text)
-        if words:
-            asked["text"] = " ".join(words)
-            asked["said_as"] = text
-        return asked
-
-    def _english_words(self, text: str) -> List[str]:
-        """A text as the English words the work would be recorded under -
-        asked of the model once for each text in a run."""
-        if not hasattr(self, "_english"):
-            self._english = {}
-        if text not in self._english:
-            words: List[str] = []
-            try:
-                said = self._ask(SEARCH_WORDS + "\n\n" + zone_rule(),
-                                 [{"role": "user", "content": text[:6000]}],
-                                 self.review_tools, writing=False, rounds=1,
-                                 work=False, quiet=True, who="reviewer",
-                                 language=in_english("the search words"))
-                words = [" ".join(str(one).split()) for one in said.get("keywords") or []
-                         if str(one).strip()][:15]
-            except Exception:                       # pragma: no cover - its own words
-                log.warning("the search words could not be asked for", exc_info=True)
-            self._english[text] = words
-        return self._english[text]
-
-    def _open_stages(self, ids: List[str]) -> Dict[str, Any]:
-        """Past stages of the user's record, each opened to its key
-        information (tools.stage_key_info) - what a stage's line in the
-        index points at."""
-        from ...heartbeat.experience.stages import depth_of, level_of
-        store = self.retriever.store
-        cards = {card["id"]: card for card in store.cards()}
-        out = []
-        for one in ids:
-            stage = store.stage(one)
-            if stage is None:
-                out.append({"id": one, "error": "no such stage"})
-                continue
-            links = [{"to": edge["target"] if edge["source"] == one else edge["source"],
-                      "kind": edge["kind"],
-                      "direction": "from it" if edge["source"] == one else "to it"}
-                     for edge in store.edges([one])]
-            card = cards.get(stage.get("card_id") or "")
-            if card is not None:
-                card = dict(card, level=level_of(depth_of(card, cards)))
-            out.append(stage_key_info(stage, card, links))
-        return {"stages": out}
-
-    def _find_in_project(self, query: str, kind: str) -> Dict[str, Any]:
-        """The work agent searches this project's record only."""
-        return self._find(query, kind, only_project=True)
-
-    def _find_anywhere(self, query: str, kind: str) -> Dict[str, Any]:
-        """The reviewer searches all of the user's work."""
-        return self._find(query, kind, only_project=False)
-
     # -- asking ------------------------------------------------------------------------------
     def _spent(self) -> int:
         return int(self.used.get("tokens_in") or 0) + int(self.used.get("tokens_out") or 0)
@@ -8437,8 +5619,22 @@ class Run:
                     model=getattr(response, "model", "") or "",
                     full=answer_text(response))
 
-    def _ask(self, system: str, messages: List[Dict[str, Any]], tools: WorkTools,
-             writing: bool, rounds: int = TOOL_ROUNDS, work: bool = True,
+    def _ask(self, system: str, messages: List[Dict[str, Any]], tools: WorkTools, *args: Any,
+             language: Any = WORK_LANGUAGE, **kwargs: Any) -> Dict[str, Any]:
+        """One answer (`_ask_once`) - and EVERY SEARCH OF THE CALL LOGGED WHEN IT ENDS, USED OR NOT (the user,
+        2026-12-15: "不管是work还是其它地方的搜索（包括代码给的搜索）都一样的"): whatever the mode (alone, a helper, the
+        monitor - the thorough way's went with it, 2026-12-16), each search once (common/used_results.py
+        `log_searches` writes only what is not yet written); what it used kept by the turn that reads its "used"."""
+        try:
+            # Its language named here too, so the Debugger's list of languages reads each call's task through it
+            # (common/output_languages.py read_code).
+            return self._ask_once(system, messages, tools, *args, language=language, **kwargs)
+        finally:
+            keep_used(getattr(getattr(self, "owner", None), "db", None), "work_session", getattr(tools, "refs", None),
+                      None, task=str(getattr(self, "id", "") or ""), merge=True)
+
+    def _ask_once(self, system: str, messages: List[Dict[str, Any]], tools: WorkTools,
+                  writing: bool, rounds: int = TOOL_ROUNDS, work: bool = True,
              pause: str = "", who: str = "worker", quiet: bool = False,
              language: Any = WORK_LANGUAGE,
              cap: Optional[Tuple[int, float]] = None) -> Dict[str, Any]:
@@ -8553,7 +5749,10 @@ class Run:
                              "content": getattr(response, "raw_content", None)
                              or getattr(response, "text", "")})
             results = []
+            from ...common import tool_rounds
             from ...models.vision import tool_content
+            with tool_rounds.in_round():
+                this_round = tool_rounds.now()          # one reply's calls: one round, however many batches
             for batch in _side_by_side(calls):
                 # SAFE POINT: before a tool call - or calls that only read,
                 # run side by side (parallel.py). Stopped while held, the
@@ -8570,7 +5769,8 @@ class Run:
                         f" (and {len(batch) - 1} more read side by side)" if len(batch) > 1
                         else "")
                     ran_from = time.time()
-                    answers = _run_calls(tools, batch, run=self, who=who)
+                    with tool_rounds.calling(this_round):
+                        answers = _run_calls(tools, batch, run=self, who=who)
                     steps["tools"] += time.time() - ran_from
                     steps["n"] += len(batch)
                     # Read again by the next step: what the tools answered, the whole call so far.
@@ -8658,15 +5858,13 @@ class Run:
         tools.hand_to_chat = getattr(self.owner, "hand_to_chat", None) if self._chat_task() else None
         # ITS REPORTS FOR THE MAIN AGENT, which knows it by them alone (tools.py report_to_chat; the user, 2026-11-30).
         tools.report_to_chat = getattr(self.owner, "report_to_chat", None) if self._chat_task() else None
-        db = getattr(self.owner, "db", None)
         tools.before_outside = _reviewer.SecretaryCheck(
             book,
             call=lambda request: self._call(_reviewer.KIND, request), context=self._session_context,
             work=self._session_work, requests=tools.action_requests,
             ask=tools._ask_action if tools.action_requests is not None else None,
             stop=self._session_stop, save=lambda: self.owner.save(self), run_id=self.id,
-            call_task=str(self.plan.get("call_task") or ""),
-            written_before=(lambda to: _written_to_before(db, to)) if db is not None else None)
+            call_task=str(self.plan.get("call_task") or ""))
         tools.extra["set_waiting"] = (_waits.SPEC, self._session_wait)
         tools.extra["waiting_done"] = (_waits.DONE_SPEC, self._session_wait_done)
         # WHAT IT HANDED THAT NO LONGER MATTERS, marked at its summary (agent/work_stage/work_record.py; 2026-12-01)
@@ -8722,50 +5920,31 @@ class Run:
         self._reference_step()
 
     def _reference_step(self) -> None:
-        """THE REFERENCE STEP (agent/work_stage/references.py; the user, 2026-11-23: "原则上每个task都要找至少1个reference"):
-        each candidate opened is judged - fits or not, and why - into the run's plan; its hand-over waits for one. A work
-        session's run, and work handed over from the chat (the user, 2026-11-23: "这个工作agent也是要和work一样有reference
-        (相当于开始一个work agent)"). THE USER'S OWN EARLIER WORK OF THE SAME TYPE offered and judged first, before the web
-        (`own_earlier`: "他做的时候有用我的lesson吗，有找example reference吗")."""
+        """THE REFERENCE STEP (agent/work_stage/references.py): each reference the run opened is judged - fits or not,
+        and why - into the run's plan. A work session's run, and work handed over from the chat (the user, 2026-11-23:
+        "这个工作agent也是要和work一样有reference (相当于开始一个work agent)"). THE MODEL SEARCHES ITSELF, when it makes a
+        deliverable - nothing searched for it by code, nothing it hands over held for one (the user, 2026-12-13:
+        "prompt要模型尽可能在要有deliverable的时候找到相关reference, 但是不强制检查")."""
         from ..work_stage import references as _refs
         tools = self.tools
         if getattr(tools, "examples", None) is None:
             library = getattr(getattr(self.owner, "work_stage", None), "examples", None)
             tools.examples = library.finder("") if library is not None else None
         book = self.plan.setdefault("references", {})
-        if "own_first" not in book:
-            try:
-                book["own_first"] = _refs.own_earlier(getattr(tools, "examples", None), getattr(self.owner, "db", None),
-                                                      self.instruction[:3000], besides=self.id)
-            except Exception:
-                log.debug("the user's own earlier work could not be looked for", exc_info=True)
-                book["own_first"] = []
-        if self.plan.get("started_from") == "chat" and not self.plan.get("work_stage"):
-            # WORK FROM THE CHAT: one of the user's own earlier work judged before the web, held by code (references.py).
-            book["own_first_held"] = True
         tools.extra[_refs.TOOL] = (_refs.SPEC, _refs.ReferenceJudge(
             book, tools, self.folder / "evidence" / _refs.SNAPSHOTS,
             save=lambda: self.owner.save(self), run_id=self.id))
-        giving = tools.handlers.get("hand_over")
-        if giving is not None:
-            # A RESULT HANDED TO THE USER WAITS FOR IT TOO (hand_over) - the same rule as saying it is done.
-            def _hand_over_judged(args: Dict[str, Any], _give: Any = giving) -> Any:
-                why = _refs.ready(self.plan.get("references"))
-                if why:
-                    return {"error": f"NOT HANDED OVER - THE REFERENCE STEP first ({why}): judge a reference with "
-                                     "judge_reference - or say none_found after looking - then hand it over again"}
-                return _give(args)
-            tools.handlers["hand_over"] = _hand_over_judged
 
     def _session_context(self) -> str:
         """The user's rules and the project's context, as the session's reviewer reads them - from the work stage of
         the application this run is in (its own process's)."""
         stage = getattr(self.owner, "work_stage", None)
         project = str((self.plan.get("work_stage") or {}).get("project") or "")
-        if stage is None or not project:
+        # A routine's run has no project: work.md, how all of the user's work is done, alone.
+        if stage is None or not (project or self.plan.get("routine")):
             return "(the user's rules could not be read here)"
-        # With what the run does: the user's own examples that match it are given too (item 9) - and the references it
-        # judged "fits" and used, to check their form borrowed and their content not copied (the user, 2026-11-23).
+        # With the references it judged "fits" and used, to check their content not copied (the user, 2026-11-23) - no
+        # examples of the user's for "does it look like theirs?" (the user, 2026-12-13: "审稿不要审核这个内容了").
         from ..work_stage.references import used_text
         used = used_text(self.plan.get("references"))
         return stage.review_context(project, work=self._session_work()) + ("\n\n" + used if used else "")
@@ -8775,12 +5954,21 @@ class Run:
         text = self.instruction or ""
         at = text.find("WHAT TO DO NOW")
         parts = [text[at:at + 3000] if at >= 0 else text[:3000]]
-        parts += [_clip(str(one), 2000) for one in (self.plan.get("words") or [])[-2:]]
+        parts += [_clip(one, 2000) for one in [*self._users_words()[-1:], str(self.plan.get("carried") or "")]]
         return "\n\n".join(one for one in parts if one.strip())
 
+    def _users_words(self) -> List[str]:
+        """The user's own words the run was carried on with, all of them (`split_words`)."""
+        return [str(one) for one in self.plan.get("words") or []]
+
+    def _words_given(self) -> List[str]:
+        """What the run was carried on with that is still to be done: the user's own words, and the latest not
+        theirs."""
+        return [*self._users_words(), *([str(self.plan["carried"])] if self.plan.get("carried") else [])]
+
     def _session_todos(self) -> List[str]:
-        words = "\n".join([self.instruction or "", *[str(one) for one in self.plan.get("words") or []]])
-        return list(dict.fromkeys(re.findall(r"to-do ([\w.:-]+?):", words)))
+        words = "\n".join([self.instruction or "", *self._words_given()])
+        return list(dict.fromkeys([*_todo_ids(words), *[str(one) for one in self.plan.get("todo_ids") or []]]))
 
     def _session_stop(self, why: str) -> None:
         """STOPPED BY THE REVIEWER (three fails at one checkpoint): every tool refuses from now - the agent answers
@@ -9199,9 +6387,6 @@ class Run:
                 if response is not None:
                     count_use(self.used, response)
                 self._record_call(who, part, started, read, tokens_out, error)
-            # Its answer, for this thread's caller: a slide spec that does not
-            # read as JSON is sent back to be corrected (`_drawn_slides`).
-            self._local_state().answer = str(getattr(response, "text", "") or "")
             try:
                 self.transcript.record(
                     who, part, getattr(response, "model", "") or "",
@@ -9253,7 +6438,7 @@ class Run:
             # Every helper agent one line of the chart: "helper".
             named = "helper" if str(who or "").startswith("helper ") \
                 else CALL_WHO.get(who, str(who or ""))
-            if self.alone and named == "builder":
+            if named == "builder":
                 named = "single"
             number = int(self.plan.get("calls_made") or 0) + 1
             # THE RUN'S OWN TIME when it ended: this session's - not paused,
@@ -9289,21 +6474,21 @@ class Run:
                     "and say why." if self.packages_mode == ASK else
                     "They are installed without asking the user, and each install "
                     "is recorded for them: ask only for what the work needs.")
-        system = ALONE_SYSTEM if self.alone else AGENT_SYSTEM
+        system = ALONE_SYSTEM
         # WHERE THINGS ARE (the user, 2026-11-22): for the user's own work - never a way of the Work
         # debugger, given the user only as they were when its try began (as_of.py), which their
         # conversation records since would undo.
         where_things_are = ("\n" + WHERE_THINGS_ARE + "\n"
-                            if self.variant not in (SINGLE, NO_CONTEXT) and not self.debug else "")
+                            if self.variant != SINGLE and not self.debug else "")
         return system.replace("{environment}", self._environment_text()).replace(
-            "{packages}", packages).replace("{where_things_are}", where_things_are) \
+            "{packages}", packages).replace("{where_things_are}", where_things_are).replace(
+            "{used_rule}", USED_FIELD) \
             + "\n\n" + handed.HAND_OVER_RULES \
             + "\n\n" + (handed.PROJECT_GUIDE_RULES if self._a_whole_project()
                          else handed.MANY_RESULTS_GUIDE_RULES) \
             + "\n\n" + WRITING_RULES \
             + self._what_they_use() \
-            + ("\n\n" + _unlearned(QUICK_RULES, QUICK_UNLEARNED_WORDS, getattr(self, "finder", None)).replace(
-                "{too_big}", QUICK_TOO_BIG if getattr(self.owner, "thorough_open", True) else "")
+            + ("\n\n" + _unlearned(QUICK_RULES, QUICK_UNLEARNED_WORDS, getattr(self, "finder", None))
                if self.variant == QUICK else "") \
             + ("\n\n" + UNCONFINED_RULES if self.unconfined else "") \
             + "\n\n" + zone_rule()
@@ -9317,7 +6502,7 @@ class Run:
             return ""
         try:
             from .destinations import uses_text
-            place = handed.where(getattr(self.owner, "app_config", None) or _NoConfig(), db)
+            place = handed.where(db)
             mail = {"gmail": "Gmail" + (f" ({place['account']})" if place.get("account") else ""),
                     "outlook": "Outlook"}.get(place.get("mail", ""), "")
             calendar = {"google": "Google Calendar", "outlook": "Outlook"}.get(
@@ -9368,20 +6553,24 @@ class Run:
                 self._helpers["worker"] = True
             who = f"helper {self._helpers['made']}"
         halted = {"halt": False}
-        self._event("reviewer" if parent is self.review_tools else "worker",
-                    "tool", f"{who} ({kind}): {_clip(task, 200)}", full=task)
+        self._event("worker", "tool", f"{who} ({kind}): {_clip(task, 200)}", full=task)
 
         def work() -> Dict[str, Any]:
             tools = None
             try:
                 tools = self._helper_tools(parent, kind, who, halted)
-                system = HELPER_SYSTEM.replace("{kind}", HELPER_KINDS[kind]).replace(
+                system = HELPER_SYSTEM.replace("{kind}", HELPER_KINDS[kind]).replace("{used_rule}", USED_FIELD).replace(
                     "{environment}", self._environment_text()) \
                     + ("\n\n" + UNCONFINED_RULES if self._unconfined_for(tools) else "") \
                     + "\n\n" + zone_rule()
                 said = self._ask(system, [{"role": "user", "content": "THE TASK:\n" + task}],
                                  tools, writing=kind == "worker", rounds=HELPER_ROUNDS,
                                  who=who, quiet=True)
+                if isinstance(said, dict) and said.get("used"):
+                    # A helper's part is the run's (common/used_results.py): its row, the same numbers. Its searches
+                    # are logged by `_ask` as the call ends, used or not (2026-12-15).
+                    keep_used(getattr(self.owner, "db", None), "work_session", tools.refs, said.get("used"),
+                              task=self.id, merge=True)
                 return said or {"done": False, "summary": "", "open": "the helper gave no "
                                 "answer - the run had no room left, or was stopped"}
             except Exception as exc:
@@ -9764,9 +6953,8 @@ class Run:
         jobs, and no helper of its own."""
         tools = WorkTools(parent.runtime,
                           log=lambda name, said: self._tool_used(name, said, who=who),
-                          cards=parent.cards, find=parent.find, changed=parent.changed,
-                          install=parent.install if kind == "worker" else None,
-                          stages=parent.stages)
+                          changed=parent.changed,
+                          install=parent.install if kind == "worker" else None)
         for name in ("packages_dir", "locked", "guard", "test_runs", "python_runs", "records_db",
                      "learned", "runs_code", "only", "searcher"):
             setattr(tools, name, getattr(parent, name))
@@ -9775,6 +6963,7 @@ class Run:
         # Without the sandbox, a worker's helper as the worker: its own tools
         # opened, run_outside and asking the user (`_unconfined_for`).
         tools.parent_tools = parent
+        tools.refs = parent.refs      # one number for one result across the run
         tools.outside = parent.outside
         tools.approve = parent.approve
         tools.label = f"{who}, of {parent.label or 'an agent'}"
@@ -9787,195 +6976,31 @@ class Run:
         except Exception:
             return False
 
-    def _tree(self) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-        if self.alone:
-            # The single model keeps no tree: nothing is made for it, and
-            # what asks for one is told of a root with nothing under it.
-            return {"id": "", "title": self.unit.get("name", ""), "statement": "",
-                    "status": "", "parent_id": ""}, {}
-        return self.writer.tree(self.work_unit)
-
-    def _open(self, cards: Dict[str, Dict[str, Any]], root: Dict[str, Any]
-              ) -> List[Dict[str, Any]]:
-        return [card for card in cards.values() if card["id"] != root["id"]
-                and card["status"] in ("open", "working")]
-
-    def _contract_text(self, for_reviewer: bool = False) -> str:
-        """The contract, and what each open card must meet. For the work
-        agent: plain requirements. For the reviewer: with what each rests on."""
-        contract = self.plan.get("contract") or {}
-        if not contract:
-            return ""
-        root, cards = self._tree()
-        lines = ["THE CONTRACT (approved - the goal is locked"
-                 + ("; amended for this branch by the user's own words, below"
-                    if contract.get("instructions") else "") + "):",
-                 f"GOAL: {contract.get('goal', '')}"]
-        if contract.get("scope"):
-            lines.append("IN SCOPE: " + "; ".join(contract["scope"]))
-        if contract.get("out_of_scope"):
-            lines.append("OUT OF SCOPE: " + "; ".join(contract["out_of_scope"]))
-        if contract.get("already_there"):
-            lines.append("ALREADY THERE - used as it is, not made again; tried with the rest "
-                         "at the end:")
-            lines += [f"  - {one['what']}" + (f" ({one['where']})" if one.get("where") else "")
-                      + (f" - seen by: {one['seen']}" if for_reviewer and one.get("seen") else "")
-                      for one in contract["already_there"] if isinstance(one, dict)]
-        words = self._words_text()
-        if words:
-            lines.append(words)
-        lines += self._promises_text()
-        tiered = bool(self.plan.get("tiers"))
-        lines.append("WHAT EACH OPEN CARD MUST MEET:")
-        for card in self._open(cards, root)[:14]:
-            checked = card.get("checked_by") or {}
-            tier = f", {self._tier_of(card, cards)}" if tiered else ""
-            lines.append(f"  [{card['id']}] {card['title']} ({card['status']}{tier}) - "
-                         f"{card['statement'][:300]}")
-            for one in checked.get("criteria") or []:
-                if for_reviewer:
-                    lines.append(f"    - {one['text']} (backed by {one['backed_by']}"
-                                 f"{'; ' + ', '.join(one['because']) if one.get('because') else ''}"
-                                 f"{'; serves ' + one['serves'] if one.get('serves') else ''})")
-                else:
-                    lines.append(f"    - {_plain(one['text'])}"
-                                 + (" (polish: after the core cards are done)"
-                                    if one.get("serves") == "polish" else ""))
-            if checked.get("approach"):
-                approach = checked["approach"] if for_reviewer else _plain(checked["approach"])
-                lines.append(f"    how to go about it: {approach}")
-            from ...learning.references import shown as references_shown
-            lines += references_shown(checked.get("references"))
-            if not checked.get("criteria"):
-                lines.append("    (criteria not yet written)")
-        return "\n".join(lines)
-
-    def _branch_words(self) -> List[str]:
-        """The user's words for this line of the work, as they said them:
-        kept in its contract once amended, or held for the contract still
-        to be drafted."""
-        contract = self.plan.get("contract") or {}
-        said = contract.get("instructions") if contract else self.plan.get("pending_words")
-        return [str(one) for one in said or []]
-
-    def _words_text(self) -> str:
-        """The user's words for this line, VERBATIM - read by both agents
-        for the rest of it, the work agent's and the reviewer's alike."""
-        words = self._branch_words()
-        if not words:
-            return ""
-        return ("THE USER'S INSTRUCTION FOR THIS BRANCH (their own words, verbatim - "
-                "where anything above says otherwise, these stand):\n"
-                + "\n".join(f"  <<<\n{one}\n  >>>" for one in words))
-
-    def _brief(self) -> str:
-        """What the work agent is told of the project: the work, what was
-        asked, where it may write, the project's folders, its record, the
-        contract, and this work's tree - each bounded. None of the user's
-        experience."""
-        workspace = ""
-        if self.owner.experience is not None and not self.debug:
-            held = self.owner.experience.store.workspace(self.unit["id"]) or {}
-            workspace = "; ".join(held.get("paths") or ([held["path"]]
-                                                       if held.get("path") else []))
-        record = "(no record of it yet)"
-        if self.live and self.live_writer is not None and \
-                self.live_writer.store.root(self.live["id"]) is not None:
-            record = self.live_writer._frontier(self.live)[0]
-        mine = self.writer._frontier(self.work_unit)[0]
-        described = self._description()
-        why = str(self.live.get("why") or "") if self.live else ""
-        return "\n".join(filter(None, [
-            today_line(),
-            f"THE WORK: {self.unit.get('name', '')}",
-            self._description_text(),
-            # What reading its folders says it is for - not again when it is
-            # only the user's own description.
-            why if why.strip() != described.strip() else "",
-            f"\nWHAT THE USER ASKED: "
-            f"{self.instruction or 'carry the work forward towards its goal'}",
-            f"\nTHE PROJECT'S FOLDERS (read them): {workspace}" if workspace else "",
-            "\nYOU MAY WRITE IN: " + "; ".join(
-                [str(self.folder), *[str(one) for one in
-                                     self.runtime.policy.extra_writable]]),
-            f"\nTHE PROJECT'S RECORD SO FAR (the user's own work on it):\n{record}"
-            if self.live else "",
-            "\n" + self._contract_text() if self.plan.get("contract") else "",
-            # No contract yet: the words go into the one drafted.
-            "\n" + self._words_text() if not self.plan.get("contract")
-            and self._branch_words() else "",
-            f"\nTHIS WORK'S TREE (every card, the latest attempts):\n{mine}"]))
-
     def _description(self) -> str:
-        """The user's own description of the project, if they wrote one -
-        kept apart from what reading its folders says it is for. A project
-        of the Experience debugger has its own, given when it was made."""
+        """A project of the Experience debugger's own description, given when it was made. (The user's description
+        of a project they made of their folders is not read any more - nothing wrote one once those projects went:
+        the user, 2026-12-15: "删掉吧，work 运行也别读这个了".)"""
         if self.debug:
             return str(self.unit.get("description") or "").strip()
-        if self.owner.experience is None:
-            return ""
-        try:
-            return description_of(self.owner.experience.store.workspace(self.unit["id"]))
-        except Exception:        # pragma: no cover - the work goes on without it
-            log.debug("could not read the description of %s", self.unit.get("id"),
-                      exc_info=True)
-            return ""
+        return ""
 
     def _description_text(self) -> str:
-        """THE USER'S DESCRIPTION, VERBATIM - for both agents, in every
-        context: drafting the contract, amending it, each round, each
-        review, the slides."""
+        """THE USER'S DESCRIPTION, VERBATIM - in every context the agent is given."""
         described = self._description()
         if " ".join(described.split()) == " ".join(str(self.instruction or "").split()):
             return ""                  # the instruction, said once after it
         return f"The user's description of this project: {described}" if described else ""
-
-    def _last_findings(self) -> str:
-        """What the reviewer said of the last round - its words, without
-        what they rest on."""
-        findings = (self.plan.get("findings") or {}).get("findings") or []
-        lines = [f"  - ({one.get('type', '')}) {_plain(one.get('say', ''))}"
-                 for one in findings[:12]]
-        answers = self.plan.get("answers") or []
-        if answers:
-            lines.append("  ANSWERS TO YOUR QUESTIONS:")
-            lines += [f"  - {one.get('q')}. {_plain(str(one.get('answer') or ''))}"
-                      for one in answers[:6]]
-        return "\n".join(lines)
 
     # -- the loop ------------------------------------------------------------------------------
     def _run(self) -> None:
         try:
             # Each session begins by saying what it runs with.
             self._say_spec()
-            if self.alone:
-                # One model on its own - and then the same end as any run:
-                # the session's use, and the version it ends with.
-                self._wrap_up_alone(self._alone())
-                return
-            if not self.resumed:
-                root = self.writer.root_of(self.work_unit)
-                if self.instruction:
-                    self._record_instruction(root)
-            else:
-                self._note("continued", phase=self.plan.get("phase"))
-                self._slides_left_behind()
-            ended = ""
-            if self.amend_words:
-                self._note("branch instruction", text=self.amend_words)
-                if self.plan.get("contract"):
-                    if not self._amend():
-                        ended = "not amended"
-                else:
-                    # No contract yet to amend: the words go into the one
-                    # drafted, kept in it as they were said.
-                    self.plan["pending_words"] = [*self._branch_words(), self.amend_words]
-            if not ended and self.plan.get("phase") == "contract":
-                if not self._contract():
-                    ended = "paused" if self.stop_reason else "no contract"
-            if not ended:
-                ended = self._work()
-            self._wrap_up(ended)
+            # One model on its own - and then the same end as any run:
+            # the session's use, and the version it ends with.
+            # (The thorough way - a contract drafted and reviewed, a builder's rounds each reviewed, a final review and
+            # the results deck - went, 2026-12-16: "thorough 可以都删掉".)
+            self._wrap_up_alone(self._alone())
         except ModelShut as exc:
             # Not a failure of the work: it can be continued once the model
             # answers again.
@@ -9998,8 +7023,6 @@ class Run:
             self.ended_at = _now()
             self.activity = ""
             session = self.plan["sessions"][-1]
-            # The same count the session goes on adding to: the slides of
-            # the version it ends with are a model call too.
             session.update(ended=self.ended_at, used=self.used,
                            ended_because=self.stop_reason or self.status,
                            minutes=round(self._minutes(), 1),
@@ -10016,16 +7039,8 @@ class Run:
                 log.debug("could not stop the jobs of %s", self.id, exc_info=True)
             # THE WORK'S SESSION OUTLIVES THE RUN (live_turns.py; the user, 2026-11-30: one session a work): not ended
             # here - its next run resumes it by its record.
-            self._wait_ahead()
             # KEY POINT: the session ended - finished, paused, stopped.
             self._end_version()
-            # ITS VERSIONS' SLIDES, drawn behind the work: the session ends
-            # once they are, so what they cost is counted in it.
-            waiting = self._behind.waiting()
-            if waiting:
-                self.activity = "drawing the slides of " + ", ".join(waiting)
-            self._behind.wait()
-            self.activity = ""
             for name in ("calls", "tokens_in", "tokens_out"):
                 total[name] = sum(int((one.get("used") or {}).get(name, 0))
                                   for one in self.plan["sessions"])
@@ -10033,34 +7048,6 @@ class Run:
             # THE END OF THE SESSION, as the user is told of it when they
             # asked to be: a sound - once, now, never for a call or a round.
             self._ring()
-
-    @property
-    def live(self) -> Optional[Dict[str, Any]]:
-        """THE PROJECT AS THE RECORD HAS IT NOW - read again when it was read
-        more than `LIVE_FRESH_SECONDS` ago. Learning going on beside the run
-        adds tasks and stages to it as it goes: what is learned after the run
-        began is found by the run's searches of its project, and its cards
-        are opened, as soon as it is written."""
-        unit = self.__dict__.get("_live_unit")
-        if unit is None:
-            return None
-        if time.time() - self._live_at > LIVE_FRESH_SECONDS:
-            self._live_at = time.time()
-            try:
-                fresh = self.owner.experience.full_unit(unit["id"])
-            except Exception:        # pragma: no cover - the one read before
-                log.debug("could not read %s again", unit.get("id"), exc_info=True)
-                fresh = None
-            if fresh is not None:
-                self._live_unit = unit = fresh
-        return unit
-
-    @property
-    def project_tasks(self) -> List[str]:
-        """The tasks the project's stages are kept under - its tasks now."""
-        from ...heartbeat.experience.stages import unit_task_ids
-        live = self.live
-        return unit_task_ids(live) if live else []
 
     def _ring(self) -> None:
         """The sound this session ends with, if the user asked for one: of
@@ -10085,6 +7072,7 @@ class Run:
         write, and, continued, what it reported last."""
         plan = self.plan
         words = [str(one) for one in plan.get("words") or []]
+        carried = str(plan.get("carried") or "")
         # Today, as the work agent is told it: not told, it ran code to
         # learn the date.
         parts = [today_line(), f"THE TASK: {self.unit.get('name', '')}",
@@ -10094,19 +7082,17 @@ class Run:
             parts.append("\nTHE USER'S WORDS SINCE (verbatim - where anything above "
                          "says otherwise, these stand):\n"
                          + "\n".join(f"  <<<\n{one}\n  >>>" for one in words))
+        if carried:
+            parts.append("\nWHAT YOU ARE CARRIED ON WITH NOW:\n" + carried)
         learned = self._quick_learned()
         if learned:
             parts.append("\n" + learned)
         parts.append("\nYOU MAY WRITE IN: " + str(self.folder))
-        if self._judged_work() and "judge_reference" in self.tools.extra:
+        if self._judged_work() and "judge_reference" in self.tools.extra and not plan.get("work_stage"):
             # THE REFERENCE STEP (agent/work_stage/references.py): a session's opening says its rule; work from the chat
-            # is told it here - and both their own earlier work of the same type, first.
+            # is told it here.
             from ..work_stage import references as _refs
-            if not plan.get("work_stage"):
-                parts.append("\n" + _refs.SESSION_RULE)
-            own = _refs.own_first_text(plan.get("references"))
-            if own:
-                parts.append("\n" + own)
+            parts.append("\n" + _refs.SESSION_RULE)
         # WHAT THE USER CHANGED of what it handed over: gone on from (handed.py).
         changed = handed.users_version(list(plan.get("handed") or []))
         if changed:
@@ -10217,6 +7203,7 @@ class Run:
         """What the monitor is told of the work: the task, the user's
         instruction and words, and what was learned of how they work."""
         words = [str(one) for one in self.plan.get("words") or []]
+        carried = str(self.plan.get("carried") or "")
         # Nothing the learning read, while `LEARNED_FOR_WORK` is off (the user, 2026-11-24).
         learned = str((self.experience_given("quick") or {}).get("text") or "") if self.finder is not None else ""
         return "\n".join(filter(None, [
@@ -10224,6 +7211,7 @@ class Run:
             f"WHAT THE USER ASKED: {_clip(self.instruction or 'carry the work forward', 8000)}",
             ("THE USER'S WORDS SINCE:\n" + "\n".join(f"  - {_clip(one, 1500)}" for one in words))
             if words else "",
+            ("IT IS CARRIED ON WITH NOW:\n  " + _clip(carried, 1500)) if carried else "",
             ("WHAT WAS LEARNED OF HOW THEY WORK:\n" + _clip(learned, 6000)) if learned else "",
             f"IT WRITES IN: {self.folder}"]))
 
@@ -10298,10 +7286,18 @@ class Run:
             # line shows its start, opened its whole.
             self._note("instruction", text=self.instruction[:INSTRUCTION_KEPT])
         if self.amend_words:
-            # No contract to amend: the words join the task, as said.
+            # No contract to amend: the words join the task, as said - the user's kept for good, others only till the
+            # next carry-on (`split_words`); the to-dos the one before named kept by their ids.
             self._note("branch instruction", text=self.amend_words)
-            self.plan["words"] = [*[str(one) for one in self.plan.get("words") or []],
-                                  self.amend_words]
+            before = str(self.plan.get("carried") or "")
+            if before:
+                self.plan["todo_ids"] = list(dict.fromkeys([*[str(one) for one in self.plan.get("todo_ids") or []],
+                                                            *_todo_ids(before)]))
+            if self.amend_users:
+                self.plan["words"] = [*self._users_words(), self.amend_words]
+                self.plan["carried"] = ""
+            else:
+                self.plan["carried"] = self.amend_words
             if self.plan.get("work_stage"):
                 # A SESSION CARRIED ON WITH NEW TO-DOS: a hand-over of its own - its references judged afresh
                 # (agent/work_stage/references.py).
@@ -10349,6 +7345,11 @@ class Run:
                              if handovers < ALONE_HANDOVERS_MOST else None)
             if not said:
                 return "paused"
+            # WHAT IT USED OF WHAT IT FOUND, added to the run's row turn by turn (common/used_results.py). Its searches
+            # are logged by `_ask` as the call ends, used or not (2026-12-15).
+            if isinstance(said, dict) and said.get("used"):
+                keep_used(getattr(self.owner, "db", None), "work_session", self.tools.refs, said.get("used"),
+                          task=self.id, merge=True)
             if (self.plan.get("stage_review") or {}).get("stopped"):
                 # STOPPED BY THE SESSION'S REVIEWER at an outside step (agent/work_stage/reviewer.py): its answer is
                 # its report; nothing more is done.
@@ -10405,15 +7406,6 @@ class Run:
                 self.monitor.seen(turn={"report": report, "next": self.plan["next"]})
             if interrupted:
                 return "paused"
-            thorough = str(said.get("thorough") or "").strip() \
-                if self.variant == QUICK and not done else ""
-            if thorough:
-                self.plan["thorough"] = thorough[:2000]
-                self.stop_reason = "it needs the thorough way: " + _clip(thorough, 300)
-                self._version("turn", f"Turn {number}: {progress}",
-                              message=commit_message(said, f"Turn {number}"),
-                              round=number, progress=progress)
-                return "thorough"
             if done and self.monitor is not None and self._held_for_monitor < 2:
                 # Said done: a reminder the monitor found and has not given
                 # yet, given first - at most twice; NOTHING IS WAITED FOR.
@@ -10424,19 +7416,7 @@ class Run:
                         notes="\n".join(f"  - {one}" for one in notes))})
                     quiet = 0
                     continue
-            if done and self._judged_work() and "judge_reference" in self.tools.extra:
-                # THE REFERENCE STEP, ENFORCED BY CODE (agent/work_stage/references.py; the user, 2026-11-23: "这个每个
-                # task都要有"): not handed over until a reference was judged "fits", or none could be found after
-                # looking - sent back at most MOST_REFUSALS times, then let finish with the want in its report.
-                from ..work_stage.references import refusal
-                refused = refusal(self.plan.setdefault("references", {}))
-                if refused and self._going():
-                    self._note("sent back for a reference", times=self.plan["references"].get("refused"))
-                    self._event("reviewer", "verdict", "Not handed over yet: no reference judged to fit",
-                                verdict="not passed")
-                    self.owner.save(self)
-                    messages.append({"role": "user", "content": refused})
-                    continue
+            # NO HAND-OVER HELD FOR A REFERENCE (the user, 2026-12-13: "但是不强制检查"): its rule is in its words only.
             if done:
                 if not self._checks_on():
                     return "complete"
@@ -10524,7 +7504,6 @@ class Run:
         finished = ended == "complete"
         self.status = {"complete": DONE, "paused": NOT_FINISHED, "stalled": STALLED,
                        "check failed": CHECK_FAILED, "review stopped": STOPPED_BY_REVIEW,
-                       "thorough": NEEDS_THOROUGH,
                        "waiting for answer": WAITING_ANSWER,
                        "waiting on others": WAITING_OTHERS}.get(ended, NOT_FINISHED)
         if finished:
@@ -10540,15 +7519,18 @@ class Run:
         # 2026-12-02: "README 只在这次续跑改了文件时才重写。 可以的") - a run carried on that changed nothing leaves it.
         made = [one for one in self.plan.get("changed_files") or [] if Path(one).exists()]
         wrote = int(getattr(self, "_writes_made", 0) or 0) > 0
-        if (len(made) > 1 and wrote if self.variant == QUICK else (finished or made)):
-            self._readme(finished, alone=True)
+        due = bool(self.plan.get("readme_due"))
+        if (len(made) > 1 and (wrote or due) if self.variant == QUICK else (finished or made)):
+            if finished:
+                if self._readme(finished) is not None:
+                    self.plan["readme_due"] = False
+            else:
+                self.plan["readme_due"] = True             # only stopped: written once it is finished (see README_MARK)
         total = {k: int((self.plan.get("total") or {}).get(k, 0)) + int(self.used.get(k, 0))
                  for k in ("calls", "tokens_in", "tokens_out")}
         self.final = dict(self.final, done=finished, ended=ended, reason=self.stop_reason,
                           answer=report, rounds=len(self.plan.get("rounds") or []),
-                          total=total, report=f"Run {self.id}: {self.status}",
-                          **({"thorough": self.plan["thorough"]}
-                             if ended == "thorough" and self.plan.get("thorough") else {}))
+                          total=total, report=f"Run {self.id}: {self.status}")
         self._write(f"runs/{self.id}/report.md", "\n".join([
             f"# Report - {self.unit.get('name', '')}", "",
             f"Run {self.id}: {self.status}"
@@ -10571,910 +7553,11 @@ class Run:
         from ..work_stage.references import summary, summary_lines
         return summary_lines(summary(self.plan.get("references")))
 
-    def _record_instruction(self, root: Dict[str, Any]) -> None:
-        """What the user asked, kept as the goal they set: a stage of the
-        work, decided by them."""
-        stamp = _now()
-        self.store.add_stage({
-            "task_id": self.unit["id"], "card_id": root["id"], "kind": "goal",
-            "medium": "", "summary": f"The user asked: {self.instruction}"[:2000],
-            "states": [], "began": stamp, "ended": stamp,
-            "work": {"input": [{"what": self.instruction, "from": "user"}],
-                     "decision": {"about": "what this run is for",
-                                  "chose": self.instruction, "by": "user",
-                                  "why": "the user's starting instruction"},
-                     "output": {"what": self.instruction}},
-            "notes": {"run": self.id, "instruction": True},
-            "written_by": {"model": "", "provider": "", "at": stamp}})
-        self._note("instruction", text=self.instruction[:500])
-
-    # -- A. the contract ------------------------------------------------------------------------
-    def _contract(self) -> bool:
-        """Drafted by the work agent, criteria and approach written and the
-        whole approved by the reviewer, then locked."""
-        self._stage("contract", "The contract: the work agent drafts the goal, the scope "
-                    "and the deliverables; the reviewer writes what each must meet")
-        messages = [{"role": "user", "content": self._brief() + "\n\n" + DRAFT_CONTRACT}]
-        draft = self._ask(self._system(), messages, self.tools, writing=False)
-        if not self._going():
-            return False
-        review = Review(self, self._contract_profile(), self._reviewer_context(None))
-        reviews: List[Dict[str, Any]] = []
-        judged: Dict[str, Any] = {}
-        # STEP 1, NO WEB: what it must know of the user, asked of the draft
-        # once - what it answers may be kept; what it leaves open is asked
-        # with the first review, the web too, for this work only.
-        left_open = self._what_to_know(review, "THIS CONTRACT", _shown_whole(
-            {k: v for k, v in draft.items() if k != "written_by"}), None)
-        for number in range(CONTRACT_REVIEWS):
-            last = number == CONTRACT_REVIEWS - 1
-            # The draft its questions were asked of is in its context:
-            # given again only when it has changed.
-            judged = review.ask((left_open if number == 0 else "") + REVIEW_CONTRACT.format(
-                contract=review.once(_shown_whole(
-                    {k: v for k, v in draft.items() if k != "written_by"}), SHOWN_ABOVE),
-                criteria=CRITERIA_SHAPE, note=CRITERIA_NOTE, for_user=FOR_USER_NOTE,
-                expected=EXPECTED_SHAPE, expected_note=EXPECTED_NOTE,
-                last=("\nThis is the LAST review: approve it, or it is not "
-                      "approved and no work is done." if last else "")))
-            reviews.append(dict(judged, at=_now(), on="the contract", round=number + 1))
-            verdict = str(judged.get("verdict") or "").lower()
-            self._note("contract reviewed", verdict=verdict,
-                       comments=[c.get("say") for c in judged.get("comments") or []][:6])
-            if verdict.startswith("approve") and draft.get("goal"):
-                break
-            if last or not self._going():
-                self._record_contract(draft, reviews, approved=False)
-                return False
-            messages.append({"role": "user", "content": REVISE_CONTRACT.format(
-                review=json.dumps({k: judged.get(k) for k in ("comments", "change")},
-                                  ensure_ascii=False)[:6000])})
-            draft = self._ask(self._system(), messages, self.tools, writing=False)
-            if not self._going():
-                return False
-        self._apply_contract(draft, judged, review)
-        self._apply_expected(judged.get("expected"), "the reviewer", 0)
-        self._answers_kept(judged, None)
-        self._for_user(judged, "the contract")
-        self._record_contract(draft, reviews, approved=True)
-        self.plan["phase"] = "rounds"
-        self.owner.save(self)
-        # ITS PACKAGES READY BEFORE A ROUND NEEDS THEM (the user, 2026-10-28).
-        self._prefetch(draft.get("packages"))
-        # KEY POINT: the contract approved.
-        # The first checkpoint: the contract approved.
-        self._set_checkpoint("the contract approved", None, 0)
-        made = self._version("contract", "The contract approved", message=commit_message(
-            None, f"Contract: {draft.get('goal') or 'approved'}",
-            [f"deliverable: {one.get('title')}" for one in draft.get("deliverables") or []
-             if isinstance(one, dict) and one.get("title")]))
-        self._set_checkpoint("the contract approved", made, 0)
-        return True
-
-    def _apply_contract(self, draft: Dict[str, Any], judged: Dict[str, Any],
-                        review: Optional["Review"] = None) -> None:
-        root, cards = self._tree()
-        goal = str(draft.get("goal") or "").strip()[:1500]
-        self.store.update_card(root["id"], {"statement": goal, "status": "working"})
-        entries = [dict(one, parent="root") for one in draft.get("deliverables") or []
-                   if isinstance(one, dict)]
-        refs = self.writer._apply_cards(self.work_unit, {"cards": entries}, root, cards,
-                                        draft.get("written_by") or {})
-        promises = promises_of(draft.get("core_promises"))
-        self._set_tiers(refs, entries, promises)
-        by_ref = {str(one.get("ref") or ""): one for one in judged.get("deliverables") or []
-                  if isinstance(one, dict)}
-        listed = []
-        for ref, card in refs.items():
-            said = by_ref.get(ref) or {}
-            criteria = self._criteria(said.get("criteria"))
-            if criteria:
-                self._set_criteria(card, criteria, str(said.get("approach") or ""))
-            listed.append({"card": card["id"], "title": card["title"],
-                           "statement": card["statement"]})
-        self._pick_references(list(refs.values()), review)
-        there = already_there_of(draft.get("already_there"))
-        contract = {"goal": goal,
-                    "scope": [str(one) for one in draft.get("scope") or []][:12],
-                    "out_of_scope": [str(one) for one in draft.get("out_of_scope") or []][:12],
-                    **({"already_there": there} if there else {}),
-                    **({"promises": promises} if promises else {}),
-                    "deliverables": listed, "approved_at": _now()}
-        # Words the user continued with before there was a contract: in it,
-        # as they said them - and on the version it is saved as.
-        words = [str(one) for one in self.plan.pop("pending_words", None) or []]
-        if words:
-            contract["instructions"] = words
-            self._amended = {"words": words, "said": words[-1],
-                             "diff": contract_diff({}, contract), "reopened": []}
-        self.plan["contract"] = contract
-        self.runtime.write_text(str(self.contract_path.relative_to(self.folder)),
-                                json.dumps(contract, ensure_ascii=False, indent=2))
-
-    # -- the core promises and the tiers ------------------------------------------------
-    def _set_tiers(self, refs: Dict[str, Dict[str, Any]], entries: List[Dict[str, Any]],
-                   promises: List[Dict[str, Any]]) -> None:
-        """Each card the draft named: its tier, and the promises it serves."""
-        known = {one["id"] for one in promises} or {
-            one["id"] for one in (self.plan.get("contract") or {}).get("promises") or []}
-        tiers = self.plan.setdefault("tiers", {})
-        for entry in entries:
-            card = refs.get(str(entry.get("ref") or ""))
-            if card is None:
-                continue
-            serves = [str(one) for one in entry.get("promises") or [] if str(one) in known]
-            if entry.get("tier") or serves or card["id"] not in tiers:
-                tiers[card["id"]] = {"tier": tier_of(entry.get("tier")), "promises": serves}
-
-    def _apply_expected(self, items: Any, by: str, number: int) -> List[Dict[str, Any]]:
-        """WHAT THE USER WOULD EXPECT AND DID NOT SAY, added (the user's
-        decision, 2026-10-18) - each recorded in the contract's "added", as
-        added and not theirs, by whom and on what, for them to see and take
-        out: "implied" joins its core promise as a failure it must survive;
-        "needed" is a supporting deliverable, "nice" a polish one - never a
-        core promise of its own. One "implied" with no promise of the
-        contract's to join is a supporting deliverable."""
-        items = [one for one in items or []
-                 if isinstance(one, dict) and str(one.get("need") or "").strip()]
-        contract = self.plan.get("contract") or {}
-        if self.alone or not items or not contract.get("goal"):
-            return []
-        root, cards = self._tree()
-        promises = {one["id"]: one for one in contract.get("promises") or []
-                    if isinstance(one, dict) and one.get("id")}
-        added = contract.setdefault("added", [])
-        out = []
-        for one in items[:EXPECTED_MOST]:
-            kind = str(one.get("kind") or "").strip().lower()
-            kind = kind if kind in ("implied", "needed", "nice") else "nice"
-            need = _clip(" ".join(str(one["need"]).split()), 400)
-            grounds = one.get("because") if one.get("because") is not None else one.get("saw")
-            grounds = grounds if isinstance(grounds, list) else [grounds] if grounds else []
-            promise = str(one.get("promise") or "").strip()
-            entry = {"id": f"a{len(added) + 1}", "need": need, "kind": kind, "by": by,
-                     "because": [_clip(str(g), 300) for g in grounds][:6],
-                     "round": number, "at": _now()}
-            if kind == "implied" and promise in promises:
-                promises[promise].setdefault("fails_if", []).append(
-                    f"{need} (added by {by}, not your words)")
-                entry["promise"] = promise
-            else:
-                if kind == "implied":
-                    entry["kind"] = kind = "needed"
-                shape = one.get("deliverable") if isinstance(one.get("deliverable"), dict) else {}
-                ref = f"x{len(added) + 1}"
-                refs = self.writer._apply_cards(self.work_unit, {"cards": [{
-                    "ref": ref, "parent": "root",
-                    "title": _clip(str(shape.get("title") or need), 300),
-                    "type": str(shape.get("type") or "other"),
-                    "statement": str(shape.get("statement") or need)[:1500],
-                    "why": {"why": f"added by {by} - not the user's words", "from": "inferred"}}]},
-                    root, cards, {"by": by})
-                made = refs.get(ref)
-                if made is None:
-                    continue
-                self._set_tiers({ref: made}, [{
-                    "ref": ref, "tier": "supporting" if kind == "needed" else "polish",
-                    "promises": [promise] if promise in promises else []}], [])
-                entry["card"] = made["id"]
-                contract.setdefault("deliverables", []).append(
-                    {"card": made["id"], "title": made["title"], "statement": made["statement"]})
-            added.append(entry)
-            out.append(entry)
-        if out:
-            self.plan["contract"] = contract
-            self.runtime.write_text(str(self.contract_path.relative_to(self.folder)),
-                                    json.dumps(contract, ensure_ascii=False, indent=2))
-            self._note("added - not your words", by=by,
-                       added=[f"{one['kind']}: {one['need']}" for one in out])
-        return out
-
-    def _tier_of(self, card: Optional[Dict[str, Any]], cards: Dict[str, Any]) -> str:
-        """A card's tier: its own, or the nearest one above it that has one."""
-        tiers = self.plan.get("tiers") or {}
-        while card is not None:
-            if card["id"] in tiers:
-                return tiers[card["id"]]["tier"]
-            card = cards.get(card.get("parent_id") or "")
-        return "supporting"
-
-    def _promises(self) -> List[Dict[str, Any]]:
-        return list((self.plan.get("contract") or {}).get("promises") or [])
-
-    def _core_left(self) -> List[str]:
-        """The core deliverables not done yet, by title: what holds back
-        polish and the work's being complete - the core promises themselves
-        are tried at the end (`_final`). A part queued under one is the
-        reviewer's to weigh, as it was."""
-        root, cards = self._tree()
-        return [one["title"] for one in self._open(cards, root)
-                if one.get("parent_id") == root["id"] and self._tier_of(one, cards) == "core"]
-
-    def _unmet(self) -> List[str]:
-        """The core promises that did not hold - or were not tried - when the
-        reviewer last looked. One only the user can check is theirs, on the
-        list for them: it does not hold the work open."""
-        found = self.plan.get("promise_status") or {}
-        return [one["id"] for one in self._promises()
-                if (found.get(one["id"]) or {}).get("holds") not in ("yes", "needs_user")]
-
-    def _for_user(self, said: Dict[str, Any], milestone: str) -> None:
-        """What a milestone found only the user can check or do - added to
-        the run's list once, with the milestone it came from."""
-        kept = self.plan.setdefault("for_user", [])
-        known = {" ".join(str(one.get("do") or "").lower().split()) for one in kept}
-        promises = {one["id"] for one in self._promises()}
-        # A promise only the user can check first: it says what was tried.
-        asked = [{"do": one.get("user_does") or f"check that {one.get('id')} holds",
-                  "why": one.get("tried") or "it cannot be tried here",
-                  "promise": one.get("id")}
-                 for one in said.get("promises") or []
-                 if isinstance(one, dict) and str(one.get("holds") or "").lower() == "needs_user"]
-        asked += [one for one in said.get("for_user") or [] if isinstance(one, dict)]
-        for one in asked:
-            do = " ".join(str(one.get("do") or "").split())[:500]
-            if not do or do.lower() in known:
-                continue
-            known.add(do.lower())
-            promise = str(one.get("promise") or "").strip()
-            item = {"do": do, "why": str(one.get("why") or "")[:500],
-                    "promise": promise if promise in promises else "",
-                    "milestone": milestone, "round": int(self.plan.get("round") or 0),
-                    "at": _now()}
-            kept.append(item)
-            if not hasattr(self, "_for_user_new"):
-                self._for_user_new = []
-            self._for_user_new.append(item)
-        del kept[:-60]
-
-    def _judge_promises(self, judged: Dict[str, Any], number: int) -> None:
-        """What the reviewer found of each core promise this round."""
-        ids = {one["id"] for one in self._promises()}
-        found = self.plan.setdefault("promise_status", {})
-        for one in judged.get("promises") or []:
-            if not isinstance(one, dict) or str(one.get("id") or "") not in ids:
-                continue
-            holds = str(one.get("holds") or "").strip().lower()
-            found[str(one["id"])] = {
-                "holds": holds if holds in ("yes", "no", "untried", "needs_user")
-                else "untried",
-                "tried": str(one.get("tried") or "")[:600],
-                "failed": str(one.get("failed") or "")[:600],
-                "user_does": str(one.get("user_does") or "")[:600], "round": number}
-
-    def _promises_text(self) -> List[str]:
-        promises = self._promises()
-        if not promises:
-            return []
-        found = self.plan.get("promise_status") or {}
-        said = {"yes": "HOLDS", "no": "DOES NOT HOLD", "untried": "not tried yet",
-                "needs_user": "only the user can check it"}
-        lines = ["CORE PROMISES - what the user must get; the work is not done until "
-                 "each holds when tried for real:"]
-        for one in promises:
-            state = found.get(one["id"]) or {}
-            lines.append(f"  {one['id']} [{said.get(state.get('holds'), 'not tried yet')}"
-                         f"{', round ' + str(state['round']) if state.get('round') else ''}] "
-                         f"{one['promise']}")
-            if one.get("real_condition"):
-                lines.append(f"    tried by: {one['real_condition']}")
-            if one.get("fails_if"):
-                lines.append("    must survive: " + "; ".join(one["fails_if"]))
-            if state.get("holds") == "no" and state.get("failed"):
-                lines.append(f"    last failed: {state['failed']}")
-        return lines
-
-    def _criteria(self, said: Any) -> List[Dict[str, Any]]:
-        """The criteria a reviewer wrote. One with no context has no
-        experience to back one with: any it says is, is its own judgement."""
-        criteria = _criteria_of(said)
-        if self.variant == NO_CONTEXT:
-            for one in criteria:
-                if one["backed_by"] == "experience":
-                    one["backed_by"] = "own judgement"
-        return criteria
-
-    def _set_criteria(self, card: Dict[str, Any], criteria: List[Dict[str, Any]],
-                      approach: str) -> None:
-        before = (self.store.card(card["id"]) or {}).get("checked_by") or {}
-        self.store.update_card(card["id"], {"checked_by": {
-            "by": "agent", "what": "the reviewer, against its criteria",
-            "criteria": criteria, "approach": approach[:1500],
-            **({"references": before["references"]} if before.get("references") else {})}})
-
-    def _pick_references(self, cards: List[Dict[str, Any]],
-                         review: Optional["Review"] = None) -> None:
-        """THE USER'S PAST WORK AS A REFERENCE for each deliverable (the user,
-        2026-10-23): a call of its own - not in the reviewer's context, which
-        each of its calls carries again - shown the deliverables and where the
-        deliverables of the cases most like this job are, each with its first
-        lines, may read any whole and PROPOSES a few for each deliverable,
-        with what each is, why it fits and what might be taken. THE REVIEWER
-        CHOOSES (the user, 2026-10-24) in `review`, its own context - what it
-        was told of the user's work there - at most two a deliverable, with
-        what to take and what not; with no review, none is given. Each is
-        checked before the card carries it: there, readable by the work agent,
-        in no folder left out (learning/references.py). The full way only: the
-        others are given nothing of the user's work."""
-        if self.finder is None or not cards or review is None:
-            return
-        from ...learning import references
-        readable = self.tools._may_read
-        try:
-            found = references.candidates(self.finder, self._facets, readable)
-            if not found:
-                return
-            # A web page or a kept passage given only as it was a candidate;
-            # the pages in the user's learning list may be opened, by the
-            # reviewer and by the work agent alike.
-            known = {one["path"]: one for one in found}
-            web = " ".join(one["path"] for one in found if one.get("web"))
-            if web:
-                self.tools.know_addresses(web, "user")
-                self.review_tools.know_addresses(web, "user")
-            said = self._ask(references.PROMPT.format(per_card=references.PROPOSED)
-                             + "\n\n" + zone_rule(),
-                             [{"role": "user", "content": references.content(cards, found)}],
-                             self.review_tools, writing=False, rounds=references.READS,
-                             work=False, quiet=True, who="reviewer",
-                             language=in_english("the answer"))
-            proposed = references.checked(said, cards, readable, self.finder.leave_out,
-                                          most=references.PROPOSED, known=known)
-            if not any(proposed.values()):
-                return
-            chose = review.ask(REVIEW_REFERENCES.format(
-                proposed=references.proposed_text(cards, proposed),
-                per_card=references.PER_CARD), rounds=references.READS)
-            picked = references.checked(chose, cards, readable, self.finder.leave_out,
-                                        among=proposed, known=known)
-        except Exception:                      # pragma: no cover - none given then
-            log.warning("no references could be chosen", exc_info=True)
-            return
-        for card in cards:
-            now_card = self.store.card(card["id"]) or card
-            checked = dict(now_card.get("checked_by") or {})
-            checked["references"] = picked.get(card["id"]) or []
-            self.store.update_card(card["id"], {"checked_by": checked})
-        self._note("references chosen", cards=len(cards), candidates=len(found),
-                   proposed=sum(len(one) for one in proposed.values()),
-                   chosen=sum(len(one) for one in picked.values()),
-                   given={card_id: [one["path"] for one in mine]
-                          for card_id, mine in picked.items() if mine})
-
-    def _record_contract(self, draft: Dict[str, Any], reviews: List[Dict[str, Any]],
-                         approved: bool) -> None:
-        root, _cards = self._tree()
-        stamp = _now()
-        self.store.add_stage({
-            "task_id": self.unit["id"], "card_id": root["id"], "kind": "plan",
-            "medium": "", "summary": ("The contract, approved: " if approved else
-                                      "The contract, not approved: ")
-            + str(draft.get("goal") or "")[:1800],
-            "states": [], "began": stamp, "ended": stamp,
-            "work": {"decision": {"about": "what the work is to deliver",
-                                  "chose": str(draft.get("goal") or ""), "by": "agent",
-                                  "why": "the contract, approved by the reviewer"
-                                  if approved else "the reviewer did not approve it"}},
-            "evaluation": {"verdict": "approved" if approved else "not approved",
-                           "criteria": [], "words": [c.get("say", "") for c in
-                                                     (reviews[-1].get("comments") or [])
-                                                     ][:10] if reviews else []},
-            "notes": {"run": self.id, "contract": {k: v for k, v in draft.items()
-                                                   if k != "written_by"},
-                      "reviews": reviews},
-            "written_by": dict(draft.get("written_by") or {}, at=stamp)})
-
-    # -- A'. an amendment, by the user's words -------------------------------------------------
-    def _contract_now(self) -> Dict[str, Any]:
-        """The contract as it stands: as approved, with the deliverables the
-        tree has now - those added by an approved amendment of a round too -
-        and not those set aside."""
-        contract = dict(self.plan.get("contract") or {})
-        root, cards = self._tree()
-        contract["deliverables"] = [
-            {"card": card["id"], "title": card["title"], "statement": card["statement"]}
-            for card in cards.values()
-            if card.get("parent_id") == root["id"] and card["status"] != "set_aside"]
-        return contract
-
-    def _done_text(self, done: List[Dict[str, Any]]) -> str:
-        if not done:
-            return ""
-        return ("\nWHAT IS DONE SO FAR - cards accepted under the contract before:\n"
-                + "\n".join(f"  [{card['id']}] {card['title']} - {card['statement'][:300]}"
-                            for card in done[:40]) + "\n")
-
-    def _amended_contract(self, before: Dict[str, Any], draft: Dict[str, Any],
-                          words: str) -> Dict[str, Any]:
-        """The contract as the draft would make it - its deliverables by the
-        refs the draft gave them - with the user's words added, as said."""
-        known = {one["card"]: one for one in before.get("deliverables") or []}
-        listed = []
-        for one in draft.get("deliverables") or []:
-            if not isinstance(one, dict):
-                continue
-            ref = str(one.get("ref") or "")
-            listed.append({"card": ref,
-                           "title": str(one.get("title") or (known.get(ref) or {}).get("title")
-                                        or "")[:300],
-                           "statement": str(one.get("statement") or "")[:1500]})
-        promises = promises_of(draft.get("core_promises"))
-        return {**{k: v for k, v in before.items() if k not in ("deliverables",)},
-                **({"promises": promises} if promises else {}),
-                "goal": str(draft.get("goal") or "").strip()[:1500],
-                "scope": [str(one) for one in draft.get("scope") or []][:12],
-                "out_of_scope": [str(one) for one in draft.get("out_of_scope") or []][:12],
-                "deliverables": listed,
-                "instructions": [*[str(one) for one in before.get("instructions") or []],
-                                 words]}
-
-    def _amend(self) -> bool:
-        """THE CONTRACT AMENDED BY THE USER'S NEW WORDS, before any more work
-        on this line: drafted by the work agent from the contract as it
-        stands, the words verbatim and where the work is; checked by the
-        reviewer - does it follow the words, all of them and only them, and
-        is everything they do not touch as it was - approved or sent back, at
-        most as often as the contract itself; the user is not asked. Two
-        model calls when the first draft is approved (and the tools each
-        uses). What changed is shown clause by clause; the done cards the
-        reviewer names as no longer holding are opened again. Not approved,
-        the contract stays as it was and the run does no work on it."""
-        words = self.amend_words
-        self._stage("amendment", "The contract amended for this branch: the work agent "
-                    "drafts it from your words; the reviewer checks it")
-        before = self._contract_now()
-        root, cards = self._tree()
-        done = [card for card in cards.values()
-                if card["id"] != root["id"] and card["status"] == "done"]
-        done_text = self._done_text(done)
-        shown = {k: v for k, v in before.items()
-                 if k in ("goal", "scope", "out_of_scope", "instructions")}
-        shown["deliverables"] = [{"ref": one["card"], "title": one["title"],
-                                  "type": (cards.get(one["card"]) or {}).get("type", ""),
-                                  "statement": one["statement"]}
-                                 for one in before["deliverables"]]
-        messages = [{"role": "user", "content": self._brief() + "\n\n" + AMEND_CONTRACT.format(
-            words=words, done=done_text,
-            contract=_shown_whole(shown, indent=1))}]
-        draft = self._ask(self._system(), messages, self.tools, writing=False)
-        if not self._going():
-            return False
-        review = Review(self, self._contract_profile(words), self._reviewer_context(None))
-        reviews: List[Dict[str, Any]] = []
-        judged: Dict[str, Any] = {}
-        approved = False
-        # STEP 1, NO WEB, of the amended contract - as of the first one.
-        left_open = self._what_to_know(review, "THIS AMENDED CONTRACT", _shown_whole(
-            {k: v for k, v in draft.items() if k != "written_by"}), None)
-        for number in range(CONTRACT_REVIEWS):
-            last = number == CONTRACT_REVIEWS - 1
-            after = self._amended_contract(before, draft, words)
-            judged = review.ask((left_open if number == 0 else "") + REVIEW_AMENDMENT.format(
-                words=words, done=done_text,
-                before="\n".join(contract_lines(before)),
-                after=review.once(_shown_whole({k: v for k, v in draft.items()
-                                          if k != "written_by"}), SHOWN_ABOVE),
-                diff=_shown_whole(contract_diff(before, after)),
-                criteria=CRITERIA_SHAPE, note=CRITERIA_NOTE,
-                last=("\nThis is the LAST review: approve it, or it is not approved "
-                      "and the contract stays as it was." if last else "")))
-            reviews.append(dict(judged, at=_now(), on="the amendment", round=number + 1))
-            verdict = str(judged.get("verdict") or "").lower()
-            self._note("amendment reviewed", verdict=verdict,
-                       comments=[c.get("say") for c in judged.get("comments") or []
-                                 if isinstance(c, dict)][:6],
-                       reopen=[str(one.get("card") or "") for one in judged.get("reopen") or []
-                               if isinstance(one, dict)][:20])
-            if verdict.startswith("approve") and draft.get("goal"):
-                approved = True
-                break
-            if last or not self._going():
-                break
-            messages.append({"role": "user", "content": REVISE_CONTRACT.format(
-                review=json.dumps({k: judged.get(k) for k in ("comments", "change")},
-                                  ensure_ascii=False)[:6000])})
-            draft = self._ask(self._system(), messages, self.tools, writing=False)
-            if not self._going():
-                return False
-        if not approved:
-            self.stop_reason = self.stop_reason or "the amended contract was not approved"
-            self._record_amendment(words, draft, reviews, "", [], approved=False)
-            self._note("amendment not approved", words=words)
-            return False
-        after, reopened = self._apply_amendment(before, draft, judged, words, done, review)
-        self._answers_kept(judged, None)
-        diff = contract_diff(before, after)
-        self._record_amendment(words, draft, reviews, diff, reopened, approved=True)
-        self._note("contract amended", words=words, diff=diff,
-                   reopened=[one["title"] for one in reopened])
-        # Kept on the version saved now - the first of this line that holds it.
-        self._amended = {"words": list(after["instructions"]), "said": words, "diff": diff,
-                         "reopened": [one["title"] for one in reopened]}
-        if reopened:
-            self.plan["resumed_from"] = dict(self.plan.get("resumed_from") or {}, reopened=[
-                {"card": one["id"], "title": one["title"], "why": one["why"]}
-                for one in reopened])
-        # The work is judged again, against the amended contract.
-        if self.plan.get("phase") in ("final", "presenting", "done"):
-            self.plan["phase"] = "rounds"
-        self.owner.save(self)
-        # KEY POINT: the contract amended - named for what it added or
-        # dropped, else for the user's words.
-        had = {str(one.get("title") or "") for one in before.get("deliverables") or []}
-        has = {str(one.get("title") or "") for one in after.get("deliverables") or []}
-        added, dropped = sorted(has - had - {""}), sorted(had - has - {""})
-        title = (f"Amend contract: add {', '.join(added)}" if added else
-                 f"Amend contract: drop {', '.join(dropped)}" if dropped else
-                 f"Amend contract: {words}")
-        # A checkpoint: the user's new words, the contract amended by them.
-        self._set_checkpoint("the contract amended by your words", None)
-        made = self._version("amended", "The contract amended for this branch",
-                             message=commit_message(None, title, [
-                                 one.strip() for one in str(diff or "").splitlines()
-                                 if one.strip()][:6]))
-        self._set_checkpoint("the contract amended by your words", made)
-        return True
-
-    def _apply_amendment(self, before: Dict[str, Any], draft: Dict[str, Any],
-                         judged: Dict[str, Any], words: str, done: List[Dict[str, Any]]
-                         ,
-                         review: Optional["Review"] = None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        """The approved amendment, made so: the goal, each deliverable kept,
-        changed, added or dropped (set aside, not deleted - the other line
-        still has it), the criteria the reviewer wrote, the done cards it
-        named opened again, and the contract file written. Returns the
-        contract and the cards opened again."""
-        root, cards = self._tree()
-        goal = str(draft.get("goal") or "").strip()[:1500]
-        fields: Dict[str, Any] = {}
-        if goal != before.get("goal"):
-            fields["statement"] = goal
-        if root["status"] == "done":
-            fields["status"] = "working"
-        if fields:
-            self.store.update_card(root["id"], fields)
-        known = {one["card"] for one in before.get("deliverables") or []}
-        kept: Dict[str, Dict[str, Any]] = {}
-        added = []
-        for one in draft.get("deliverables") or []:
-            if not isinstance(one, dict):
-                continue
-            ref = str(one.get("ref") or "")
-            card = cards.get(ref) if ref in known else None
-            if card is None:
-                added.append(dict(one, parent="root"))
-                continue
-            changed = {name: str(one.get(name))[:1500 if name == "statement" else 300]
-                       for name in ("title", "statement")
-                       if str(one.get(name) or "").strip() and str(one.get(name)) != card[name]}
-            if changed:
-                self.store.update_card(card["id"], changed)
-            kept[ref] = card
-        refs = self.writer._apply_cards(self.work_unit, {"cards": added}, root, cards,
-                                        draft.get("written_by") or {}) if added else {}
-        promises = promises_of(draft.get("core_promises")) or list(before.get("promises") or [])
-        drafted = [one for one in draft.get("deliverables") or [] if isinstance(one, dict)]
-        self._set_tiers({**kept, **refs}, drafted, promises)
-        for ref in known - set(kept):
-            self.store.update_card(ref, {"status": "set_aside", "status_why":
-                                         "dropped by the contract amended for this branch"})
-        # The criteria of what is new or changed, as the reviewer wrote them.
-        by_ref = {**kept, **refs}
-        for said in judged.get("deliverables") or []:
-            if not isinstance(said, dict):
-                continue
-            card = by_ref.get(str(said.get("ref") or ""))
-            criteria = self._criteria(said.get("criteria"))
-            if card is not None and criteria:
-                self._set_criteria(card, criteria, str(said.get("approach") or ""))
-        self._pick_references(list(refs.values()), review)
-        # Done work that no longer holds, opened again - and what it is part
-        # of, which cannot be done while it is not.
-        done_by_id = {card["id"]: card for card in done}
-        reopened = []
-        for one in judged.get("reopen") or []:
-            if not isinstance(one, dict):
-                continue
-            card = done_by_id.pop(str(one.get("card") or ""), None)
-            if card is None or (card["id"] in known and card["id"] not in kept):
-                continue            # not done, or dropped from this line
-            why = str(one.get("why") or "")[:400]
-            self.store.update_card(card["id"], {
-                "status": "open", "status_why": f"opened again by the amended contract: {why}"})
-            reopened.append({"id": card["id"], "title": card["title"], "why": why})
-            # NOT AGAINST THE NATURES: it is the reviewer that opened it
-            # again, and only what the user does themselves moves how sure
-            # a nature is (heartbeat/lessons).
-            parent = cards.get(card.get("parent_id") or "")
-            while parent is not None and parent["id"] != root["id"]:
-                if parent["status"] == "done":
-                    self.store.update_card(parent["id"], {"status": "working"})
-                parent = cards.get(parent.get("parent_id") or "")
-        after = self._amended_contract(before, draft, words)
-        after["deliverables"] = [
-            dict(one, card=(by_ref.get(one["card"]) or {}).get("id", one["card"]))
-            for one in after["deliverables"]]
-        contract = dict(self.plan.get("contract") or {}, goal=after["goal"],
-                        scope=after["scope"], out_of_scope=after["out_of_scope"],
-                        **({"promises": promises} if promises else {}),
-                        deliverables=after["deliverables"],
-                        instructions=after["instructions"], amended_at=_now())
-        self.plan["contract"] = contract
-        self.runtime.write_text(str(self.contract_path.relative_to(self.folder)),
-                                json.dumps(contract, ensure_ascii=False, indent=2))
-        return contract, reopened
-
-    def _record_amendment(self, words: str, draft: Dict[str, Any],
-                          reviews: List[Dict[str, Any]], diff: str,
-                          reopened: List[Dict[str, Any]], approved: bool) -> None:
-        """The amendment, kept in the work's tree - so on this line only: the
-        user's words as their decision, and what the contract became."""
-        root, _cards = self._tree()
-        stamp = _now()
-        self.store.add_stage({
-            "task_id": self.unit["id"], "card_id": root["id"], "kind": "plan",
-            "medium": "", "summary": ("The contract amended for this branch, by the "
-                                      "user's words: " if approved else
-                                      "An amendment of the contract, not approved: ")
-            + words[:1800],
-            "states": [], "began": stamp, "ended": stamp,
-            "work": {"input": [{"what": words, "from": "user"}],
-                     "decision": {"about": "what this branch of the work is to deliver",
-                                  "chose": words, "by": "user",
-                                  "why": "the user's words when they continued the work"}},
-            "evaluation": {"verdict": "approved" if approved else "not approved",
-                           "criteria": [], "words": [c.get("say", "") for c in
-                                                     (reviews[-1].get("comments") or [])
-                                                     if isinstance(c, dict)][:10]
-                           if reviews else []},
-            "notes": {"run": self.id, "amendment": {
-                "words": words, "diff": diff, "reopened": reopened,
-                "contract": {k: v for k, v in draft.items() if k != "written_by"}},
-                "reviews": reviews},
-            "written_by": dict(draft.get("written_by") or {}, at=stamp)})
-
-    # -- B. rounds --------------------------------------------------------------------------------
-    def _work(self) -> str:
-        """Rounds until the goal is met, then the final review and its fixes.
-        Returns how the work ended: complete, paused, stalled, blocked or
-        stop."""
-        while True:
-            phase = self.plan.get("phase")
-            if phase in ("presenting", "done"):
-                return "complete"
-            # SAFE POINT: between rounds.
-            self._hold("between rounds")
-            if not self._going():
-                return "paused"
-            if phase == "rounds":
-                outcome = self._round()
-                if outcome == "complete":
-                    self.plan["phase"] = "final"
-                elif outcome != "next":
-                    return outcome
-            elif phase == "final":
-                final = self._final()
-                if final == "clean":
-                    if self._checks_on():
-                        self.plan["phase"] = "checks"
-                        continue
-                    self.plan["phase"] = "presenting"
-                    return "complete"
-                if final == "unmet":
-                    return "stalled"
-                if not self._going():
-                    return "paused"
-                outcome = self._round(fix=(self.plan.get("final_review") or {}).get("to_fix"))
-                if outcome not in ("next", "complete"):
-                    return outcome
-            elif phase == "checks":
-                # THE TWO FINAL CHECKS - quality and privacy - each on its own:
-                # both must pass. What they found is fixed in a round, and
-                # both look again; one still failing after its rounds of
-                # fixes ends the run saying which.
-                checked, findings = self._final_checks()
-                if checked == "passed":
-                    self.plan["phase"] = "presenting"
-                    return "complete"
-                if checked == "failed":
-                    return "check failed"
-                if not self._going():
-                    return "paused"
-                outcome = self._round(fix=findings)
-                if outcome not in ("next", "complete"):
-                    return outcome
-            else:
-                return "paused"
-
-    def _write_criteria(self) -> None:
-        """Cards opened since the last round get their criteria - written by
-        the reviewer, from the experience retrieved for each."""
-        self._wait_ahead()
-        root, cards = self._tree()
-        waiting = [card for card in self._open(cards, root)
-                   if not (card.get("checked_by") or {}).get("criteria")]
-        for card in waiting[:CRITERIA_PER_ROUND]:
-            if not self._going():
-                return
-            self._ahead_still_holds(card)
-            review = Review(self, self._card_profile(card, {}), self._reviewer_context(card),
-                            same_as=f"criteria:{card.get('id', '')}")
-            shown = _card_shown(card)
-            # STEP 1, NO WEB - then the criteria, the web too.
-            left_open = self._what_to_know(review, "THIS CARD", shown, card)
-            if not self._going():
-                return
-            said = review.ask(left_open + REVIEW_CARD.format(
-                card=review.once(shown, SHOWN_ABOVE), criteria=CRITERIA_SHAPE,
-                note=CRITERIA_NOTE))
-            self._answers_kept(said, card)
-            criteria = self._criteria(said.get("criteria"))
-            if criteria:
-                self._set_criteria(card, criteria, str(said.get("approach") or ""))
-                self._note("criteria written", card=card["title"], count=len(criteria))
-
-    def _round(self, fix: Optional[List[Dict[str, Any]]] = None) -> str:
-        number = int(self.plan.get("round") or 0) + 1
-        self._round_writes = set()
-        self._stage(f"round {number}", f"Round {number}" + (
-            " - fixing what the final review found" if fix else ""))
-        self._write_criteria()
-        if not self._going():
-            return "paused"
-        parts = [self._brief()]
-        findings = self._last_findings()
-        if findings:
-            parts.append("WHAT THE REVIEWER SAID OF THE LAST ROUND:\n" + findings)
-        todo = self.plan.pop("resumed_from", None)
-        if todo:
-            parts.append("THE RUN WAS PAUSED; ITS TO-DO LIST - START FROM HERE:\n"
-                         + _plain(json.dumps(todo, ensure_ascii=False))[:6000])
-        midway = self.plan.pop("resumed_mid_round", None)
-        if isinstance(midway, dict) and int(midway.get("round") or 0) == number:
-            parts.append(MIDWAY.format(
-                tools=int(midway.get("tools") or 0),
-                did="\n".join(f"  - {one}" for one in midway.get("did") or []) or "  (nothing)"))
-        # Gone on from a progress point after a handover: its note too.
-        handed = self.plan.pop("handover", None)
-        if not (isinstance(handed, dict) and int(handed.get("round") or 0) == number):
-            handed = None
-        if int(self.plan.get("stalls") or 0) >= STEP_BACK_AT:
-            parts.append(STEP_BACK)
-        if fix:
-            parts.append(FIX_FINDINGS.format(findings="\n".join(
-                f"  - ({one.get('severity', '')}) {_plain(one.get('say', ''))}"
-                f"{' - ' + one['file'] if one.get('file') else ''}" for one in fix)))
-        parts.append(WORK_ROUND)
-        messages = [{"role": "user", "content": "\n\n".join(
-            parts[:-1] + ([self._handed_over(handed)] if handed else []) + parts[-1:])}]
-        self._round_log_from = len(self.log)
-        # Where the round began, kept until it is recorded - through its
-        # review too: closed then, its point still knows what it did.
-        self._round_log_start = self._round_log_from
-        try:
-            summary = self._builder(number, parts, messages, handed)
-            if summary.get("interrupted"):
-                self._interrupted(number, summary)
-                return "paused"
-            if not summary and not self._going():
-                return "paused"
-            problems = self._gate(summary)
-            tries = 0
-            while problems and tries < GATE_RETRIES and self._going():
-                tries += 1
-                self._note("checks failed", round=number, problems=problems[:8])
-                gate = GATE.format(problems="\n".join(f"  - {one}" for one in problems))
-                messages.append({"role": "user", "content": gate})
-                summary = self._builder(number, parts, messages,
-                                        self.plan.get("handover"), then=gate)
-                if summary.get("interrupted"):
-                    self._interrupted(number, summary)
-                    return "paused"
-                problems = self._gate(summary)
-        finally:
-            # The work agent's part of the round is over: no point in the
-            # middle of the review.
-            self._round_log_from = None
-            self.plan.pop("handover", None)
-        root, cards = self._tree()
-        refs = self._apply_parts(summary, root, cards)
-        card = self._card_named(summary.get("card"), refs, cards) or root
-        if problems:
-            self._record_round(card, number, summary, problems, {}, full=False)
-            return self._after_stall(number)
-        claims = len([one for one in summary.get("claims") or [] if isinstance(one, dict)])
-        self._event("run", "gate", f"Round {number}: the summary passed the checks - "
-                    f"{claims} claim{'s' if claims != 1 else ''}, each with evidence that "
-                    "exists; the contract untouched", ok=True)
-        message = commit_message(
-            summary, summary.get("result") or summary.get("objective") or card["title"],
-            [one.get("claim") for one in summary.get("claims") or []
-             if isinstance(one, dict)])
-        self._criteria_ahead()
-        review = Review(self, self._card_profile(card, summary),
-                        self._reviewer_context(card, recent=True),
-                        same_as=f"round:{card.get('id', '')}")
-        holding_before = set(self._unmet())
-        asks = self._builder_questions(summary, review)
-        judged = review.ask(asks + REVIEW_ROUND.format(
-            summary=json.dumps({k: v for k, v in summary.items() if k != "written_by"},
-                               ensure_ascii=False)[:14000],
-            hints=self._full_review_hints(card, summary, number),
-            needs_user=NEEDS_USER, for_user=FOR_USER_NOTE))
-        self.plan["findings"] = judged
-        self.plan.pop("answers", None)
-        self._answers_kept(judged, card)
-        self._judge_promises(judged, number)
-        self._for_user(judged, f"round {number}")
-        self._apply_review(card, number, summary, judged, root)
-        asked = judged.get("full_review") if isinstance(judged.get("full_review"), dict) else {}
-        self._record_round(card, number, summary, [], judged, full=False)
-        self._note("round reviewed", round=number, card=card["title"],
-                   progress=judged.get("progress"),
-                   findings=[f.get("say") for f in judged.get("findings") or []][:6])
-        progress = str(judged.get("progress") or "").lower()
-        # A CARD DONE IS A VERSION (the user, 2026-10-29) - and the only
-        # place a full review is made before the end, as the reviewer asks:
-        # everything since the last one; passed, the version is its, and
-        # the next checkpoint. Asked without a card done, none is made; the
-        # work is fully reviewed at the end in any case (`_final`).
-        done_now = _yes(judged.get("card_done")) and card["id"] != root["id"]
-        full: Optional[Dict[str, Any]] = None
-        if done_now and _yes(asked.get("now")) and self._going():
-            full = self._full_review(review, number, card, message,
-                                     str(asked.get("why") or ""),
-                                     newly_holding=holding_before - set(self._unmet()),
-                                     progress=progress)
-        elif _yes(asked.get("now")):
-            self._note("full review not made", round=number,
-                       why="asked without a card done: a full review is made at a version")
-        # Checked by this round's review of it, not by a full review: the
-        # way back to each card, between the full reviews - not one the full
-        # review just opened again.
-        kept: Optional[Dict[str, Any]] = None
-        if done_now and not (full is not None and (
-                full.get("passed") or card.get("title") in (full.get("reopened") or []))):
-            kept = self._version("card", f"Round {number}: {card.get('title', '')} done",
-                                 message=message, round=number,
-                                 progress=progress or "advanced", card=card["id"])
-        # A RESUME POINT after a round that advanced - not after one just
-        # saved as a version (the user, 2026-10-24).
-        if progress == "advanced" and kept is None \
-                and not (full is not None and full.get("passed")):
-            self._resume_point(number, card)
-        # COMPLETE WHEN THE CORE CARDS ARE DONE: the core promises are tried
-        # for real at the end, once (`_final`), not in each round.
-        left = self._core_left()
-        if judged.get("complete") and left:
-            judged["complete"] = False
-            self._note("not complete", round=number,
-                       why=f"core cards not done yet: {', '.join(left[:6])}")
-        if full is not None and not full.get("passed"):
-            judged["complete"] = False
-        if full is not None and _yes(full.get("stop")):
-            self.stop_reason = "the reviewer ended it at a full review"
-            return "stop"
-        if judged.get("complete") and not fix:
-            self.plan["stalls"] = 0
-            return "complete"
-        # PAUSED FOR THE USER'S ANSWER (the user, 2026-11-24: "可以"): a question of its own open, and a round that wrote
-        # nothing or did not move - no more rounds until they answer. (Without one, STALLS_TO_STOP rounds that do not
-        # move end it, as before - `_after_stall`.)
-        waiting = self._open_questions()
-        if waiting and (progress in ("stalled", "regressed") or not getattr(self, "_round_writes", None)):
-            return self._paused_for_answer(waiting, "its last round made no progress")
-        if self._waits_left() and (self._all_waiting() or progress in ("stalled", "regressed")):
-            return self._paused_for_wait("every to-do of it waits" if self._all_waiting()
-                                         else "nothing more to do but wait")
-        if progress in ("stalled", "regressed"):
-            return self._after_stall(number)
-        self.plan["stalls"] = 0
-        if self._all_blocked():
-            return "blocked"
-        return "next"
-
+    # -- the final checks -------------------------------------------------------------------------
+    # (The contract, its core promises and tiers, its amendments, the rounds and their reviews, the full and the final
+    # review and the deck went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
     def _at_once(self, asks: List[Callable[[], Any]]) -> List[Any]:
-        """THE REVIEWER'S CHECKS THAT DO NOT DEPEND ON ONE ANOTHER, SIDE BY
+        """THE CHECKS THAT DO NOT DEPEND ON ONE ANOTHER, SIDE BY
         SIDE (the user, 2026-10-28) - each its own context, at most
         CHECKS_SIDE_BY_SIDE at once, one at a time while the computer is busy
         (parallel.machine_busy). Not merged: each is the call it was. What
@@ -11498,75 +7581,8 @@ class Run:
             raise failed
         return results
 
-    def _builder(self, number: int, parts: List[str], messages: List[Dict[str, Any]],
-                 handed: Optional[Dict[str, Any]], then: str = "") -> Dict[str, Any]:
-        """THE WORK AGENT'S PART OF A ROUND, IN CALLS THAT STAY SHORT (the
-        user, 2026-10-28): a call at its cap (CALL_MOST_STEPS tool steps,
-        CALL_MOST_MINUTES minutes) writes a handover note, and a FRESH call
-        goes on from it - the brief as it is now, the note, the files the
-        round wrote, and `then` (a gate's problems) - its messages in place
-        of the last's. Past HANDOVERS_PER_ROUND, the last call is let finish.
-        The note is kept in the plan: a progress point holds it, and a round
-        gone on from that point goes on from it."""
-        calls = int((handed or {}).get("calls") or 0)
-        while True:
-            summary = self._ask(
-                self._system(), messages, self.tools, writing=True, rounds=WORK_TOOL_ROUNDS,
-                pause=PAUSE, cap=(CALL_MOST_STEPS, CALL_MOST_MINUTES)
-                if calls < HANDOVERS_PER_ROUND else None)
-            note = summary.get("handover") if isinstance(summary, dict) else None
-            if summary.get("interrupted") or not isinstance(note, dict) \
-                    or not self._going():
-                return summary
-            calls += 1
-            measured = dict(getattr(_MEASURED, "last", None) or {})
-            handed = {"round": number, "calls": calls, "note": note,
-                      "written": sorted(getattr(self, "_round_writes", set()))[:80]}
-            self.plan["handover"] = handed
-            self._note("builder call handed over", round=number, call=calls,
-                       steps=measured.get("steps"), minutes=measured.get("minutes"),
-                       model_minutes=measured.get("model_minutes"),
-                       tool_minutes=measured.get("tool_minutes"),
-                       next=[_clip(str(one), 160) for one in note.get("next") or []][:3])
-            self._event("worker", "handover",
-                        f"Round {number}: call {calls} handed over after "
-                        f"{measured.get('steps', '?')} tool steps, "
-                        f"{measured.get('minutes', '?')} min ({measured.get('model_minutes', '?')} "
-                        f"of the model's own, {measured.get('tool_minutes', '?')} running tools) "
-                        "- a fresh call goes on from its note",
-                        full=json.dumps(note, ensure_ascii=False, indent=1))
-            fresh = [self._brief()] + parts[1:-1] + [self._handed_over(handed)] + parts[-1:]
-            messages[:] = [{"role": "user", "content": "\n\n".join(
-                fresh + ([then] if then else []))}]
-
-    def _handed_over(self, handed: Dict[str, Any]) -> str:
-        note = handed.get("note") if isinstance(handed.get("note"), dict) else {}
-        return HANDED_OVER.format(
-            calls=int(handed.get("calls") or 0) + 1,
-            note=_plain(json.dumps(note, ensure_ascii=False, indent=1))[:12000],
-            files=", ".join(handed.get("written") or []) or "(none yet)")
-
-    # -- the full review and the checkpoints -------------------------------------------
-    def _checkpoint(self) -> Dict[str, Any]:
-        """THE LAST CHECKPOINT: the contract approved or amended, or the last
-        full review passed - the round it came after, what it was, its
-        version. A version is a checkpoint, and only a checkpoint (the
-        user's decision, 2026-10-18): a run cut off goes back to the last."""
-        kept = self.plan.get("checkpoint")
-        return kept if isinstance(kept, dict) else {"round": 0, "label": "the start"}
-
-    def _set_checkpoint(self, label: str, made: Optional[Dict[str, Any]],
-                        after_round: Optional[int] = None) -> None:
-        # A checkpoint holds the work as it is: the next progress point is
-        # ten minutes of work from here.
-        self._point_minutes = self._minutes()
-        self.plan["checkpoint"] = {
-            "round": int(self.plan.get("round") or 0) if after_round is None else after_round,
-            "label": label, "at": _now(),
-            **({"version": made.get("id", "")} if isinstance(made, dict) else {})}
-
     def _environments_note(self) -> str:
-        """THE INSTALLED ENVIRONMENTS IN THE WORK'S FOLDER, for a reviewer:
+        """THE INSTALLED ENVIRONMENTS IN THE WORK'S FOLDER, for a check:
         left out of every file list, and said to be there - each judged as
         to whether it belongs in what the work delivers (environments.py)."""
         from .environments import said
@@ -11574,657 +7590,9 @@ class Run:
         note = said(environments_of(self.folder, self.id))
         return "\n\n" + note if note else ""
 
-    def _files_since(self, version_id: str) -> Dict[str, Any]:
-        """The work's files changed since that version: added, modified,
-        deleted - by content - as a version lists its own."""
-        from .versions import work_files
-        try:
-            before = (self.versions.manifest(version_id).get("files") or {}) \
-                if version_id else {}
-        except VersionError:
-            before = {}
-        found, _skipped = work_files(self.folder, self.id)
-        now = {relative: {"sha": sha_of_file(whole)} for relative, whole in found.items()}
-        return file_changes(before, now, FULL_REVIEW_FILES_LISTED)
-
-    def _rounds_since(self) -> List[Dict[str, Any]]:
-        since = int(self._checkpoint().get("round") or 0)
-        return [one for one in self.plan.get("rounds") or []
-                if isinstance(one, dict) and int(one.get("n") or 0) > since]
-
-    def _full_review_hints(self, card: Dict[str, Any], summary: Dict[str, Any],
-                           number: int) -> str:
-        """What the application can tell of where the work stands, for the
-        reviewer to decide on a full review by - hints, not the decision."""
-        since = self._checkpoint()
-        rounds = self._rounds_since()
-        lines = [f"  - the last checkpoint: {since.get('label', 'the start')}; "
-                 f"{len(rounds) + 1} round{'s' if rounds else ''} since, this one included"]
-        if _yes(summary.get("complete")):
-            lines.append("  - the work agent says the whole goal is met")
-        elif not summary.get("open") and card.get("title"):
-            lines.append(f"  - the work agent says nothing is left on {card['title']}")
-        left = self._core_left()
-        lines.append("  - core cards not done yet: " + ("; ".join(left[:8]) if left else "none"))
-        root, cards = self._tree()
-        touched = {str(one.get("card_id") or "") for one in rounds}
-        done = [one["title"] for one in cards.values()
-                if one["id"] in touched and one["status"] == "done"
-                and one.get("parent_id") == root["id"]]
-        if done:
-            lines.append("  - deliverables done since the checkpoint: " + "; ".join(done[:8]))
-        return FULL_REVIEW_HINTS.format(lines="\n".join(lines))
-
-    def _full_review(self, review: "Review", number: int, card: Dict[str, Any],
-                     message: Dict[str, Any], why: str,
-                     newly_holding: Optional[set] = None,
-                     progress: str = "", final: Optional[Dict[str, Any]] = None
-                     ) -> Dict[str, Any]:
-        """THE FULL REVIEW the reviewer asked for: every card touched since
-        the last checkpoint against its criteria, every core promise tried
-        again, done cards that no longer hold opened again - in one answer
-        with room for it, or, past FULL_REVIEW_CARDS_AT_ONCE cards, one a
-        card and one that concludes. Passed, it is the next checkpoint."""
-        since = self._checkpoint()
-        rounds = self._rounds_since()
-        again = self.plan.get("final_full_round") if final is not None else None
-        if again is not None:
-            # The end reached again after fixes: what was done since the last.
-            rounds = [one for one in self.plan.get("rounds") or []
-                      if isinstance(one, dict) and int(one.get("n") or 0) > int(again)]
-            since = dict(since, label=f"the final full review after round {again}")
-        root, cards = self._tree()
-        touched: List[str] = []
-        for one in rounds:
-            name = str(one.get("card_id") or "")
-            if name in cards and name != root["id"] and name not in touched:
-                touched.append(name)
-        if card.get("id") in cards and card["id"] != root["id"] and card["id"] not in touched:
-            touched.append(card["id"])
-        changed = self._files_since(str(since.get("version") or ""))
-        counts = changed.get("counts") or {}
-        files = "\n".join(
-            [f"  {kind}: " + ", ".join(changed.get(kind) or []) +
-             (f" (and {counts.get(kind, 0) - len(changed.get(kind) or [])} more)"
-              if counts.get(kind, 0) > len(changed.get(kind) or []) else "")
-             for kind in ("added", "modified", "deleted") if changed.get(kind)]) or "  none"
-        files += self._environments_note()
-        earlier = [one for one in cards.values() if one["status"] == "done"
-                   and one["id"] not in touched and one["id"] != root["id"]]
-        head = dict(
-            why=why or "a milestone", since=since.get("label", "the start"),
-            rounds="\n".join(f"  {one.get('n')}. {one.get('card', '')}: "
-                             f"{_clip(one.get('objective') or '', 160)} - "
-                             f"{_clip(one.get('result') or '', 160)} "
-                             f"({one.get('progress', '')})"
-                             for one in rounds[-FULL_REVIEW_ROUNDS_LISTED:]) or "  (this one)",
-            files=files,
-            earlier="\n".join(f"  [{one['id']}] {one['title']}" for one in earlier[:30])
-            or "  none")
-        self._event("reviewer", "full review",
-                    f"Full review after round {number}: {len(touched)} card"
-                    f"{'s' if len(touched) != 1 else ''} since {head['since']}"
-                    + (f" - {_clip(why, 120)}" if why else ""))
-
-        def shown(name: str) -> str:
-            one = cards[name]
-            checked = one.get("checked_by") or {}
-            return json.dumps({"id": one["id"], "title": one["title"],
-                               "statement": one["statement"], "status": one["status"],
-                               "criteria": [c.get("text") for c in checked.get("criteria") or []
-                                            if isinstance(c, dict)]}, ensure_ascii=False)
-
-        if final is not None:
-            # THE WHOLE WORK RUN ONCE: the tester's run stands for the
-            # promises - none is run again whole.
-            head["why"] = head["why"] + "\n\n" + TESTED_AT_THE_END.format(
-                tested=json.dumps(final, ensure_ascii=False)[:8000] if final
-                else "(the contract makes no core promise)")
-        if len(touched) <= FULL_REVIEW_CARDS_AT_ONCE:
-            said = review.ask(FULL_REVIEW_ASK.format(**head, what=FULL_REVIEW_WHOLE.format()),
-                              rounds=FULL_REVIEW_TOOL_ROUNDS)
-        else:
-            # THE CARDS' OWN CALLS SIDE BY SIDE (the user, 2026-10-28) - each
-            # was a call of its own, one after another; now each in a context
-            # made from the review's, all at once. The call that concludes
-            # comes after them all, given their answers: no call split, none
-            # merged.
-            def check(name: str, side: "Review") -> Callable[[], Dict[str, Any]]:
-                ask = FULL_REVIEW_CARD.format(
-                    card=shown(name), card_id=name, beside=BESIDE.format(
-                        folder=self.checks_folder / f"full-review-{number}" / name))
-                return lambda: side.ask(FULL_REVIEW_ASK.format(**head, what=ask))
-            # Each made from the review before any is asked: none sees another.
-            asks = [check(name, review.beside()) for name in touched]
-            checked, reopen, findings, answered = [], [], [], []
-            for name, one in zip(touched, self._at_once(asks) if self._going() else []):
-                one = one if isinstance(one, dict) else {}
-                checked.append({"card": name, "holds": str(one.get("holds") or ""),
-                                "why": str(one.get("why") or "")})
-                if _yes(one.get("reopen")):
-                    reopen.append({"card": name, "why": str(one.get("why") or "")})
-                found = [f for f in one.get("findings") or [] if isinstance(f, dict)]
-                findings += found
-                answered.append(dict(checked[-1], reopen=_yes(one.get("reopen")),
-                                     findings=[_clip(f.get("say"), 300) for f in found]))
-            answers = "\n".join(f"  {json.dumps(one, ensure_ascii=False)}"
-                                 for one in answered) or "  (none came back)"
-            said = review.ask(FULL_REVIEW_ASK.format(**head, what=FULL_REVIEW_CONCLUDE.format(
-                answers=answers))) if self._going() else {}
-            said = dict(said, cards=checked,
-                        reopen=reopen + [one for one in said.get("reopen") or []
-                                         if isinstance(one, dict)],
-                        findings=findings + [f for f in said.get("findings") or []
-                                             if isinstance(f, dict)])
-        if final is None:
-            self._judge_promises(said, number)
-        else:
-            # At the end the tester's run stands for each promise it tried:
-            # the review's word only on one the tester did not.
-            tried = {str(one.get("id") or "") for one in final.get("promises") or []
-                     if isinstance(one, dict)}
-            self._judge_promises({"promises": [
-                one for one in said.get("promises") or []
-                if isinstance(one, dict) and str(one.get("id") or "") not in tried]}, number)
-        reopened = []
-        _root, cards = self._tree()
-        for one in said.get("reopen") or []:
-            if not isinstance(one, dict):
-                continue
-            target = cards.get(str(one.get("card") or ""))
-            if target is not None and target["status"] == "done" and target["id"] != root["id"]:
-                self.store.update_card(target["id"], {
-                    "status": "open", "status_why": _clip(
-                        f"opened again by the full review after round {number}: "
-                        f"{one.get('why') or ''}", 500)})
-                reopened.append(target["title"])
-        findings = [f for f in said.get("findings") or [] if isinstance(f, dict)]
-        if findings:
-            # What the builder is told next round, beside the round's own.
-            before = (self.plan.get("findings") or {}).get("findings") or []
-            self.plan["findings"] = dict(self.plan.get("findings") or {},
-                                         findings=[*before, *findings][:20])
-        promises = [one for one in said.get("promises") or [] if isinstance(one, dict)]
-        passed = (_yes(said.get("passed")) and not reopened
-                  and not any(str(one.get("holds") or "") == "no" for one in promises)
-                  and not any(str(one.get("holds") or "") == "no"
-                              for one in said.get("cards") or [] if isinstance(one, dict))
-                  and not any(str(f.get("type") or "") == "blocking" for f in findings))
-        self.plan.setdefault("full_reviews", []).append({
-            "round": number, "why": _clip(why, 300), "since": since.get("label", ""),
-            "cards": len(touched), "passed": passed, "reopened": reopened,
-            "newly_holding": sorted(newly_holding or []), "at": _now()})
-        self._note("full review", round=number, passed=passed, cards=len(touched),
-                   reopened=reopened, findings=[f.get("say") for f in findings][:6])
-        if passed and final is not None:
-            # The final full review passed: no version of its own - the run's
-            # last one, the work done, comes next - and the checkpoint stays.
-            pass
-        elif passed:
-            # KEY POINT: a checkpoint - everything since the last one checked
-            # and holding.
-            self._set_checkpoint(f"the full review after round {number}", None, number)
-            made = self._version("full review",
-                                 f"Round {number} (full review): {card.get('title', '')}"
-                                 f" - {progress or 'checked'}",
-                                 message=message, round=number,
-                                 progress=progress or "checked", full_review=True)
-            self._set_checkpoint(f"the full review after round {number}", made, number)
-        self.owner.save(self)
-        if final is not None:
-            # A FIX AND THEN THE END AGAIN: only what was done since is checked.
-            self.plan["final_full_round"] = number
-        return {"passed": passed, "stop": said.get("stop"), "reopened": reopened,
-                "findings": findings}
-
-    def _after_stall(self, number: int) -> str:
-        self.plan["stalls"] = int(self.plan.get("stalls") or 0) + 1
-        if self.plan["stalls"] >= STALLS_TO_STOP:
-            self.stop_reason = f"{STALLS_TO_STOP} rounds in a row without progress"
-            return "stalled"
-        return "blocked" if self._all_blocked() else "next"
-
-    def _all_blocked(self) -> bool:
-        """Every deliverable not done is set aside: nothing left to move."""
-        root, cards = self._tree()
-        deliverables = [one for one in cards.values() if one.get("parent_id") == root["id"]]
-        if not deliverables or not self.plan.get("blocked"):
-            return False
-        return all(one["status"] in ("done", "set_aside") for one in deliverables) \
-            and any(one["status"] == "set_aside" for one in deliverables)
-
-    def _card_named(self, said: Any, refs: Dict[str, Any],
-                    cards: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        name = str(said or "")
-        return refs.get(name) or cards.get(name)
-
     def _resolve(self, path: str) -> Path:
         target = Path(path).expanduser()
         return target if target.is_absolute() else self.folder / target
-
-    def _gate(self, summary: Dict[str, Any]) -> List[str]:
-        """The mechanical checks on a round's summary, before anyone reads
-        it: that there is one, that it names a card, that every claim has
-        evidence that exists - and that the contract is as approved."""
-        problems: List[str] = []
-        problems += self._contract_intact()
-        if not said_something(summary):
-            # Its bookkeeping alone is no summary (2026-11-07); cut off, it is said why.
-            return problems + [("your answer stopped at the output limit: return the round "
-                                "JSON object, shorter" if self._last_cut else
-                                "no summary came back: return the round JSON object")]
-        root, cards = self._tree()
-        made = {str(one.get("ref") or "") for one in summary.get("cards") or []
-                if isinstance(one, dict)}
-        name = str(summary.get("card") or "")
-        blocked = summary.get("blocked") if isinstance(summary.get("blocked"), dict) else {}
-        if not name or (name not in cards and name not in made):
-            problems.append(f"\"card\" must be the id of a card in the tree, not {name!r}")
-        if blocked and not str(blocked.get("missing") or "").strip():
-            problems.append("\"blocked\" must say what is missing")
-        unmet = self._core_left()
-        if unmet and (name in cards or name in made):
-            if name in cards:
-                tier = self._tier_of(cards[name], cards)
-            else:
-                entry = next(one for one in summary.get("cards") or []
-                             if isinstance(one, dict) and str(one.get("ref") or "") == name)
-                tier = (tier_of(entry["tier"]) if entry.get("tier") else
-                        self._tier_of(cards.get(str(entry.get("parent") or "")), cards))
-            if tier == "polish":
-                problems.append(f"card {name} is polish, and the core cards "
-                                f"{'; '.join(unmet[:6])} are not done yet: work on a core "
-                                "card - or the supporting work one needs - first")
-        claims = [one for one in summary.get("claims") or [] if isinstance(one, dict)]
-        if not claims and not blocked:
-            problems.append("no claims: say what is now true, each with evidence")
-        for number, claim in enumerate(claims, start=1):
-            evidence = [one for one in claim.get("evidence") or [] if isinstance(one, dict)]
-            if not evidence:
-                problems.append(f"claim {number} has no evidence")
-            for one in evidence:
-                if one.get("path"):
-                    from ...runtime.filesystem import is_app_code, is_closed, is_sealed
-                    if is_sealed(self._resolve(str(one["path"])), self.runtime.policy):
-                        problems.append(f"claim {number}: {one['path']} is in a "
-                                        "folder closed to this work, which it may not read")
-                    elif is_app_code(self._resolve(str(one["path"])), self.runtime.policy) \
-                            or is_closed(self._resolve(str(one["path"])), self.runtime.policy):
-                        problems.append(f"claim {number}: {one['path']} is where no "
-                                        "agent may read - the application's own code, "
-                                        "or the run logs")
-                    elif not self._resolve(str(one["path"])).exists():
-                        problems.append(f"claim {number}: {one['path']} does not exist")
-                elif one.get("command"):
-                    if not str(one.get("output") or "").strip():
-                        problems.append(f"claim {number}: the output of "
-                                        f"{one['command']!r} is missing")
-                else:
-                    problems.append(f"claim {number}: evidence is a path or a command "
-                                    "with its output")
-        return problems
-
-    def _contract_intact(self) -> List[str]:
-        """The contract file is the approved one - and if code changed it,
-        it is put back."""
-        contract = self.plan.get("contract")
-        if not contract:
-            return []
-        approved = json.dumps(contract, ensure_ascii=False, indent=2)
-        try:
-            now = self.contract_path.read_text(encoding="utf-8")
-        except OSError:
-            now = ""
-        if now == approved:
-            return []
-        self.runtime.write_text(str(self.contract_path.relative_to(self.folder)), approved)
-        return ["the contract file was changed - it is locked, and was put back"]
-
-    def _apply_parts(self, summary: Dict[str, Any], root: Dict[str, Any],
-                     cards: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-        """The parts the round made, under their deliverables. A card asked
-        for directly under the root is a new deliverable: an amendment, held
-        for the reviewer."""
-        parts, asked = [], []
-        for one in summary.get("cards") or []:
-            if not isinstance(one, dict):
-                continue
-            parent = str(one.get("parent") or "root")
-            if parent in ("", "root", root["id"]):
-                asked.append(one)
-            else:
-                parts.append(one)
-        amend = summary.get("amend") if isinstance(summary.get("amend"), dict) else {}
-        held = [one for one in amend.get("deliverables") or [] if isinstance(one, dict)]
-        if asked or held:
-            summary["amend"] = {"deliverables": held + asked,
-                                "why": str(amend.get("why") or "")}
-        refs = self.writer._apply_cards(self.work_unit, {"cards": parts}, root, cards,
-                                        summary.get("written_by") or {}) if parts else {}
-        self._set_tiers(refs, [one for one in parts if one.get("tier")], [])
-        for changed in summary.get("cards_changed") or []:
-            if not isinstance(changed, dict):
-                continue
-            card = refs.get(str(changed.get("card") or "")) or cards.get(
-                str(changed.get("card") or ""))
-            # The agent may set aside its own parts; deliverables and the
-            # goal are the contract's.
-            if card is not None and card.get("parent_id") not in ("", root["id"]) \
-                    and str(changed.get("status") or "") == "set_aside":
-                self.store.update_card(card["id"], {
-                    "status": "set_aside", "status_why": str(changed.get("why") or "")[:500]})
-        return refs
-
-    def _apply_review(self, card: Dict[str, Any], number: int, summary: Dict[str, Any],
-                      judged: Dict[str, Any], root: Dict[str, Any]) -> None:
-        if _yes(judged.get("card_done")) and card["id"] != root["id"]:
-            self.store.update_card(card["id"], {"status": "done",
-                                                "status_why": "the reviewer accepted it"})
-        elif card["id"] != root["id"] and card["status"] == "open":
-            self.store.update_card(card["id"], {"status": "working"})
-        _root, cards = self._tree()
-        for finding in judged.get("findings") or []:
-            if not isinstance(finding, dict) or finding.get("type") != "queued":
-                continue
-            said = finding.get("card") if isinstance(finding.get("card"), dict) else {}
-            title = str(said.get("title") or finding.get("say") or "")[:300]
-            statement = str(said.get("statement") or finding.get("say") or "")
-            # A PART, UNDER A DELIVERABLE - never a deliverable of its own:
-            # one under the root is the contract's, added only as the user
-            # sees it (`_apply_expected`). Queued on the goal itself, it is
-            # one such - a polish deliverable, added, not the user's words.
-            if card["id"] == root["id"]:
-                self._apply_expected([{"need": statement or title, "kind": "nice",
-                                       "because": list(finding.get("because") or []),
-                                       "deliverable": {"title": title,
-                                                       "statement": statement}}],
-                                     "the reviewer", number)
-                continue
-            parent = card if card.get("parent_id") == root["id"] else (
-                cards.get(card.get("parent_id") or "") or card)
-            self.writer._apply_cards(self.work_unit, {"cards": [{
-                "parent": parent["id"], "title": title, "statement": statement,
-                "type": card.get("type") or "other",
-                "why": {"why": "queued by the reviewer", "from": "inferred"}}]},
-                root, cards, {"by": "reviewer"})
-        # WHAT THE WORK SHOWED THE USER WOULD NEED: the agent's, as the
-        # reviewer decided - added, not the user's words.
-        found = [one for one in summary.get("needs") or [] if isinstance(one, dict)]
-        verdicts = {int(one.get("n", -1)): one for one in judged.get("needs") or []
-                    if isinstance(one, dict) and str(one.get("n", "")).lstrip("-").isdigit()}
-        approved = []
-        for n, one in enumerate(found):
-            verdict = verdicts.get(n) or {}
-            if str(verdict.get("verdict") or "").lower().startswith("add"):
-                approved.append(dict(one, kind=verdict.get("kind") or one.get("kind"),
-                                     because=list(one.get("saw") or [])
-                                     if isinstance(one.get("saw"), list) else [one.get("saw")]
-                                     if one.get("saw") else []))
-        if approved:
-            self._apply_expected(approved, "the work agent", number)
-        amend = summary.get("amend") or {}
-        if amend.get("deliverables"):
-            verdict = str(judged.get("amendment") or "rejected").lower()
-            self.plan.setdefault("amendments", []).append({
-                "round": number, "deliverables": [one.get("title") for one in
-                                                  amend["deliverables"]],
-                "why": amend.get("why", ""), "verdict": verdict})
-            if verdict.startswith("approve"):
-                self.writer._apply_cards(self.work_unit, {"cards": [
-                    dict(one, parent="root") for one in amend["deliverables"]]},
-                    root, cards, summary.get("written_by") or {})
-                contract = self.plan.get("contract") or {}
-                contract.setdefault("amended", []).append(
-                    {"round": number, "added": [one.get("title") for one in
-                                                amend["deliverables"]]})
-                self.runtime.write_text(str(self.contract_path.relative_to(self.folder)),
-                                        json.dumps(contract, ensure_ascii=False, indent=2))
-        blocked = summary.get("blocked") if isinstance(summary.get("blocked"), dict) else {}
-        if blocked and judged.get("blocked_confirmed"):
-            target = cards.get(str(blocked.get("card") or "")) or card
-            if target["id"] != root["id"]:
-                self.store.update_card(target["id"], {
-                    "status": "set_aside",
-                    "status_why": f"blocked: {blocked.get('missing', '')}"[:500]})
-                self.plan.setdefault("blocked", []).append({
-                    "card": target["id"], "title": target["title"],
-                    "missing": str(blocked.get("missing") or ""), "round": number})
-        support = {int(one.get("n", -1)): one for one in judged.get("decisions") or []
-                   if isinstance(one, dict) and str(one.get("n", "")).lstrip("-").isdigit()}
-        for n, decision in enumerate(summary.get("decisions") or []):
-            if not isinstance(decision, dict):
-                continue
-            backed = support.get(n) or {}
-            self.plan.setdefault("decisions", []).append({
-                "round": number, "card": card["title"],
-                "about": str(decision.get("about") or ""),
-                "chose": str(decision.get("chose") or ""),
-                "over": str(decision.get("over") or ""),
-                "why": str(decision.get("why") or ""),
-                "support": str(backed.get("support") or "none"),
-                "because": backed.get("because") or []})
-
-    def _record_round(self, card: Dict[str, Any], number: int, summary: Dict[str, Any],
-                      problems: List[str], judged: Dict[str, Any], full: bool,
-                      interrupted: bool = False) -> None:
-        """The round, kept in the work's tree as the agent's stage: its
-        claims and evidence, the checks, and the review."""
-        from ...heartbeat.experience.store import MEDIA, STAGE_KINDS
-        self._round_log_start = None
-        kind = str(summary.get("kind") or "execution").lower()
-        kind = kind if kind in STAGE_KINDS else "execution"
-        medium = card.get("type") or "other"
-        files = sorted({str(one.get("path")) for claim in summary.get("claims") or []
-                        if isinstance(claim, dict)
-                        for one in claim.get("evidence") or []
-                        if isinstance(one, dict) and one.get("path")})[:16]
-        stamp = _now()
-        verdict = ("interrupted" if interrupted else "failed the checks" if problems
-                   else str(judged.get("progress") or ""))
-        review = ([] if not judged else [dict(
-            judged, at=stamp, on="the round", round=number,
-            verdict=verdict, comments=[{"say": f"({f.get('type', '')}) {f.get('say', '')}",
-                                        "because": f.get("because") or []}
-                                       for f in judged.get("findings") or []
-                                       if isinstance(f, dict)])])
-        previous = [s for s in self.store.stages([self.unit["id"]])
-                    if s.get("card_id") == card["id"]
-                    and not (s.get("notes") or {}).get("review_of")]
-        made = self.store.add_stage({
-            "task_id": self.unit["id"], "card_id": card["id"], "kind": kind,
-            "medium": medium if medium in MEDIA else "other",
-            "summary": f"Round {number}: {summary.get('objective') or ''} - "
-                       f"{summary.get('result') or ''}"[:2000],
-            "deliverable": {"type": medium if medium in MEDIA else "other",
-                            "excerpt": str(summary.get("result") or "")[:1500],
-                            "references": [{"location": one, "what": "evidence",
-                                            "kind": "file"} for one in files]},
-            "evaluation": {"verdict": verdict,
-                           "criteria": [str(one) for one in judged.get("checked") or []][:10],
-                           "words": [f.get("say", "") for f in judged.get("findings") or []
-                                     if isinstance(f, dict)][:10]},
-            "states": [], "began": stamp, "ended": stamp,
-            "work": {"decision": {"about": str(summary.get("objective") or ""),
-                                  "chose": str(summary.get("result") or "")[:1200],
-                                  "by": "agent", "why": ""},
-                     "output": {"what": str(summary.get("result") or "")[:1200]}},
-            "notes": {"run": self.id, "round": number, "full_review": full,
-                      "claims": summary.get("claims") or [],
-                      "open": summary.get("open") or [],
-                      "checks_failed": problems, "reviews": review,
-                      "interrupted": interrupted},
-            "written_by": dict(summary.get("written_by") or {}, at=stamp)})
-        if previous:
-            self.store.add_edge(made["id"], previous[-1]["id"], "continues")
-        self._link_round(card, number, made, files, judged, stamp)
-        self.plan["round"] = number
-        self.plan.setdefault("rounds", []).append({
-            "n": number, "card": card["title"], "card_id": card.get("id", ""),
-            "result": _clip(summary.get("result") or "", 300),
-            "objective": summary.get("objective", ""),
-            "progress": verdict, "full": full, "stage": made["id"], "at": stamp})
-        self.owner.save(self)
-
-    def _link_round(self, card: Dict[str, Any], number: int, made: Dict[str, Any],
-                    files: List[str], judged: Dict[str, Any], stamp: str) -> None:
-        """THE ROUND IN THE TREE, LINKED AS THE WORK WENT: the reviewer's
-        verdict a stage of its own, which EVALUATES the round; the next round
-        on the card REVISES what it said; and a round whose evidence is a
-        file another card's round wrote DEPENDS ON that round."""
-        reviewed = self.plan.setdefault("review_stages", {})
-        before = reviewed.get(card["id"])
-        if before:
-            self.store.add_edge(made["id"], before, "revises",
-                                "the round answers the last review of its card")
-        written = self.plan.setdefault("written_by_stage", {})
-        own = {_where(one) for one in getattr(self, "_round_writes", set())}
-        for path in files:
-            where = _where(str(self._resolve(path)))
-            source = written.get(where)
-            if where not in own and source and source.get("card") != card["id"]:
-                self.store.add_edge(made["id"], source["stage"], "depends_on",
-                                    f"its evidence {Path(path).name}")
-        for where in own:
-            written[where] = {"stage": made["id"], "card": card["id"]}
-        if len(written) > 2000:
-            for key in list(written)[:len(written) - 2000]:
-                written.pop(key, None)
-        if not judged:
-            return
-        findings = [f for f in judged.get("findings") or [] if isinstance(f, dict)]
-        progress = str(judged.get("progress") or "reviewed")
-        from ...heartbeat.experience.store import MEDIA
-        medium = card.get("type") or "other"
-        verdict = self.store.add_stage({
-            "task_id": self.unit["id"], "card_id": card["id"], "kind": "evaluation",
-            "medium": medium if medium in MEDIA else "other",
-            "summary": (f"Review of round {number}: {progress}"
-                        + (" - " + "; ".join(str(f.get("say") or "") for f in findings[:4])
-                           if findings else ""))[:2000],
-            "evaluation": {"verdict": progress,
-                           "criteria": [str(one) for one in judged.get("checked") or []][:10],
-                           "words": [str(f.get("say") or "") for f in findings][:10]},
-            "states": [], "began": stamp, "ended": stamp,
-            "work": {"decision": {"about": f"whether round {number} moved the card",
-                                  "chose": progress, "by": "agent",
-                                  "why": "; ".join(str(f.get("say") or "")
-                                                   for f in findings[:3])[:800]}},
-            "notes": {"run": self.id, "round": number, "review_of": made["id"],
-                      "findings": findings[:20],
-                      "promises": judged.get("promises") or [],
-                      "complete": bool(judged.get("complete"))},
-            "written_by": dict(judged.get("written_by") or {}, at=stamp)})
-        self.store.add_edge(verdict["id"], made["id"], "evaluates", f"round {number}")
-        reviewed[card["id"]] = verdict["id"]
-
-    def _interrupted(self, number: int, summary: Dict[str, Any]) -> None:
-        root, cards = self._tree()
-        card = self._card_named(summary.get("card"), {}, cards) or root
-        self.plan["interrupted"] = {"round": number, "card": card["title"],
-                                    "objective": summary.get("objective", ""),
-                                    "done_so_far": summary.get("result", ""),
-                                    "left": summary.get("open") or []}
-        self._record_round(card, number, summary, [], {}, full=False, interrupted=True)
-
-    # -- C. the final review --------------------------------------------------------------------
-    def _final(self) -> str:
-        """Everything the work changed, reviewed as a whole. Returns clean,
-        or fix - with the findings to fix in the plan."""
-        self._stage("final review", "The final review: the reviewer looks over "
-                    "everything the work changed, as a whole")
-        files = [one for one in self.plan.get("changed_files") or []
-                 if Path(one).exists()]
-        root, _cards = self._tree()
-        tested = self._black_box(files)
-        if not self._going(work=False):
-            return "clean"
-        review = Review(self, {"kinds": ["evaluation", "delivery"],
-                               "text": root.get("statement", ""),
-                               "tasks": self.project_tasks},
-                        self._reviewer_context(None))
-        # THE FINAL FULL REVIEW (the user, 2026-10-29): every card against
-        # its criteria, on the tester's run - the whole work run once.
-        whole = self._full_review(
-            review, int(self.plan.get("round") or 0), root, commit_message(
-                None, "The final full review: every card checked, every core promise tried",
-                []), "the final full review: the last round's review found the work done",
-            progress="checked", final=tested or {})
-        if not self._going(work=False):
-            return "clean"
-        judged = review.ask(REVIEW_FINAL.format(files=("\n".join(
-            f"  {one}" for one in files[:200]) or "  (no files)")
-            + self._environments_note()
-            + ("\n\n" + self._handed_text() if self._handed_text() else ""),
-            for_user=FOR_USER_NOTE) + (
-            "\n\nA TESTER WHO NEVER SAW HOW IT WAS BUILT USED IT AS THE USER WOULD:\n"
-            + json.dumps(tested, ensure_ascii=False)[:8000] if tested else ""))
-        found = [one for one in judged.get("findings") or [] if isinstance(one, dict)]
-        found += [dict(one, by="tester") for one in (tested or {}).get("findings") or []
-                  if isinstance(one, dict)]
-        to_fix = [one for one in found
-                  if str(one.get("severity") or "").lower() in ("high", "medium")]
-        # What the final full review found: each card it opened again, and
-        # what stops the goal or is a gap in a card's own work.
-        to_fix += [{"say": f"{one}: opened again by the final full review",
-                    "severity": "high", "by": "full review"}
-                   for one in whole.get("reopened") or []]
-        to_fix += [{"say": f.get("say", ""), "severity": "high" if f.get("type") == "blocking"
-                    else "medium", "by": "full review"}
-                   for f in whole.get("findings") or []
-                   if isinstance(f, dict) and f.get("type") in ("blocking", "mainline")
-                   and f.get("say")]
-        # NOT DONE UNTIL EACH CORE PROMISE WAS TRIED AND HELD: one that did
-        # not hold, or that nobody could try - the tester unable to open the
-        # work - is a finding to fix, whatever the review found besides. It
-        # was not: a final review with nothing to fix ended the run done
-        # with the tester's "untried" standing. One only the user can check
-        # is theirs, on their list (`_unmet`).
-        status = self.plan.get("promise_status") or {}
-        for one in self._unmet():
-            state = status.get(one) or {}
-            holds = state.get("holds") or "untried"
-            to_fix.append({
-                "say": (f"core promise {one} does not hold: {state.get('failed') or 'it failed when tried'}"
-                        if holds == "no" else
-                        f"core promise {one} was never tried for real"
-                        + (f" ({state['tried']})" if state.get("tried") else "")
-                        + ": make it possible to try, and try it"),
-                "severity": "high", "by": "promise", "promise": one})
-        earlier = self.plan.get("final_review") if isinstance(
-            self.plan.get("final_review"), dict) else None
-        unmet_now = self._unmet()
-        self.plan["final_review"] = dict(judged, to_fix=to_fix, unmet=unmet_now, at=_now())
-        self._for_user(judged, "the final review")
-        self._note("final review", findings=len(judged.get("findings") or []),
-                   to_fix=len(to_fix))
-        # No version: the final review is a step toward the run's last
-        # checkpoint - the run done - not one of its own.
-        if not to_fix:
-            return "clean"
-        done = int(self.plan.get("fix_rounds") or 0)
-        if done and earlier is not None:
-            # MOVED: fewer core promises broken - or as few, and less to fix.
-            before = len(earlier.get("unmet") or []), len(earlier.get("to_fix") or [])
-            moved = len(unmet_now) < before[0] or (
-                len(unmet_now) <= before[0] and len(to_fix) < before[1])
-            self.plan["fix_stalls"] = 0 if moved else int(self.plan.get("fix_stalls") or 0) + 1
-        if int(self.plan.get("fix_stalls") or 0) >= FIX_ROUNDS or done >= FIX_ROUNDS_MOST:
-            # NOT DONE WHILE A CORE PROMISE IS BROKEN: the fixes ran out with
-            # the tester or the reviewer still finding one that does not
-            # hold - the run ends unfinished, saying which, with its to-do.
-            unmet = self._unmet()
-            if unmet:
-                status = self.plan.get("promise_status") or {}
-                untried = [one for one in unmet
-                           if (status.get(one) or {}).get("holds") != "no"]
-                self.stop_reason = (f"after {done} rounds of fixes the core promises "
-                                    f"{', '.join(unmet)} still do not hold"
-                                    + (f" - {', '.join(untried)} never tried for real"
-                                       if untried else ""))
-                return "unmet"
-            return "clean"
-        self.plan["fix_rounds"] = int(self.plan.get("fix_rounds") or 0) + 1
-        return "fix"
 
     def _testing_tools(self) -> WorkTools:
         """The tools of a context that tries the work and changes nothing -
@@ -12239,8 +7607,8 @@ class Run:
             self.tester_tools.label = "the tester"
             self.tester_tools.test_runs = self.tools.test_runs
             self.tester_tools.python_runs = self.tools.python_runs
-            # A work session's final reviewer looks in the user's example library too (item 9): "does it look like
-            # the user's?"
+            # A work session's final reviewer opens the references the work used from the library (find_examples
+            # open=<id>) - for their content not copied; no style check of its own (2026-12-13).
             self.tester_tools.examples = getattr(self.tools, "examples", None)
         return self.tester_tools
 
@@ -12269,11 +7637,7 @@ class Run:
                     "- each by a reviewer who never saw how it was built")
         files = [one for one in self.plan.get("changed_files") or [] if Path(one).exists()]
         words = "\n".join([self.instruction or "",
-                           *[str(one) for one in self.plan.get("words") or []],
-                           *self._branch_words()]).strip()
-        contract = self.plan.get("contract") or {}
-        goal = "\n".join([str(contract.get("goal") or "").strip(), *[
-            f"  {one['id']}: {one['promise']}" for one in self._promises()]]).strip()
+                           *self._words_given()]).strip()
         kept = self.plan.setdefault("final_checks", {})
         fixes = self.plan.setdefault("check_fixes", {})
         findings: List[Dict[str, Any]] = []
@@ -12285,7 +7649,18 @@ class Run:
         # A WORK SESSION'S RUN (agent/work_stage/reviewer.py; the user, 2026-11-22): THE REVIEWER - privacy, the
         # user's rules, the goal, with the project's md, work.md and the project's context - in place of the privacy
         # check alone, whose list it carries; three fails and the run stops for the user.
-        session = bool(self.plan.get("work_stage"))
+        # A ROUTINE'S RUN TOO (the user, 2026-12-22: "例行工作应该和后台一样是审查") - with work.md for its rules, it having
+        # no project.
+        session = bool(self.plan.get("work_stage")) or bool(self.plan.get("routine"))
+        # NOTHING HANDED OVER, NOTHING CHECKED (the user, 2026-12-22: "没有交卡片就不审查"; "一个交付物都没有时也不查（没有卡片
+        # 也不查）"; of a work begun in the chat, "是的"): what reaches the user is what is handed over - none, and neither
+        # the reviewer nor the privacy check is asked. A way or a try of the Work debugger is checked all the same.
+        if (session or self.variant == QUICK) and not self.plan.get("handed") and not self.debug:
+            self._event("reviewer", "verdict", "The final check: nothing handed over - nothing to look at",
+                        verdict="passed", problems=0)
+            self._note("final check", check="stage" if session else "privacy", passed=True,
+                       problems=["nothing handed over - not checked"])
+            return "passed", []
         rules = ""
         if session:
             from ..work_stage import reviewer as _reviewer
@@ -12317,8 +7692,6 @@ class Run:
         own = self._own_plans_text()
 
         environments = self._environments_note()
-        tested = self.plan.get("black_box") if isinstance(self.plan.get("black_box"), dict) \
-            else {}
 
         def check(kind: str, system: str) -> Callable[[], Dict[str, Any]]:
             # SIDE BY SIDE (the user, 2026-10-28): neither waits for the other.
@@ -12329,13 +7702,10 @@ class Run:
                 + native_rule(),
                 [{"role": "user", "content": CHECK_ASK.format(
                     words=words or "(carry the work forward)",
-                    goal=goal or words or "(as the user asked)",
+                    goal=words or "(as the user asked)",
                     files=("\n".join(f"  {one}" for one in files[:200]) or "  (no files)")
                     + environments
                     + ("\n\n" + self._handed_text() if self._handed_text() else ""))
-                    + (TESTED_FOR_QUALITY.format(tested=json.dumps(
-                        {key: tested.get(key) for key in ("promises", "findings")},
-                        ensure_ascii=False)[:8000]) if kind == "quality" and tested else "")
                     + (OWN_PLAN_CHECK.format(plan=own) if kind in ("privacy", "stage") and own else "")
                     + (rules if kind == "stage" else "")
                     + beside}],
@@ -12421,98 +7791,12 @@ class Run:
             fixes[kind] = int(fixes.get(kind) or 0) + 1
         return "fix", findings
 
-    def _black_box(self, files: List[str]) -> Dict[str, Any]:
-        """The work used as its user would, by a context that never saw how
-        it was built (TESTER_SYSTEM): what it found of each core promise -
-        taken as the promises' state - and its findings. Nothing when the
-        contract makes no promise."""
-        promises = self._promises()
-        if not promises:
-            return {}
-        # AT THE END AGAIN, AFTER FIXES: only the promises that did not hold
-        # are tried again - those that did stand as tried (the user,
-        # 2026-10-29: the whole work run once).
-        earlier = self.plan.get("black_box") if isinstance(self.plan.get("black_box"), dict) \
-            else None
-        if earlier is not None:
-            # By what the tester itself found: a review's word between does
-            # not stand in for its run.
-            held = {str(one.get("id") or "") for one in earlier.get("promises") or []
-                    if isinstance(one, dict)
-                    and str(one.get("holds") or "") in ("yes", "needs_user")}
-            promises = [one for one in promises if one["id"] not in held]
-            if not promises:
-                return {"promises": earlier.get("promises")} if earlier.get("promises") else {}
-        self._testing_tools()
-        self._event("reviewer", "stage", "The tester uses the work as the user would")
-        words = "\n".join([self.instruction or "", *self._branch_words()]).strip()
-        said = self._ask(
-            TESTER_SYSTEM.replace("{checks}", str(self.checks_folder)) + "\n\n" + zone_rule()
-            + native_rule(),
-            [{"role": "user", "content": TEST_AS_USER.format(
-                words=words or "(carry the work forward)",
-                promises="\n".join(
-                    f"  {one['id']}: {one['promise']}"
-                    + (f"\n    tried by: {one['real_condition']}" if one.get("real_condition") else "")
-                    + ("\n    must survive: " + "; ".join(one["fails_if"]) if one.get("fails_if") else "")
-                    for one in promises),
-                files="\n".join(f"  {one}" for one in files[:200]) or "  (no files)",
-                needs_user=NEEDS_USER, for_user=FOR_USER_NOTE)}],
-            self.tester_tools, writing=False, work=False, who="reviewer")
-        tested = {key: said.get(key) for key in ("promises", "findings") if said.get(key)}
-        self._judge_promises(tested, int(self.plan.get("round") or 0))
-        self._for_user(said, "the tester")
-        if earlier is not None:
-            # What it found before of the promises not tried again, kept.
-            again = {str(one.get("id") or "") for one in tested.get("promises") or []
-                     if isinstance(one, dict)}
-            tested = dict(tested, promises=[
-                *[one for one in earlier.get("promises") or []
-                  if isinstance(one, dict) and str(one.get("id") or "") not in again],
-                *(tested.get("promises") or [])])
-        self.plan["black_box"] = dict(tested, at=_now())
-        self._note("tested as the user would",
-                   holds=[one.get("id") for one in tested.get("promises") or []
-                          if isinstance(one, dict) and one.get("holds") == "yes"],
-                   unmet=self._unmet())
-        return tested
-
-    # -- D. the wrap-up -------------------------------------------------------------------------
-    def _wrap_up(self, ended: str) -> None:
-        finished = ended == "complete"
-        self.status = {"complete": DONE, "paused": NOT_FINISHED, "stalled": STALLED,
-                       "stop": STOPPED_BY_REVIEW, "blocked": BLOCKED,
-                       "no contract": NO_CONTRACT,
-                       "check failed": CHECK_FAILED,
-                       "waiting for answer": WAITING_ANSWER,
-                       "waiting on others": WAITING_OTHERS}.get(ended, NOT_FINISHED)
-        if self.stop_now and not finished:
-            # Stopped at once: it did not wrap up, nor say where it was.
-            self.status = STOPPED_AT_ONCE
-        if not finished and self.status != NO_CONTRACT:
-            self._write_todo()
-        # An amendment not approved did no work: no new deck to make.
-        if self.status != NO_CONTRACT and ended != "not amended" \
-                and self._going(work=False) and self._has_results():
-            self._deck(finished)
-            self._readme(finished)
-        if finished:
-            self.plan["phase"] = "done"
-            self._hand_over_its_report()
-            root, _cards = self._tree()
-            self.store.update_card(root["id"], {"status": "done",
-                                                "status_why": "the reviewer accepted it"})
-        self.final = dict(self.final, done=finished, ended=ended,
-                          reason=self.stop_reason)
-        self._write_report()
-        self._note("ended", status=self.status, reason=self.stop_reason)
-
-    def _readme(self, finished: bool, alone: bool = False) -> Optional[str]:
+    # -- the wrap-up ----------------------------------------------------------------------------
+    def _readme(self, finished: bool) -> Optional[str]:
         """THE DELIVERABLE'S README, in the work's folder: what was made,
         where, how to check it and how to use it. Not over a README of the
-        user's: beside it, then. The relative path written, or None.
-        `alone`: a single model's run, which keeps no cards - told what was
-        asked, its report and the files it changed, not the tree."""
+        user's: beside it, then. The relative path written, or None. Told
+        what was asked, its report and the files it changed."""
         if not self._going(work=False):
             return None
         self._stage("readme", "The README of what was made: how to check it and use it")
@@ -12521,19 +7805,18 @@ class Run:
         # own, the work's ended for it and its record lost (none of 24 resumed, 2026-12-01/02); and where its process
         # has heard the work, nothing of it told again.
         live = getattr(self, "_live", None)
-        in_session = alone and live is not None and live.has_heard()
+        in_session = live is not None and live.has_heard()
         brief = "THE WORK IS AT ITS END FOR NOW." if in_session else (
                 "\n".join([f"WHAT WAS ASKED: {self.instruction}",
                             f"ITS REPORT: {self.plan.get('last_report') or '(none)'}",
                             "FILES IT CHANGED:",
-                            *[f"  - {one}" for one in (self.plan.get("changed_files") or [])[:60]]])
-                 if alone else self._brief())
+                            *[f"  - {one}" for one in (self.plan.get("changed_files") or [])[:60]]]))
         messages = [{"role": "user", "content": brief + "\n\n" + README_PROMPT.format(
             unfinished="" if finished else (
                 "\nTHE WORK IS NOT FINISHED: say what exists so far, and what is left."))}]
         try:
-            said = self._ask(self._system(), messages, self.tools, writing=alone, work=False,
-                             language=WORK_LANGUAGE if alone else in_display("the README"))
+            said = self._ask(self._system(), messages, self.tools, writing=True, work=False,
+                             language=WORK_LANGUAGE)
         except Exception:        # pragma: no cover - the report is there anyway
             log.warning("the README of %s could not be written", self.id, exc_info=True)
             return None
@@ -12553,255 +7836,13 @@ class Run:
                     "it and how to use it")
         return name
 
-    def _has_results(self) -> bool:
-        return bool(self.plan.get("contract")) and any(
-            Path(one).exists() for one in self.plan.get("changed_files") or [])
-
-    def _write_todo(self) -> None:
-        """What is left, worked out from the tree - no model needed: each
-        open card and what it must meet, what the interrupted round was
-        doing, what is blocked and on what, and the next step."""
-        root, cards = self._tree()
-        open_cards = []
-        for card in self._open(cards, root):
-            checked = card.get("checked_by") or {}
-            open_cards.append({
-                "card": card["id"], "title": card["title"], "status": card["status"],
-                "done_means": card["statement"],
-                "criteria": [one["text"] for one in checked.get("criteria") or []],
-                "queued": (card.get("why") or {}).get("why") == "queued by the reviewer"})
-        findings = [one.get("say", "") for one in
-                    (self.plan.get("findings") or {}).get("findings") or []
-                    if isinstance(one, dict) and one.get("type") in ("mainline", "blocking")]
-        interrupted = self.plan.get("interrupted") or {}
-        todo = {"open": open_cards, "blocked": self.plan.get("blocked") or [],
-                "interrupted": interrupted,
-                "next": (interrupted.get("left") or findings or
-                         [f"{one['title']}: {one['done_means']}" for one in open_cards])[:6],
-                "final_review": (self.plan.get("final_review") or {}).get("to_fix") or []
-                if self.plan.get("phase") == "final" else []}
-        self.plan["todo"] = todo
-        lines = [f"# To do - {self.unit.get('name', '')}", "",
-                 f"Paused: {self.stop_reason or self.status}", ""]
-        if interrupted:
-            lines += ["## The round that was cut off",
-                      f"- {interrupted.get('card')}: {interrupted.get('objective')}",
-                      f"- done so far: {interrupted.get('done_so_far')}"]
-            lines += [f"- left: {one}" for one in interrupted.get("left") or []]
-            lines.append("")
-        lines.append("## Next")
-        lines += [f"- {one}" for one in todo["next"]] or ["- (nothing named)"]
-        lines += ["", "## Open cards"]
-        for one in open_cards:
-            lines.append(f"- **{one['title']}**{' (queued)' if one['queued'] else ''} "
-                         f"- {one['done_means']}")
-            lines += [f"  - {text}" for text in one["criteria"]]
-        if todo["blocked"]:
-            lines += ["", "## Blocked"]
-            lines += [f"- {one['title']}: needs {one['missing']}" for one in todo["blocked"]]
-        if todo["final_review"]:
-            lines += ["", "## Left from the final review"]
-            lines += [f"- ({one.get('severity')}) {one.get('say')}"
-                      for one in todo["final_review"]]
-        self._write(f"runs/{self.id}/todo.md", "\n".join(lines))
-
     def _write(self, relative: str, text: str) -> None:
         try:
             self.runtime.write_text(relative, text)
         except Exception:        # pragma: no cover - the record is in the plan
             log.debug("could not write %s", relative, exc_info=True)
 
-    def _deck(self, finished: bool) -> None:
-        """The deck of the results: made by the work agent from the files,
-        checked by code, checked by the reviewer against the files and how
-        the user likes results shown, and rendered."""
-        from .deck import render
-        self._stage("deck", "The results deck: slides of what the work produced"
-                    + ("" if finished else " so far"))
-        prompt = MAKE_DECK.format(unfinished="" if finished else (
-            "\nTHE WORK IS NOT FINISHED: show what exists so far, as it is."))
-        messages = [{"role": "user", "content": self._brief() + "\n\n" + prompt}]
-        deck = self._ask(self._system(), messages, self.tools, writing=False, work=False)
-        problems = self._gate_deck(deck)
-        tries = 0
-        while problems and tries < GATE_RETRIES and self._going(work=False):
-            tries += 1
-            messages.append({"role": "user", "content": GATE_DECK.format(
-                problems="\n".join(f"  - {one}" for one in problems))})
-            deck = self._ask(self._system(), messages, self.tools, writing=False,
-                             work=False)
-            problems = self._gate_deck(deck)
-        if not deck.get("deliverables") and not deck.get("results"):
-            return
-        root, _cards = self._tree()
-        review = None
-        for _ in range(DECK_REVIEWS):
-            if problems or not self._going(work=False):
-                break
-            if review is None:
-                review = Review(self, {"kinds": ["delivery"], "type": "slides",
-                                       "text": f"{root.get('statement', '')} results",
-                                       "tasks": self.project_tasks},
-                                self._reviewer_context(None), work=False)
-            judged = review.ask(REVIEW_DECK.format(deck=json.dumps(
-                {k: v for k, v in deck.items() if k != "written_by"},
-                ensure_ascii=False)[:14000]))
-            self.plan["deck_review"] = judged
-            comments = [_clip(one.get("say"), 120) for one in judged.get("comments") or []
-                        if isinstance(one, dict)][:3]
-            self._event("reviewer", "verdict", f"The deck: {judged.get('verdict') or 'checked'}"
-                        + (" - " + "; ".join(comments) if comments else ""),
-                        verdict=judged.get("verdict"))
-            if str(judged.get("verdict") or "").lower().startswith("acc"):
-                break
-            messages.append({"role": "user", "content": REVISE_DECK.format(
-                review=json.dumps(judged.get("comments") or [], ensure_ascii=False)[:6000])})
-            revised = self._ask(self._system(), messages, self.tools, writing=False,
-                                work=False)
-            if not self._gate_deck(revised):
-                deck = revised
-        kept = {k: v for k, v in deck.items() if k not in ("written_by", "interrupted")}
-        kept.update(finished=finished, goal=root.get("statement", ""),
-                    checks_failed=problems)
-        self.plan["deck"] = kept
-        self._write(f"runs/{self.id}/presentation.html", render(kept))
-        self._note("deck made", slides=2 + len(kept.get("results") or []))
-        # No version of its own: the deck is kept with the run's last
-        # checkpoint, the run done.
-
-    def _gate_deck(self, deck: Dict[str, Any]) -> List[str]:
-        problems: List[str] = []
-        if not deck:
-            return ["no deck came back: return the deck JSON object"]
-        _root, cards = self._tree()
-        for one in deck.get("deliverables") or []:
-            if not isinstance(one, dict):
-                continue
-            if not self._resolve(str(one.get("location") or "")).exists() \
-                    or not str(one.get("location") or "").strip():
-                problems.append(f"deliverable {one.get('name')!r}: "
-                                f"{one.get('location')!r} does not exist")
-            if str(one.get("card") or "") not in cards:
-                problems.append(f"deliverable {one.get('name')!r} names no card of the tree")
-            if not str(one.get("what") or "").strip():
-                problems.append(f"deliverable {one.get('name')!r} does not say what it is")
-        for result in deck.get("results") or []:
-            if not isinstance(result, dict):
-                continue
-            figure = str(result.get("figure") or "")
-            if figure and not self._resolve(figure).exists():
-                problems.append(f"result {result.get('title')!r}: figure {figure} "
-                                "does not exist")
-            for variable in result.get("variables") or []:
-                if isinstance(variable, dict) and not str(variable.get("source") or "").strip():
-                    problems.append(f"result {result.get('title')!r}: variable "
-                                    f"{variable.get('name')!r} gives no source")
-        return problems
-
-    def _write_report(self) -> None:
-        """How the run went - for the user, apart from the deck: the
-        decisions made for them, what backs each criterion, the rounds, the
-        amendments, what blocked."""
-        root, cards = self._tree()
-        total = {k: int((self.plan.get("total") or {}).get(k, 0)) + int(self.used.get(k, 0))
-                 for k in ("calls", "tokens_in", "tokens_out")}
-        lines = [f"# Report - {self.unit.get('name')}", "",
-                 f"Run {self.id}: {self.status}"
-                 + (f" ({self.stop_reason})" if self.stop_reason else ""), "",
-                 f"Asked: {self.instruction or '(carry the work forward)'}", "",
-                 f"This session: {self.used['calls']} model calls, "
-                 f"{self.used['tokens_in'] + self.used['tokens_out']} tokens "
-                 f"({self.used['tokens_in']} in, {self.used['tokens_out']} out), "
-                 f"{round(self._minutes(), 1)} minutes"
-                 + (f" (and {round(self.waited / 60, 1)} waiting for you)"
-                    if self.waited >= 1 else "")
-                 + (f" (and {round(self._paused_seconds() / 60, 1)} paused by you)"
-                    if self._paused_seconds() >= 1 else ""), ""]
-        decisions = self.plan.get("decisions") or []
-        lines.append("## Decisions made for you")
-        lines += [f"- {one['about']}: chose {one['chose']} over {one['over'] or '-'} "
-                  f"({one['support']} support from your past work"
-                  f"{'; ' + ', '.join(one['because']) if one.get('because') else ''})"
-                  f" - {one['why']}" for one in decisions] or ["- none"]
-        book = self.plan.get("packages") or {}
-        if book.get("requests"):
-            lines += ["", "## Installed packages ("
-                      + ("you approved each request" if book.get("mode") == ASK
-                         else "installed without asking you - Auto") + ")"]
-            for one in book["requests"]:
-                got = ", ".join(f"{p['name']} {p['version']}"
-                                for p in one.get("installed") or [])
-                lines.append(f"- {', '.join(one.get('packages') or [])}: "
-                             f"{one.get('status')}{' - ' + got if got else ''}"
-                             f"{' - ' + one['error'] if one.get('error') else ''}"
-                             f" (why: {one.get('why', '')})")
-        lines += ["", "## What each deliverable had to meet"]
-        for card in cards.values():
-            if card.get("parent_id") != root["id"]:
-                continue
-            checked = card.get("checked_by") or {}
-            lines.append(f"- **{card['title']}** ({card['status']})")
-            lines += [f"  - {one['text']} - backed by {one['backed_by']}"
-                      for one in checked.get("criteria") or []]
-        lines += ["", "## Rounds"]
-        lines += [f"{one['n']}. {one['card']}: {one['objective']} - {one['progress']}"
-                  f"{' (full review)' if one.get('full') else ''}"
-                  for one in self.plan.get("rounds") or []] or ["- none"]
-        if self.plan.get("amendments"):
-            lines += ["", "## Amendments"]
-            lines += [f"- round {one['round']}: {', '.join(map(str, one['deliverables']))}"
-                      f" - {one['verdict']}" for one in self.plan["amendments"]]
-        if self.plan.get("blocked"):
-            lines += ["", "## Blocked"]
-            lines += [f"- {one['title']}: needs {one['missing']}"
-                      for one in self.plan["blocked"]]
-        lines += ["", "## For you to check or do"]
-        lines += [f"- {one['do']}" + (f" ({one['promise']})" if one.get("promise") else "")
-                  + f" - from {one['milestone']}" + (f": {one['why']}" if one.get("why") else "")
-                  for one in self.plan.get("for_user") or []] or [
-            "- nothing: the work checked everything itself"]
-        final = self.plan.get("final_review") or {}
-        if final.get("findings"):
-            lines += ["", "## Final review"]
-            lines += [f"- ({one.get('severity')}) {one.get('say')}"
-                      for one in final["findings"] if isinstance(one, dict)]
-        self.final = dict(self.final, report="\n".join(lines[:3]),
-                          rounds=len(self.plan.get("rounds") or []), total=total)
-        self._write(f"runs/{self.id}/report.md", "\n".join(lines))
-
-    # -- the reviewer's contexts ----------------------------------------------------------------
-    def _contract_profile(self, words: str = "") -> Dict[str, Any]:
-        # Asked of every question to the record, a run's too that has not
-        # been given its work yet: what it does not have, it does not say.
-        return {"kinds": ["goal", "plan"],
-                "text": " ".join(filter(None, [(getattr(self, "unit", None) or {}).get("name", ""),
-                                               getattr(self, "instruction", ""), words])),
-                "tasks": getattr(self, "project_tasks", [])}
-
-    def _card_profile(self, card: Dict[str, Any], summary: Dict[str, Any]
-                      ) -> Dict[str, Any]:
-        """The card - and what the round did on it - as a question to the
-        record: its kind, type, place in its card, level, environment,
-        project and words."""
-        from ...heartbeat.experience.index import stage_terms
-        from ...heartbeat.experience.retrieve import PLACE_DEPTH, _place_of
-        from ...heartbeat.experience.stages import depth_of, level_of
-        before = [_place_of(one) for one in self.store.stages([self.unit["id"]])
-                  if one.get("card_id") == card.get("id")][-PLACE_DEPTH:]
-        _root, cards = self._tree()
-        text = " ".join(filter(None, [str(summary.get("objective") or ""),
-                                      str(summary.get("result") or ""),
-                                      card.get("title", ""), card.get("statement", "")]))
-        as_stage = {"summary": text, "work": {"output": {"what": text}},
-                    "medium": card.get("type", "")}
-        return {"kind": str(summary.get("kind") or "execution"),
-                "type": card.get("type") or "",
-                "before": before,
-                "level": level_of(depth_of(card, cards)) if card.get("id") in cards else "",
-                "environment": [t for t in stage_terms(as_stage, card)
-                                if t.startswith("env:") and not t.startswith("env:medium:")],
-                "tasks": self.project_tasks, "text": text}
-
+    # -- what it hands over -------------------------------------------------------------------
     def _a_whole_project(self) -> bool:
         """Whether this work is a whole project handed over as one (delegate.py)."""
         try:
@@ -12898,10 +7939,7 @@ class Run:
         # Said, not a stage of its own: the round it is made in goes on.
         self._event("reviewer", "stage", f"Checking one way before it opens: {_clip(label, 120)}")
         words = "\n".join([self.instruction or "",
-                           *[str(one) for one in self.plan.get("words") or []],
-                           *self._branch_words()]).strip()
-        contract = self.plan.get("contract") or {}
-        goal = str(contract.get("goal") or "").strip()
+                           *self._words_given()]).strip()
         kinds = ((("privacy", PRIVACY_SYSTEM),) if self.variant == QUICK
                  else (("quality", QUALITY_SYSTEM), ("privacy", PRIVACY_SYSTEM)))
         work = ("  (no files: only this one way, handed over now)\n\n" + WAY_CHECKED
@@ -12920,7 +7958,7 @@ class Run:
                 + native_rule(),
                 [{"role": "user", "content": CHECK_ASK.format(
                     words=words or "(carry the work forward)",
-                    goal=goal or words or "(as the user asked)", files=work) + beside}],
+                    goal=words or "(as the user asked)", files=work) + beside}],
                 self._testing_tools(), writing=False, work=False, who=kind)
         found: List[str] = []
         for (kind, _system), said in zip(kinds, self._at_once(
@@ -12967,58 +8005,11 @@ class Run:
                 "(nothing is sent or saved for them):\n"
                 + "\n\n".join(handed.shown(one)[:6000] for one in items))
 
-    def _reviewer_context(self, card: Optional[Dict[str, Any]], recent: bool = False
-                          ) -> str:
-        """The work in brief for the reviewer - room kept for the user's
-        experience: what was asked, the contract with what each criterion
-        rests on, the way to this card, the cards beside it, and its last
-        attempts; and the last rounds."""
-        root, cards = self._tree()
-        lines = [f"THE WORK: {self.unit.get('name', '')}",
-                 *filter(None, [self._description_text()]),
-                 f"WHAT THE USER ASKED: {self.instruction or '(carry it forward)'}"]
-        contract = self._contract_text(for_reviewer=True)
-        if contract:
-            lines.append(contract)
-        elif self._branch_words():
-            lines.append(self._words_text())
-        if self._handed_text():
-            lines.append(self._handed_text())
-        if card is not None and card.get("id"):
-            path, here = [], card
-            while here is not None:
-                path.append(here)
-                here = cards.get(here.get("parent_id") or "")
-            path.reverse()
-            lines.append("THE WAY TO THIS CARD:")
-            lines += [f"  {'  ' * n}[{one['id']}] {one['title']} - {one['statement'][:200]}"
-                      for n, one in enumerate(path)]
-            siblings = [one for one in cards.values()
-                        if one.get("parent_id") == card.get("parent_id")
-                        and one["id"] != card.get("id") and card.get("parent_id")]
-            if siblings:
-                lines.append("BESIDE IT:")
-                lines += [f"  [{one['id']}] {one['status']}: {one['title']}"
-                          for one in siblings[:12]]
-            attempts = [one for one in self.store.stages([self.unit["id"]])
-                        if one.get("card_id") == card.get("id")][-3:]
-            if attempts:
-                lines.append("ITS LAST ATTEMPTS:")
-                lines += [f"  [{one['id']}] {one['kind']}"
-                          f"{' (' + (one['evaluation'] or {}).get('verdict', '') + ')' if (one['evaluation'] or {}).get('verdict') else ''}"
-                          f": {one['summary'][:300]}" for one in attempts]
-        if recent and self.plan.get("rounds"):
-            lines.append("THE LAST ROUNDS:")
-            lines += [f"  {one['n']}. {one['card']}: {one['objective']} - {one['progress']}"
-                      for one in self.plan["rounds"][-3:]]
-        return "\n".join(lines)
-
-
 class NoWeb:
     """A REVIEWER'S TOOLS WITH NO WEB, for step 1 of writing criteria (the
     user's decision, 2026-10-18): every tool of theirs but the web's - no
     search, no page, and no web guard, so a client's own web tools are not
-    offered either - and what it read and opened, for the evidence of what
+    offered either - and what it read, for the evidence of what
     it answers to be checked against."""
 
     WEB = ("web_search", "fetch_url", "fetch_page")
@@ -13028,7 +8019,6 @@ class NoWeb:
     def __init__(self, tools: Any) -> None:
         self._tools = tools
         self.read: Dict[str, str] = {}
-        self.opened: set = set()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._tools, name)
@@ -13045,8 +8035,6 @@ class NoWeb:
             if name == "read_file":
                 where = _path_key(str(said.get("path") or (arguments or {}).get("path") or ""))
                 self.read[where] = self.read.get(where, "") + "\n" + str(said.get("text") or "")
-            elif name == "open_stage":
-                self.opened.update(str(one) for one in (arguments or {}).get("ids") or [])
         return said
 
     def read_text(self, ref: str) -> Optional[str]:
@@ -13115,108 +8103,3 @@ def _path_key(path: str) -> str:
     return str(path or "").replace("\\", "/").strip().lower()
 
 
-class Review:
-    """One context of the reviewer's: the work in brief and how the user
-    worked on things like it - retrieved once, for this question - then the
-    question, and any asked after it in the same context."""
-
-    def __init__(self, run: Run, profile: Dict[str, Any], context: str,
-                 work: bool = True, same_as: str = "") -> None:
-        """`same_as`: the card, and what it is asked for ("criteria:<card>",
-        "round:<card>") - THE SAME CARD IS GIVEN THE SAME past work every
-        time: what it was given the first time is kept (`Run.experience_given`),
-        reopened or reviewed again or carried on after the application closed,
-        even while learning changes the record meanwhile."""
-        self.run = run
-        self.work = work
-        #: A reviewer with NO CONTEXT (the Experience debugger's second way):
-        #: nothing of the user's experience is retrieved for it, nor said to
-        #: it - its questions are asked without what they say of it.
-        self.plain = getattr(run, "variant", FULL) == NO_CONTEXT
-        #: GIVEN NOTHING THE LEARNING READ (`LEARNED_FOR_WORK` off, the user 2026-11-24 - or none to be had): told
-        #: nothing of reasons and cases (REVIEWER_SYSTEM_UNLEARNED, UNLEARNED_WORDS).
-        self.unlearned = not self.plain and getattr(run, "finder", None) is None
-        self.shown_stages: set = set()
-        #: What was learned for its questions is in its context already.
-        self.attached = False
-        #: WHAT ITS CONTEXT HOLDS ALREADY - not given twice: the drafts and
-        #: cards shown it (`once`), the reasons and cases of what was learned
-        #: (`took`), and how its questions are answered (ANSWER_RULES).
-        self.shown: set = set()
-        self.given: Dict[str, set] = {"reasons": set(), "cases": set(), "index": set()}
-        self.rules_given = False
-        self.messages: List[Dict[str, Any]]
-        if self.plain:
-            self.messages = [{"role": "user", "content": (
-                context + "\n\nNO RECORD OF THE USER'S PAST WORK is available to "
-                "you: judge by what they asked, their own words, the contract and "
-                "the evidence.")}]
-            return
-        # WHAT WAS LEARNED FOR ITS QUESTIONS, when they were asked before -
-        # of this card, or of the contract: the same text every time. Asked
-        # now, it is given with the criteria (`Run._what_to_know`).
-        kept = run.learned_given(same_as) if hasattr(run, "learned_given") else ""
-        self.attached = bool(kept)
-        if kept:
-            self.took(getattr(run, "learned_found", None))
-            self.rules_given = ANSWER_RULES.split("\n", 1)[0] in kept
-        self.messages = [{"role": "user", "content": context + ("\n\n" + kept if kept else "")}]
-
-    def beside(self) -> "Review":
-        """A CONTEXT OF ITS OWN, made from this one as it is now - for a check
-        asked side by side with others (`Run._at_once`): what this one was
-        told, and nothing asked of either afterwards."""
-        other = Review.__new__(Review)
-        other.__dict__.update(self.__dict__)
-        other.messages = [dict(one, content=list(one["content"])
-                               if isinstance(one.get("content"), list) else one.get("content"))
-                          for one in self.messages]
-        other.shown = set(self.shown)
-        other.shown_stages = set(self.shown_stages)
-        other.given = {kind: set(held) for kind, held in self.given.items()}
-        return other
-
-    def once(self, text: str, after: str) -> str:
-        """`text` the first time its context is shown it; `after` then."""
-        if text in self.shown:
-            return after
-        self.shown.add(text)
-        return text
-
-    def took(self, found: Optional[Dict[str, Any]]) -> None:
-        """The reasons and cases of a package now in its context."""
-        for kind in self.given:
-            self.given[kind].update(str(one) for one in (found or {}).get(kind) or [])
-
-    def forget(self, text: str, instead: str) -> None:
-        """A part of what it was told that has done its job, taken out of
-        its context - not sent again with each later question."""
-        for one in self.messages:
-            if isinstance(one.get("content"), str) and text in one["content"]:
-                one["content"] = one["content"].replace(text, instead)
-
-    def ask(self, content: str, tools: Any = None, rounds: int = TOOL_ROUNDS
-            ) -> Dict[str, Any]:
-        """Asked in the same context every time: the first question joins
-        what it was told; later ones follow its answers. `tools`: other
-        than the reviewer's own (its tools with no web, `NoWeb`); `rounds`:
-        how many rounds of them (a full review has more)."""
-        if self.plain:
-            for said, instead in NO_CONTEXT_WORDS:
-                content = content.replace(said, instead)
-        elif self.unlearned:
-            for said, instead in UNLEARNED_WORDS:
-                content = content.replace(said, instead)
-        last = self.messages[-1] if self.messages else None
-        if last is not None and last["role"] == "user" and \
-                isinstance(last["content"], str):
-            last["content"] = last["content"] + "\n\n" + content
-        else:
-            self.messages.append({"role": "user", "content": content})
-        system = REVIEWER_SYSTEM_NO_CONTEXT if self.plain else (
-            REVIEWER_SYSTEM_UNLEARNED if self.unlearned else REVIEWER_SYSTEM)
-        return self.run._ask(system.replace("{checks}", str(self.run.checks_folder))
-                             + "\n\n" + zone_rule() + native_rule(),
-                             self.messages, tools if tools is not None
-                             else self.run.review_tools, writing=False,
-                             rounds=rounds, work=self.work, who="reviewer")

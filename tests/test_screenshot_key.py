@@ -31,8 +31,7 @@ class TheScreenshotKeyTests(unittest.TestCase):
         taken = inspect.getsource(DesktopAgent._screenshot_to_clipboard)
         self.assertIn("snip.command(out, whole=True)", taken)
         self.assertIn("copy_picture(out.read_bytes(), file=out)", taken)
-        self.assertIn("why_no_picture(self.config)", taken, "nothing of the screen while private")
-        self.assertIn('["screencapture", "-i", "-c"]', taken, "a Mac's own, onto the clipboard")
+        self.assertIn("DesktopAgent._snip_on_a_mac(self, out)", taken, "on a Mac, as on Windows (ui/snip_mac.py)")
         from personalized_agent.platform_layer.clipboard import copy_picture
         self.assertFalse(copy_picture(b""))
 

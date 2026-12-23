@@ -49,9 +49,10 @@ function toast(message, kind = "info") {
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") shut(); });
 
   const pressed = (sides) => api.post("/api/side/window_drag", { which: "chat", sides }).catch(() => {});
-  // ITS HEAD: HELD AND MOVED, THE WINDOW MOVES; PRESSED AND LET GO WHERE IT WAS, AS LARGE AS THE SCREEN - AND BACK (the user,
-  // 2026-12-06: "这个chat 的header点击可以最大化/最小化"). Told apart on the screen's own coordinates (the window moves
-  // under the pointer while it is held, so the page's own stay the same).
+  // ITS HEAD: HELD AND MOVED, THE WINDOW MOVES; PRESSED AND LET GO WHERE IT WAS, FOLDED TO ITS HEAD - AND BACK (the user,
+  // 2026-12-15: "点击Header只切换最小化, 最大化有一个专门按钮"; before, 2026-12-06, a press made it as large as the screen).
+  // Told apart on the screen's own coordinates (the window moves under the pointer while it is held, so the page's own
+  // stay the same).
   let held = null;
   document.getElementById("chat-pop-head").addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.target.closest("button")) return;
@@ -71,8 +72,31 @@ function toast(message, kind = "info") {
     document.body.classList.remove("chat-pop-moving");
     if (!was || event.button !== 0) return;
     if (Math.abs(event.screenX - was.x) > 4 || Math.abs(event.screenY - was.y) > 4 || Date.now() - was.at > 600) return;
-    api.post("/api/side/chat_pop_max", {}).catch(() => {});
+    // In the screen's own pixels, as the page is drawn (its zoom and the screen's scaling both in devicePixelRatio): its
+    // head, and the whole page - what the window is taller than that is its frame, kept under the head.
+    const head = document.getElementById("chat-pop-head"), ratio = window.devicePixelRatio || 1;
+    api.post("/api/side/chat_pop_fold", { head_px: (head.getBoundingClientRect().bottom + 1) * ratio,
+                                          view_px: window.innerHeight * ratio }).then((said) => {
+      document.body.classList.toggle("chat-pop-folded", Boolean(said && said.folded));
+      if (said && said.folded) maxShown(false);
+    }).catch(() => {});
   });
+  // AS LARGE AS THE SCREEN, AND BACK: ITS OWN BUTTON (2026-12-15). Folded, it opens as it is made larger.
+  const max = document.getElementById("chat-pop-max");
+  const maxShown = (on) => {
+    max.setAttribute("aria-pressed", String(Boolean(on)));
+    max.textContent = on ? "\u2750" : "\u2610";
+    const said = words(on ? "Restore" : "Maximize");
+    max.title = said;
+    max.setAttribute("aria-label", said);
+  };
+  max.addEventListener("click", () => {
+    api.post("/api/side/chat_pop_max", {}).then((said) => {
+      document.body.classList.remove("chat-pop-folded");
+      maxShown(Boolean(said && said.max));
+    }).catch(() => {});
+  });
+  maxShown(false);
   document.querySelectorAll("[data-pop-edge]").forEach((edge) => {
     edge.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;

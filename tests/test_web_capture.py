@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -498,6 +497,177 @@ class TheSitesReadersTests(unittest.TestCase):
             self.assertNotIn(never, whole, never)
 
 
+# GITHUB, PAGE BY PAGE (2026-12-14) - made-up pages built as the site builds its own: its class names hashed, its
+# lasting attributes (data-testid, aria-label, data-file-path, a list's data-listview-component) kept.
+GH = "https://github.com/ada-quill/tide-tables"
+GH_HOME = """<html><head><title>ada-quill/tide-tables: Tide tables for the north pier</title></head><body><main>
+<div class="sidebar__x1"><h2 class="heading__x2">About</h2><p class="description__x3">Tide tables for the north pier</p>
+<a href="/topics/tides">tides</a><a href="/topics/harbour">harbour</a></div>
+<article class="markdown-body"><h1>Tide tables</h1><p>Two tides a day, counted at the north pier.</p></article>
+</main></body></html>"""
+GH_RUNS = """<html><head><title>Actions - ada-quill/tide-tables</title></head><body><main>
+<ul role="list" data-listview-component="items-list">
+<li class="listItem__a1" aria-label="failed: Run 12 of Tests."><a href="/ada-quill/tide-tables/actions/runs/901">Tests</a>
+<span>#12: Pull request</span><span>main</span><relative-time datetime="2026-03-02T09:00:00Z">Mar 2</relative-time></li>
+<li class="listItem__a1" aria-label="completed successfully: Run 11 of Tests."><a href="/ada-quill/tide-tables/actions/runs/900">Tests</a>
+<span>#11: Scheduled</span></li>
+</ul></main></body></html>"""
+GH_RUN = """<html><head><title>Tests - ada-quill/tide-tables</title></head><body><main>
+<h1 class="PageHeader-title">Tests #12</h1>
+<div><span class="mb-1 d-block text-small color-fg-muted">Triggered via</span><span>pull request</span></div>
+<div><span class="mb-1 d-block text-small color-fg-muted">Status</span><span class="h4">Failure</span></div>
+<div><span class="mb-1 d-block text-small color-fg-muted">Total duration</span><span>2m 4s</span></div>
+<streaming-graph-job class="WorkflowJob"><svg aria-label="failed: "></svg><span>build / unit tests</span> <span>1m 50s</span></streaming-graph-job>
+<streaming-graph-job class="WorkflowJob"><svg aria-label="completed successfully: "></svg><span>lint</span></streaming-graph-job>
+<table><tr><td><annotation-message><div>build / unit tests</div><div class="annotation--contracted">Process completed with exit code 1.</div></annotation-message></td></tr></table>
+</main></body></html>"""
+GH_JOB = """<html><head><title>unit tests - ada-quill/tide-tables</title></head><body><main>
+<check-step data-name="Set up job" data-conclusion="success"><summary class="CheckStep-header">Set up job</summary></check-step>
+<check-step data-name="Run the tests" data-conclusion="failure"><summary class="CheckStep-header">Run the tests</summary>
+<div class="CheckStep-line"><span class="js-check-line-content">collected 40 items</span></div>
+<div class="CheckStep-line"><span class="js-check-line-content">FAILED test_tides.py::test_two_a_day</span></div>
+</check-step></main></body></html>"""
+GH_CODE = """<html><head><title>tide-tables/tides.py at main</title></head><body><main>
+<div data-testid="breadcrumbs-filename">tides.py</div>
+<textarea id="read-only-cursor-text-area" data-testid="read-only-cursor-text-area" aria-readonly="true">def tides_a_day():
+    return 2
+</textarea>
+<div class="react-file-line">def tides_a_day():</div>
+</main></body></html>"""
+GH_FOLDER = """<html><head><title>tide-tables/charts at main</title></head><body><main>
+<table aria-labelledby="folders-and-files"><tbody>
+<tr class="Box_3__x9" id="folder-row-0"><td><a href="/ada-quill/tide-tables/tree/main">..</a></td></tr>
+<tr class="react-directory-row" id="folder-row-1"><td><a aria-label="north, (Directory)" href="/ada-quill/tide-tables/tree/main/charts/north">north</a></td>
+<td><a href="/ada-quill/tide-tables/commit/abc1234def">Add the spring charts</a></td><td><relative-time datetime="2026-03-01T10:00:00Z">Mar 1</relative-time></td></tr>
+<tr class="react-directory-row" id="folder-row-2"><td><a aria-label="moorings.csv, (File)" href="/ada-quill/tide-tables/blob/main/charts/moorings.csv">moorings.csv</a></td>
+<td><a href="/ada-quill/tide-tables/commit/def5678abc">Count forty moorings</a></td></tr>
+</tbody></table></main></body></html>"""
+GH_COMMITS = """<html><head><title>Commits - ada-quill/tide-tables</title></head><body><main><ul>
+<li data-testid="commit-row-item"><h4><a href="/ada-quill/tide-tables/commit/abc1234def5678">Add the spring charts</a></h4>
+<a data-testid="author-link" href="/ada-quill">ada-quill</a><span>authored</span><relative-time datetime="2026-03-01T10:00:00Z">Mar 1</relative-time></li>
+<li data-testid="commit-row-item"><h4><a href="/ada-quill/tide-tables/commit/def5678abc1234">Count forty moorings</a></h4>
+<span>bo-lantern authored</span></li>
+</ul></main></body></html>"""
+GH_COMMIT = """<html><head><title>Count forty moorings - ada-quill/tide-tables</title></head><body><main>
+<div class="commitMessageContainer__q1">Count forty moorings</div>
+<h3><a href="#diff-1">tides.py</a></h3>
+<table aria-label="Diff for: tides.py"><tr>
+<td class="diff-text-cell left-side-diff-cell" style="background-color: var(--diffBlob-deletionLine-bgColor)">-    return 1</td>
+<td class="diff-text-cell right-side-diff-cell" style="background-color: var(--diffBlob-additionLine-bgColor)">+    return 2</td>
+</tr><tr><td class="diff-text-cell left-side-diff-cell">def tides_a_day():</td></tr></table>
+</main></body></html>"""
+GH_PR_FILES = """<html><head><title>Two tides a day - Pull Request #7</title></head><body><main>
+<copilot-diff-entry data-file-path="charts/moorings.csv"><table><tr>
+<td class="blob-code blob-code-addition"><span class="blob-code-inner">north,40</span></td></tr></table></copilot-diff-entry>
+<copilot-diff-entry data-file-path="charts/old.csv"></copilot-diff-entry>
+</main></body></html>"""
+GH_RELEASES = """<html><head><title>Releases - ada-quill/tide-tables</title></head><body><main>
+<section><h2>On this page</h2></section>
+<section><h2>Spring tables 1.2</h2><relative-time datetime="2026-03-03T08:00:00Z">Mar 3</relative-time>
+<div class="markdown-body"><p>The spring tables, with the north pier.</p></div></section>
+</main></body></html>"""
+GH_ISSUE = """<html><head><title>Two tides a day - Issue #5</title></head><body><main>
+<bdi class="js-issue-title">Two tides a day</bdi>
+<div class="timeline-comment"><a class="author" href="/bo-lantern">bo-lantern</a><relative-time datetime="2026-03-01T08:00:00Z">Mar 1</relative-time>
+<div class="js-comment-body"><p>The table says one tide a day.</p></div></div>
+</main></body></html>"""
+
+
+@unittest.skipUnless(HAS_SOURCE, SOURCES)
+@unittest.skipUnless(NODE, "no node here to run the extension's readers in")
+class GitHubPagesTests(unittest.TestCase):
+    """The user, 2026-12-14: "为什么不是extension做更好的github专用读法，支持不同页面" - "做"; "读法管不到的页面类型也不应该计入
+    失败次数" - a run of Actions read as nothing had been a miss, five in a row while a release was watched."""
+
+    def texts(self, said):
+        return [one["text"] for one in said["parts"]]
+
+    def test_a_repositorys_home_is_its_about_its_topics_and_its_readme(self) -> None:
+        said = read(GH_HOME, GH)
+        self.assertEqual((said["adapter"], said["fell_back"], said["kind"], said["fields"]["page"]),
+                         ("github", "", "doc", "home"))
+        self.assertEqual(said["fields"]["repository"], "ada-quill/tide-tables")
+        self.assertEqual(self.texts(said)[0], "Tide tables for the north pier\nTopics: tides, harbour")
+        self.assertIn("counted at the north pier", self.texts(said)[1])
+
+    def test_runs_each_a_line_its_status_said(self) -> None:
+        said = read(GH_RUNS, GH + "/actions")
+        self.assertEqual((said["adapter"], said["fields"]["page"], said["key"]), ("github", "runs", ""))
+        self.assertEqual(len(said["parts"]), 2)
+        self.assertTrue(self.texts(said)[0].startswith("failed: Run 12 of Tests. - Tests"))
+        self.assertEqual(said["parts"][0]["at"], "2026-03-02T09:00:00Z")
+
+    def test_a_run_its_start_status_jobs_and_annotations(self) -> None:
+        said = read(GH_RUN, GH + "/actions/runs/901")
+        self.assertEqual((said["adapter"], said["fell_back"], said["fields"]["page"]), ("github", "", "run"))
+        self.assertEqual(said["key"], "ada-quill/tide-tables/actions/runs/901")
+        facts, jobs, note = self.texts(said)
+        self.assertEqual(facts, "Triggered via pull request\nStatus Failure\nTotal duration 2m 4s")
+        self.assertIn("failed: build / unit tests 1m 50s", jobs)
+        self.assertIn("completed successfully: lint", jobs)
+        self.assertIn("Process completed with exit code 1.", note)
+
+    def test_a_job_its_steps_and_a_failed_steps_last_lines(self) -> None:
+        said = read(GH_JOB, GH + "/actions/runs/901/job/77")
+        self.assertEqual(said["fields"]["page"], "job")
+        self.assertEqual(self.texts(said), ["Step: Set up job - success", "Step: Run the tests - failure\n"
+                                            "collected 40 items\nFAILED test_tides.py::test_two_a_day"])
+
+    def test_a_file_is_its_whole_text_from_the_read_only_area(self) -> None:
+        said = read(GH_CODE, GH + "/blob/main/tides.py")
+        self.assertEqual((said["fields"]["page"], said["fields"]["ref"], said["fields"]["path"]),
+                         ("code", "main", "tides.py"))
+        self.assertEqual(self.texts(said), ["def tides_a_day():\n    return 2"])
+
+    def test_a_folder_each_entry_with_its_last_commit(self) -> None:
+        said = read(GH_FOLDER, GH + "/tree/main/charts")
+        self.assertEqual((said["fields"]["page"], said["fields"]["path"]), ("folder", "charts"))
+        self.assertEqual(self.texts(said), ["north/ - Add the spring charts", "moorings.csv - Count forty moorings"])
+        self.assertEqual(said["parts"][0]["at"], "2026-03-01T10:00:00Z")
+
+    def test_commits_each_its_short_id_title_who_and_when(self) -> None:
+        said = read(GH_COMMITS, GH + "/commits/main")
+        self.assertEqual(self.texts(said), ["abc1234 Add the spring charts", "def5678 Count forty moorings"])
+        self.assertEqual([one["who"] for one in said["parts"]], ["ada-quill", "bo-lantern"])
+
+    def test_a_commits_changes_its_message_then_each_file_line_by_line(self) -> None:
+        said = read(GH_COMMIT, GH + "/commit/def5678abc1234")
+        self.assertEqual(said["fields"]["page"], "changes")
+        self.assertEqual(self.texts(said), ["Count forty moorings", "tides.py (+1 -1)\n- return 1\n+ return 2"])
+
+    def test_a_pull_requests_files_as_drawn_before_one_not_drawn_by_its_name(self) -> None:
+        said = read(GH_PR_FILES, GH + "/pull/7/files")
+        self.assertEqual((said["fields"]["page"], said["key"]), ("changes", "ada-quill/tide-tables/pull/7/files"))
+        self.assertEqual(self.texts(said), ["charts/moorings.csv (+1 -0)\n+ north,40", "charts/old.csv"])
+
+    def test_releases_each_its_name_when_and_notes(self) -> None:
+        said = read(GH_RELEASES, GH + "/releases")
+        self.assertEqual((said["kind"], said["fields"]["page"]), ("doc", "releases"))
+        self.assertEqual(self.texts(said), ["Spring tables 1.2\nThe spring tables, with the north pier."])
+        self.assertEqual(said["parts"][0]["at"], "2026-03-03T08:00:00Z")
+
+    def test_an_issue_is_its_discussion_as_before(self) -> None:
+        said = read(GH_ISSUE, GH + "/issues/5")
+        self.assertEqual((said["kind"], said["key"], said["title"], said["fields"]),
+                         ("discussion", "ada-quill/tide-tables/issues/5", "Two tides a day", {"site": "GitHub"}))
+        self.assertEqual([(one["who"], one["text"]) for one in said["parts"]],
+                         [("bo-lantern", "The table says one tide a day.")])
+
+    def test_a_page_of_no_reading_is_its_main_text_and_no_miss(self) -> None:
+        page = "<html><head><title>Settings</title></head><body><main><p>Your profile and its picture.</p></main></body></html>"
+        for url in ("https://github.com/settings/profile", GH + "/settings", GH + "/pull/7/checks",
+                    "https://github.com/ada-quill"):
+            said = read(page, url)
+            self.assertEqual((said["adapter"], said["fell_back"]), ("generic", ""), url)
+
+    def test_a_list_read_empty_is_no_miss_but_a_run_read_empty_is(self) -> None:
+        empty = "<html><head><title>Issues</title></head><body><main><p>No results matched your search.</p></main></body></html>"
+        for url in (GH + "/issues", GH + "/pulls", GH + "/actions"):
+            self.assertEqual(read(empty, url)["fell_back"], "", url)
+        self.assertEqual(read(empty, GH + "/actions/runs/901")["fell_back"], "github")
+        self.assertEqual(read(empty, GH + "/blob/main/tides.py")["fell_back"], "github")
+
+
 @unittest.skipUnless(HAS_SOURCE, SOURCES)
 @unittest.skipUnless(NODE, "no node here to run the extension's readers in")
 class GoogleDocsAndOverleafTests(unittest.TestCase):
@@ -727,7 +897,7 @@ class WhatIsInViewKeptTests(unittest.TestCase):
         events = self.app.raw_store.recent_events(limit=1, event_type="browser.capture")
         self.assertTrue(events[0].data["in_view"])
         kept = web_records.recent(self.db)[0]
-        self.assertIn("winter timetable", web_records.kept_for(self.db, kept["url"])[0]["text"])
+        self.assertIn("winter timetable", [one for one in web_records.recent(self.db) if one["url"] == kept["url"]][0]["text"])
 
     def thread(self, view: str, parts=()):
         return {**self.page(view), "kind": "mail", "key": "thread-f:7", "title": "Harbour survey dates",
@@ -748,7 +918,7 @@ class WhatIsInViewKeptTests(unittest.TestCase):
         self.assertTrue(events[0].data["in_view"])
         # Kept whole all the same - the first mail too, for what reads the record.
         kept = web_records.recent(self.db)[0]
-        self.assertIn("first week of March", web_records.kept_for(self.db, kept["url"])[0]["text"])
+        self.assertIn("first week of March", [one for one in web_records.recent(self.db) if one["url"] == kept["url"]][0]["text"])
 
     def test_and_a_mail_scrolled_to_later_goes_on_then(self) -> None:
         web_records.take_from_app(self.app, self.thread("Thursday works. I will tell the crew tonight.", self.MAILS))
@@ -970,25 +1140,6 @@ class TheAgentKeepsItTests(unittest.TestCase):
         web_records.forget(self.db, url=self.capture()["url"], keys=[said["key"]])
         self.assertEqual(app.raw_store.recent_events(limit=5, event_type="browser.capture"), [])
 
-    def test_listed_a_page_at_a_time_searched_and_deleted_by_site(self) -> None:
-        """Settings > Privacy's list (the user, 2026-11-24): pages by 50, a search, "delete all from this site"."""
-        for n in range(7):
-            web_records.take(self.db, {"url": f"https://notes.example/harbour/{n}", "title": f"Harbour note {n}",
-                                       "parts": [f"Mooring count {n} in the winter."]})
-        web_records.take(self.db, self.capture())
-        everything = web_records.listed(self.db, most=3)
-        self.assertEqual((everything["total"], len(everything["records"]), everything["offset"]), (8, 3, 0))
-        rest = web_records.listed(self.db, offset=6, most=3)
-        self.assertEqual(len(rest["records"]), 2, "the last page")
-        seen = [one["id"] for one in everything["records"]] + [one["id"] for one in
-                                                               web_records.listed(self.db, offset=3, most=3)["records"]]
-        self.assertEqual(len(set(seen + [one["id"] for one in rest["records"]])), 8, "no page repeats another")
-        found = web_records.listed(self.db, "WINTER mooring 4")
-        self.assertEqual([one["title"] for one in found["records"]], ["Harbour note 4"], "every word, any case")
-        self.assertEqual(web_records.listed(self.db, "Thursday")["records"][0]["kind"], "mail")
-        self.assertEqual(web_records.forget(self.db, site="notes.example"), 7)
-        self.assertEqual([one["site"] for one in web_records.recent(self.db)], ["mail.google.com"])
-
     def test_after_thirty_days_a_summary_in_place_of_the_original(self) -> None:
         from personalized_agent.common.modules import module_of
         from personalized_agent.models.base import ModelResponse
@@ -1065,8 +1216,6 @@ class AtOnceToTheAppTests(unittest.TestCase):
         self.assertEqual(native_host.answer({"type": "capture", "capture": dict(capture, url="https://chase.com/")},
                                             self.dir, link=off)["sent"], "", "never queued what is never kept")
         self.assertEqual(len(web_records.queued(self.dir)), 1)
-        kept = native_host.answer({"type": "web-kept", "url": capture["url"]}, self.dir, link=off)
-        self.assertEqual(kept["records"][0]["title"], "Survey", "the popup shows what waits")
         taken = []
         self.assertEqual(web_records.drain(self.dir, taken.append), 1)
         self.assertEqual(taken[0]["title"], "Survey")
@@ -1130,28 +1279,6 @@ class AtOnceToTheAppTests(unittest.TestCase):
             agent.app.config.set("listener_browser_enabled", True)
             said = routes[("POST", "/api/web/capture")](_Ask(capture=capture))
             self.assertTrue(said["kept"], said)
-            kept = routes[("POST", "/api/web/kept")](_Ask(url="https://notes.example/harbour", keys=[]))
-            self.assertEqual(kept["records"][0]["text"], "Forty moorings.")
-            self.assertEqual(routes[("POST", "/api/web/forget")](_Ask(url="https://notes.example/harbour",
-                                                                        keys=[]))["gone"], 1)
-            # SETTINGS > PRIVACY'S LIST (the user, 2026-11-24): a short look at each, its pages, its search, a site.
-            routes[("POST", "/api/web/capture")](_Ask(capture={
-                "url": "https://mail.google.com/mail/u/0/#inbox/x", "title": "Survey dates", "kind": "mail",
-                "key": "thread-f:7", "fields": {"subject": "Survey dates", "senders": [f"S{n}" for n in range(12)]},
-                "parts": [{"text": "Thursday? " + "more words " * 100, "who": "Bo"}]}))
-            routes[("POST", "/api/web/capture")](_Ask(capture={"url": "https://notes.example/a", "title": "A",
-                                                               "parts": ["Forty moorings."]}))
-            listed = routes[("GET", "/api/web/records")](_Ask(q="thursday", offset=0, most=50))
-            self.assertEqual(listed["total"], 1)
-            one = listed["records"][0]
-            self.assertEqual((one["site"], one["kind"], one["title"]), ("mail.google.com", "mail", "Survey dates"))
-            self.assertEqual(len(one["look"]), 400, "a short look, clipped")
-            self.assertGreater(one["size"], 400)
-            self.assertEqual(one["fields"]["senders"][-1], "(+4)", "its fields clipped too")
-            self.assertEqual(routes[("GET", "/api/web/records")](_Ask(most=1, offset=1))["total"], 2)
-            self.assertEqual(routes[("POST", "/api/web/forget")](_Ask(site="mail.google.com"))["gone"], 1)
-            self.assertEqual([one["site"] for one in routes[("GET", "/api/web/records")](_Ask())["records"]],
-                             ["notes.example"])
         finally:
             agent.cleanup()
 
@@ -1224,64 +1351,6 @@ class FormsTests(unittest.TestCase):
             self.assertIn("no such file", web_tools._files([{"field": "x", "path": str(cv) + ".gone"}], None)["error"])
 
 
-class WhatWasKeptInSettingsTests(unittest.TestCase):
-    """Settings > Privacy (the user, 2026-11-24: "a list from GET /api/web/records: each record's site, title, kind,
-    when, and a short look at what is kept ..., a search box, a delete per row ... and 'delete all from this site';
-    pages by 50"), drawn in a headless browser with the page's own script and its requests answered here."""
-
-    RECORDS = {"total": 120, "offset": 0, "records": [
-        {"id": "web_1", "site": "mail.google.com", "url": "https://mail.google.com/mail/u/0/#inbox/x", "kind": "mail",
-         "title": "Survey dates", "first_at": "2026-11-20T09:00:00+00:00", "last_at": "2026-11-20T09:12:00+00:00",
-         "summarised": False, "fields": {"subject": "Survey dates", "senders": ["Bo Lantern <bo@example.net>"]},
-         "look": "[Bo Lantern] Can we move it to Thursday?", "size": 900},
-        {"id": "web_2", "site": "notes.example", "url": "https://notes.example/a", "kind": "page", "title": "A note",
-         "first_at": "2026-11-19T09:00:00+00:00", "last_at": "2026-11-19T09:00:00+00:00", "summarised": True,
-         "fields": {}, "look": "", "size": 0}]}
-
-    def test_listed_searched_paged_and_deleted(self) -> None:
-        from test_settings_views import _javascript_engine, _render
-        kind, engine = _javascript_engine()
-        if kind != "chrome":
-            self.skipTest("no browser available to render the page")
-        steps = (
-            "window.confirm=()=>true;const gets=[];const answer=window.fetch;"
-            "window.fetch=(u,o)=>{if(!(o&&o.method))gets.push(String(u));return answer(u,o);};"
-            "settingsView('privacy');await wait(400);"
-            "const rows=()=>[...document.querySelectorAll('#web-kept-list .web-kept-row')];"
-            "out.rows=rows().map(text);"
-            "out.look=rows().map(r=>{const p=r.querySelector('pre');return p?p.textContent:'';});"
-            "out.pages=!document.querySelector('#web-kept-pages').hidden;"
-            "out.where=text(document.querySelector('#web-kept-where'));"
-            "out.newer=document.querySelector('#web-kept-newer').disabled;"
-            "click(document.querySelector('[data-web-forget=\"web_1\"]'));await wait(300);"
-            "click(document.querySelector('[data-web-forget-site=\"notes.example\"]'));await wait(300);"
-            "click(document.querySelector('#web-kept-older'));await wait(300);"
-            "const box=document.querySelector('#web-kept-search');box.value='moorings';"
-            "box.dispatchEvent(new Event('input',{bubbles:true}));await wait(600);"
-            "out.posts=window.__posts;out.gets=gets.filter(u=>u.includes('/api/web/records'));")
-        said = _render(engine, steps, extra={"/api/web/records": self.RECORDS, "/api/web/forget": {"gone": 1}})
-        self.assertEqual(said["err"], "")
-        out = said["out"]
-        self.assertEqual(len(out["rows"]), 2)
-        self.assertIn("Survey dates", out["rows"][0])
-        self.assertIn("mail.google.com", out["rows"][0])
-        self.assertIn("Mail", out["rows"][0])
-        self.assertIn("summary only", out["rows"][1])
-        self.assertIn("Its title and address only.", out["rows"][1])
-        self.assertIn("senders: Bo Lantern <bo@example.net>", out["look"][0])
-        self.assertTrue(out["look"][0].endswith("Can we move it to Thursday? …"), "clipped, and said so")
-        self.assertTrue(out["pages"], "120 kept: pages of 50")
-        self.assertEqual(out["where"], "Showing 1-2 of 120")
-        self.assertTrue(out["newer"])
-        self.assertEqual([(one["p"], one["body"]) for one in out["posts"]],
-                         [("/api/web/forget", {"id": "web_1"}), ("/api/web/forget", {"site": "notes.example"})])
-        self.assertIn("most=50&offset=0&q=", out["gets"][0])
-        self.assertTrue(any("offset=50" in one for one in out["gets"]), "Older: the next fifty")
-        self.assertIn("offset=0&q=moorings", out["gets"][-1], "a search starts from the newest")
-
-
-@unittest.skipUnless(HAS_SOURCE, SOURCES)
-@unittest.skipUnless(NODE, "no node here")
 class EveryScriptParsesTests(unittest.TestCase):
 
     def test_node_check(self) -> None:

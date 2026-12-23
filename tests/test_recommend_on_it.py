@@ -1,5 +1,5 @@
-"""THE SCREEN READ WHOLE, WHAT IS IN VIEW FIRST; A RECOMMENDATION FLAGGED ONCE A PAGE, TOLD WHILE THE USER IS STILL ON IT,
-ELSE KEPT FOR THE REPORT (the user, 2026-12-03: "屏幕一直是存全部内容"; "是屏幕在显示的部分，不是从头开始"; "用网址
+"""THE SCREEN READ WHOLE, WHAT IS IN VIEW FIRST; A FIND LOOKED FOR ONCE A PAGE, SAID IN THE CHAT WHILE THE USER IS STILL ON
+IT, ELSE KEPT FOR THE REPORT (a recommendation till 2026-12-14, the agent's chat since) (the user, 2026-12-03: "屏幕一直是存全部内容"; "是屏幕在显示的部分，不是从头开始"; "用网址
 （normalized)和窗口标题去重"; "还在这件事上就可以出"; the user's things for the large model alone). Every screen, page and
 thing here is made up; the models are fakes."""
 
@@ -10,15 +10,14 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from support import TemporaryAgent
-from test_judgment import BEANS, FakeModels, answer
+from test_judgment import BEANS, FIND, FakeModels, answer
 
 from personalized_agent.agent.front_screen import front_now
 from personalized_agent.common.long_text import keep
 from personalized_agent.common.step_notes import StepNotes, steps_root
 from personalized_agent.heartbeat.judgment import look as jl
 
-FLAG = {"worth": True, "sure": 0.6, "look_for": "bean soaking chart", "why": "a chart saves looking it up",
-        "about": "the soaking page"}
+FLAG = FIND
 
 
 class Base(unittest.TestCase):
@@ -114,12 +113,15 @@ class RecommendationTests(Base):
                                  screen=lambda: dict(self.shown), context=lambda: "",
                                  tell=lambda t, m, **k: self.app.delivery.send("judgment", t, m, **k),
                                  search=lambda q: {"results": [{"url": "https://soak.example.net/chart"}]},
-                                 fetch=lambda url: {"url": url, "text": "a chart"}, later=lambda job: job())
+                                 fetch=lambda url: {"url": url, "text": "a chart"}, later=lambda job: job(),
+                                 say_in_chat=lambda t, m, **k: self.app.delivery.send("agent_chat", t, m, **k))
         self.models.invoke = large_then_moved
         self.now = datetime.now(timezone.utc)
 
     def told(self):
-        return self.app.db.query("SELECT metadata FROM notifications WHERE title = 'A soaking chart'")
+        """The chats the agent started - notifications, its own sender's."""
+        return [one for one in self.app.db.query("SELECT message, metadata FROM notifications")
+                if '"agent_chat"' in str(one["metadata"] or "")]
 
     def kept(self):
         from personalized_agent.agent.reports import did_since
@@ -128,42 +130,39 @@ class RecommendationTests(Base):
     def large_calls(self):
         return [one for one in self.models.asked if one[1] != "fast_reply"]
 
-    def test_from_half_sure_and_still_on_the_page_told_at_once_with_its_answers(self) -> None:
-        self.models.small.append(answer(recommendation=FLAG))
-        self.assertEqual(self.judge.tick(self.now)["recommendation"], "flagged")
+    def test_still_on_the_page_said_at_once(self) -> None:
+        self.models.small.append(answer(chat=FLAG))
+        self.assertEqual(self.judge.tick(self.now)["chat"], "started")
         rows = self.told()
         self.assertEqual(len(rows), 1)
         meta = json.loads(rows[0]["metadata"])
-        self.assertEqual(meta["recommendation"]["on_it"], "the same page")
-        # As every card's answers (the user, 2026-12-04: bare words were drawn as two empty buttons).
-        self.assertEqual(meta["quick"], [{"label": "Not interested"}, {"label": "No more of this kind"}])
         self.assertEqual(meta["adds"], "soaking times for every bean on one page")
         self.assertEqual(self.kept(), [])
 
     def test_one_page_flagged_once_whatever_the_model_calls_it(self) -> None:
-        self.models.small.append(answer(recommendation=FLAG))
+        self.models.small.append(answer(chat=FLAG))
         self.judge.tick(self.now)
         self.shown["text"] += " Rinse them."
-        self.models.small.append(answer(recommendation=dict(FLAG, about="beans, worded anew")))
-        self.assertEqual(self.judge.tick(self.now + timedelta(minutes=2))["recommendation"], "flagged before")
+        self.models.small.append(answer(chat=dict(FLAG, about="beans, worded anew")))
+        self.assertEqual(self.judge.tick(self.now + timedelta(minutes=2))["chat"], "looked for before")
         self.assertEqual(len(self.large_calls()), 1)
 
     def test_moved_on_kept_for_the_next_reports_own_section(self) -> None:
         self.after = {"application": "OUTLOOK.EXE", "title": "Harbour fees - Inbox - Outlook", "handle": "11",
                       "text": "The harbour fees go up in March."}
-        self.models.small.append(answer(recommendation=FLAG))
-        self.assertEqual(self.judge.tick(self.now)["recommendation"], "flagged")
+        self.models.small.append(answer(chat=FLAG))
+        self.assertEqual(self.judge.tick(self.now)["chat"], "started")
         self.assertEqual(self.told(), [], "not told now")
         kept = self.kept()
-        self.assertEqual([one["title"] for one in kept], ["A soaking chart"])
+        self.assertEqual([one["title"] for one in kept], ["the Bean Club soaking page"])
         self.assertEqual(kept[0]["ref"], "https://soak.example.net/chart")
         from personalized_agent.agent.reports import did_since
         model = self.app.notify_model
         model.did_since = lambda since: did_since(self.app.db, since)
         sections = model._gather("", datetime.now(timezone.utc))
         self.assertEqual([(one["title"], one["url"]) for one in sections["recommended"]],
-                         [("A soaking chart", "https://soak.example.net/chart")])
-        self.assertNotIn("A soaking chart", [one["title"] for one in sections["done"]])
+                         [("the Bean Club soaking page", "https://soak.example.net/chart")])
+        self.assertNotIn("the Bean Club soaking page", [one["title"] for one in sections["done"]])
         from personalized_agent.agent.notify_model import report
         page = report.page({"id": "rep_1", "at": self.now.isoformat(), "sections": sections}, [], lambda t, *a: t)
         self.assertIn("Recommended for you", page)
@@ -172,21 +171,19 @@ class RecommendationTests(Base):
     def test_another_window_of_the_same_subject_is_still_on_it(self) -> None:
         self.after = {"application": "WINWORD.EXE", "title": "beans.docx - Word", "handle": "12",
                       "text": "My soaking chart for the Bean Club: pinto, kidney, black."}
-        self.models.small.append(answer(recommendation=FLAG))
+        self.models.small.append(answer(chat=FLAG))
         self.judge.tick(self.now)
-        self.assertEqual(len(self.told()), 1)
-        self.assertEqual(json.loads(self.told()[0]["metadata"])["recommendation"]["on_it"],
-                         "a screen of the same subject")
+        self.assertEqual(len(self.told()), 1, "a screen of the same subject: still on it")
 
     def test_nothing_it_adds_or_a_page_opened_before_nothing_sent(self) -> None:
         self.models.large = dict(self.models.large, adds="")
-        self.models.small.append(answer(recommendation=FLAG))
+        self.models.small.append(answer(chat=FLAG))
         self.judge.tick(self.now)
         self.assertEqual((self.told(), self.kept()), ([], []))
         self.models.large = dict(self.models.large, adds="soaking times")
         self.event("browser.navigation", url="https://soak.example.net/chart?utm_source=mail", title="Chart")
         self.shown = dict(BEANS, handle="7", address="https://beanclub.example.org/other", text="Other beans.")
-        self.models.small.append(answer(recommendation=FLAG))
+        self.models.small.append(answer(chat=FLAG))
         self.judge.tick(self.now + timedelta(minutes=2))
         self.assertEqual(len(self.large_calls()), 2)
         self.assertEqual((self.told(), self.kept()), ([], []), "the user opened that page already")
@@ -194,7 +191,7 @@ class RecommendationTests(Base):
     def test_the_users_things_go_to_the_large_model_alone(self) -> None:
         self.app.things.add("Make a soaking chart for the bean club", status="open")
         self.app.things.add("Renew the harbour permit", status="open")
-        self.models.small.append(answer(recommendation=FLAG))
+        self.models.small.append(answer(chat=FLAG))
         self.judge.tick(self.now)
         small = json.loads([one for one in self.models.asked if one[1] == "fast_reply"][0][0].messages[0]["content"])
         self.assertNotIn("things_going_on", small, "the minute's look: the screen alone")
@@ -217,14 +214,15 @@ class RulesMigrationTests(unittest.TestCase):
         return m.run(SimpleNamespace(data_dir=self.data))
 
     def test_no_longer_written_the_defaults_apart(self) -> None:
-        """2026-12-03 ("你就两份md，每次只更新初始md就行"): the rules are the application's defaults now
-        (resources/step_rules/recommendation.md), read with every call - never written into the user's md."""
-        notes = StepNotes("recommendation", steps_root(self.data))
+        """2026-12-03 ("你就两份md，每次只更新初始md就行"): the rules are the application's defaults now, read with
+        every call - never written into the user's md. Since 2026-12-15 they are the agent chat's
+        (resources/step_rules/agent_chat.md): what is worth finding is what its chats bring."""
+        notes = StepNotes("agent_chat", steps_root(self.data))
         notes.write_md("Pages over videos.", "the user said so")
         self.assertFalse(self.run_it()["written"])
         self.assertEqual(notes.md(), "Pages over videos.")
         given = notes.context()
-        self.assertIn("## What is worth recommending", given)
+        self.assertIn("## What is worth finding", given)
         self.assertIn("For fun", given)
 
 if __name__ == "__main__":

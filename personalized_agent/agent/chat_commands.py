@@ -324,6 +324,87 @@ class ChatCommands:
         return {**self._run(command, str(asks.get("shell") or ""), cwd, self._seconds(asks.get("seconds")),
                             "the user approved it"), "card": ident}
 
+    # -- its own commands and files (models/base.py ModelRequest.own_commands; the user, 2026-12-21) ----------------
+    def own_check(self, body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """BEFORE EACH OF THE CLIENT'S OWN COMMANDS AND FILES (its hook): what never runs here, refused - the agent's own
+        data, where sign-ins are kept, a privacy folder, what writes out with the user's accounts; the rest its own."""
+        if body.get("hook_event_name") not in (None, "PreToolUse"):
+            return None
+        from . import screen_commands as sc
+        from .work import unconfined
+        name, given = str(body.get("tool_name") or ""), body.get("tool_input") or {}
+        kept = self._kept()
+        why = unconfined.hook(body, kept)
+        if not why and name in ("Bash", "PowerShell") and isinstance(given, dict):
+            cwd = Path(str(body.get("cwd") or "").strip() or sc.default_folder())
+            why = sc.never(str(given.get("command") or ""), cwd, kept, self.config)
+        if not why:
+            return None
+        log.info("a step of the chat's own refused (%s): %s", name, why)
+        return unconfined.denied_answer(why)
+
+    def own_ask(self, conversation: str, tool: str, given: Dict[str, Any]) -> str:
+        """WHAT ITS OWN AUTO MODE WOULD ASK A PERSON ABOUT, ASKED ON A CARD IN THE CHAT (kind "run"), waited for a minute -
+        Claude Code's permission prompt answered: allowed with what the card says, or refused saying why."""
+        import json
+        from ..common.action_requests import APPROVED, DECLINED, PENDING, ActionRequestError
+
+        def said(allow: bool, message: str = "", taken: Any = None) -> str:
+            return json.dumps({"behavior": "allow", "updatedInput": taken if isinstance(taken, dict) else given}
+                              if allow else {"behavior": "deny", "message": message}, ensure_ascii=False)
+        store = self.store()
+        if store is None:
+            return said(False, "it needs the user's click, and no card can be shown here")
+        shown = json.dumps(given, ensure_ascii=False, sort_keys=True, default=str)
+        made_print = "\n".join(("run", conversation, tool, shown))
+        command = str(given.get("command") or "")
+        path = str(given.get("file_path") or given.get("notebook_path") or given.get("path") or "")
+        if command:
+            what, shows = f"Run in the background: {' '.join(command.split())[:150]}", command
+        elif path:
+            body = str(given.get("content") or given.get("new_string") or given.get("new_source") or "")
+            what, shows = f"Change the file: {path[:150]}", path + ("\n\n" + body[:1500] if body else "")
+        else:
+            what, shows = f"Use {tool}", shown[:1500]
+        held = store.find_approved("run", made_print)
+        if held is None:
+            try:
+                card = store.request(
+                    "run", what, " ".join(str(given.get("description") or "").split())
+                    or "Claude Code asks before this step", "Takes exactly this step, once.",
+                    fingerprint_of=made_print, shows=shows,
+                    about={"conversation": conversation, "tool": tool, "input": shown})
+            except ActionRequestError as refused:
+                return said(False, str(refused))
+            ident = str(card["id"])
+            store.add_asks(ident, chat_told_once_approved=False)
+            ends = time.monotonic() + APPROVE_SECONDS
+            row = store.get(ident) or {}
+            while time.monotonic() < ends and row.get("status") == PENDING:
+                time.sleep(0.4)
+                row = store.get(ident) or row
+            if row.get("status") == PENDING:
+                store.add_asks(ident, chat_told_once_approved=True)
+                row = store.get(ident) or row                # clicked in between: not lost
+            if row.get("status") == DECLINED:
+                return said(False, f"the user declined it (card {ident}) - do not take it, nor the same another way: "
+                                   "go on without it, or say what is left")
+            if row.get("status") != APPROVED:
+                return said(False, f"its card ({ident}) waits for the user's click - say in ONE line that it waits for "
+                                   "their click and end your turn; once they approve, you are told with its number: "
+                                   "then take exactly this step again")
+        else:
+            ident = str(held["id"])
+        row = store.used_now(ident)
+        if row is None:
+            return said(False, f"card {ident} was used already - an approval is good once")
+        try:
+            taken = json.loads(str((row.get("asks") or {}).get("input") or ""))
+        except ValueError:
+            taken = None
+        log.info("a step of the chat's own approved on card %s (%s)", ident, tool)
+        return said(True, taken=taken)
+
     def approved_later(self, request: Dict[str, Any], send: Callable[[str, str], Any]) -> bool:
         """A CARD CLICKED AFTER ITS TURN ENDED: the chat told - `send(words, conversation)` - and it goes on with the
         card's number; a restart between loses nothing, it is all on the card. False: its turn has it still."""
@@ -333,6 +414,10 @@ class ChatCommands:
         asks = card.get("asks") or {}
         if card.get("status") != "approved" or not asks.get("chat_told_once_approved") or not asks.get("conversation"):
             return False
+        if asks.get("tool"):                             # a step of its own (`own_ask`): taken again, as it was
+            send(fill("(Approved - {0}. Card {1}.) Take exactly that step again now.", self.language(),
+                      str(card.get("what") or "").strip(), str(card["id"])), str(asks["conversation"]))
+            return True
         send(fill("(Approved: run the command - {0}. Card {1}.) Go on.", self.language(),
                   str(card.get("why") or "").strip(), str(card["id"])), str(asks["conversation"]))
         return True

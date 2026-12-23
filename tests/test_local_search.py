@@ -1,7 +1,7 @@
 """THE LOCAL SEARCH (v4-light, the user, 2026-11-25: "相当于一个local google search"): everything kept - the screen's
 events, states, items, things, contacts, chats, WeChat, the Society's letters - found by words in any language (TF-IDF's
-BM25), by time and by fields; kept 60 days from its last use, a search's answers kept longer; for the models only, as
-tools. Everything here is made up."""
+BM25), by time and by fields; the screen's events kept 30 days from when they happened unless used or touched by the
+reflection, the rest for good; for the models only, as tools. Everything here is made up."""
 from __future__ import annotations
 
 import json
@@ -108,14 +108,21 @@ class TheIndexTests(unittest.TestCase):
         self.assertEqual(ids(words="letter", kinds=["item"], people=["person_lin"],
                              tags={"type": "recommendation letter request"}, since=_ago(5)), ["p1"])
 
-    def test_kept_from_its_last_use_a_search_keeping_it_longer(self) -> None:
+    def test_only_the_screens_events_go_from_when_they_happened_but_the_kept(self) -> None:
+        # 2026-12-15 ("都从记录产生算，统一一个判断"; "否则就删掉，没有续期"; "另外state 什么的都是永久保存的").
         old = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS + 5)).isoformat()
-        self.index.add([{"id": "a", "kind": "state", "at": old, "text": "The orchard survey's soil model"},
-                        {"id": "b", "kind": "state", "at": old, "text": "An evening of chess videos"}])
-        self.assertEqual([one["id"] for one in self.index.search("orchard")], ["a"])      # found: kept on
-        self.assertEqual(self.index.forget_older(), 1)
+        self.index.add([{"id": "a", "kind": "event", "at": old, "text": "The orchard survey's soil model"},
+                        {"id": "b", "kind": "event", "at": old, "text": "An evening of chess videos"},
+                        {"id": "c", "kind": "event", "at": old, "text": "The orchard's ledger, used"},
+                        {"id": "s", "kind": "state", "at": old, "text": "They were planning the orchard survey"},
+                        {"id": "m", "kind": "chat", "at": old, "text": "How deep is the orchard's soil?"},
+                        {"id": "w", "kind": "wechat", "at": old, "text": "果园的土壤报告"}])
+        self.assertIn("a", [one["id"] for one in self.index.search("orchard")])      # found: no longer kept by it
+        self.assertEqual(self.index.forget_older(kept={"c"}), 2)
+        self.assertIsNone(self.index.read("a"))
         self.assertIsNone(self.index.read("b"))
-        self.assertIn("soil model", self.index.read("a")["text"])
+        for kept in ("c", "s", "m", "w"):
+            self.assertIsNotNone(self.index.read(kept), kept)
 
     def test_what_was_going_on_around_it(self) -> None:
         at = datetime.now(timezone.utc)
@@ -170,6 +177,67 @@ class TheIndexerAndToolsTests(unittest.TestCase):
         said = lookups.run("search_context", {"words": "Lin Yue", "kinds": ["person"]})
         self.assertEqual([one["kind"] for one in said["found"]], ["person"])
         self.assertIn("Lin Yue", said["found"][0]["snippet"])
+
+    def test_states_chats_and_wechat_read_from_the_first_and_the_used_spared(self) -> None:
+        """2026-12-15: a state or a chat older than KEEP_DAYS is still read in, and kept; an old event is let go
+        from the search as from the database, but one a task used."""
+        from personalized_agent.common import used_results
+        old = (utcnow() - timedelta(days=KEEP_DAYS + 30)).isoformat()
+        self.app.db.execute("INSERT INTO states (id, title, detail, starts_at, ends_at, status, created_at, updated_at, "
+                            "about, metadata) VALUES ('state_orchard', 'They were planning the orchard survey', '', "
+                            "?, ?, 'active', ?, ?, 'user', '{}')", (old, old, old, old))
+        self.app.search_indexer.run()
+        self.assertIsNotNone(self.app.search_index.read("state_orchard"))
+        self.app.search_index.add([{"id": "event_used", "kind": "event", "at": old, "text": "the orchard ledger"},
+                                   {"id": "event_left", "kind": "event", "at": old, "text": "chess videos"},
+                                   {"id": "event_material", "kind": "event", "at": old, "text": "the orchard map"}])
+        # A STATE'S MATERIAL, kept for good in the search (2026-12-15).
+        self.app.db.execute("INSERT INTO state_materials (state_id, event_id, kind, title, location, copies, "
+                            "linked_by, created_at) VALUES ('state_orchard', 'event_material', 'screen', 'map', '', "
+                            "'{}', 'model', ?)", (old,))
+        used_results.record(self.app.db, "work_session", "task_orchard",
+                            [{"type": "event", "id": "event_used", "title": "the orchard ledger"}])
+        said = self.app.search_indexer.run()
+        self.assertEqual(said["let_go"], 1)
+        self.assertIsNotNone(self.app.search_index.read("event_used"))
+        self.assertIsNotNone(self.app.search_index.read("event_material"))
+        self.assertIsNone(self.app.search_index.read("event_left"))
+        self.assertIsNotNone(self.app.search_index.read("state_orchard"))
+
+    def test_a_calendar_reminder_found_as_it_is_now(self) -> None:
+        """2026-12-15: "日历提醒不进索引； 这个可以做进去" - read from the calendar at each search like a thing: found at once
+        (one kept before too), changed, closed and deleted as it is now; a background task is no reminder."""
+        from personalized_agent.common.events.models import ScheduledTask
+        scheduler = self.app.scheduler
+        task = scheduler.create_task(ScheduledTask(
+            title="Lighthouse keepers' meeting", scheduled_at=utcnow() + timedelta(days=2),
+            description="Bring the lamp survey", task_payload={"notify_user": True, "message": "At the north pier"},
+            metadata={"details": {"place": "North pier hall", "people": "Tess Marlow"}}))
+        scheduler.store.create(ScheduledTask(title="Lighthouse logbook look", scheduled_at=utcnow() + timedelta(days=1),
+                                             execution_type="model_task"))
+
+        def search(words: str, **more):
+            return self.app.agent.tools.call("search_context", {"words": words, **more})["found"]
+        found = search("lighthouse", kinds=["reminder"])
+        self.assertEqual([(one["id"], one["kind"], one["tags"], one["source"]) for one in found],
+                         [(task.id, "reminder", "status:open", "calendar")])
+        self.assertEqual([one["id"] for one in search("", kinds=["reminder"], tags={"status": "open"})], [task.id])
+        whole = self.app.agent.tools.call("read_found", {"id": task.id})
+        for words in ("Lighthouse keepers' meeting", "Bring the lamp survey", "At the north pier", "When: ",
+                      "North pier hall", "Tess Marlow", "State: open"):
+            self.assertIn(words, whole["text"])
+        # CHANGED, then CLOSED: found as it is now.
+        scheduler.store.update(task.id, title="Lantern keepers' meeting")
+        self.assertEqual([one["id"] for one in search("lantern", kinds=["reminder"])], [task.id])
+        self.assertNotIn("Lighthouse", self.app.agent.tools.call("read_found", {"id": task.id})["text"])
+        scheduler.close(task.id, how="cancelled", why="the pier hall is shut", by="the agent")
+        closed = search("lantern", kinds=["reminder"])
+        self.assertEqual(closed[0]["tags"], "status:closed")
+        self.assertIn("the pier hall is shut", self.app.agent.tools.call("read_found", {"id": task.id})["text"])
+        # DELETED: gone.
+        scheduler.store.delete(task.id)
+        self.assertEqual(search("lantern", kinds=["reminder"]), [])
+        self.assertIn("error", self.app.agent.tools.call("read_found", {"id": task.id}))
 
 
 if __name__ == "__main__":

@@ -137,15 +137,30 @@ def _address_key(url: Any) -> Optional[Tuple[str, str]]:
     return host, (parts.path or "/").rstrip("/").lower()
 
 
+#: THE WEBSITES NEVER READ (Settings > Privacy; the user, 2026-12-22: the web addresses there, not beside the folders and
+#: files - "这里为什么又有folder, 又有file, 又有website"): each a private address, its subdomains with it.
+SITES_SETTING = "listener_website_denylist"
+
+
 def addresses(config: Any = None) -> List[str]:
-    """The private web addresses, as the user added them."""
+    """The private web addresses: the websites never read (each `https://<site>/`), and those added among the privacy
+    folders before they had a list of their own."""
     config = _cfg(config)
     if config is None:
         return []
+    out: List[str] = []
     try:
-        return [str(one).strip() for one in config.lines(PATHS_SETTING) if is_address(one)]
+        out += [str(one).strip() for one in config.lines(PATHS_SETTING) if is_address(one)]
     except Exception:
-        return []
+        pass
+    try:
+        for one in config.lines(SITES_SETTING):
+            site = str(one).strip()
+            if site:
+                out.append(site if is_address(site) else f"https://{site.strip('/')}/")
+    except Exception:
+        pass
+    return out
 
 
 def address_in(url: Any, among: List[str]) -> str:
@@ -668,7 +683,7 @@ def forget() -> None:
         _pages.clear()
 
 
-__all__ = ["PATHS_SETTING", "MODE_SETTING", "REFUSED", "NO_PICTURE_PRIVATE_MODE",
+__all__ = ["PATHS_SETTING", "SITES_SETTING", "MODE_SETTING", "REFUSED", "NO_PICTURE_PRIVATE_MODE",
            "NO_PICTURE_PRIVACY_FOLDER", "NO_PICTURE_PRIVATE_PAGE", "SITE_TITLE_MARK",
            "SITE_HEADER", "SITE_META", "use", "roots", "covering", "is_private",
            "chosen_private_mode", "site_signal", "page_signals", "is_address", "addresses",

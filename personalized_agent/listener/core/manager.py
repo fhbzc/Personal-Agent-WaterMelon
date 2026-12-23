@@ -88,8 +88,9 @@ class ListenerManager:
 
     # -- discovery ----------------------------------------------------------
     def discover(self) -> None:
-        """Section 23 - provider discovery and initialization."""
-        from ..integrations import discover_integrations
+        """Section 23 - provider discovery and initialization. (The integrations' own providers -
+        other applications pushing events in - went with the application protocol, the user
+        2026-12-16: "删掉吧".)"""
         from ..providers.application import ApplicationProvider
         from ..providers.assistant import AssistantProvider
         from ..providers.browser import BrowserProvider
@@ -109,12 +110,6 @@ class ListenerManager:
                 self.register(factory())
             except Exception:
                 log.exception("provider construction failed")
-
-        for provider in discover_integrations(self.config):
-            try:
-                self.register(provider)
-            except Exception:
-                log.exception("integration construction failed")
 
     def register(self, provider: ListenerProvider) -> None:
         with self._lock:

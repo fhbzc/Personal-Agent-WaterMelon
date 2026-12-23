@@ -22,9 +22,6 @@ WEB = Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
 class QueueTests(unittest.TestCase):
     def setUp(self) -> None:
         _two_speeds(self)
-        warm = mock.patch.object(type(self.two), "_warm", return_value=True)
-        warm.start()
-        self.addCleanup(warm.stop)
         #: Whether each message goes on with what is above it: its words -> True, False, or None (not said).
         self.goes = {}
         self.judged = []                              # what the small call was given, in order
@@ -193,34 +190,6 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.two.state(two["turn"])["answer"], "Answer 2.")
         self.assertTrue(self.turns[1].startswith("What is a quince?\n\nand a medlar"), "the quick answer alone dropped")
 
-    def test_sent_while_the_quick_voice_is_out_on_the_first(self) -> None:
-        """The first not begun yet (its cache cold): what goes with it is answered with it."""
-        mock.patch.object(type(self.two), "_warm", return_value=False).start()
-        self.addCleanup(mock.patch.stopall)
-        out = threading.Event()
-        self.goes, self.hold = {"with roses": True}, set()
-
-        def quick(request):
-            if str(request.messages[-1]["content"]).startswith("Plan the garden"):
-                out.wait(10)
-                return _answer(json.dumps({"reply": "Nice idea!", "full_agent": "stop"}))
-            return self._quick(request)
-        self.quick = quick
-        self.conversation = self.app.conversations.ensure(None)
-        told = {}
-        first = threading.Thread(target=lambda: told.update(self._send("Plan the garden")))
-        first.start()
-        self.assertTrue(_wait(lambda: self.two._open.get(self.conversation)))
-        self._send("with roses")
-        self.assertTrue(_wait(lambda: len(self.asked_quick) == 1))
-        time.sleep(0.1)
-        out.set()
-        first.join(10)
-        self._quiet()
-        self.assertEqual(told["answer"], "", "not answered alone: more goes with it")
-        self.assertEqual(len(self.turns), 1)
-        self.assertTrue(self.turns[0].startswith("Plan the garden\n\nwith roses"))
-
     def test_taken_back_one_waiting_alone_and_several_answered_together_all(self) -> None:
         self.goes = {"with roses": True, "What is a quince?": False}
         self._send("Plan the garden", stop_key="k1")
@@ -284,11 +253,10 @@ class QueueTests(unittest.TestCase):
         self.assertIn("Plan the garden\n\nwith roses\n\nand a bench", self.turns[-2])
         self.assertFalse([one for one in self.asked_quick if "goes" in one], "the quick voice told nothing of it")
 
-    def _cold_first(self, words):
-        """The first's quick answer ready while what was sent after it is still judged."""
-        mock.patch.object(type(self.two), "_warm", return_value=False).start()
-        self.addCleanup(mock.patch.stopall)
-        self.hold, self.alone = set(), {"I feel low": "I am sorry. What happened?"}
+    def _quick_out_first(self, words):
+        """The first's quick answer ready while what was sent after it is still judged - its full agent, begun beside
+        it, called off by the quick voice's "stop" before it said anything."""
+        self.hold, self.alone = {"I feel low"}, {"I feel low": "I am sorry. What happened?"}
         self.judging = {words: threading.Event()}
         out = threading.Event()
 
@@ -310,35 +278,36 @@ class QueueTests(unittest.TestCase):
     def test_its_quick_answer_waits_for_the_word_on_what_was_sent_after_it(self) -> None:
         """The user, two lines 2.4 s apart: "为什么他没有把两句合起来看呢" - the first answered alone meanwhile."""
         self.goes = {"why, do you think": True}
-        told, first = self._cold_first("why, do you think")
+        told, first = self._quick_out_first("why, do you think")
         time.sleep(0.3)
         self.assertEqual([role for role, _words in self._kept()], ["user", "user"], "held")
         self.judging["why, do you think"].set()
         first.join(10)
+        self.let_go.set()                               # (the two as one hold the first's words too)
         self._quiet()
         self.assertEqual(told["answer"], "")
-        self.assertEqual(len(self.turns), 1)
-        self.assertTrue(self.turns[0].startswith("I feel low\n\nwhy, do you think"))
-        self.assertEqual([words for role, words in self._kept() if role == "assistant"], ["Answer 1."])
+        self.assertTrue(self.turns[-1].startswith("I feel low\n\nwhy, do you think"), "the two as one")
+        self.assertEqual([words for role, words in self._kept() if role == "assistant"], [f"Answer {len(self.turns)}."],
+                         "one answer, to the two (the first's turn called off unsaid)")
 
     def test_a_matter_of_its_own_or_no_word_in_time_it_is_answered_alone(self) -> None:
         self.goes = {"What is a quince?": False}
-        told, first = self._cold_first("What is a quince?")
+        told, first = self._quick_out_first("What is a quince?")
         self.judging["What is a quince?"].set()
         first.join(10)
         self._quiet()
         self.assertEqual(told["answer"], "I am sorry. What happened?")
-        self.assertTrue(self.turns[0].startswith("What is a quince?"))
+        self.assertTrue(self.turns[-1].startswith("What is a quince?"))
 
     def test_held_so_long_at_most(self) -> None:
         self.goes = {"why, do you think": True}
         with mock.patch.object(type(self.two), "JUDGE_WAIT_SECONDS", 0.3):
-            told, first = self._cold_first("why, do you think")
+            told, first = self._quick_out_first("why, do you think")
             first.join(5)
         self.assertEqual(told["answer"], "I am sorry. What happened?")
         self.judging["why, do you think"].set()
         self._quiet()
-        self.assertTrue(self.turns[0].startswith("why, do you think"), "answered after it")
+        self.assertTrue(self.turns[-1].startswith("why, do you think"), "answered after it")
 
     def test_one_that_waited_its_quick_answer_held_too(self) -> None:
         self.goes = {"What is a quince?": False, "and a medlar": True}
@@ -454,8 +423,46 @@ sideQueueBack("k6").then(() => {
 """
 
 
+QUICK_FIRST = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf-8");
+const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+const part = cut("const SIDE_STEP_WORDS = {", "function sideThinking(line") + cut("function sideRepliesOf(words) {", "function sideReplyHtml(")
+  + cut("async function sideTurn(turn) {", "/* STILL THINKING, SAID UNDER ITS WORDS");
+const wrote = [], line = { dataset: {}, isConnected: true, querySelector: () => null, remove() {} };
+const sideWords = (s) => s, sideInThread = () => false, sideToEnd = () => {}, sideStopMark = () => {}, sideRunningToEnd = () => {};
+const sideWrite = (_line, words, kind = "") => wrote.push(`${kind}:${words}`), sideComing = (s) => s, SIDE_COMING_LEAST = 24;
+let tail = ""; const sideThinkingTail = (one, since) => { tail = sideThinkingSaid(one, since); };
+const sideAnswerInItsPlace = () => {}, sideDid = () => {}, sideNoted = () => {}, sideTook = () => {};
+const sideChat = { turns: new Map([["t", line]]), queue: new Map(), own: new Set(["t"]), mine: new Map() };
+let state = null; const api = { get: async () => state };
+eval(part + `
+(async () => {
+  const out = [], started = Date.now() / 1000 - 12;
+  state = { state: "running", started, quick: "Mostly as files.\\nQuick replies: More | Less", text: "" };
+  await sideTurn("t"); out.push(wrote.join(), tail);
+  state = { ...state, steps: [{ tool: "WebSearch", about: "bean soaking" }], text: "I will look at a few pages first." };
+  await sideTurn("t"); out.push(wrote.length, tail);
+  state = { ...state, steps: [...state.steps, { tool: "", about: "" }] };
+  await sideTurn("t"); out.push(tail);
+  state = { state: "done", answer: "The whole answer." };
+  await sideTurn("t"); out.push(wrote.join());
+  process.stdout.write(JSON.stringify(out));
+})();`);
+"""
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class PageTests(unittest.TestCase):
+    def test_the_quick_words_first_and_what_is_being_done(self) -> None:
+        """THE USER, 2026-12-17: what it does in place of "Thinking… 44s"; the quick voice's words till the answer."""
+        done = subprocess.run(["node", "-e", QUICK_FIRST, str(WEB / "notes.js")], capture_output=True, text=True,
+                              encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(json.loads(done.stdout), [
+            "quick-first:Mostly as files.", "Thinking… 12s", 1, "Searching the web: bean soaking · 12s", "Thinking… 12s",
+            "quick-first:Mostly as files.,:The whole answer."])
+
     def test_over_the_box_till_taken_up_then_in_the_chat_in_order(self) -> None:
         done = subprocess.run(["node", "-e", PAGE, str(WEB / "notes.js")], capture_output=True, text=True,
                               encoding="utf-8", timeout=60)

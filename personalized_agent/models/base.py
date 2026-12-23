@@ -204,6 +204,10 @@ class AuthMethodInfo:
         }
 
 
+#: Each tool's definition as last made (ToolSpec's own __post_init__) - by its name.
+LATEST_SPECS: Dict[str, "ToolSpec"] = {}
+
+
 @dataclass
 class ToolSpec:
     name: str
@@ -211,6 +215,11 @@ class ToolSpec:
     input_schema: Dict[str, Any]
     #: It only reads: it may run beside other such calls (agent/work/parallel.py).
     read_only: bool = False
+
+    def __post_init__(self) -> None:
+        # THE DEFINITION IN FORCE (the user, 2026-12-14: "我这个definition也改过好几次，要确认用的是现在生效的版本"): the
+        # last one made of each name - what the models are given now (common/used_results.py's search log).
+        LATEST_SPECS[self.name] = self
 
     def to_dict(self) -> Dict[str, Any]:
         return {"name": self.name, "description": self.description,
@@ -255,6 +264,15 @@ class ModelRequest:
     #: (runtime/web_guard.py): a client's own web tools are held to them too
     #: - and, with none given, not offered (Claude Code's hooks).
     web_guard: Any = field(default=None, repr=False, compare=False)
+    #: THE USER'S CHROME, EACH STEP CHECKED (runtime/chrome_guard.py ChromeGuard): a client that has Claude in Chrome
+    #: (Claude Code's --chrome) is given it, held to this - None: never given.
+    chrome_guard: Any = field(default=None, repr=False, compare=False)
+    #: ITS OWN COMMANDS AND FILES, IN ITS OWN AUTO MODE (the user, 2026-12-21: "反正我用cli也是这么做的" - "我觉得这个就
+    #: 行"): a client that has them (Claude Code) is given its own Bash, PowerShell, Write and Edit in place of the
+    #: app's tools named in "replaces", in its own "auto" permission mode - what it would ask a person about asked
+    #: by "ask"(tool, input) -> its answer (JSON text, Claude Code's permission prompt tool), every step before it held
+    #: to "check"(hook body) - the places never reached. None, or a client without them: the app's tools, as always.
+    own_commands: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
     #: THE CLIENT'S OWN READING TOOLS (Claude Code's Read - PDFs and images
     #: too - Glob and Grep), denied every place listed: all the agents may
     #: not read (`filesystem.unreadable_for`). None: not offered at all.
@@ -287,6 +305,9 @@ class ModelRequest:
     #: Told the reply so far as it is written, where the provider can: all of
     #: the text of the message under way, "" as a new one begins.
     on_text: Optional[Callable[[str], None]] = field(default=None, repr=False, compare=False)
+    #: A TOOL OF THE CLIENT'S OWN BEGUN (its web search, its reading; the user, 2026-12-17): (its name, what it was given);
+    #: ("", {}) when every tool under way, the caller's too, has come back.
+    on_tool_begun: Optional[Callable[[str, Dict[str, Any]], None]] = field(default=None, repr=False, compare=False)
     #: THE CLIENT'S OWN TOOLS, TOLD AS EACH COMES BACK (the user, 2026-12-12), where the client has tools of its own
     #: (Claude Code's Edit, Write, Bash ...): {"name", "input", "result"} of each once its result is in - so that a run
     #: cut off keeps what it did. None: the response alone says them.

@@ -116,6 +116,12 @@ class Tray:
     # -- what the menu does: each handed to the window thread ----------------
     def _later(self, work: Callable[[], None]) -> Callable[..., None]:
         def run(*_args: Any) -> None:
+            # SAID (the user, 2026-12-16: two crashes, each seconds after the hidden icons were opened -
+            # common/last_moments.py): which of the tray's was clicked.
+            what = getattr(work, "__name__", "?")
+            log.info("the tray's %s clicked", what)
+            from ..common.last_moments import note
+            note(f"the tray's {what} clicked")
             self.desktop.queue.put(("call", work))
         return run
 
@@ -129,8 +135,14 @@ class Tray:
         # (DesktopAgent.open_from_the_tray) - by an item never shown, the one a click does (pystray's default). On a
         # Mac's menu bar, and on a Linux tray that hands no clicks over, a click opens the menu instead.
         say = getattr(desktop, "_words", None) or (lambda text: text)
+
+        def first(_item: Any) -> str:
+            # Its words read as the menu is built, on the tray's thread: the menu opening (or a click), noted.
+            from ..common.last_moments import note
+            note("the tray's menu read")
+            return say("Side panel")
         return menu(
-            item(lambda _item: say("Side panel"), self._later(desktop.open_from_the_tray),
+            item(first, self._later(desktop.open_from_the_tray),
                  default=True, visible=False),
             item(lambda _item: say("Main panel"), self._later(desktop.open_main_panel)),
             item(lambda _item: say("Quit"), self._later(desktop.quit)),

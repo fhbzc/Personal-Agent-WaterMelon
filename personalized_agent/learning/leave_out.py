@@ -182,12 +182,6 @@ class LeaveOut:
             return True
         return bool(judgments) and all(self.judgment_out(one) for one in judgments)
 
-    def folders_out(self, folders: Iterable[Any]) -> bool:
-        """Whether half or more of a project's folders lie in what is left out."""
-        folders = [one for one in folders if str(one or "").strip()]
-        return bool(self) and bool(folders) and \
-            2 * sum(1 for one in folders if self.touches(one)) >= len(folders)
-
     def parts_out(self, store: Any) -> Tuple[Set[str], Set[str]]:
         """(the cases left out whole, the judgments left out - theirs and
         every other that lies in what is left out), of all the store has."""
@@ -199,14 +193,9 @@ class LeaveOut:
             judgments = {one["id"] for one in store.judgments() if one["case_id"] in cases}
             return cases, judgments
         units = {one["id"]: one for one in store.units()}
-        # A unit read from one of the user's projects keeps no folder of its
-        # own when the project's did not resolve on disk: the project's.
-        of_projects = project_folders(getattr(store, "db", None),
-                                      [one.get("key") for one in units.values()
-                                       if one.get("kind") == "work"])
-        whole = {one["id"] for one in units.values() if one.get("kind") == "work"
-                 and self.folders_out(of_projects.get(str(one.get("key") or ""), []))}
-        whole |= self.units
+        # (A unit left out whole by the folders of the old task grouping's project it was read from went with that
+        # grouping - the user, 2026-12-15: "删掉可以的".)
+        whole = set(self.units)
         by_case: Dict[str, List[Dict[str, Any]]] = {}
         for one in store.judgments():
             by_case.setdefault(one["case_id"], []).append(one)
@@ -218,25 +207,3 @@ class LeaveOut:
         return cases, judgments
 
 
-def project_folders(db: Any, ids: Iterable[Any]) -> Dict[str, List[str]]:
-    """The folders each of the user's projects (a scheme row of the state
-    heartbeat's tasks) is worked in, as it keeps them."""
-    import json
-    ids = [str(one) for one in ids if str(one or "").strip()]
-    if db is None or not ids:
-        return {}
-    out: Dict[str, List[str]] = {}
-    try:
-        rows = db.query(f"SELECT id, described FROM state_tasks WHERE id IN "
-                        f"({', '.join('?' * len(ids))})", tuple(ids))
-    except Exception:
-        return {}
-    for row in rows:
-        try:
-            said = json.loads(row["described"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        folders = said.get("directories") if isinstance(said, dict) else None
-        out[str(row["id"])] = [str(one.get("path") if isinstance(one, dict) else one)
-                               for one in folders or []]
-    return out

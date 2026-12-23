@@ -70,14 +70,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-class AlreadyThere(ValueError):
-    """CARRYING IT OUT FOUND IT THERE ALREADY - the calendar's own check says the same is on it (agent/core/tools.py
-    schedule_task `same_as`). Not a failure to try again: what it wanted is done (`_own_reminders`)."""
-
-    def __init__(self, said: str, same_as: str = "") -> None:
-        super().__init__(said)
-        self.same_as = same_as
-
 
 #: WHAT APPROVING DOES, said on each thing (the user, 2026-11-12: "你让我approve的是什么，你得写清楚 ...
 #: 后一步是需要我approve的内容，你得标注") - by what was held.
@@ -87,8 +79,6 @@ HELD_ASKS = {
     "close_a_calendar_reminder": "Approving closes this reminder on your calendar",
     "keep_a_thing_waiting_for_a_time": "Approving keeps this as agreed, waiting for its time",
     "calendar_event": "Approving puts this event on your calendar",
-    "project_set_reminder": "Approving sets this reminder",
-    "project_close_notification": "Approving closes this notification",
     "event_tool": "Approving lets your agent do this",
     # THE AGENTS SOCIETY CALENDAR (society/site_calendar.py, 2026-11-14): an invitation the agent could not
     # tell how to answer, or the user set to be asked; a thing the agent would do there.
@@ -99,11 +89,12 @@ HELD_ASKS = {
 #: 提醒/日程/待办"): what a review held of the agent's own - a reminder, an event, a to-do, a notification closed. Never
 #: a work's command, a sign-in or other action request, a Society message or invitation, a work's question.
 AGENT_MAY = frozenset(("add_a_calendar_reminder", "change_a_calendar_reminder", "close_a_calendar_reminder",
-                       "keep_a_thing_waiting_for_a_time", "calendar_event", "project_set_reminder",
-                       "project_close_notification"))
+                       "keep_a_thing_waiting_for_a_time", "calendar_event"))
 
 #: WHAT THE DAY'S PLAN HELD, NO LONGER SHOWN (the user, 2026-11-23: "好的" to deleting it): nothing carries these out.
-GONE_KINDS = frozenset(("agenda_done", "agenda_clean_up", "check_happened", "agenda_unanswered"))
+#: AND THE OLD PROJECT ROUND'S - a reminder it would set, a notification it would close - gone with it (2026-12-21).
+GONE_KINDS = frozenset(("agenda_done", "agenda_clean_up", "check_happened", "agenda_unanswered",
+                        "project_set_reminder", "project_close_notification"))
 
 #: A held thing's own answers, where approving is not the word: a question of fact - never answered by
 #: "approve all".
@@ -122,8 +113,6 @@ DONE_SAID = {
     "Approving keeps this as agreed, waiting for its time": "Kept it as agreed, waiting for its time: {0}.",
     "Approving puts this event on your calendar": "Put this event on your calendar: {0}.",
     "Approving adds this to your to-do list": "Added it to your to-do list: {0}.",
-    "Approving sets this reminder": "Set this reminder: {0}.",
-    "Approving closes this notification": "Closed this notification: {0}.",
     "Approving closes this reminder": "Closed this reminder: {0}.",
     "Approving ticks this project step": "Ticked this project step: {0}.",
     "Approving lets your agent do this": "Done: {0}.",
@@ -1154,7 +1143,7 @@ class Approvals:
         let_go: List[Dict[str, Any]] = []
         # The day's plan's looks went with it (the user, 2026-11-23: "好的"): its clean-ups, its own work done, its
         # things read for done, its things unanswered.
-        for part in (self._past_held, self._drafts_overtaken, self._own_reminders, self._unanswered,
+        for part in (self._past_held, self._drafts_overtaken, self._unanswered,
                      self._set_aside_back):
             try:
                 let_go.extend(part())
@@ -1371,34 +1360,6 @@ class Approvals:
             "SELECT id, title, why, decided_at FROM approvals_held WHERE status = 'unconfirmed' AND decided_at > ? "
             "ORDER BY decided_at DESC LIMIT 40", (since,))]
 
-    def _own_reminders(self) -> List[Dict[str, Any]]:
-        """A REMINDER FOR THE USER ALONE, SET - NOT HELD (the user, 2026-11-22: a reminder for Monday 09:30 waited for
-        approval): the project round's reminders held before, set now and said in the report. ONE THE CALENDAR HAS
-        ALREADY (the user, 2026-11-27: "如果自动加提醒时发现有重复，就不需要审批直接作为done" - one stayed open from 11-21,
-        refused as a duplicate at every look, and the agent kept asking about it): let go of as there already, with
-        where - not kept waiting."""
-        carry = self.carriers.get("project_set_reminder")
-        if carry is None:
-            return []
-        from .reports import did
-        out: List[Dict[str, Any]] = []
-        for row in self.db.query("SELECT * FROM approvals_held WHERE status = 'open' AND kind = 'project_set_reminder'"):
-            try:
-                payload = json.loads(row["payload"] or "{}")
-                carry(payload)
-            except AlreadyThere as there:
-                if self._settle(row["id"], "done_already"):
-                    out.append({"title": row["title"], "why": f"Already on your calendar ({there}).", "at": _now(),
-                                "ref": row["id"]})
-                continue
-            except Exception:
-                log.info("a held reminder could not be set: it waits", exc_info=True)
-                continue
-            self._settle(row["id"], "done_by_agent")
-            did(self.db, "set_reminder", str(row["title"] or ""), str(row["why"] or "")[:600], source="project_round",
-                ref=row["id"])
-        return out
-
     def _past_held(self) -> List[Dict[str, Any]]:
         now = datetime.now().astimezone()
         out = []
@@ -1575,6 +1536,90 @@ class Approvals:
                 log.warning("the approvals clock could not look", exc_info=True)
 
 
+#: EACH CARD'S STATE, FOR THE CHAT (the user, 2026-12-15: "chat读不到卡批了没、用了没； 这些允许chat查"): until then
+#: approvals_waiting listed only what waited - now, asked, the cards of the last hours whatever came of them, or one by
+#: its id: an approval (approvals_held) answered or let go, a click card (common/action_requests.py) approved, declined,
+#: used or run out. Read as kept - nothing approved, declined, run out or changed by reading (no `expire_due`: one past
+#: its time is said to be).
+CARDS_MOST, CARDS_HOURS_MOST = 40, 24 * 30
+HELD_STATES = {"open": "waiting", "approved": "approved - carried out", "declined": "declined",
+               "failed": "approved, but carrying it out failed", "done_already": "the user marked it done already",
+               "done_by_agent": "the agent found it done and let it go", "past": "its time passed - let go",
+               "unconfirmed": "unanswered - let go, not asked again",
+               WITH_ITS_THING: "its matter was finished or closed - let go", WITHDRAWN: "taken back by its work"}
+CLICK_STATES = {"pending": "waiting for the user's click", "approved": "approved by the user's click - not used yet",
+                "declined": "declined by the user", "used": "approved and used - the action was done",
+                "expired": "run out (its note says how)"}
+
+
+def _card_time(value: Any) -> str:
+    return time_shown(value) if value else ""
+
+
+def _held_card(row: Any) -> Dict[str, Any]:
+    payload = _payload(row)
+    status = str(row["status"] or "")
+    state = HELD_STATES.get(status, status)
+    if status == "approved" and row["kind"] == WORK_QUESTION:
+        state = "answered"
+    elif status == "declined" and row["kind"] == WORK_QUESTION:
+        state = "skipped by the user"
+    out = {"id": str(row["id"]), "card": "approval", "kind": str(row["kind"] or ""), "source": str(row["source"] or ""),
+           "title": " ".join(str(row["title"] or "").split())[:300], "why": " ".join(str(row["why"] or "").split())[:300],
+           "asked": _card_time(row["at"]), "state": state, "answered": _card_time(row["decided_at"]),
+           "answer": " ".join(str(payload.get("answer") or "").split())[:300]}
+    return {key: value for key, value in out.items() if value}
+
+
+def _click_card(row: Any, now: str) -> Dict[str, Any]:
+    status = str(row["status"] or "")
+    state = CLICK_STATES.get(status, status)
+    past = bool(row["expires_at"]) and str(row["expires_at"]) <= now
+    if status == "pending" and past:
+        state = "run out - no click in time"
+    elif status == "approved" and past:
+        state = "approved, not used before it ran out"
+    elif status == "expired" and row["answered_at"]:
+        state = "approved, not used before it ran out"
+    out = {"id": str(row["id"]), "card": "click", "kind": str(row["kind"] or ""),
+           "what": " ".join(str(row["what"] or "").split())[:300], "why": " ".join(str(row["why"] or "").split())[:300],
+           "for": str(row["project_title"] or ""), "run": str(row["run"] or ""), "asked": _card_time(row["created_at"]),
+           "state": state, "answered": _card_time(row["answered_at"]), "used": _card_time(row["used_at"]),
+           "until": _card_time(row["expires_at"]) if status in ("pending", "approved") and not past else "",
+           "note": " ".join(str(row["note"] or "").split())[:300]}
+    return {key: value for key, value in out.items() if value}
+
+
+def cards_of(db: Any, hours: float = 0.0, ident: str = "") -> List[Dict[str, Any]]:
+    """THE CARDS, AS THEY ARE: one by its id (an approval's, "held:<id>" too, or a click card's), else those of the last
+    `hours` - asked, answered, used or let go in them - the latest first, CARDS_MOST at most. Read only."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ident = str(ident or "").strip()
+    if ident.startswith("held:"):
+        ident = ident[len("held:"):]
+    back = timedelta(hours=max(0.0, min(float(hours or 0), CARDS_HOURS_MOST)))
+    since = (datetime.now(timezone.utc) - back).isoformat(timespec="seconds")
+    found: List[Any] = []
+    try:
+        rows = (db.query("SELECT * FROM approvals_held WHERE id = ?", (ident,)) if ident else
+                db.query("SELECT * FROM approvals_held WHERE (status != 'open' AND decided_at >= ?) OR at >= ? "
+                         "ORDER BY at DESC LIMIT ?", (since, since, CARDS_MOST * 2)))
+        found += [(max(str(row["decided_at"] or ""), str(row["at"] or "")), _held_card(row)) for row in rows
+                  if ident or row["kind"] not in GONE_KINDS]
+    except Exception:
+        log.debug("the approvals could not be read for the chat", exc_info=True)
+    try:
+        rows = (db.query("SELECT * FROM action_requests WHERE id = ?", (ident,)) if ident else
+                db.query("SELECT * FROM action_requests WHERE created_at >= ? OR answered_at >= ? OR used_at >= ? "
+                         "ORDER BY created_at DESC LIMIT ?", (since, since, since, CARDS_MOST * 2)))
+        found += [(max(str(row["used_at"] or ""), str(row["answered_at"] or ""), str(row["created_at"] or "")),
+                   _click_card(row, now)) for row in rows]
+    except Exception:
+        log.debug("the click cards could not be read for the chat", exc_info=True)
+    found.sort(key=lambda one: one[0], reverse=True)
+    return [card for _at, card in found[:CARDS_MOST]]
+
+
 def add_tools(registry: Any, approvals: Approvals, config: Any) -> None:
     """THE TIMES, SETTLED WITH THE USER IN THE CHAT (the user, 2026-11-12: "什么时候给user summarize看
     你要和user协调"): read, and changed when they say so - and what waits, listed."""
@@ -1599,15 +1644,29 @@ def add_tools(registry: Any, approvals: Approvals, config: Any) -> None:
         upcoming = approvals.next_time()
         return {"times": approvals.times(), "next": upcoming.isoformat() if upcoming else ""}
 
-    def waiting(_args: Dict[str, Any]) -> Any:
-        return {"waiting_for_approval": [{"title": one["title"], "kind": one["source"],
-                                          "why": one["why"], "due": one["due"]}
-                                         for one in approvals.items()][:40],
-                # ANSWERED ONLY ON THE USER'S OWN WORDS - ELSE ONE CLICK (agent/work/waiting_items.py; the user,
-                # 2026-11-24: "这里你应该把这个放到ongong work里，然后变成一个one click checker, 让我点").
-                "said": "The user approves them themselves - never on your own word. When their message here asks "
-                        "you to approve or answer one, or says the answer, waiting_for_user answers it; otherwise "
-                        "waiting_for_user put_in_ongoing makes it one click in Ongoing work."}
+    def waiting(args: Dict[str, Any]) -> Any:
+        args = args if isinstance(args, dict) else {}
+        # EACH WAITING ONE WITH ITS ID, so its card can be read again by it (the user, 2026-12-15: "这些允许chat查").
+        out: Dict[str, Any] = {
+            "waiting_for_approval": [{"id": one["id"], "title": one["title"], "kind": one["source"],
+                                      "why": one["why"], "due": one["due"]}
+                                     for one in approvals.items()][:40],
+            # ANSWERED ONLY ON THE USER'S OWN WORDS - ELSE ONE CLICK (agent/work/waiting_items.py; the user,
+            # 2026-11-24: "这里你应该把这个放到ongong work里，然后变成一个one click checker, 让我点").
+            "said": "The user approves them themselves - never on your own word. When their message here asks "
+                    "you to approve or answer one, or says the answer, waiting_for_user answers it; otherwise "
+                    "waiting_for_user put_in_ongoing makes it one click in Ongoing work."}
+        # EACH CARD'S STATE, ASKED (the user, 2026-12-15: "chat读不到卡批了没、用了没； 这些允许chat查"): read only.
+        ident = str(args.get("id") or "").strip()
+        try:
+            hours = float(args.get("settled_hours") or 0)
+        except (TypeError, ValueError):
+            hours = 0.0
+        if ident or hours > 0:
+            out["cards"] = cards_of(approvals.db, hours=hours, ident=ident)
+            if ident and not out["cards"]:
+                out["cards_said"] = "no card with that id"
+        return out
 
     registry.add(ToolSpec(
         "approval_summary_times",
@@ -1617,8 +1676,13 @@ def add_tools(registry: Any, approvals: Approvals, config: Any) -> None:
         {"type": "object", "properties": {"times": {"type": "string"}}, "required": [],
          "additionalProperties": False}), times)
     registry.add(ToolSpec(
-        "approvals_waiting", "List what is waiting for the user's approval now.",
-        {"type": "object", "properties": {}, "required": [], "additionalProperties": False}),
+        "approvals_waiting",
+        "List what is waiting for the user's approval now, each with its id. settled_hours: the cards of the last so "
+        "many hours too, whatever came of them - approvals answered (approved, declined or skipped, and when), click "
+        "cards approved, declined, used (the action done) or run out, ones taken back or let go. id: one card by its "
+        "id, whatever its state. It only reads: it never approves, declines or does anything.",
+        {"type": "object", "properties": {"settled_hours": {"type": "number"}, "id": {"type": "string"}},
+         "required": [], "additionalProperties": False}),
         waiting)
 
     # ONE THING'S ANSWER, FROM ITS OWN CHAT (the user, 2026-11-22: "每个item都要有个chat的地方，我可以对这个item (this item

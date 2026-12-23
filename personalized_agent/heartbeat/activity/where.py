@@ -1,7 +1,7 @@
 """WHERE A WINDOW IS - a page, a mail, a chat, a terminal or other - by its program and its title (code, no model).
 
-Read by the judgment system's scam words (heartbeat/judgment/scam_words.py: only a page or a mail) and the screen
-watcher (heartbeat/core/triggers.py). Moved from the Monitor's engine when it was deleted (the user, 2026-11-23).
+Read by the judgment system's scam words (heartbeat/judgment/scam_words.py: only a page or a mail); the screen
+watcher (heartbeat/core/triggers.py) was deleted 2026-12-15. Moved from the Monitor's engine when it was deleted (the user, 2026-11-23).
 """
 
 from __future__ import annotations

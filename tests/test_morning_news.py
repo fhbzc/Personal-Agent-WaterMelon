@@ -124,7 +124,12 @@ class MorningNewsTests(unittest.TestCase):
     def test_once_at_the_morning_time_after_the_summary_from_the_pictures_and_the_reading(self) -> None:
         self._project()
         self._page("Storm surge and harbour tides - Coastal Notes", "https://example.edu/coast/storm-surge?u=7")
-        StepNotes("recommendation", self.root).write_md("Pages over videos.", "the user said so")
+        StepNotes("agent_chat", self.root).write_md("Pages over videos.", "the user said so")
+        # Of the agent's own chat notes, what interests them and what finds fit them (the user, 2026-12-15).
+        from personalized_agent.heartbeat.judgment.chat_notes import chat_notes_of
+        kept = chat_notes_of(self.root)
+        kept.write("tides", "They follow harbour tides", "interest", "Tide gauges, storm surge.")
+        kept.write("how-to-open", "How to open with them", "how", "Short and plain.")
         self._answers([{"label": "Tide modelling", "points": [
             _point("Open tide-gauge data for the North Sea", GOOD_URL, published="")]}])
         summaries = self._summaries()
@@ -144,7 +149,9 @@ class MorningNewsTests(unittest.TestCase):
         self.assertEqual(given["their_reading"][0]["title"], "Storm surge and harbour tides - Coastal Notes")
         self.assertEqual(given["their_reading"][0]["address"], "https://example.edu/coast/storm-surge",
                          "an address without what follows it")
-        self.assertIn("Pages over videos.", given["recommendation_notes"], "the recommendation step's md")
+        self.assertIn("Pages over videos.", given["recommendation_notes"], "the agent chat's rules")
+        self.assertIn("Tide gauges, storm surge.", given["recommendation_notes"], "its notes of what interests them")
+        self.assertNotIn("Short and plain.", given["recommendation_notes"], "only those of interests and finds")
         self.assertIn("EXAMPLE (display language: English)", request.system, "a made-up example, as the summaries")
         told = self.told[-1]
         self.assertTrue(told["wait"], "waits in the list - the side panel does not open by itself")

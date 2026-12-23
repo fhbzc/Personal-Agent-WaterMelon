@@ -34,8 +34,7 @@ class _Db:
                     "CREATE TABLE action_requests (status TEXT, answered_at TEXT, used_at TEXT, created_at TEXT)",
                     "CREATE TABLE work_runs (unit_id TEXT, status TEXT, started_at TEXT, ended_at TEXT, updated_at TEXT)",
                     "CREATE TABLE things (id TEXT, status TEXT, created_at TEXT, updated_at TEXT, closed_at TEXT)",
-                    "CREATE TABLE society_state (key TEXT, value TEXT)",
-                    "CREATE TABLE rec_collection (collected_at TEXT)"):
+                    "CREATE TABLE society_state (key TEXT, value TEXT)"):
             self.conn.execute(sql)
 
     def query(self, sql, args=()):
@@ -95,7 +94,7 @@ class ConditionsTests(unittest.TestCase):
         for back in (40, 10, 5):
             _message(self.db, _at(self.now, back))
         _message(self.db, _at(self.now, 1), role="assistant", metadata={"kind": "screen_control"})
-        _message(self.db, _at(self.now, 1), metadata={"attachments": [{"name": "whiteboard.png", "picture": True}]})
+        _message(self.db, _at(self.now, 1), metadata={"attachments": [{"name": "tides.png", "picture": True}]})
         self.db.add("work_runs", ("u1", "done", _at(self.now, 3), _at(self.now, 2), ""),
                     ("dbg_1", "done", _at(self.now, 3), _at(self.now, 2), ""),
                     ("u2", "interrupted", _at(self.now, 3), "", ""))
@@ -108,8 +107,7 @@ class ConditionsTests(unittest.TestCase):
         self.assertEqual(found["answers"][0], 1, "done by the agent is not an answer")
         self.assertEqual(found["things_done"][0], 1)
         self.assertEqual(found["screen_control"][0], 1)
-        self.assertEqual(found["board"][0], 1)
-        self.assertEqual(found["pictures"][0], 0, "a small screen's drawing is not a file sent")
+        self.assertEqual(found["pictures"][0], 1, "a picture sent with a message")
         self.assertEqual(found["days_together"][0], 41, "since the first thing kept")
 
     def test_settings_and_the_play_world(self) -> None:
@@ -174,11 +172,11 @@ class UnlockTests(unittest.TestCase):
         _message(self.db, _at(self.now, 3))
         achievements.check(self.db, now=self.now)
         achievements.mark_seen(self.db, [one for popup in achievements.pending(self.db) for one in popup["ids"]])
-        known = [one["id"] for one in achievements.ACHIEVEMENTS if one["id"] != "collection"]
+        known = [one["id"] for one in achievements.ACHIEVEMENTS if one["id"] != "first_picture"]
         self.db.conn.execute("UPDATE kv SET value = ? WHERE key = ?", (json.dumps(known), achievements.KNOWN_KEY))
-        self.db.add("rec_collection", (_at(self.now, 30),))
+        _message(self.db, _at(self.now, 3), metadata={"attachments": [{"name": "tides.png", "picture": True}]})
         said = achievements.check(self.db, now=self.now)
-        self.assertEqual(said, {"new": [], "backfilled": ["collection"]})
+        self.assertEqual(said, {"new": [], "backfilled": ["first_picture"]})
 
     def test_progress_and_a_hidden_one(self) -> None:
         for back in range(37):

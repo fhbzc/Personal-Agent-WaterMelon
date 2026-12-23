@@ -358,10 +358,13 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "Empty: the display language.", choices=["", "en", "zh"], hidden=True),
     # THE BROWSER EXTENSION'S FULL SCREEN (the user, 2026-12-01: "setting -> display 里加一个，是否使用浏览器extension全屏,
     # 默认使用。如果不使用，则就是之前的全屏"): read by the extension's line to this computer (platform_layer/native_host.py).
-    SettingField("extension_fullscreen", "Full screen beside the side panel", "bool", True, "General",
-                 "With the side panel pinned, a video or page asking for full screen in your browser fills the "
-                 "browser window beside the panel (the browser extension), so the panel stays in sight. Off: the "
-                 "browser's own full screen, over the whole screen, as before."),
+    # NEEDS THE EXTENSION, SAID SO (the user, 2026-12-21: "setting里这个要说清楚，是需要extension支持的").
+    SettingField("extension_fullscreen", "Full screen beside the side panel (needs the browser extension)", "bool",
+                 True, "General",
+                 "Works only with the agent's browser extension installed (Chrome, Edge, Firefox or Safari); "
+                 "without it this does nothing. With the side panel pinned, a video or page asking for full screen "
+                 "fills the browser window beside the panel, so the panel stays in sight. Off: the browser's own "
+                 "full screen, over the whole screen."),
     SettingField("display_language", "Display language", "choice",
                  _default_display(), "General",
                  "The language you see: this application's screens, and "
@@ -401,23 +404,23 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "and fixed: it is read before any setting is. A different data folder "
                  "is a different agent, with its own calendar, contacts and keys. It is "
                  "never listened to: nothing the agent writes counts as your activity.",
-                 readonly=True, restart_required=True, chooser="directory"),
+                 readonly=True, restart_required=True, chooser="directory", hidden=True),
     SettingField("workspace_root", "Agent workspace", "path", default_workspace(), "Workspace",
                  "The only directory any agent-controlled process may write to - "
                  "generated scripts, downloads and task output all land here. "
                  "Read-only: it is always the workspace subdirectory of the agent "
                  "root, so it moves when the root does.",
-                 readonly=True, restart_required=True, chooser="directory"),
+                 readonly=True, restart_required=True, chooser="directory", hidden=True),
     SettingField("sandbox_enabled", "OS level sandbox", "bool", True, "Workspace",
                  "Run generated code inside the operating system's own sandbox in "
                  "addition to the agent's path checks. Turning this off leaves only "
                  "the application-level checks between generated code and your files; "
-                 "keep it on unless a task genuinely cannot run sandboxed."),
+                 "keep it on unless a task genuinely cannot run sandboxed.", hidden=True),
     SettingField("script_timeout_seconds", "Script timeout (s)", "int", 120, "Workspace",
                  "How long a generated script may run before it is killed. Raise it "
                  "for genuinely long jobs; a low value stops a runaway script sooner "
                  "but can cut short work that was still progressing.",
-                 minimum=5, maximum=3600),
+                 minimum=5, maximum=3600, hidden=True),
 
     # --- Models ------------------------------------------------------------
     SettingField("primary_provider", "Primary provider", "dynamic_choice", "offline", "Models",
@@ -451,7 +454,7 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "can be recorded while another is not. This is the most personal "
                  "thing the application holds; it stays on this machine, and "
                  "turning activity monitoring off stops it like any other collection.",
-                 choices_source="assistant_tools"),
+                 choices_source="assistant_tools", hidden=True),
     SettingField("listener_assistant_content_projects", "Only these projects",
                  "multiline", "", "Listener",
                  "Which projects' conversations are recorded, one path per line. "
@@ -459,24 +462,24 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "to it or inside it, and * may be used - so one line can name a "
                  "whole research directory. This is the setting that keeps work "
                  "the agent has no business reading out of it.",
-                 chooser="directory"),
+                 chooser="directory", hidden=True),
     SettingField("listener_assistant_content_exclusions", "Never these projects",
                  "multiline", "", "Listener",
                  "Projects whose conversations are never recorded, one path per "
                  "line, in the same form as above. Checked after the list of "
                  "projects to record and overrides it, so a directory can be "
                  "recorded with one project inside it held back.",
-                 chooser="directory"),
+                 chooser="directory", hidden=True),
     SettingField("listener_assistant_include_thinking",
                  "Include assistant reasoning", "bool", False, "Listener",
                  "Also record the assistant's thinking blocks, where it has them. "
                  "These are long and mostly restate the reply, so they are excluded "
-                 "unless asked for."),
+                 "unless asked for.", hidden=True),
     SettingField("listener_assistant_include_tool_calls",
                  "Include tool calls and results", "bool", False, "Listener",
                  "Also record the tools the assistant ran and what they returned. "
                  "Tool results carry file contents and command output, which is the "
-                 "bulkiest and least conversational part of a session."),
+                 "bulkiest and least conversational part of a session.", hidden=True),
     SettingField("states_zone_before", "Time zone before this version",
                  "str", "", "Listener",
                  "Every state now records the time zone you were in when it "
@@ -484,7 +487,7 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "not, and where you were cannot be read off them - so they "
                  "are read as this zone, once, and marked as assumed. An "
                  "IANA name such as Europe/Lisbon or Asia/Shanghai; empty, "
-                 "this computer's own time zone."),
+                 "this computer's own time zone.", hidden=True),
     SettingField("listener_file_excerpt_chars", "Keep file contents", "int",
                  20000, "Listener",
                  "How much of a text file the agent keeps when you read or "
@@ -493,7 +496,7 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "it or reading it to remember what it did. Set to 0 to keep "
                  "no contents at all. Files whose names suggest credentials "
                  "are never read inside, whatever this says.",
-                 minimum=0, maximum=20000),
+                 minimum=0, maximum=20000, hidden=True),
     SettingField("popup_font_size", "Popup text size", "int", 9, "General",
                  "Size of the text in the small windows the agent puts on screen: "
                  "what it says when it speaks to you, and the status readout when "
@@ -513,14 +516,11 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "The client's program file, for one installed somewhere this "
                  "application does not know to look. Empty means: use the client "
                  "chosen above. Setting this overrides that choice.",
-                 chooser="application"),
-    SettingField("chat_two_speed", "Quick reply in Chat", "bool", True, "Models",
-                 "Answer at once with a small model, and let the full agent add to it below. "
-                 "Off: every message waits for the full agent."),
+                 chooser="application", hidden=True),
     SettingField("chat_fast_model", "Quick reply model", "string", "", "Models",
                  "The small model that answers at once in Chat, and watches over your shoulder "
                  "(Heads up, co-play). Empty means: the weaker model of the one the chat runs on "
-                 "(Claude: Haiku), at its lowest thinking effort. Format: provider/model."),
+                 "(Claude: Haiku), at its lowest thinking effort. Format: provider/model.", hidden=True),
     SettingField("heartbeat_model_override", "Heartbeat model override", "string", "", "Models",
                  "Model used for the periodic background heartbeat instead of the "
                  "primary model. A cheaper model here reduces the cost of work you "
@@ -546,14 +546,14 @@ SETTINGS_SCHEMA: List[SettingField] = [
                  "Ceiling on the length of a single model reply, for every call. Held to "
                  "what the model itself can write. Too low a value truncates long answers "
                  "mid-thought.",
-                 minimum=20000, maximum=128000),
+                 minimum=20000, maximum=128000, hidden=True),
     SettingField("credential_storage", "Credential storage", "choice", "keychain", "Models",
                  "Where API keys and tokens are kept. 'keychain' uses the operating "
                  "system's credential store (section 83), which is the safer option but "
                  "does NOT travel when you copy the agent root to another machine. "
                  "'agent_root' keeps them encrypted inside internal/credentials so the "
                  "directory is self-contained and moves with a copy.",
-                 choices=["keychain", "agent_root"], restart_required=True),
+                 choices=["keychain", "agent_root"], restart_required=True, hidden=True),
 
     # --- Heartbeat ---------------------------------------------------------
     SettingField("heartbeat_enabled", "Enable agent heartbeat", "bool", True, "Heartbeat",
@@ -820,12 +820,9 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "open it is one more thing to dismiss, and the window "
                  "appearing is already the news. A failure to start is "
                  "still reported, because that is news the window cannot "
-                 "give you - it is up either way."),
+                 "give you - it is up either way.", hidden=True),
     # THE MODULES (common/modules.py): what runs by itself, each of which can
     # be turned off to spend fewer tokens - shown on Settings > Modules.
-    SettingField("module_tasks_enabled", "Task organisation", "bool", True, "Modules",
-                 "The state heartbeat's tasks and projects, and next steps ticked.",
-                 hidden=True),
     SettingField("module_calendar_enabled", "Calendar management", "bool", True, "Modules",
                  "Notifications put on your calendar by the agent, and acted on at once.",
                  hidden=True),
@@ -873,38 +870,17 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
     SettingField("module_question_agent_enabled", "Question agent", "bool", True, "Modules",
                  "While you are away and tokens are plentiful, one of the agent's notes checked every 30 minutes.",
                  hidden=True),
-    SettingField("module_learning_enabled", "Learning from your answers", "bool", True,
-                 "Modules", "Your past activity - what you do with what the agent tells you.",
-                 hidden=True),
     # THE ACTIVITY SIGNALS (heartbeat/activity/ - what was left of the Monitor, the user, 2026-11-03; the Monitor itself
     # deleted 2026-11-23, its own settings with it). The keys keep their old names: the user's settings as they were.
     SettingField("monitor_tick_seconds", "Look at what you are doing every (s)", "int", 10,
                  "Activity", "How often the activity signals are read.",
-                 minimum=5, maximum=120),
-    SettingField("monitor_place_by_words", "Tell projects apart by the words of titles",
-                 "bool", True, "Activity",
-                 "When neither the windows nor the folders say which project is in front, the "
-                 "words of its titles are compared with each task's, in any language."),
+                 minimum=5, maximum=120, hidden=True),
     SettingField("monitor_windows_keep_days", "Keep the record of your time for (days)", "int",
                  180, "Activity", "Each fifteen minutes of your day - what kind of work, which "
                  "project, how long - kept for your habits; never what was on the screen.",
-                 minimum=14, maximum=3650),
-    SettingField("mail_app", "Your mail", "choice", "auto", "Work",
-                 "Where an email the agent writes for you is opened - as a new message, "
-                 "filled in, for you to read and send yourself: Gmail, Outlook on the "
-                 "web, or this computer's mail program. Auto: what you use, by the "
-                 "windows you had open. Nothing is ever sent for you.",
-                 choices=["auto", "gmail", "outlook", "default"]),
-    SettingField("mail_account", "Your mail account", "string", "", "Work",
-                 "The account an email is opened in - your Gmail address, when you "
-                 "have more than one. Empty: the one you use most, by the windows you "
-                 "had open."),
-    SettingField("calendar_app", "Your calendar", "choice", "auto", "Work",
-                 "Where an event the agent makes for you is opened - filled in, for "
-                 "you to save yourself: Google Calendar, Outlook on the web, or a "
-                 "calendar file this computer's calendar program opens. Auto: what "
-                 "you use, by the windows you had open.",
-                 choices=["auto", "google", "outlook", "file"]),
+                 minimum=14, maximum=3650, hidden=True),
+    # (NO "mail_app", "mail_account" NOR "calendar_app" - the user, 2026-12-20: "那就都auto好了，直接删掉": where a
+    # mail or an event the agent makes is opened is found from what the user uses, agent/work/handed.py `where`.)
     SettingField("work_in_subprocess", "Each run in a process of its own", "bool", True,
                  "Work",
                  "Each run of your work goes in a process of its own, within what the "
@@ -1001,16 +977,15 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "round changes nothing; the window has already started.",
                  minimum=1, maximum=3650),
     SettingField("raw_activity_keep_days", "Keep raw activity for (days)",
-                 "int", 8, "Heartbeat",
+                 "int", 30, "Heartbeat",
                  "How long the raw activity - what the listener recorded, and "
-                 "what the agent did - is kept before it is removed by age. "
-                 "Only three things read it: the agent heartbeat (the last few "
-                 "hours), the Overview (the last day, and its chart of the "
-                 "past seven days) and page visit history. A state keeps its "
-                 "own copies of what it relies on when it is written, so rows "
-                 "older than this are read by nothing. Eight days is the "
-                 "week's chart and a day to spare for time zones. Set to 0 to "
-                 "keep everything.",
+                 "what the agent did - is kept, from when it was recorded, "
+                 "before it is removed by age; the search lets its copy go "
+                 "at the same time, so what is found can be opened whole. "
+                 "A record a task used, or the reflection touched, is kept "
+                 "for good in both. States, chats and WeChat are not raw "
+                 "activity: they are kept for good. Set to 0 to keep "
+                 "everything.",
                  minimum=0, maximum=3650),
 
     # --- Retrieval (sections 41.1, 44) ------------------------------------
@@ -1020,15 +995,9 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
     # --- Listener privacy (section 25) ------------------------------------
     # SETTINGS > SHORTCUTS: set on a card of their own, not as rows
     # (platform_layer/hotkeys.py; app.js, renderShortcuts).
-    SettingField("shortcut_open_chat", "Chat shortcut", "string", "Ctrl+Alt+C",
-                 "Shortcuts", "The keys that open the chat in the side panel and put it away "
-                 "again, from any program. Empty for none.", hidden=True),
     SettingField("shortcut_side_panel", "Side panel shortcut", "string", "Ctrl+Alt+Space",
                  "Shortcuts", "The keys that open the side panel on the right and put it away "
                  "again, from any program. Empty for none.", hidden=True),
-    SettingField("shortcut_board_snip", "Cut-out shortcut", "string", "Ctrl+Alt+S",
-                 "Shortcuts", "The keys that freeze the screen to cut a part of it into the side panel's "
-                 "small screen. Empty for none.", hidden=True),
     SettingField("shortcut_screenshot", "Screenshot shortcut", "string", "Ctrl+Alt+A",
                  "Shortcuts", "The keys that freeze every screen to take a part of them onto the clipboard. "
                  "Empty for none.", hidden=True),
@@ -1036,6 +1005,9 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "The master switch for everything the agent observes. Always on - "
                  "not offered in Settings: what is listened to is chosen one source "
                  "at a time, in Privacy.", hidden=True),
+    # (HIDDEN, AS BUILT IN - the user, 2026-12-22: Settings > Privacy keeps only the website, program and local-file
+    # lists never read, "其它都和默认一样，不能设置", and the watched folders - "把监视文件夹放回隐私". So are the listening
+    # switches and the windows never read below.)
     SettingField("listener_hide_credentials", "Hide passwords and codes", "bool", True,
                  "Listener",
                  "Before anything is kept, passwords, one-time codes and keys are cut "
@@ -1044,30 +1016,27 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "screenshot showing one is not kept at all. The account they belong to "
                  "is kept, so it can be told whose it was. Decided by keywords and the "
                  "shapes such things have, on this computer: no model is asked, so none "
-                 "is ever shown a password."),
+                 "is ever shown a password.", hidden=True),
     SettingField("listener_application_enabled", "Application monitoring", "bool", True,
                  "Listener",
                  "Record which applications you use and their window titles. This is "
-                 "what lets the agent notice what you have been working on."),
+                 "what lets the agent notice what you have been working on.", hidden=True),
     SettingField("listener_filesystem_enabled", "Filesystem monitoring", "bool", True, "Listener",
                  "Watch the directories listed below for files being created, changed "
                  "or removed. File contents are not read; only the fact that a file "
-                 "changed is recorded."),
+                 "changed is recorded.", hidden=True),
     SettingField("listener_browser_enabled", "Browser monitoring", "bool", True, "Listener",
                  "Read your local browser history so the agent knows what you have been "
                  "reading - the most revealing source there is; only works where the "
-                 "platform allows it."),
-    SettingField("listener_integrations_enabled", "Application integrations", "bool", True,
-                 "Listener",
-                 "Allow application-specific plugins, such as the VS Code integration, "
-                 "to report richer detail than window titles alone. Each integration "
-                 "still has to be installed separately."),
+                 "platform allows it.", hidden=True),
+    # (listener_integrations_enabled went with the application protocol that let other applications
+    # push events in, the user 2026-12-16: "删掉吧"; config/store.py RETIRED drops it from old files.)
     SettingField("listener_assistant_enabled", "Assistant activity", "bool", True, "Listener",
                  "Record work done through a coding assistant such as Claude Code: which "
                  "tool, which project, when, and how much exchange a session contained. "
                  "What was said is not read unless the assistant is ticked in "
                  "'Record conversations from'; with this alone, prompts and replies "
-                 "are not opened."),
+                 "are not opened.", hidden=True),
     # Section 25, as amended: a control, reached from the agent itself, not a
     # row in a settings list. Stored here so it survives a restart and so the
     # privacy filter reads it like any other value.
@@ -1085,7 +1054,7 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "If this list is non-empty, only these applications are observed and "
                  "every other application is ignored. Choose applications with the "
                  "picker. Empty means: observe everything that is not denied.",
-                 chooser="application"),
+                 chooser="application", hidden=True),
     SettingField("listener_application_denylist", "Application denylist", "multiline", "",
                  "Listener",
                  "Applications that are never observed. Choose them with the picker - "
@@ -1094,10 +1063,10 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  chooser="application"),
     SettingField("listener_website_allowlist", "Website allowlist", "multiline", "", "Listener",
                  "If this list is non-empty, only these sites are recorded from your "
-                 "browsing and everything else is ignored. One domain per line."),
+                 "browsing and everything else is ignored. One domain per line.", hidden=True),
     SettingField("listener_website_denylist", "Website denylist", "multiline", "", "Listener",
-                 "Sites that are never recorded, one domain per line. The denylist wins "
-                 "over the allowlist."),
+                 "Websites never read, added one at a time: their pages and their subdomains' are not "
+                 "recorded or read, and while one is open no picture of the screen is taken.", chooser="site"),
     SettingField("listener_directory_exclusions", "Directory exclusions", "multiline",
                  default_directory_exclusions(), "Listener",
                  "Directories the filesystem monitor ignores even when they sit inside "
@@ -1105,17 +1074,15 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "directories and the agent's own files - churn that is not your "
                  "activity - which is what makes watching a whole home directory "
                  "practical. Add your own with the picker.",
-                 chooser="directory"),
+                 chooser="directory", hidden=True),
     # TWO PRIVACY PROTECTIONS (the user, 2026-11-12; common/privacy_folders.py).
-    SettingField("listener_privacy_paths", "Privacy folders, files and web addresses", "multiline",
+    SettingField("listener_privacy_paths", "Privacy folders and files", "multiline",
                  "", "Listener",
                  "Folders and files whose contents the agent never reads. The monitor "
                  "records only the name of the folder or file added here - never a name "
                  "inside it, never what is in it; no search reads it; and while one of its "
                  "files is open (its name in a window's title), no picture of the screen is "
-                 "taken at all and that window is not read. A web address (https://...) "
-                 "does the same for every page under it: never read, and no picture while "
-                 "one is open - as for a page whose own site asks agents not to watch it.",
+                 "taken at all and that window is not read.",
                  chooser="place"),
     SettingField("listener_private_mode", "Private mode", "bool", False, "Listener",
                  # As the code does it (the user, 2026-12-03: "说明你设置里的提示有问题").
@@ -1132,14 +1099,14 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "recorded. Measured on one installation, 2,950 of the 3,499 file "
                  "events in twenty-five minutes were one Windows registry log. "
                  "Turn this off to record everything the machine does, including "
-                 "while you are asleep."),
+                 "while you are asleep.", hidden=True),
     SettingField("listener_presence_seconds", "Counted as here for", "int", 300,
                  "Listener",
                  "How long after the last keystroke or mouse movement your "
                  "activity is still assumed to be yours. Long enough to cover "
                  "reading a page without touching anything; short enough that a "
                  "machine left alone stops recording.",
-                 minimum=10, maximum=7200),
+                 minimum=10, maximum=7200, hidden=True),
     SettingField("listener_screen_enabled", "Read what is on the screen",
                  "bool", True, "Listener",
                  "Record the text of the window you are working in, not only "
@@ -1150,14 +1117,14 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "would rather it did not. Only the window in front, only "
                  "while you are at the keyboard, never a password field, "
                  "never a window on the list below, and only what changed "
-                 "since the last look.", restart_required=True),
+                 "since the last look.", restart_required=True, hidden=True),
     # A SAFETY BOUND ONLY (the user, 2026-12-02: no regular cut): what is in view and new is kept whole.
     SettingField("listener_screen_max_chars", "Most to keep from one look",
                  "int", 40000, "Listener",
                  "What is on the screen and new is kept whole. This is only a "
                  "bound against a runaway window: past it the end is kept, "
                  "because what a window shows last is what you have just got "
-                 "to.", minimum=200, maximum=200000),
+                 "to.", minimum=200, maximum=200000, hidden=True),
     SettingField("listener_fast_enabled", "Read chats, mail and social media often",
                  "bool", True, "Listener",
                  "While a chat, a mailbox or a social site is in front, look at its "
@@ -1166,27 +1133,27 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "thread scrolled through is not missed. Slower while nothing "
                  "changes; within the reading budget below; never more often than "
                  "every few seconds on battery. Every other window is read every "
-                 "5 seconds."),
+                 "5 seconds.", hidden=True),
     SettingField("listener_fast_applications", "Applications read often", "multiline",
                  "\n".join(_FAST_APPLICATIONS), "Listener",
-                 "One a line, by name - Weixin.exe and WeChat alike."),
+                 "One a line, by name - Weixin.exe and WeChat alike.", hidden=True),
     SettingField("listener_fast_titles", "Pages read often, by their title", "multiline",
                  "\n".join(_FAST_TITLES), "Listener",
                  "One a line: words a browser tab's title holds - Gmail, Outlook, "
-                 "收件箱 / Inbox, Weibo - matched without regard to case."),
+                 "收件箱 / Inbox, Weibo - matched without regard to case.", hidden=True),
     SettingField("listener_fast_interval_seconds", "Read often: at most every",
                  "float", 3.0, "Listener",
                  "Seconds between looks at a window read often, while it changes "
-                 "or you type.", minimum=3.0, maximum=15.0),
+                 "or you type.", minimum=3.0, maximum=15.0, hidden=True),
     SettingField("listener_fast_cpu_percent", "Read often: reading budget",
                  "int", 25, "Listener",
                  "The most of one processor core the readings may take, over half a "
                  "minute; past it, every 5 seconds until they are under it again.",
-                 minimum=5, maximum=100),
+                 minimum=5, maximum=100, hidden=True),
     SettingField("listener_fast_battery_seconds", "Read often: on battery, at most every",
                  "float", 5.0, "Listener",
                  "Seconds between looks while the computer runs on battery.",
-                 minimum=3.0, maximum=30.0),
+                 minimum=3.0, maximum=30.0, hidden=True),
     SettingField("listener_screenshots_enabled",
                  "Take pictures of slides and figures", "bool", True, "Listener",
                  "When the window in front holds more than its text - a slide, a "
@@ -1195,11 +1162,11 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "your work. Decided by measuring the window, never by a model. "
                  "Never with activity monitoring off or of a window you have excluded from "
                  "being read; pictures no stage of your work cites are deleted "
-                 "after a month."),
+                 "after a month.", hidden=True),
     SettingField("listener_screenshots_per_day", "Pictures a day, at most",
                  "int", 80, "Listener",
                  "The most pictures of windows taken in one day.",
-                 minimum=0, maximum=1000),
+                 minimum=0, maximum=1000, hidden=True),
     # THE WHOLE SCREEN, NOT THE WINDOW (the user, 2026-11-08): the picture that goes with a message
     # to the chat or Delegate work - where the system can paint over windows never read (Windows).
     SettingField("front_picture_whole_screen", "Pictures for the chat show the whole screen",
@@ -1212,7 +1179,7 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "One per line, matched anywhere in the application name or "
                  "the window title. This list matters more than any other "
                  "here: a filename recorded by mistake is a filename, and a "
-                 "window recorded by mistake is everything that was in it."),
+                 "window recorded by mistake is everything that was in it.", hidden=True),
     SettingField("listener_only_what_the_user_did", "Only what you did yourself",
                  "bool", True, "Listener",
                  "Record a file change only when there is evidence a person "
@@ -1222,7 +1189,7 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "reading a thousand files is recorded as a thousand things "
                  "you did. Neither test can say a change was *not* yours - a "
                  "file opened from a command line leaves no trace in either - "
-                 "so anything that cannot be judged is kept."),
+                 "so anything that cannot be judged is kept.", hidden=True),
     SettingField("listener_excluded_file_patterns", "Ignored file names",
                  "multiline", default_excluded_file_patterns(), "Listener",
                  "File names the monitor never records, as patterns, one per "
@@ -1230,44 +1197,28 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "that churn wherever they are - a registry hive log rewritten "
                  "every few seconds, a lock file, an editor's backup. What is "
                  "here is noise on every machine, not a judgement about your "
-                 "work."),
+                 "work.", hidden=True),
     SettingField("listener_excluded_names", "Ignored folder names", "multiline",
                  default_excluded_names(), "Listener",
                  "Folder names the filesystem monitor ignores wherever they appear, "
                  "one per line. These sit inside every project - dependency folders, "
                  "build output, version-control internals, caches - and are churn "
                  "rather than your activity. Removing a name here starts recording "
-                 "that folder's changes everywhere it occurs."),
+                 "that folder's changes everywhere it occurs.", hidden=True),
     SettingField("listener_poll_interval_seconds", "Application poll interval (s)", "float", 2.0,
                  "Listener",
                  "How often the active application is checked. Shorter intervals catch "
                  "brief switches between applications and use slightly more CPU.",
-                 minimum=0.5, maximum=60.0),
+                 minimum=0.5, maximum=60.0, hidden=True),
 
     # --- Notifications -----------------------------------------------------
-    SettingField("notifications_enabled", "Enable notifications", "bool", True, "Notifications",
-                 "The master switch for the agent telling you something unprompted. "
-                 "With this off the agent still does its work, but you will only see "
-                 "the result when you open a conversation yourself."),
-    SettingField("task_sounds", "Sound when a task needs you or is done", "bool", True, "Notifications",
-                 "A sound when a task you asked in the chat waits for you - an approval, an answer - and another when "
-                 "it says it is done, from your computer's own sounds. Off: the button under the side panel's "
-                 "collapse tab still changes colour, without a sound."),
-    SettingField("proactive_conversation_enabled", "Allow proactive messages", "bool", True,
-                 "Notifications",
-                 "Let the agent raise something on its own when it has something worth "
-                 "saying (section 7.4), rather than only replying to you. It says it in "
-                 "a bubble beside the character, in a warmer colour than an ordinary "
-                 "one; it never opens a window over what you are doing. Switched off, "
-                 "such messages still appear in the notification list - you simply are "
-                 "not shown them at the time."),
     SettingField("notification_cooldown_seconds", "Repeat warning cooldown (s)", "int", 3600,
                  "Notifications",
                  "How long the agent must wait before telling you the same thing again. "
                  "Raising it makes a persistent problem less repetitive; lowering it "
                  "risks the same warning arriving repeatedly. Section 91 deduplication "
                  "window.",
-                 minimum=60, maximum=604800),
+                 minimum=60, maximum=604800, hidden=True),
     # FOR YOUR APPROVAL, TOGETHER (the user, 2026-11-12: "default现在是早中晚3次"; agent/approvals.py).
     # HIDDEN, KEPT (the user, 2026-11-23: "每日汇报和summary用同一个时间，改成每天2次"): the daily report comes right after the
     # morning and evening summaries, timed from the user's routine (agent/notify_model/summaries.py) - these times
@@ -1278,28 +1229,31 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "one or more times of day, in this computer's time zone. Between them nothing "
                  "asks you one by one, except what is due before the next time. You can also tell "
                  "the agent in the chat.", hidden=True),
+    # NOT THE USER'S TO SET (the user, 2026-12-21: "这个在setting -> general 里删去，不开放设置"): hidden, as it was set.
     SettingField("quiet_hours", "Quiet hours", "string", "", "Notifications",
                  "A daily period during which nothing is delivered; anything raised "
                  "then waits until the period ends. Example: 22:00-08:00. Empty "
-                 "disables quiet hours."),
+                 "disables quiet hours.", hidden=True),
     # NO NOTIFICATIONS (the user, 2026-11-13: "点击之后所有notification都不会弹，但是其它功能正常"): the button was the
     # Monitor tab's, hidden now (the user, 2026-11-22) - here instead; read by the one delivery outlet
-    # (personalized_agent/delivery/quiet.py), the same setting as before.
+    # (personalized_agent/delivery/quiet.py), the same setting as before. Not in Settings either since 2026-12-21
+    # ("不开放设置"): hidden, as it was set.
     SettingField("monitor_no_notifications", "No notifications", "bool", False, "Notifications",
                  "While this is on nothing pops up - not even a scam warning: everything is kept in the list beside "
                  "the avatar and in the side panel, and the rest of the agent works on. Meetings and presentations "
-                 "are kept quiet by themselves: what comes then waits and is shown when they are over."),
+                 "are kept quiet by themselves: what comes then waits and is shown when they are over.",
+                 hidden=True),
 
     # --- Scheduler ---------------------------------------------------------
     SettingField("scheduler_enabled", "Enable scheduler", "bool", True, "Scheduler",
                  "Run tasks at their scheduled time. With this off, scheduled tasks are "
                  "kept but never fire, and anything due while it was off is not run "
-                 "retroactively."),
+                 "retroactively.", hidden=True),
     SettingField("scheduler_tick_seconds", "Scheduler tick (s)", "int", 60, "Scheduler",
                  "How often the scheduler checks whether a task is due, which also sets "
                  "how late a task can start. Section 57 target frequency: about once "
                  "per minute.",
-                 minimum=5, maximum=3600),
+                 minimum=5, maximum=3600, hidden=True),
 
     # --- Data management ---------------------------------------------------
     # Section 50.2, as amended: folding what has gone cold into summaries that
@@ -1310,16 +1264,16 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "Network address the local API listens on. 127.0.0.1 means this "
                  "machine only; changing it exposes the agent to your network, which "
                  "also exposes everything it knows.",
-                 restart_required=True),
+                 restart_required=True, hidden=True),
     SettingField("api_port", "API port", "int", 8756, "System",
                  "Port the local API and the web interface listen on. Change it only "
                  "if another program already uses this port.",
-                 restart_required=True, minimum=1024, maximum=65535),
+                 restart_required=True, minimum=1024, maximum=65535, hidden=True),
     SettingField("log_level", "Log level", "choice", "INFO", "System",
                  "How much detail is written to the log files in internal/logs. DEBUG "
                  "is for diagnosing a problem and produces very large logs; secrets are "
                  "redacted at every level.",
-                 choices=["DEBUG", "INFO", "WARNING", "ERROR"]),
+                 choices=["DEBUG", "INFO", "WARNING", "ERROR"], hidden=True),
 
     # --- Debugger ----------------------------------------------------------
     SettingField("debugger_enabled", "Collect debugger data", "bool", True, "Debugger",
@@ -1327,7 +1281,7 @@ SettingField("state_heartbeat_max_states", "How many states it groups",
                  "no traces are recorded and the panels have nothing to show, because "
                  "nothing was collected - the agent goes on working exactly as before. "
                  "Turning it back on starts collection again; it cannot recover what "
-                 "was not gathered while it was off."),
+                 "was not gathered while it was off.", hidden=True),
 ]
 
 #: CHOSEN BY THE CODE, NEVER BY THE USER (the user, 2026-11-23: "你设置，这个不作为user setting, 你自己设置（包括hearbeat也

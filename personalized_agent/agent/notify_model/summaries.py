@@ -391,7 +391,10 @@ class DaySummaries:
         did = getattr(self.model, "did_since", None)
         if callable(did):
             try:
-                done += [_clip(one.get("title"), 160) for one in did(since) or [] if one.get("title")]
+                # its own bookkeeping said nowhere (service.py INTERNAL_KINDS; the user, 2026-12-14)
+                from .service import INTERNAL_KINDS
+                done += [_clip(one.get("title"), 160) for one in did(since) or []
+                         if one.get("title") and one.get("kind") not in INTERNAL_KINDS]
             except Exception:
                 log.debug("what the agent did could not be read for the evening", exc_info=True)
         told = [one for one in self.model.store.lines(SENT, since=since) if one.get("decision") != "report"]

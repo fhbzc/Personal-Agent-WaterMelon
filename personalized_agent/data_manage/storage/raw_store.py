@@ -231,17 +231,16 @@ class RawStore:
     PRUNE_BATCH = 500
 
     def prune_older_than(self, keep_days: int, going: Any = None) -> Dict[str, int]:
-        """Drop raw activity older than the keeping window.
-
-        By age alone. What reads raw activity - the agent heartbeat's last
-        few hours, the Overview's day and week, page visit history - never
-        reaches back further than a week, and a state copies what it relies
-        on when it is written. So a row older than the window is read by
-        nothing, and kept it is only a table that grows.
+        """Drop raw activity older than the keeping window - by the age of each row, from when it was made, as the
+        search lets its copy go (agent/search/index.py `forget_older`: one judgement, the user, 2026-12-15: "都从记录产生
+        算，统一一个判断"). Thirty days by default (the user: "要不统一改成30天删除这样好了"), so that what the search finds can still be opened whole. NEVER ONE KEPT
+        FOR GOOD - used by a task, or touched by the reflection (common/kept_for_good.py) - nor its whole page.
         """
         if keep_days <= 0:
             return {"events": 0, "edits": 0}
         cutoff = (utcnow() - timedelta(days=int(keep_days))).isoformat()
+        from ...common.kept_for_good import ids as kept_ids
+        kept = json.dumps(sorted(kept_ids(self.db)))
         removed = {}
         # IN BATCHES, THE LOCK LET GO BETWEEN THEM (2026-11-12): one DELETE of them all held every
         # writer - and quitting - until it was done. `going`: asked between batches; no longer going
@@ -251,8 +250,8 @@ class RawStore:
             while going is None or going():
                 with self.db.write() as conn:
                     ids = [row["id"] for row in conn.execute(
-                        f"SELECT id FROM {table} WHERE timestamp < ? LIMIT ?",
-                        (cutoff, self.PRUNE_BATCH)).fetchall()]
+                        f"SELECT id FROM {table} WHERE timestamp < ? AND id NOT IN (SELECT value FROM json_each(?)) "
+                        f"LIMIT ?", (cutoff, kept, self.PRUNE_BATCH)).fetchall()]
                     if ids:
                         marks = ",".join("?" for _ in ids)
                         conn.execute(f"DELETE FROM {table} WHERE id IN ({marks})", ids)
@@ -267,7 +266,10 @@ class RawStore:
             from ...common.long_text import ready
             ready(self.db)
             with self.db.write() as conn:
-                gone = conn.execute("DELETE FROM long_texts WHERE at < ?", (cutoff,)).rowcount
+                gone = conn.execute(
+                    "DELETE FROM long_texts WHERE at < ? AND id NOT IN (SELECT json_extract(data, '$.full') FROM "
+                    "raw_events WHERE id IN (SELECT value FROM json_each(?)) AND json_extract(data, '$.full') IS NOT "
+                    "NULL)", (cutoff, kept)).rowcount
             if gone:
                 removed["long_texts"] = gone
         except Exception:

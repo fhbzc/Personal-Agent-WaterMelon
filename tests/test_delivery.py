@@ -502,13 +502,9 @@ class TheApplicationTests(unittest.TestCase):
         tables = {row["name"] for row in self.app.db.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertFalse({one for one in tables if one.startswith("monitor_")}, "a new database has none")
 
-    def test_the_meeting_invitations_run_as_the_plain_rules(self) -> None:
-        self.assertEqual([rule.name for rule in self.app.triggers.rules], ["invitation", "time_agreed"])
-        self.assertFalse(self.app.triggers.enabled(), "off unless turned on (2026-12-08)")
-        self.app.config.set("triggers_enabled", True)
-        self.assertTrue(self.app.triggers.enabled())
-        self.app.config.set("module_calendar_enabled", False)
-        self.assertFalse(self.app.triggers.enabled(), "Calendar's switch")
+    def test_the_instant_triggers_are_gone(self) -> None:
+        # Deleted (the user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了").
+        self.assertFalse(hasattr(self.app, "triggers"))
 
     def test_the_monitor_tab_is_gone_and_no_notifications_is_in_settings(self) -> None:
         page = (PACKAGE / "api" / "web" / "index.html").read_text(encoding="utf-8")
@@ -516,8 +512,9 @@ class TheApplicationTests(unittest.TestCase):
         self.assertNotIn('id="monitor"', page)
         from personalized_agent.common.config.schema import SETTINGS_SCHEMA as schema
         [field] = [one for one in schema if one.key == "monitor_no_notifications"]
+        # Not the user's to set since 2026-12-21 ("这个在setting -> general 里删去，不开放设置"): hidden, still read.
         self.assertEqual((field.section, field.type, field.default, field.hidden), ("Notifications", "bool", False,
-                                                                                    False))
+                                                                                    True))
         self.app.config.set("monitor_no_notifications", True)
         self.assertEqual(self.app.delivery.quiet(), "No notifications")
 

@@ -8,7 +8,7 @@ rest still reads:
   clock.py       ActivityClock: every `monitor_tick_seconds` the windows written and the signals read (`latest`), the
                  quiet named (`blocker`, the delivery's), and what looks on the same clock (`after_look`)
   signals.py     the signals and the habits (Signals), from the activity windows
-  windows.py, state.py, types.py, store.py, operations.py, projects.py, screen_now.py, seen_pages.py - their parts
+  windows.py, state.py, types.py, store.py, operations.py, screen_now.py, seen_pages.py - their parts
   where.py       where a window is - a page, a mail, a chat, a terminal - for the scam words and the screen watcher
 
 The settings and the keys they keep are still named "monitor_..." and "monitor.*" (the user's data and settings as they

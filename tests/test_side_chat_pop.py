@@ -17,24 +17,29 @@ WEB = support.ROOT / "personalized_agent" / "api" / "web"
 
 
 class TheButtonAndThePageTests(unittest.TestCase):
-    def test_the_button_above_the_plus_asks_for_the_window(self) -> None:
+    def test_the_button_in_the_rail_above_the_main_panel_asks_for_the_window(self) -> None:
+        # IN THE ROW OF BUTTONS ON THE LEFT, ABOVE MAIN PANEL (the user, 2026-12-13: "chat按钮放到左上一堆按钮的地位，放在
+        # panel按钮的上面") - its place above the box is the notifications' watermelon's.
         html = (WEB / "notes.html").read_text(encoding="utf-8")
-        self.assertLess(html.index('id="side-attach"'), html.index('id="side-chat-pop"'), "beside the + in the box's form")
+        self.assertNotIn('id="side-chat-pop"', html)
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
-        self.assertIn('api.post("/api/side/chat_pop", { show: true })', notes)
+        grip = notes[notes.index("function sideGrip() {"):notes.index('away.addEventListener("click", async () => {')]
+        self.assertIn('chatPop.id = "side-chat-pop";', grip)
+        self.assertLess(grip.index("rail.appendChild(chatPop);"), grip.index("rail.appendChild(main);"), "above Main panel")
+        # PRESSED AGAIN WHILE IT IS SEEN, PUT AWAY ("和work/calender 按钮一样 ... 再点一下会把chat消失").
+        self.assertIn('api.post("/api/side/chat_pop", { toggle: true })', grip)
+        self.assertLess(html.index('id="side-attach"'), html.index('id="side-notes-logo"'), "the watermelon where it stood")
         css = (WEB / "styles.css").read_text(encoding="utf-8")
-        # A TAB ABOVE THE BOX AT THE PANEL'S RIGHT, LEFT OF THE CHAT'S SCROLLBAR (the user, 2026-12-08: "这个框能不能放在
-        # side panel的右边" - "还在输入框上面，只是不要像之前一样挡住右侧的拉动条").
-        self.assertIn("#side-compose .side-chat-pop { position: absolute; right: var(--side-bar-w, 12px); "
+        # ABOVE THE BOX AT THE PANEL'S RIGHT, LEFT OF THE CHAT'S SCROLLBAR (the user, 2026-12-08: "还在输入框上面，只是不要像
+        # 之前一样挡住右侧的拉动条") - as that button stood.
+        self.assertIn("#side-compose .side-notes-logo { position: absolute; right: var(--side-bar-w, 12px); "
                       "bottom: calc(100% + 8px);", css)
-        self.assertIn("border-radius: 12px 0 0 12px;", css)
         # the bar's width measured on a scroller of the chat's own class, always scrolling, in the drawn page
         measure = notes.split("function sideBarWidth() {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('probe.className = "notes-scroll";', measure)
         self.assertIn("overflow-y:scroll", measure)
         self.assertIn('document.getElementById("notes-page")', measure)
         self.assertIn('setProperty("--side-bar-w"', measure)
-        self.assertIn("sideBarWidth();", notes.split('$("#side-chat-pop")?.addEventListener', 1)[1][:300])
 
     def test_its_page_a_new_conversation_its_sessions_beside_it_found_by_its_title(self) -> None:
         from personalized_agent.ui.desktop import DesktopAgent
@@ -59,9 +64,33 @@ class TheButtonAndThePageTests(unittest.TestCase):
         self.assertIn('api.post("/api/side/chat_pop", { show: false })', script, "hidden, its conversation kept")
         self.assertIn('{ which: "chat", sides }', script, "moved and sized as the project's window")
         self.assertIn("if (chat) chat.activate();", script, "its list of sessions")
-        # ITS HEAD PRESSED: AS LARGE AS THE SCREEN, AND BACK ("这个chat 的header点击可以最大化/最小化") - a press, not a drag.
-        self.assertIn('api.post("/api/side/chat_pop_max", {})', script)
+        # ITS HEAD PRESSED: FOLDED TO IT, AND BACK ("点击Header只切换最小化, 最大化有一个专门按钮") - a press, not a drag.
+        self.assertIn('api.post("/api/side/chat_pop_fold", { head_px: (head.getBoundingClientRect().bottom + 1) * ratio,', script)
+        self.assertIn(".chat-pop-head:hover:not(:has(button:hover))", page, "over a button, only the button lit")
+        # ITS LIST KEPT BESIDE THE CONVERSATION HOWEVER NARROW ("expand 侧边栏是一个可以一直保留的状态呀"): never the narrow
+        # screen's drawer over the window and its ✕.
+        self.assertIn('document.body.classList.contains("chat-pop")\n    ? { matches: false, addEventListener() {} }', nav)
+        self.assertIn("body.chat-pop .chat-sidebar-backdrop { display: none; }", page)
+        self.assertIn("body.chat-pop .chat-sidebar { position: relative;", page)
+        # A WHOLE CONVERSATION DRAWN, THEN LAID OUT ONCE ("我现在chat点击一个历史的聊天，直接卡死": 1703 messages, laid out
+        # again for each, 45 s).
+        chat = (WEB / "chat.js").read_text(encoding="utf-8")
+        self.assertIn("  chatDrawingWhole = true;\n  try { showConversationWhole(conversation); } finally { chatDrawingWhole = false; }", chat)
+        self.assertIn("  if (chatDrawingWhole) return el;", chat)
+        self.assertIn("function layoutFollowUps() {\n  if (chatDrawingWhole) return;", chat)
+        # AN ANSWER'S QUICK REPLIES AS BUTTONS ("chat里的quick reply加载有问题"): its last line taken off, each one pressed sent.
+        self.assertIn("if (role === \"assistant\") ({ words: text, replies } = chatRepliesOf(text));", chat)
+        self.assertIn('$("#chat-form").requestSubmit();', chat)
+        # ASKED FOR AS THE SIDE PANEL'S ARE ("和侧栏一样").
+        routes = (ROOT / "personalized_agent" / "api" / "routes.py").read_text(encoding="utf-8")
+        self.assertIn("mentions, front=front + _replies_note, seen=seen)", routes)
+        self.assertIn(".chat-quick-replies { display: flex;", (WEB / "styles.css").read_text(encoding="utf-8"))
         self.assertIn("Math.abs(event.screenX - was.x) > 4", script)
+        # AS LARGE AS THE SCREEN: ITS OWN BUTTON.
+        self.assertIn('id="chat-pop-max"', page)
+        self.assertLess(page.index('id="chat-pop-max"'), page.index('id="chat-pop-close"'))
+        self.assertIn('max.addEventListener("click", () => {\n    api.post("/api/side/chat_pop_max", {})', script)
+        self.assertIn("body.chat-pop-folded .pop-edge { display: none; }", page)
         # THE + AND SEND AS TALL AS THE BOX (the user, 2026-12-06: "你这个+ 和输入框的高度也不一致").
         self.assertIn('form.style.setProperty("--chat-row"', (WEB / "chat.js").read_text(encoding="utf-8"))
         self.assertIn("#chat-form > button { box-sizing: border-box; height: var(--chat-row, auto);",
@@ -180,6 +209,45 @@ class AWindowOfItsOwnTests(unittest.TestCase):
             self.assertFalse(DesktopAgent.chat_pop_max(desk))
             self.assertEqual(at["box"], (100, 200, 760, 620), "back where and as large as it was")
 
+    def test_its_button_puts_it_away_when_seen_and_shows_it_when_not(self) -> None:
+        from personalized_agent.platform_layer import app_window
+        from personalized_agent.ui import desktop as desktop_module
+        from personalized_agent.ui.desktop import DesktopAgent
+        desk, _settings, _opened, _made = self._desk()
+        asked = []
+        sight = {"why": ""}
+        with mock.patch.object(desktop_module.sys, "platform", "win32"), \
+                mock.patch.object(app_window, "in_sight_titled", lambda titles: sight["why"]), \
+                mock.patch.object(DesktopAgent, "chat_pop", lambda self, show: asked.append(show) or True):
+            self.assertEqual(DesktopAgent.chat_pop_toggle(desk), "hidden")
+            for why in ("under Firefox", "minimized", "not shown"):
+                sight["why"] = why
+                self.assertEqual(DesktopAgent.chat_pop_toggle(desk), "shown", why)
+        self.assertEqual(asked, [False, True, True, True])
+
+    def test_its_head_pressed_folded_to_it_and_opened_where_it_is(self) -> None:
+        from personalized_agent.platform_layer import app_window
+        from personalized_agent.ui.desktop import DesktopAgent
+        at = {"box": (100, 200, 760, 620)}
+        desk = SimpleNamespace(CHAT_POP_TITLE="chat")
+        with mock.patch.object(app_window, "rect_titled", lambda titles: at["box"]), \
+                mock.patch.object(app_window, "work_area_titled", lambda titles: (0, 0, 1920, 1040)), \
+                mock.patch.object(app_window, "dpi_titled", lambda titles: 144), \
+                mock.patch.object(app_window, "move_titled", lambda titles, x, y, w=None, h=None: at.update(box=(x, y, w, h)) or True), \
+                mock.patch.object(DesktopAgent, "_strips_now", lambda self: None):
+            self.assertTrue(DesktopAgent.chat_pop_fold(desk, 54, 612))
+            self.assertEqual(at["box"], (100, 200, 760, 62), "its head alone, as drawn, and the window's frame under it")
+            self.assertFalse(DesktopAgent.window_drag(desk, "chat", "s"), "folded: not sized by its edges")
+            at["box"] = (300, 900, 760, 62)                   # moved while folded
+            self.assertFalse(DesktopAgent.chat_pop_fold(desk, 54, 37))
+            self.assertEqual(at["box"], (300, 420, 760, 620), "opened where it was moved to, inside its screen")
+            # Folded, then made as large as the screen by its button - and back as large as it was before it was folded.
+            self.assertTrue(DesktopAgent.chat_pop_fold(desk, 54, 612))
+            self.assertTrue(DesktopAgent.chat_pop_max(desk))
+            self.assertEqual(at["box"], (0, 0, 1920, 1040))
+            self.assertFalse(DesktopAgent.chat_pop_max(desk))
+            self.assertEqual(at["box"], (300, 420, 760, 620))
+
     def test_on_a_mac_a_window_of_its_own_put_away_and_brought_back(self) -> None:
         from personalized_agent.ui import desktop as desktop_module, mac_panel
         from personalized_agent.ui.desktop import DesktopAgent
@@ -205,6 +273,34 @@ class AWindowOfItsOwnTests(unittest.TestCase):
                                  ("hide", "chat")], "made once, then brought back; put away, not shut")
         page = (WEB / "chat_pop.html").read_text(encoding="utf-8")
         self.assertIn("body.chat-pop-os .chat-pop-head, body.chat-pop-os .pop-edge { display: none; }", page)
+
+    def test_on_a_mac_its_button_goes_by_whether_it_is_seen_not_by_the_keys(self) -> None:
+        """The user, 2026-12-19: "mac上chat panel打开之后再点不会关闭" - the side panel's button pressed has the keys, so the
+        chat's window was never "in front": seen is what counts - put away; hidden, in the Dock or covered, shown."""
+        from personalized_agent.ui import desktop as desktop_module, mac_panel
+        from personalized_agent.ui.desktop import DesktopAgent
+
+        class Window:
+            def __init__(self, visible=True, small=False, seen=2, key=False):
+                self.visible, self.small, self.seen, self.key = visible, small, seen, key
+
+            def title(self): return "chat"
+            def isVisible(self): return self.visible
+            def isMiniaturized(self): return self.small
+            def occlusionState(self): return self.seen
+            def isKeyWindow(self): return self.key
+        for window, seen in ((Window(), True), (Window(visible=False), False), (Window(small=True), False),
+                             (Window(seen=0), False)):
+            with mock.patch.object(mac_panel, "_open", [(window,)]):
+                self.assertEqual(mac_panel.panel_in_sight("chat"), seen)
+        asked = []
+        desk = SimpleNamespace(CHAT_POP_TITLE="chat", _notes_on_a_mac=lambda: True, _on_main=lambda what: what())
+        for in_sight, said in ((True, "hidden"), (False, "shown")):
+            with mock.patch.object(desktop_module.sys, "platform", "darwin"), \
+                    mock.patch.object(mac_panel, "panel_in_sight", lambda title, s=in_sight: s), \
+                    mock.patch.object(DesktopAgent, "_chat_pop_mac", lambda self, show: asked.append(show) or True):
+                self.assertEqual(DesktopAgent.chat_pop_toggle(desk), said)
+        self.assertEqual(asked, [False, True])
 
     def test_moved_and_sized_as_the_projects(self) -> None:
         from personalized_agent.platform_layer import app_window

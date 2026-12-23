@@ -167,12 +167,10 @@ class WhoItIsForTests(unittest.TestCase):
         self.assertNotIn("WHO IT IS FOR", instruction_of(draft, draft["plan"], []))
 
     def test_the_plans_one_call_asks_for_them(self) -> None:
-        from personalized_agent.agent.work.delegate import PLAN_PROMPT, PLAN_PROMPT_QUICK
-        for prompt in (PLAN_PROMPT, PLAN_PROMPT_QUICK):
-            self.assertIn('"people"', prompt)
+        from personalized_agent.agent.work.delegate import PLAN_PROMPT_QUICK
+        self.assertIn('"people"', PLAN_PROMPT_QUICK)
         self._drafted()
-        plans = [one for one in self.app.models.asked
-                 if one.system in (PLAN_PROMPT, PLAN_PROMPT_QUICK)]
+        plans = [one for one in self.app.models.asked if one.system == PLAN_PROMPT_QUICK]
         self.assertEqual(len(plans), 1)
         self.assertEqual(json.loads(json.dumps(PLAN))["title"], "Summarise the meeting")
 

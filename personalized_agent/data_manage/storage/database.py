@@ -285,6 +285,8 @@ class Database:
 #: SQLite can only add a column with a constant default, which is why each of
 #: these is nullable rather than NOT NULL.
 ADDED_COLUMNS = (
+    # Which of the model's replies a search was asked in - a task's rounds (the user, 2026-12-17).
+    ("search_log", "round", "TEXT NOT NULL DEFAULT ''"),
     # A to-do the agent suggests is done or no longer wanted, turned down; renamed (2026-11-09).
     ("todo_items", "suggested_kind", "TEXT NOT NULL DEFAULT ''"),
     ("todo_items", "suggested_at", "TEXT NOT NULL DEFAULT ''"),
@@ -301,7 +303,7 @@ ADDED_COLUMNS = (
     ("lesson_evidence", "moment", "TEXT NOT NULL DEFAULT ''"),
     # A chat topic's shared context (the user, 2026-11-03).
     ("chat_projects", "context", "TEXT DEFAULT ''"),
-    # The collection's folders (the user, 2026-11-03).
+    # The collection's folders (the user, 2026-11-03). Nothing reads or writes rec_collection since 2026-12-21.
     ("rec_collection", "folder_id", "TEXT DEFAULT ''"),
     ('learn_items', 'source_id', "TEXT DEFAULT ''"),
     ('learn_items', 'more', "TEXT DEFAULT '[]'"),
@@ -312,6 +314,8 @@ ADDED_COLUMNS = (
     ("conversations", "folder", "TEXT"),
     # When the user pinned it to the top of the chat's list; NULL, not pinned.
     ("conversations", "pinned_at", "TEXT"),
+    # "chat": made by the chat - the only ones its list shows (2026-12-15); else made elsewhere (a card, a reply...).
+    ("conversations", "made_by", "TEXT"),
     # Which try of a Work debugger project is shown and started from.
     ("debug_projects", "current_try", "INTEGER"),
     # When the user put a task of a run away: kept, and shown to nothing.
@@ -441,6 +445,9 @@ ADDED_COLUMNS = (
     # A THING'S TIME, AS INFORMATION ON IT (the user, 2026-12-03: "时间这种东西，能不能把info留着"): an event's start and
     # end, place, link, repeat - its notifications the work step's (agent/things/notices.py).
     ("things", "timing", "TEXT NOT NULL DEFAULT '{}'"),
+    # A SEARCH LINK'S MEMBERS' PEOPLE, SOURCES, TAGS AND SPAN OF TIME, put together by code when it is made (the user,
+    # 2026-12-16: "人，来源，标签让reflection建立的时候打上，时间...根据他建立的字段的时间打上" - "好的").
+    ("search_links", "facets", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 
@@ -625,7 +632,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     title      TEXT NOT NULL DEFAULT '',
     project_id TEXT REFERENCES chat_projects(id),
     folder     TEXT,
-    pinned_at  TEXT
+    pinned_at  TEXT,
+    made_by    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -1585,6 +1593,92 @@ CREATE TABLE IF NOT EXISTS lesson_retrievals (
 );
 CREATE INDEX IF NOT EXISTS lesson_retrievals_at ON lesson_retrievals (site, at);
 
+-- WHAT A TASK USED OF WHAT ITS SEARCHES FOUND (common/used_results.py; the user, 2026-12-14: "每行应该是一个任务用到的
+-- 全部实体 ... 只有一个实体也要存"): one row a task - a chat turn, a work run, one call of a step - with every entity
+-- the model said it used ("used": its results' refs), each its type, id and title; two in a row are a co-appearance,
+-- told apart by where (`place`: chat, work_session, work_small, work_step, screen, society). Kept in every
+-- build; no text of them, their ids and titles only.
+CREATE TABLE IF NOT EXISTS used_entities (
+    id        TEXT PRIMARY KEY,                -- <place>:<task>
+    at        TEXT NOT NULL,
+    place     TEXT NOT NULL,
+    task      TEXT NOT NULL,
+    entities  TEXT NOT NULL DEFAULT '[]'       -- [{type, id, title}]
+);
+CREATE INDEX IF NOT EXISTS used_entities_at ON used_entities (place, at);
+
+-- THE SEARCH LOG (common/used_results.py; the user, 2026-12-14, the search shortening): each call of a numbered tool in
+-- a task, in order - its arguments, the definition it was made under (search_tool_specs), each result as it was given
+-- (place, score, ref, type, id, title, some 300 characters of it). Kept 14 days.
+CREATE TABLE IF NOT EXISTS search_log (
+    id       TEXT PRIMARY KEY,                 -- <place>:<task>:<n>
+    at       TEXT NOT NULL,
+    place    TEXT NOT NULL,
+    task     TEXT NOT NULL,                    -- <place>:<task>, as used_entities' id
+    n        INTEGER NOT NULL DEFAULT 0,       -- its place among the task's calls
+    tool     TEXT NOT NULL,
+    args     TEXT NOT NULL DEFAULT '{}',
+    spec     TEXT NOT NULL DEFAULT '',
+    error    TEXT NOT NULL DEFAULT '',
+    results  TEXT NOT NULL DEFAULT '[]',
+    round    TEXT NOT NULL DEFAULT ''          -- the model's reply it was asked in (common/tool_rounds.py); '' not known
+);
+CREATE INDEX IF NOT EXISTS search_log_at ON search_log (at);
+CREATE INDEX IF NOT EXISTS search_log_task ON search_log (task, n);
+CREATE TABLE IF NOT EXISTS search_tool_specs (
+    hash         TEXT PRIMARY KEY,
+    tool         TEXT NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',
+    schema       TEXT NOT NULL DEFAULT '',
+    first_at     TEXT NOT NULL DEFAULT '',
+    last_at      TEXT NOT NULL DEFAULT ''
+);
+-- THE PAIRS USED TOGETHER over the whole history: two entities ("<type>|<id>", a < b) in one task's used row.
+CREATE TABLE IF NOT EXISTS used_pairs (
+    a         TEXT NOT NULL,
+    b         TEXT NOT NULL,
+    n         INTEGER NOT NULL DEFAULT 0,
+    first_at  TEXT NOT NULL DEFAULT '',
+    last_at   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (a, b)
+);
+CREATE INDEX IF NOT EXISTS used_pairs_b ON used_pairs (b);
+-- WHAT THE SEARCH SHORTENING CHANGED (agent/search/overlay.py): an entity's own words for the search alone (the fields
+-- written replace its own; the rest are its own) - and the links it made, each of entities wanted together. Every
+-- change in search_changes, with what it was before.
+CREATE TABLE IF NOT EXISTS search_overlays (
+    type    TEXT NOT NULL,
+    id      TEXT NOT NULL,
+    doc     TEXT NOT NULL DEFAULT '',          -- the id as the search gives it, when it is another
+    fields  TEXT NOT NULL DEFAULT '{}',        -- {title, description, category, keywords}
+    at      TEXT NOT NULL DEFAULT '',
+    why     TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (type, id)
+);
+CREATE TABLE IF NOT EXISTS search_links (
+    id           TEXT PRIMARY KEY,             -- link_<hex>
+    title        TEXT NOT NULL DEFAULT '',
+    description  TEXT NOT NULL DEFAULT '',
+    members      TEXT NOT NULL DEFAULT '[]',   -- [{type, id, title}]
+    at           TEXT NOT NULL DEFAULT '',
+    made_at      TEXT NOT NULL DEFAULT '',
+    why          TEXT NOT NULL DEFAULT '',
+    facets       TEXT NOT NULL DEFAULT '{}'   -- its members' {people, sources, tags, from, to}
+);
+CREATE TABLE IF NOT EXISTS search_changes (
+    id        TEXT PRIMARY KEY,
+    at        TEXT NOT NULL,
+    run       TEXT NOT NULL DEFAULT '',
+    op        TEXT NOT NULL,                   -- overlay, link, unlink, undo
+    target    TEXT NOT NULL,                   -- "<type>|<id>" or a link's id
+    before    TEXT NOT NULL DEFAULT '',
+    after     TEXT NOT NULL DEFAULT '',
+    why       TEXT NOT NULL DEFAULT '',
+    evidence  TEXT NOT NULL DEFAULT '[]',      -- the search log's ids it rests on
+    undone_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS search_changes_at ON search_changes (at);
+
 -- WHAT THE USER READ (heartbeat/reading): a piece per thing read or
 -- watched, in English, and the topics they fall into.
 CREATE TABLE IF NOT EXISTS reading_pieces (
@@ -1686,6 +1780,7 @@ CREATE TABLE IF NOT EXISTS rec_feedback (
 );
 -- NEWSPAPER'S COLLECTION: stories the user keeps, each as it was printed,
 -- until they take it out. Keeping one is not "more like this".
+-- (The collections went 2026-12-21: nothing reads or writes this table or the next; kept for old data.)
 CREATE TABLE IF NOT EXISTS rec_collection (
     id            TEXT PRIMARY KEY,
     collected_at  TEXT NOT NULL,

@@ -7,9 +7,7 @@
   same arguments, packages and Python - and runs them otherwise, or when
   asked to (fresh);
 - the reading tools run side by side, at most four, and one at a time while
-  the computer is busy; everything else alone;
-- what was learned for the next cards' criteria is looked up while the
-  reviewer reviews the round, and used only if the card is still what it was.
+  the computer is busy; everything else alone.
 """
 
 from __future__ import annotations
@@ -24,7 +22,7 @@ from support import TemporaryAgent
 
 from personalized_agent.agent.work import parallel
 from personalized_agent.agent.work.parallel import ToolGate
-from personalized_agent.agent.work.runner import Run, _side_by_side
+from personalized_agent.agent.work.runner import _side_by_side
 from personalized_agent.agent.work.tools import TESTS_CODE, TestRuns, WorkTools
 from personalized_agent.models.base import ToolCall
 from personalized_agent.runtime.sandbox import ScriptResult
@@ -260,11 +258,11 @@ class SideBySideTests(unittest.TestCase):
 
     def test_reading_tools_together_others_alone(self) -> None:
         calls = [ToolCall(str(n), name, {}) for n, name in enumerate(
-            ["read_file", "read_file", "list_dir", "write_file", "read_file",
-             "read_file", "read_file", "read_file", "read_file", "run_python"])]
+            ["read_file", "read_file", "list_dir", "write_file"] + ["read_file"] * 9 + ["run_python"])]
         groups = [[one.name for one in batch] for batch in _side_by_side(calls)]
+        # at most eight at once (four before; the user, 2026-12-16)
         self.assertEqual(groups, [["read_file", "read_file", "list_dir"], ["write_file"],
-                                  ["read_file"] * 4, ["read_file"], ["run_python"]])
+                                  ["read_file"] * 8, ["read_file"], ["run_python"]])
 
     def _most_at_once(self, gate: ToolGate, names) -> int:
         going, most, lock = [0], [0], threading.Lock()
@@ -285,7 +283,7 @@ class SideBySideTests(unittest.TestCase):
         return most[0]
 
     def test_within_the_computers_limits(self) -> None:
-        self.assertEqual(self._most_at_once(ToolGate(busy=lambda: False), ["read_file"] * 6), 4)
+        self.assertEqual(self._most_at_once(ToolGate(busy=lambda: False), ["read_file"] * 10), 8)
         self.assertEqual(self._most_at_once(ToolGate(busy=lambda: True), ["read_file"] * 3), 1)
         self.assertEqual(self._most_at_once(ToolGate(busy=lambda: False),
                                             ["write_file", "run_python", "write_file"]), 1)
@@ -345,118 +343,8 @@ class SideBySideTests(unittest.TestCase):
         self.assertEqual(most[0], 1)
 
 
-class _Run:
-    """What `_what_to_know` asks of a run - its record kept by the real
-    methods."""
-    experience_given = Run.experience_given
-    keep_experience_given = Run.keep_experience_given
-    learned_given = Run.learned_given
-    _what_to_know = Run._what_to_know
-    _log_questions = Run._log_questions
-    _ahead_still_holds = Run._ahead_still_holds
-
-    def __init__(self, app, finder):
-        self.owner = app.work
-        self.id = "run_ahead"
-        self.finder = finder
-        self.review_tools = None
-        self.instruction = "Build the pledge form"
-        self.debug = False
-        self._facets = {"purpose": ["purpose:the round's"]}
-        self._asked = {1: "the round's question"}
-        self.notes = []
-
-    def _description_text(self):
-        return ""
-
-    def _description(self):
-        return ""
-
-    def _learned_ask(self, *args):
-        return {}
-
-    def _note(self, what, **details):
-        self.notes.append(what)
-
-
-class _Finder:
-    def word_list(self):
-        return "THE WORD LIST:\n  pledge\n"
-
-    def job_facets(self, terms):
-        return {"deliverable": ["deliverable:form"]}
-
-    def answer(self, job, facets, questions, ask=None, had=None, explain=False):
-        return {"text": "WHAT WAS LEARNED", "found": {"reasons": ["r1"], "cases": []}}
-
-
-class _Review:
-    attached = False
-    plain = False
-    rules_given = False
-
-    def __init__(self):
-        self.given = {"reasons": set(), "cases": set(), "index": set()}
-
-    def once(self, text, after):
-        return text
-
-    def forget(self, *args):
-        pass
-
-    def took(self, found):
-        pass
-
-    def ask(self, content, tools=None, rounds=0):
-        return {"questions": [{"q": "Who signs the pledge?", "kind": "requirement"}],
-                "terms": {}}
-
-
-class LookedUpAheadTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def _card(self, statement="Who may sign, and how"):
-        return {"id": "card_2", "title": "The signers", "statement": statement, "type": "task"}
-
-    def test_ahead_leaves_the_review_going_alone_then_is_used(self) -> None:
-        run = _Run(self.app, _Finder())
-        from personalized_agent.agent.work.runner import _card_shown
-        card = self._card()
-        run._what_to_know(_Review(), "THIS CARD", _card_shown(card), card, ahead=True)
-        # What the round's review is using, as it was.
-        self.assertEqual(run._facets, {"purpose": ["purpose:the round's"]})
-        self.assertEqual(run._asked, {1: "the round's question"})
-        kept = run.experience_given("criteria:card_2")
-        self.assertIn("WHAT WAS LEARNED", kept["text"])
-        self.assertEqual(kept["ahead_for"], _card_shown(card))
-        # The next round writes its criteria: no question asked again, the
-        # questions logged ahead its answers' own.
-        run._ahead_still_holds(card)
-
-        class Never(_Review):
-            def ask(self, *args, **kwargs):
-                raise AssertionError("asked again")
-        self.assertIn("WHAT WAS LEARNED", run._what_to_know(Never(), "THIS CARD",
-                                                            _card_shown(card), card))
-        self.assertEqual(run._facets, {"deliverable": ["deliverable:form"]})
-        self.assertEqual(list(run._asked), [1])
-        self.assertNotEqual(run._asked[1], "the round's question")
-
-    def test_a_card_changed_since_is_looked_up_again(self) -> None:
-        run = _Run(self.app, _Finder())
-        from personalized_agent.agent.work.runner import _card_shown
-        card = self._card()
-        run._what_to_know(_Review(), "THIS CARD", _card_shown(card), card, ahead=True)
-        changed = self._card("Who may sign, how, and by when")
-        run._ahead_still_holds(changed)
-        self.assertIsNone(run.experience_given("criteria:card_2"))
-        self.assertIn("looked up again", run.notes)
+# (What was learned for the next cards' criteria, looked up while the reviewer reviewed the round - went with the
+# thorough way, 2026-12-16: "thorough 可以都删掉".)
 
 
 if __name__ == "__main__":

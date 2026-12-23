@@ -67,6 +67,35 @@ class WhatTheStretchWasGivenTests(unittest.TestCase):
         self.assertIn(MEANWHILE, cut_off_given(row))
 
 
+class ItsWaitingCardsToldTests(unittest.TestCase):
+    """The user, 2026-12-16: a run cut off 46 seconds after it asked to send three letters asked again - two cards for
+    one thing; "接着跑时由代码把这个 run 还在等你的卡列给它"."""
+
+    def test_its_cards_still_waiting_told_and_no_other(self) -> None:
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE action_requests (id TEXT, kind TEXT, what TEXT, run TEXT, status TEXT, "
+                     "created_at TEXT, expires_at TEXT)")
+        rows = [("areq_mine", "send", "Send the bean club update to Ada", "run_abc", "pending",
+                 "2026-01-02T10:00:00+00:00", "2999-01-01T00:00:00+00:00"),
+                ("areq_done", "send", "Sent before", "run_abc", "approved", "2026-01-02T09:00:00+00:00", ""),
+                ("areq_gone", "send", "Ran out", "run_abc", "pending", "2026-01-01T09:00:00+00:00",
+                 "2026-01-01T10:00:00+00:00"),
+                ("areq_other", "send", "Another run's", "run_xyz", "pending", "2026-01-02T10:00:00+00:00", "")]
+        conn.executemany("INSERT INTO action_requests VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        db = SimpleNamespace(query=lambda sql, args=(): [dict(one) for one in conn.execute(sql, args)])
+        row = dict(_log({"what": "branch instruction", "text": ASKED}), id="run_abc")
+        words = restart_words(RESUME, row, db)
+        self.assertIn("WHAT YOU ALREADY ASKED THE USER, STILL WAITING FOR THEIR CLICK", words)
+        self.assertIn("areq_mine", words)
+        self.assertIn("Send the bean club update to Ada", words)
+        for gone in ("areq_done", "areq_gone", "areq_other"):
+            self.assertNotIn(gone, words)
+        self.assertNotIn("STILL WAITING", restart_words(RESUME, dict(row, id="run_none"), db), "none: not said")
+        self.assertNotIn("STILL WAITING", restart_words(RESUME, row), "no requests to read: as before")
+
+
 class BothRestartsSayItTests(unittest.TestCase):
 
     def test_a_work_session_carried_on_with_it(self) -> None:
@@ -106,7 +135,7 @@ class WordsToldWhileItGoesKeptTests(unittest.TestCase):
 
     def test_told_through_the_run(self) -> None:
         heard = []
-        run = SimpleNamespace(alive=lambda: True, heard_meanwhile=lambda words: heard.append(words) or True)
+        run = SimpleNamespace(alive=lambda: True, heard_meanwhile=lambda words, todo=True: heard.append(words) or True)
         me = SimpleNamespace(_running={"run_abc": run})
         self.assertTrue(WorkRuns.tell(me, "run_abc", MEANWHILE))
         self.assertEqual(heard, [MEANWHILE])

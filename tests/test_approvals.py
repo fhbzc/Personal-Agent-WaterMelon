@@ -73,22 +73,22 @@ class ApprovalsTests(unittest.TestCase):
         self.assertFalse(self.approvals.decide("held:no-such", True)["done"])
 
     def test_the_same_thing_held_again_is_one_thing(self) -> None:
-        """2026-11-13: "这些task item 不是duplicate 了吗" - a project round held a reminder, wrote its why
-        again and was held again."""
+        """2026-11-13: "这些task item 不是duplicate 了吗" - a reminder held, its why written again and held
+        again."""
         title = "Garden plan: remind of “Order the seeds” at 2026-11-16 09:00"
-        first = self.approvals.hold("project_round", "project_set_reminder", title,
+        first = self.approvals.hold("trigger", "add_a_calendar_reminder", title,
                                     {"args": {"why": "first"}}, why="Seeds sell out.")
-        again = self.approvals.hold("project_round", "project_set_reminder", title,
+        again = self.approvals.hold("trigger", "add_a_calendar_reminder", title,
                                     {"args": {"why": "again"}}, why="Seeds sell out by spring.")
         self.assertEqual(again, first, "the one already waiting, not a second")
         held = [one for one in self.approvals.items() if one["source"] == "held"]
         self.assertEqual([one["why"] for one in held], ["Seeds sell out by spring."], "its newer why")
-        other = self.approvals.hold("project_round", "project_set_reminder",
+        other = self.approvals.hold("trigger", "add_a_calendar_reminder",
                                     title.replace("09:00", "10:00"), {})
         self.assertNotEqual(other, first, "another time is another thing")
         # Twins already kept (held before this): shown once, settled together.
         self.app.db.execute("INSERT INTO approvals_held (id, at, source, kind, title, detail, why, due, "
-                            "payload) VALUES ('ap_twin', '9999', 'project_round', 'project_set_reminder', "
+                            "payload) VALUES ('ap_twin', '9999', 'trigger', 'add_a_calendar_reminder', "
                             "?, '', '', '', '{}')", (title,))
         held = [one for one in self.approvals.items() if one["source"] == "held"]
         self.assertEqual(sorted(one["id"] for one in held), sorted([first, other]))
@@ -163,6 +163,47 @@ class ApprovalsTests(unittest.TestCase):
         self.assertEqual((upcoming.hour, upcoming.minute, upcoming.day), (9, 0, 13))
         waiting = registry.call("approvals_waiting", {})["waiting_for_approval"]
         self.assertEqual(len(waiting), 2)
+
+    def test_each_cards_state_read_by_the_chat_and_nothing_changed(self) -> None:
+        """2026-12-15: "chat读不到卡批了没、用了没； 这些允许chat查" - answered, used, waiting; one by its id; read only."""
+        from personalized_agent.agent.core.tools import ToolRegistry
+        from personalized_agent.common.action_requests import ActionRequests
+        registry = ToolRegistry()
+        ap.add_tools(registry, self.approvals, self.app.config)
+        asked = self.approvals.hold("trigger", "todo", "Send the survey", {"action": {"text": "Send the survey"}})
+        let_go = self.approvals.hold("trigger", "todo", "Old idea", {})
+        waits = self.approvals.hold("trigger", "todo", "Paint the buoy", {})
+        self.assertTrue(self.approvals.decide(f"held:{asked}", True)["done"])
+        self.assertTrue(self.approvals.decide(f"held:{let_go}", False)["done"])
+        clicks = ActionRequests(self.app.db)
+        sent = clicks.request("other", "Send the harbour letter", "For the survey", "Sends the letter")
+        clicks.answer_by_click(sent["id"], True)
+        clicks.use(sent["id"], kind="other", made_print=sent["fingerprint"])
+        pending = clicks.request("publish", "Publish the tide page", "For the survey", "Publishes the page")
+
+        def kept():
+            return ([tuple(row) for row in self.app.db.query("SELECT * FROM approvals_held ORDER BY id")],
+                    [tuple(row) for row in self.app.db.query("SELECT * FROM action_requests ORDER BY id")])
+        before = kept()
+        plain = registry.call("approvals_waiting", {})
+        self.assertNotIn("cards", plain, "as before, unasked")
+        self.assertEqual([one["id"] for one in plain["waiting_for_approval"]], [waits])
+        said = registry.call("approvals_waiting", {"settled_hours": 24})
+        states = {one["id"]: one["state"] for one in said["cards"]}
+        self.assertEqual(states[asked], "approved - carried out")
+        self.assertEqual(states[let_go], "declined")
+        self.assertEqual(states[waits], "waiting")
+        self.assertEqual(states[sent["id"]], "approved and used - the action was done")
+        self.assertEqual(states[pending["id"]], "waiting for the user's click")
+        one = registry.call("approvals_waiting", {"id": sent["id"]})["cards"]
+        self.assertEqual([(card["card"], bool(card.get("answered")), bool(card.get("used"))) for card in one],
+                         [("click", True, True)])
+        self.assertEqual(registry.call("approvals_waiting", {"id": f"held:{asked}"})["cards"][0]["title"],
+                         "Send the survey")
+        self.assertEqual(registry.call("approvals_waiting", {"id": "areq_none"})["cards_said"], "no card with that id")
+        self.assertEqual(kept(), before, "only read")
+        spec = next(one for one in registry.specs if one.name == "approvals_waiting")
+        self.assertIn("It only reads", spec.description)
 
 
 class AWorksAskTests(unittest.TestCase):

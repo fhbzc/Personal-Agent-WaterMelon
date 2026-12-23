@@ -10,12 +10,17 @@ of characters side by side ("bigrams"): a word of two or more characters
 is then found by the pairs it is made of - a pair alone in a longer run is
 a word as often as not - without a dictionary of the language or a model.
 A character standing alone is kept as itself.
+
+`words_of` and `COMMON_WORDS` are another, older way, kept from the lessons' retrieval when it was
+deleted (2026-12-21) for the chat's look-back (agent/core/memory_tools.py) and the related lines
+(heartbeat/core/related.py): Latin words of three letters or more, and the pairs of Chinese,
+Japanese or Korean characters - a set, not in order.
 """
 
 from __future__ import annotations
 
 import re
-from typing import List
+from typing import List, Set
 
 #: The scripts written without spaces between words: CJK ideographs (and
 #: their extensions), Hiragana, Katakana, Hangul.
@@ -44,5 +49,22 @@ def words(text: str) -> List[str]:
     return out
 
 
-__all__ = ["words", "MOST_LETTERS"]
+#: Words too common to say two texts are alike.
+COMMON_WORDS = frozenset(
+    "the and for with that this when what while from about into user users agent they them "
+    "their was were are has have had not you your its who which then than been being one ones "
+    "any all".split())
+
+
+def words_of(text: str) -> Set[str]:
+    """A text's words in any language: Latin words of three letters or more,
+    and pairs of Chinese, Japanese or Korean characters."""
+    text = str(text or "").lower()
+    found = set(re.findall(r"[a-z\u00c0-\u024f\u0400-\u04ff]{3,}", text))
+    for run in re.findall(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+", text):
+        found.update(run[i:i + 2] for i in range(max(1, len(run) - 1)))
+    return found
+
+
+__all__ = ["words", "MOST_LETTERS", "words_of", "COMMON_WORDS"]
 

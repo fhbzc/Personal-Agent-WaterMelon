@@ -41,7 +41,6 @@ class UsageBudgetTests(unittest.TestCase):
     def test_calls_by_how_much_they_matter(self) -> None:
         self.assertEqual(tier_of("agent_instruction"), "foreground")
         self.assertEqual(tier_of("check a deadline's thing is done already"), "important")
-        self.assertEqual(tier_of("project_round_review"), "important")
         self.assertEqual(tier_of("newspaper"), "optional")
         self.assertEqual(tier_of("judge whether to brief"), "optional")
         self.assertEqual(tier_of("list grouping"), "background")
@@ -217,8 +216,8 @@ class StartedFromTheChatTests(unittest.TestCase):
         from test_final_checks import _Checked
         from test_work_quick import _Quick
         from personalized_agent.agent.work.runner import DONE
-        models = _Weighed(_Checked(_Quick()), self.app.models)
-        run = self._run(models, way="quick", from_chat=True)
+        models = _Weighed(_Checked(_Quick(hand=True)), self.app.models)
+        run = self._run(models, from_chat=True)
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         self.assertEqual(run["plan"].get("started_from"), "chat")
         went = {task for task, _ in models.went}
@@ -229,21 +228,15 @@ class StartedFromTheChatTests(unittest.TestCase):
     def test_the_same_run_not_from_the_chat_has_its_checks_held(self) -> None:
         from test_final_checks import _Checked
         from test_work_quick import _Quick
-        models = _Weighed(_Checked(_Quick()), self.app.models)
-        run = self._run(models, way="quick")
+        models = _Weighed(_Checked(_Quick(hand=True)), self.app.models)
+        run = self._run(models)
         self.assertNotIn("started_from", run["plan"])
         held = {task.split(":")[0] for task, _ in models.held}
         self.assertTrue({"work_privacy_check", "work_monitor"} <= held, held)
         self.assertNotIn("work_run", held, "the worker is foreground as before")
 
-    def test_its_reviewer_goes_at_pause_too(self) -> None:
-        from test_final_checks import _Checked
-        from test_work_runs import _TwoAgents
-        models = _Weighed(_Checked(_TwoAgents()), self.app.models)
-        self._run(models, from_chat=True)
-        self.assertTrue(any("You review a work agent" in system for _, system in models.went), "a reviewer asked")
-        self.assertIn("work_quality_check", {task for task, _ in models.went}, "the full way's quality check")
-        self.assertEqual(models.held, [])
+    # (Its reviewer at pause too - and the full way's quality check - went with the thorough way, 2026-12-16:
+    # "thorough 可以都删掉".)
 
     def test_a_chat_drafts_context_and_plan_from_the_chat(self) -> None:
         from personalized_agent.agent.work import delegate

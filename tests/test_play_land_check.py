@@ -91,7 +91,7 @@ def lived(switch_on=None, side=None):
 
 def keeper_in(folder, judge, tasks):
     return pw.PlayWorld(Path(folder), judge, CONFIG, tasks=tasks, earliest=lambda: FIRST,
-                        feelings=lambda s, u: {"their_words": ["w"] * 6, "their_rhythm": ["d"] * 4})
+                        feelings=lambda s, u: {"their_feelings": ["w"] * 6, "their_rhythm": ["d"] * 4})
 
 
 def catch_up(keeper, now=NOW, most=8):

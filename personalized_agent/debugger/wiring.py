@@ -25,6 +25,13 @@ def _safe(fn: Callable[[], Any], default: Any = None) -> Any:
         return default
 
 
+def _reflection_spent(app: Any) -> Dict[str, Any]:
+    """What the module "reflection" spent in the last 7 days (common/modules.py `shares`)."""
+    from ..common.modules import shares
+    spent = shares(app.db, hours=7 * 24).get("reflection") or {}
+    return {key: spent.get(key, 0) for key in ("calls", "input_tokens", "cached_tokens", "output_tokens",
+                                                 "estimated_cost")}
+
 
 #: Section 14.33: a panel headed by a name and a blank line says only
 #: that the module exists. Each listener says what it watches.
@@ -37,9 +44,7 @@ LISTENER_DESCRIPTIONS = {
         "(section 20)",
     "browser":
         "Pages visited, read from the browser's own history (section 21)",
-    "app_integration":
-        "Events sent in by an integrated desktop application over the local "
-        "protocol",
+    # ("app_integration" went with the application protocol, the user 2026-12-16: "删掉吧".)
 }
 
 
@@ -96,7 +101,7 @@ def register_system(app: Any) -> None:
     component(
         "notification_service", "Notification Service", "frontend", "service",
         status=lambda: {
-            "state": "running" if app.config.get("notifications_enabled") else "disabled",
+            "state": "running",                  # always on (the user, 2026-12-20: no master switch)
             "unread": len(_safe(lambda: app.notifications.recent(limit=50, unread_only=True), [])),
         },
         metrics=lambda: {"recent": len(_safe(lambda: app.notifications.recent(limit=50), []))},
@@ -137,7 +142,6 @@ def register_system(app: Any) -> None:
         ("application", "Application Listener"),
         ("filesystem", "Filesystem Listener"),
         ("browser", "Browser Listener"),
-        ("app_integration", "Application Integrations"),
     ):
         component(
             f"listener_{provider_id}", label, "observation", "listener",
@@ -190,6 +194,19 @@ def register_system(app: Any) -> None:
         status=lambda: _heartbeat_status(app),
         metrics=lambda: _heartbeat_metrics(app),
         dependencies=["model_provider", "scheduler"],
+    )
+    # THE REFLECTION'S TOKENS (the user, 2026-12-14: "反思系统要有专门的token调用情况"; 2026-12-20: "你要注意reflection的
+    # token统计放到新的里"): every call counted under the module "reflection" (common/modules.py TASK_MODULE - a task
+    # named reflection_..., and a work's cold start), over the last week; and the new reflection's last day, step by step
+    # (agent/reflection/run.py `status`). (The old 12-hour reflection and its search shortening were deleted 2026-12-20.)
+    component(
+        "reflection", "Reflection", "scheduling", "service",
+        description="Once a day, the day before read: its scenes, the portrait of the user, each person's line and "
+                    "paragraph, what to bring up - the last day's steps, and the calls counted under the reflection "
+                    "over the last 7 days: its calls, tokens and cost",
+        status=lambda: _safe(lambda: app.reflection.status(), {"state": "running"}),
+        metrics=lambda: _safe(lambda: _reflection_spent(app), {}),
+        dependencies=["model_provider", "heartbeat"],
     )
 
     # ---- models -----------------------------------------------------------
@@ -260,14 +277,8 @@ def register_system(app: Any) -> None:
         metrics=lambda: service.traces.stats(),
         description="Section 14.29 - traces, metrics and diagnostics",
     )
-    component(
-        "protocol_service", "Agent Protocol", "platform", "service",
-        status=lambda: {"state": "running" if app.identity else "unavailable",
-                        "agent_id": app.identity.agent_id if app.identity else None},
-        metrics=lambda: _safe(lambda: app.auth.describe(), {}),
-        description="The local challenge-response endpoint that integrated "
-                    "applications connect to"
-    )
+    # (protocol_service, the agent's identity and other applications' sign-in, went with the
+    # application protocol, the user 2026-12-16: "删掉吧".)
 
     # ---- connections (section 14.7) --------------------------------------
     connection("desktop_ui->api_server", "desktop_ui", "api_server", "local http",
@@ -283,7 +294,7 @@ def register_system(app: Any) -> None:
                "Scheduler.create_task")
     connection("agent_core->raw_edit_storage", "agent_core", "raw_edit_storage",
                "record", "RawEditRecorder.record")
-    for provider_id in ("application", "filesystem", "browser", "app_integration"):
+    for provider_id in ("application", "filesystem", "browser"):
         connection(f"listener_{provider_id}->listener_manager", f"listener_{provider_id}",
                    "listener_manager", "event emission", "ListenerProvider.emit")
     connection("listener_manager->event_pipeline", "listener_manager", "event_pipeline",

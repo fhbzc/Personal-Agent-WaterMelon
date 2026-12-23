@@ -66,7 +66,7 @@ class TheAgentsAreToldTests(unittest.TestCase):
 
     def test_what_code_may_reach_and_how_to_test_instead(self) -> None:
         # Each is given the environment, which says what code may reach.
-        for name in ("AGENT_SYSTEM", "ALONE_SYSTEM"):
+        for name in ("ALONE_SYSTEM",):
             with self.subTest(prompt=name):
                 self.assertIn("{environment}", getattr(runner, name))
         self.assertIn("{network}", runner.ENVIRONMENT_RULES)

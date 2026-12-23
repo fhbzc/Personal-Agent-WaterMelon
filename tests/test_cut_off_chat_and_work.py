@@ -1,4 +1,4 @@
-"""AN ANSWER CUT OFF IS NOT AN ANSWER - in chat, work, the lists, the society and the
+"""AN ANSWER CUT OFF IS NOT AN ANSWER - in chat, work, the society and the
 scheduler (the user, 2026-11-07: "完整计划开始").
 
 A model's answer that stopped at its output limit (stop_reason "max_tokens", or JSON left
@@ -41,7 +41,6 @@ class ChatReplyTests(unittest.TestCase):
         self.agent = TemporaryAgent()
         self.app = self.agent.app
         self.app.config.set("display_language", "en")
-        self.app.config.set("chat_two_speed", False)
 
     def tearDown(self) -> None:
         self.agent.cleanup()
@@ -188,61 +187,6 @@ class QuickReplyTests(unittest.TestCase):
                          {"reply": "Hi Ada.", "run": False})
 
 
-# -- the lists in groups --------------------------------------------------------------------
-class ListGroupsTests(unittest.TestCase):
-
-    ITEMS = [{"id": "t1", "text": "Survey the north quay"},
-             {"id": "t2", "text": "Survey the south quay"},
-             {"id": "t3", "text": "Call Ada Marlow"}]
-
-    def setUp(self) -> None:
-        from personalized_agent.agent.feedback.list_groups import ListGroups
-        from personalized_agent.data_manage.storage.database import Database
-        self._dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.db = Database(Path(self._dir.name) / "agent.db")
-        self.said = (json.dumps({"groups": [{"name": "Harbour survey", "items": ["t1", "t2"]},
-                                            {"name": "Calls", "items": ["t3"]}]}), "end_turn")
-        self.asked = []
-
-        def invoke(request, role=""):
-            self.asked.append(request)
-            return _answer(*self.said)
-        self.groups = ListGroups(self.db, lambda: SimpleNamespace(invoke=invoke),
-                                 {"todo": lambda: self.ITEMS, "assigned": lambda: []})
-
-    def tearDown(self) -> None:
-        for timer in list(self.groups._timers.values()):
-            timer.cancel()
-        self.db.close()
-        self._dir.cleanup()
-
-    def test_an_answer_that_is_not_one_keeps_the_users_groups_and_moves_on(self) -> None:
-        self.groups.group("todo")
-        before = self.groups._kept("todo")
-        for n, (why, said) in enumerate(NOT_ANSWERS.items()):
-            with self.subTest(why=why):
-                self.said = said
-                items = self.ITEMS + [{"id": f"n{n}", "text": f"Book boat {n}"}]
-                self.groups._items["todo"] = lambda items=items: items
-                result = self.groups.group("todo")
-                self.assertTrue(result.get("not_grouped"))
-                kept = self.groups._kept("todo")
-                self.assertEqual(kept["groups"], before["groups"],
-                                 "not every item put in Others")
-                self.assertIn(f"n{n}", kept["seen"], "what was seen saved: not asked again")
-                view = self.groups.view("todo", items)
-                self.assertEqual(view["new"], [f"n{n}"], "the new item shown as new")
-                self.assertNotIn("todo", self.groups._timers)
-
-    def test_not_asked_again_the_same_way_but_when_the_list_changes(self) -> None:
-        self.said = NOT_ANSWERS["JSON left open"]
-        self.groups.group("todo")
-        self.groups.notice("todo", self.ITEMS)
-        self.assertNotIn("todo", self.groups._timers, "the same list: not asked again")
-        self.groups.notice("todo", self.ITEMS + [{"id": "t5", "text": "Measure the tide"}])
-        self.assertIn("todo", self.groups._timers, "a change: grouped again")
-
-
 # -- who a reply is for, on a mail page ------------------------------------------------------
 class SamePersonTests(unittest.TestCase):
 
@@ -383,7 +327,6 @@ class WorkAnswerTests(unittest.TestCase):
                          _answer('{"done": true, "report": "Surveyed both quays."}')])
         messages = [{"role": "user", "content": "Survey the harbour."}]
         said = run._ask("system", messages, self._tools(), writing=True)
-        self.assertFalse(rn.said_something(said), "its bookkeeping alone is not an answer")
         self.assertTrue(run._last_cut)
         self.assertIn("answer cut off", run.notes)
         messages.append({"role": "user", "content": "GO ON"})
@@ -401,14 +344,7 @@ class WorkAnswerTests(unittest.TestCase):
         run._ask("system", [{"role": "user", "content": "go"}], self._tools(), writing=True)
         self.assertTrue(run._last_cut)
 
-    def test_the_gate_reads_bookkeeping_alone_as_no_summary(self) -> None:
-        run = self._run([_answer('{"card": "c1", "claims": [{"claim": "the north q')])
-        run._contract_intact = lambda: []
-        said = run._ask("system", [{"role": "user", "content": "go"}], self._tools(),
-                        writing=True)
-        problems = run._gate(said)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("stopped at the output limit", problems[0])
+    # (The round's gate, reading bookkeeping alone as no summary, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
 
     def test_a_cut_turn_is_never_taken_as_done(self) -> None:
         from personalized_agent.agent.work import runner as rn

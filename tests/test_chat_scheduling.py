@@ -64,7 +64,9 @@ class ChatPutsItOnTheCalendarTests(unittest.TestCase):
 
     def test_the_prompt_says_what_is_what_and_how_to_schedule(self) -> None:
         system = self.app.agent._system_prompt()
-        for one in ("Calendar:", "Tasks:", "To-do:", "Work:", "Connections:",
+        # (No "Tasks:" since the activity's tasks were taken out, 2026-12-16 - b9f8c51b.)
+        self.assertNotIn("- Tasks:", system)
+        for one in ("Calendar:", "To-do:", "Work:", "Connections:",
                     "Notifications:", "never that you did it",
                     "Do not stop to ask: put it on, then say what you took",
                     'notify="silent"', "task_id"):

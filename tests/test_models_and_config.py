@@ -41,6 +41,7 @@ from personalized_agent.models.base import (
     AvailabilityState,
     FailureClass,
     ModelAvailability,
+    ModelDescriptor,
     ModelRequest,
 )
 from personalized_agent.models.manager import ModelUnavailable
@@ -205,16 +206,16 @@ class ModelManagerTests(unittest.TestCase):
         with self.assertRaises(ModelUnavailable):
             self.models.invoke(ModelRequest(messages=[{"role": "user", "content": "hi"}]))
 
-    def test_fallback_is_used_only_when_explicitly_enabled(self) -> None:
-        blocked = ModelAvailability(available=False,
-                                    state=AvailabilityState.QUOTA_EXHAUSTED,
-                                    reason="simulated",
-                                    failure_class=FailureClass.USER_ACTION_REQUIRED)
-        self.models.check_availability = lambda role="primary", force=False: blocked
+    def test_the_offline_stand_in_is_no_model_of_the_list(self) -> None:
+        """The user, 2026-12-16: "默认的local model 取消 ... 直接是没有model的时候那么做就行了" - neither the primary from
+        before the list nor a fallback when it is the stand-in; with none, the stand-in answers that there is none."""
+        self.assertEqual(self.models.chain(), [], "the default: no model on the list")
         self.app.config.set("model_fallback_enabled", True)
         self.app.config.set("model_fallback_target", "offline/offline-1")
+        self.assertEqual(self.models.chain(), [])
         response = self.models.invoke(ModelRequest(messages=[{"role": "user", "content": "hi"}]))
-        self.assertTrue(response.text)
+        self.assertEqual(response.provider, "offline")
+        self.assertIn("No language model is configured", response.text)
 
     def test_state_transitions_emit_events(self) -> None:
         topics = []
@@ -454,10 +455,10 @@ class ChoosingAProviderTests(unittest.TestCase):
         # Empty - not the model from before the list, back as if never removed.
         self.assertEqual(self.app.models.chain(), [])
         self.assertEqual(self.app.models.describe()["chain"], [])
-        with self.assertRaises(ModelUnavailable) as said:
-            self.app.models.invoke(ModelRequest(messages=[{"role": "user",
-                                                           "content": "hello"}]))
-        self.assertIn("no model on your list", said.exception.availability.reason)
+        # NONE ON THE LIST: the stand-in answers that there is none, unseen (the user, 2026-12-16) - nothing refused.
+        said = self.app.models.invoke(ModelRequest(messages=[{"role": "user", "content": "hello"}]))
+        self.assertEqual(said.provider, "offline")
+        self.assertIn("No language model is configured", said.text)
         # And one added again is used.
         routes[("POST", "/api/models/chain")](
             _Req({"chain": [{"provider": "offline", "model": "offline-1"}]}))
@@ -1936,7 +1937,8 @@ class TheDisplayLanguageTests(unittest.TestCase):
         rules = {}
         for one in langs.read_code()["said"]:
             rules.setdefault(one["task"], set()).update(r["rule"] for r in one["rules"])
-        for task in ("heartbeat:step_notify", "task_completion", "scheduled_task",
+        # (The heartbeat's notifications step, "heartbeat:step_notify", deleted 2026-12-15.)
+        for task in ("task_completion", "scheduled_task",
                      "agent_instruction"):
             with self.subTest(task=task):
                 self.assertIn("display", rules.get(task, set()),
@@ -2144,10 +2146,11 @@ class CodexProviderTests(unittest.TestCase):
     def test_it_is_registered_as_a_provider(self) -> None:
         self.assertIn("codex", [p.provider_id for p in self.agent.app.models.providers()])
 
-    def test_it_offers_default_and_explicit_codex_models_for_selection(self) -> None:
+    def test_it_offers_only_named_codex_models_for_selection(self) -> None:
+        # No "default" to choose (2026-12-21: "两边都去掉 default，只能选具体型号").
         with unittest.mock.patch.dict(os.environ, {"CODEX_HOME": str(self.agent.dir)}):
             models = [model.id for model in self.provider.list_models()]
-        self.assertEqual(models[0], "default")
+        self.assertNotIn("default", models)
         self.assertIn("gpt-6-astra", models)
         self.assertIn("gpt-5.6-luna", models)
 
@@ -2161,8 +2164,8 @@ class CodexProviderTests(unittest.TestCase):
         ]}
         with unittest.mock.patch.object(Path, "read_text", return_value=json.dumps(payload)):
             models = self.provider.list_models()
-        self.assertEqual([m.id for m in models], ["default", "future-model"])
-        self.assertEqual(models[1].display_name, "Future model")
+        self.assertEqual([m.id for m in models], ["future-model"])
+        self.assertEqual(models[0].display_name, "Future model")
         # Codex rewrites its cache in place. A read caught halfway keeps the
         # last catalog that could be read whole (ported from PR #4).
         with unittest.mock.patch.object(Path, "read_text", return_value='{"models": ['):
@@ -2180,9 +2183,18 @@ class CodexProviderTests(unittest.TestCase):
         self.assertIn("--json", command)
         self.assertEqual(command[-1], "-")
 
-        default = self.provider._command(
-            ModelRequest(messages=[{"role": "user", "content": "hello"}]), "default")
-        self.assertNotIn("--model", default)
+        # "Default" kept from before: the catalog's first by name; with no catalog here, Codex's own.
+        from personalized_agent.models.providers import codex_provider
+        with unittest.mock.patch.object(self.provider, "_configured_model", return_value=None):
+            with unittest.mock.patch.object(self.provider, "list_models", return_value=list(codex_provider.MODELS)):
+                default = self.provider._command(
+                    ModelRequest(messages=[{"role": "user", "content": "hello"}]), "default")
+            self.assertNotIn("--model", default)
+            with unittest.mock.patch.object(self.provider, "list_models",
+                                            return_value=[ModelDescriptor("first-one", "First one")]):
+                named = self.provider._command(
+                    ModelRequest(messages=[{"role": "user", "content": "hello"}]), "default")
+            self.assertEqual(named[named.index("--model") + 1], "first-one")
 
     def test_tool_instruction_template_preserves_its_json_example(self) -> None:
         from personalized_agent.models.base import ToolSpec

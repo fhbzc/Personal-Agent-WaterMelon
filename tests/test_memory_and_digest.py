@@ -54,8 +54,14 @@ class MemoryFilesTests(unittest.TestCase):
 class _Agent:
     def __init__(self) -> None:
         self.read = []
+        self.cancelled = []
+        self.waiting = False
 
-    def _summary_read(self, prior, older, task_id, debug=None):
+    def turn_waiting(self, conversation_id):
+        return self.waiting
+
+    def _summary_read(self, prior, older, task_id, debug=None, cancelled=None):
+        self.cancelled.append(cancelled)
         self.read.append((prior, [one["content"] for one in older]))
         return f"summary of {len(older)}", ""
 
@@ -69,11 +75,9 @@ class DigestTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.memory = MemoryFiles(Path(folder.name) / "memory")
         self.core = _Agent()
-        self.lessons = mock.Mock()
-        self.lessons.record.return_value = "ex1"
         self.conversation = self.app.conversations.create()
         self.digest = cd.ChatDigest(self.app.conversations, self.core, SimpleNamespace(invoke=lambda *a, **k: None),
-                                    self.lessons, self.memory, lambda: self.conversation, lambda: False)
+                                    self.memory, lambda: self.conversation, lambda: False)
         # Quiet at once, and fewer rounds, for these (the rule itself: test_learned_only_once_quiet_and_enough_said).
         for name, value in (("QUIET_MINUTES", 0), ("LEAST_NEW_ROUNDS", 6)):
             patched = mock.patch.object(cd, name, value)
@@ -114,15 +118,15 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn("md_now", given["steps"][0], "never given cut - read whole with its tool")
         self.assertTrue({"step_md_read", "step_md_edit"} <= {t.name for t in asked[0].tools})
         # READ WHOLE, EDITED IN PLACE (the user, 2026-11-25: "让他能够expand, 或者fetch全文").
-        notes = StepNotes("recommendation", folder.name)
+        notes = StepNotes("glance", folder.name)
         notes.write_md("- Keep it short.\n" + "x" * 9000 + "\n", "start")
         wrote = {"step_rules": 0}
-        tools = {spec.name: run for spec, run in cd.ChatDigest._step_tools({"recommendation": notes}, wrote)}
-        self.assertEqual(tools["step_md_read"]({"step": "recommendation"})["chars"], 9000 + 18)
-        self.assertIn("error", tools["step_md_edit"]({"step": "recommendation", "new": "- No trailers."}), "a why")
-        tools["step_md_edit"]({"step": "recommendation", "new": "- No film trailers (taken out ten times).",
+        tools = {spec.name: run for spec, run in cd.ChatDigest._step_tools({"glance": notes}, wrote)}
+        self.assertEqual(tools["step_md_read"]({"step": "glance"})["chars"], 9000 + 18)
+        self.assertIn("error", tools["step_md_edit"]({"step": "glance", "new": "- No trailers."}), "a why")
+        tools["step_md_edit"]({"step": "glance", "new": "- No film trailers (taken out ten times).",
                                "why": "ten trailers taken out"})
-        tools["step_md_edit"]({"step": "recommendation", "old": "- Keep it short.", "new": "- Keep it very short.",
+        tools["step_md_edit"]({"step": "glance", "old": "- Keep it short.", "new": "- Keep it very short.",
                                "why": "x"})
         md = notes.md()
         self.assertTrue(md.startswith("- Keep it very short.\n") and md.rstrip().endswith("(taken out ten times)."))
@@ -147,8 +151,6 @@ class DigestTests(unittest.TestCase):
             self.assertTrue(self.digest.digest(self.conversation))
         self.assertEqual(len(learn.call_args[0][0]), 18, "quiet: everything said, to the last turn")
         # NO LESSONS WRITTEN (the user, 2026-12-08: "只停掉写 lessons 那一项"): the memories and the steps' mds alone.
-        self.lessons.record.assert_not_called()
-        self.lessons.rule_from_the_user.assert_not_called()
         self.assertNotIn("lessons", cd.LEARN_SYSTEM.split("STEP RULES")[0], "nor asked for")
         self.assertIn("seed-club", self.memory.names())
         self.assertIsNone(self.app.conversations.summary(self.conversation), "inside the window: not summarised")
@@ -176,7 +178,7 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(self.app.conversations.summary(self.conversation)["summary"], "an old summary",
                          "the summary is not the digest's to rewrite while the window holds")
         restarted = cd.ChatDigest(self.app.conversations, self.core, SimpleNamespace(invoke=lambda *a, **k: None),
-                                  self.lessons, self.memory, lambda: self.conversation, lambda: False)
+                                  self.memory, lambda: self.conversation, lambda: False)
         self.say(4)
         self.assertFalse(restarted.digest(self.conversation), "nothing learned twice after a restart")
 
@@ -194,7 +196,7 @@ class DigestTests(unittest.TestCase):
         kept = self.app.config.get(cd.LEARNED_KEY)
         self.assertEqual(set(kept), {self.conversation, notes}, "a mark for each")
         restarted = cd.ChatDigest(self.app.conversations, self.core, SimpleNamespace(invoke=lambda *a, **k: None),
-                                  self.lessons, self.memory, lambda: self.conversation, lambda: False)
+                                  self.memory, lambda: self.conversation, lambda: False)
         with mock.patch.object(restarted, "learn") as learn:
             self.assertFalse(restarted.digest(self.conversation), "the chat: nothing learned again")
             self.assertFalse(restarted.digest(notes), "the notifications: nothing learned again")
@@ -237,6 +239,44 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(older[0], self.app.conversations.messages(self.conversation, limit=None)[10]["content"],
                              "only the turns pushed out since")
 
+    def test_a_message_that_comes_calls_the_quiet_summary_off(self) -> None:
+        # The user, 2026-12-14: a message waited ten minutes on the quiet-time summary, whose call hung - "你一发新消息，
+        # 后台摘要就立刻被叫停，这一轮自己接着做".
+        from personalized_agent.agent.core import agent_core
+        with mock.patch.multiple(agent_core, HISTORY_BUDGET_CHARS=6000, RECENT_BUDGET_CHARS=4000), \
+                mock.patch("personalized_agent.models.answers.read_text", return_value=("{}", False)):
+            self.say(18)
+            self.assertTrue(self.digest.digest(self.conversation))
+        [stop] = self.core.cancelled
+        self.assertFalse(stop(), "no turn waiting: it goes on")
+        self.core.waiting = True
+        self.assertTrue(stop(), "a turn waits for the conversation: called off")
+
+    def test_a_turn_says_it_waits_while_the_conversation_is_held(self) -> None:
+        import threading
+        from personalized_agent.agent.core.agent_core import AgentCore
+        core = SimpleNamespace(_lock=threading.RLock(), _conversation_locks={}, _turns_waiting={})
+        core._conversation_lock = lambda cid: AgentCore._conversation_lock(core, cid)
+        held = core._conversation_lock("conv")
+        held.acquire()                                   # the quiet-time summary has it
+        took = threading.Event()
+
+        def turn() -> None:
+            with AgentCore._turn_holds(core, "conv"):
+                took.set()
+        one = threading.Thread(target=turn)
+        one.start()
+        for _ in range(200):
+            if AgentCore.turn_waiting(core, "conv"):
+                break
+            took.wait(0.01)
+        self.assertTrue(AgentCore.turn_waiting(core, "conv"), "waiting, it says so")
+        self.assertFalse(AgentCore.turn_waiting(core, "other"))
+        held.release()
+        one.join(5)
+        self.assertTrue(took.is_set())
+        self.assertFalse(AgentCore.turn_waiting(core, "conv"), "taken: no longer waiting")
+
     def test_learned_only_once_quiet_and_enough_said(self) -> None:
         """The user, 2026-12-01: "聊天摘要按'安静 45 分钟 + 至少 20 轮'改" - none at each minute's pause."""
         from datetime import datetime, timedelta, timezone
@@ -255,7 +295,7 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(len(learn.call_args[0][0]), 10, "everything said, to the last turn")
 
     def test_never_while_the_user_is_talking(self) -> None:
-        busy = cd.ChatDigest(self.app.conversations, self.core, None, None, None, lambda: self.conversation,
+        busy = cd.ChatDigest(self.app.conversations, self.core, None, None, lambda: self.conversation,
                              lambda: True)
         self.say(18)
         with mock.patch.object(busy, "digest") as digest, mock.patch.object(cd, "LOOK_EVERY_SECONDS", 0.01):
@@ -326,7 +366,7 @@ class LearningUpdatesItsFilesTests(unittest.TestCase):
         def invoke(request, role=None):
             asked.append(request)
             return SimpleNamespace(tool_calls=rounds[len(asked) - 1], raw_content="", text="{}")
-        digest = cd.ChatDigest(agent.app.conversations, _Agent(), SimpleNamespace(invoke=invoke), mock.Mock(),
+        digest = cd.ChatDigest(agent.app.conversations, _Agent(), SimpleNamespace(invoke=invoke),
                                memory, lambda: "", lambda: False)
         with mock.patch("personalized_agent.models.answers.read_text", return_value=("{}", False)):
             done = digest.learn([{"role": "user", "content": "the seed club meets on Thursday now"}])
@@ -356,7 +396,7 @@ class SummarisedMarkTests(unittest.TestCase):
         for one in range(18):
             app.conversations.add_message(side, "user" if one % 2 == 0 else "assistant", f"{one}: " + "x" * 400)
         digest = cd.ChatDigest(app.conversations, _Agent(), SimpleNamespace(invoke=lambda *a, **k: None),
-                               mock.Mock(), None, lambda: side, lambda: False)
+                               None, lambda: side, lambda: False)
         digest.on_summarised = app._side_compacted
         told = []
         from personalized_agent.agent.core import agent_core

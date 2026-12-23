@@ -14,9 +14,6 @@ done, not summarised, up to `KEEP_ACTIONS`; past that the oldest are folded
 into one summary by the model (round.py). They are given, dated, every time
 the model adds or updates people: a person the user deleted a month ago is
 not added back on a hunch - only on strong evidence that is newer, said why.
-
-Everything here goes into the lessons package with the rest of the lessons
-(heartbeat/lessons_package.py).
 """
 
 from __future__ import annotations
@@ -1073,9 +1070,9 @@ class ConnectionsStore:
         action["after"] = _loads(action.get("after"), {})
         return action
 
-    #: THE LESSONS ENGINE (heartbeat/lessons/engine.py), set by the
-    #: application: each change the user makes to a contact is a piece of
-    #: its evidence - their own profile not among them.
+    #: WHAT THE USER DID (heartbeat/lessons/evidence.py), set by the
+    #: application: each change the user makes to a contact is kept there
+    #: too - their own profile not among them.
     lessons: Any = None
 
     def evidence_text(self, one: Dict[str, Any]) -> str:
@@ -1114,7 +1111,7 @@ class ConnectionsStore:
                                     action=action, reason=one["reason"],
                                     content=json.dumps(one, ensure_ascii=False, default=str))
             except Exception:             # pragma: no cover - the change stands
-                log.warning("the change could not be learned from", exc_info=True)
+                log.warning("the change could not be kept as what the user did", exc_info=True)
         return ident
 
     #: THE USER'S OWN PROFILE IS NOT A LESSON: a change to it - found by
@@ -1162,65 +1159,11 @@ class ConnectionsStore:
                          + (f"  - the user's reason: {one['reason']}" if one["reason"] else ""))
         return "\n".join(lines)
 
-    #: How each change is said in the Lessons panel.
+    #: How each change is said (`evidence_text`).
     DID = {"add": "added", "edit": "edited", "delete": "deleted", "add back": "added back",
            "merge": "merged", "move an account": "moved an account",
            "add a profile": "added a profile", "remove a profile": "removed a profile",
            "add a profile page": "added a page", "remove a profile page": "removed a page"}
-
-    def describe_lessons(self) -> Dict[str, Any]:
-        """The connection lessons as the Lessons panel shows each kind: every
-        change the user made, newest first - when, what, to whom, from what
-        to what, and their reason - and the summary of the older ones. Not
-        read by the model into lessons of its own: given as they are."""
-        summary = self.lessons_summary()
-        kept = self.actions("user", KEEP_ACTIONS)
-        deleted = {person["id"] for person in self.people(include_deleted=True)
-                   if person["deleted"]}
-        lessons = []
-        for one in kept:
-            changes = []
-            if one["action"] == "edit":
-                changes = [{"field": key, "before": _shown(one["before"].get(key)),
-                            "after": _shown(value)} for key, value in one["after"].items()]
-            elif one["action"] == "move an account":
-                changes = [{"field": "account", "before": one["before"].get("from") or "",
-                            "after": one["after"].get("to") or ""}]
-            elif one["action"] == "merge":
-                changes = [{"field": "merged", "before": (one["before"].get("merged") or {})
-                            .get("name", ""), "after": one["after"].get("into") or ""}]
-            title = one["person_name"] or str(one["after"].get("url")
-                                              or one["before"].get("url") or "")
-            lessons.append({
-                "id": one["id"], "acted_at": one["at"], "action": one["action"].replace(" ", "-"),
-                "did": self.DID.get(one["action"], one["action"]), "title": title,
-                "person_id": one["person_id"],
-                "event": {"user_said": one["reason"], "changes": changes},
-                "deleted_now": one["action"] == "delete" and one["person_id"] in deleted})
-        out = {"kind": "connections", "title": "Connection activity",
-               "actions": len(kept) + int(summary.get("covers") or 0), "waiting": 0,
-               "kept": len(kept), "most": KEEP_ACTIONS, "summary": summary,
-               "lessons": lessons}
-        if self.lessons is not None:
-            # What the engine learned from these changes, and how each was read.
-            learned = self.lessons.describe("connections")
-            read = learned.pop("read")
-            for one in lessons:
-                one["read"] = read.get(one["id"]) or []
-            out.update(engine=learned, waiting=learned["waiting"], summary={})
-        return out
-
-    def forget_action(self, action_id: str) -> bool:
-        """One of the user's changes taken out of the lessons: no longer
-        given to the model. The change itself stands."""
-        row = self.db.query_one("SELECT id FROM connection_actions WHERE id = ? AND by = 'user' "
-                                f"AND {self.NOT_SELF}", (str(action_id),))
-        if row is None:
-            return False
-        self.db.execute("DELETE FROM connection_actions WHERE id = ?", (row["id"],))
-        if self.lessons is not None:
-            self.lessons.forget_source("connections", row["id"])
-        return True
 
     def overflowing_actions(self) -> List[Dict[str, Any]]:
         """The user's changes past the most kept word for word - oldest

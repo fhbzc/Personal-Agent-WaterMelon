@@ -17,7 +17,7 @@ sides, a page's main text - pushed down one native-messaging line as it is read,
 kept by the agent on this computer (heartbeat/activity/web_records.py). Never a
 private window, private mode, a private address, a site asking for private mode,
 a bank, payment or brokerage site; never a password, card or id number, never a
-box's words. The icon marks a page read; its popup shows what was kept, to delete.
+box's words. The icon marks a page read.
 
 NO "DELEGATE WORK" ON ITS RIGHT-CLICK MENU ANY MORE (0.0.8; the user,
 2026-11-23: "现在没有delegate work 这个按钮了，extension里这部分也要删除。全部在chat
@@ -106,7 +106,7 @@ STORE_IDS: Tuple[str, ...] = (
 #: only when the extension itself changes (its files, its manifest, its words),
 #: and only then uploaded to the stores again, which take a higher one each
 #: time. The agent's updates leave it as it is.
-EXTENSION_VERSION = "0.0.14"   # 0.0.2: says how it was installed ("here"),
+EXTENSION_VERSION = "0.0.16"   # 0.0.2: says how it was installed ("here"),
 #: 0.0.7: FULL SCREEN BESIDE THE PINNED SIDE PANEL (fullscreen.js, side.js; the user, 2026-11-16).
 #: 0.0.8: NO DELEGATE WORK ON THE RIGHT-CLICK MENU (the user, 2026-11-23: "extension里这部分也要删除"):
 #: its menu, its box and its help page gone, with the permissions only they asked for.
@@ -130,10 +130,14 @@ EXTENSION_VERSION = "0.0.14"   # 0.0.2: says how it was installed ("here"),
 #: for Gmail's inbox, a Google search (its AI overview as far as seen), and the video sites (capture.js VIDEO_SITES:
 #: Bilibili, YouTube, Douyin, Xiaohongshu, Kuaishou) - a video by its title, uploader, description and tags, never
 #: its comments; their home and feeds by their title alone, no picture taken.
-#: (still 0.0.14, not uploaded yet - 2026-12-08: "你做吧") ON A FORM, WHICH OPTION WAS CHOSEN (capture.js choicesOf: a
+#: 0.0.15 (uploaded 2026-12-10; the user, 2026-12-08: "你做吧"): MAIL LISTS beyond Gmail's (capture.js mailRows),
+#: their senders' addresses; ON A FORM, WHICH OPTION WAS CHOSEN (capture.js choicesOf: a
 #: radio's, a checkbox's, a list's option's own words, never what is typed); GOOGLE FORMS read by its own reader (its
 #: questions, options and the one chosen; the page after Submit); and a page reached from its own site, shown a second,
 #: read as it is left (`readAsLeft`) - a form's "Your response has been recorded" was on the screen two seconds.
+#: 0.0.16 (2026-12-21; the user, 2026-12-14: "做"): GITHUB PAGE BY PAGE (capture.js githubPage): a repository's home, a discussion,
+#: lists of issues, pull requests and runs, a run and a job of Actions, a file, a folder, commits, the changes of a pull
+#: request or a commit, releases - each by its own reading; any other page of the site is no miss of its reader.
                                # and says "here" every six hours (alarms)
                                # 0.0.3: says what can be seen of a page (visible.js);
                                # never in a private window
@@ -143,7 +147,8 @@ EXTENSION_VERSION = "0.0.14"   # 0.0.2: says how it was installed ("here"),
                                # 0.0.6: chooses radios and a page's own lists' options (never a
                                # button); says the files to attach - never uploads them
 #: The files of the extension, as they are in resources/browser_extension.
-FILES = ("background.js", "capture.js", "side.js", "fullscreen.js", "fill.js", "edit.js", "popup.html", "popup.js")
+# NO POPUP (the user, 2026-12-21: "chrome extension里好像也要显示这种，都不需要"): what was kept is not shown.
+FILES = ("background.js", "capture.js", "side.js", "fullscreen.js", "fill.js", "edit.js")
 FLAVORS = ("chromium", "firefox")
 ICON_SIZES = (16, 32, 48, 128)
 
@@ -168,12 +173,6 @@ WORDS: Dict[str, Dict[str, str]] = {
            "fill_unsure": "Unsure - check it: {field}", "fill_attached": "Attached: {name}",
            "fill_next": "Next pressed - page {n}", "fill_final": "The last page: check it and submit it yourself.",
            "fill_missing_required": "Required, not filled: {field}",
-           # The icon's popup (popup.html): what was kept of this page.
-           "popup_title": "Kept of this page", "popup_none": "Nothing of this page was kept.",
-           "popup_off": "The agent is not running: what was read waits for it here.",
-           "popup_delete": "Delete what was kept", "popup_deleted": "Deleted.",
-           "popup_never": "Never read here: private windows, private mode, your private addresses, banks, payments "
-                          "and brokerages. Never kept: passwords, cards, id numbers, codes, what you type.",
            "badge_title": "Read for your agent"},
     "zh": {"description": "浏览器里的 Personal Agent WaterMelon：把你在网上读的和写的留给这台电脑上的 agent，"
                           "按聊天里说的填好表单交给你检查，并让网页在侧边栏旁放得下。",
@@ -188,11 +187,6 @@ WORDS: Dict[str, Dict[str, str]] = {
            "fill_unsure": "不确定，请检查：{field}", "fill_attached": "已附上：{name}",
            "fill_next": "已按下一步 - 第 {n} 页", "fill_final": "最后一页：请检查后自己提交。",
            "fill_missing_required": "必填但没有填：{field}",
-           "popup_title": "这个网页留下的内容", "popup_none": "这个网页没有留下任何内容。",
-           "popup_off": "agent 没有在运行：读到的内容先在这里等它。",
-           "popup_delete": "删除留下的内容", "popup_deleted": "已删除。",
-           "popup_never": "从不读取：无痕窗口、私密模式、你的私密网址、银行、支付和证券网站。从不保留：密码、卡号、证件号、"
-                          "验证码、你正在输入的内容。",
            "badge_title": "已为你的 agent 读取"},
 }
 
@@ -233,8 +227,8 @@ def manifest(flavor: str, version: str = EXTENSION_VERSION) -> Dict[str, Any]:
         # EVERY SITE (0.0.9; the user, 2026-11-23: "Scope: every"): what is read and written there kept for the
         # agent on this computer (capture.js) - the stores' review is told why (docs/browser-extension-stores.md).
         "host_permissions": ["<all_urls>"],
-        # THE ICON (0.0.9): a page read is marked on it; its popup shows what was kept, to delete.
-        "action": {"default_title": "Personal Agent WaterMelon", "default_popup": "popup.html"},
+        # THE ICON (0.0.9): a page read is marked on it - no popup (2026-12-21).
+        "action": {"default_title": "Personal Agent WaterMelon"},
         # A SCRIPT IN EVERY PAGE, FOR WHAT CAN BE SEEN OF IT (the user, 2026-11-05, in place of
         # 2026-11-01's none): it goes to the user's own agent on this computer, nowhere else.
         # 0.0.4: AND ITS BOXES FILLED when the agent opened it for a form it handed over (fill.js,
@@ -251,7 +245,13 @@ def manifest(flavor: str, version: str = EXTENSION_VERSION) -> Dict[str, Any]:
         # nothing behind, and with this the browser does not even ask.
         "incognito": "not_allowed",
     }
-    if flavor == "firefox":
+    if flavor == "safari":
+        # SAFARI'S (safari_extension.py; the user, 2026-12-21: "safari是不是也要一个extension呢" - "你做吧"): its
+        # background a page that comes and goes, as Safari runs every Manifest V3 extension's; its messages to the
+        # application it comes in (Handler.swift), not to a program the browser starts.
+        said["background"] = {"scripts": ["background.js"], "persistent": False}
+        said["browser_specific_settings"] = {"safari": {"strict_min_version": "17.0"}}
+    elif flavor == "firefox":
         said["background"] = {"scripts": ["background.js"]}
         # NOTHING COLLECTED - asked of every new extension by Firefox's store:
         # what it reads of a page goes to the user's own agent, on this
@@ -285,24 +285,31 @@ def prepare(data_dir: Path, version: str, icon: Any = None) -> Dict[str, str]:
         where = folder(data_dir) / flavor
         if where.exists():
             shutil.rmtree(where)
-        where.mkdir(parents=True)
-        for name in FILES:
-            shutil.copyfile(source() / name, where / name)
-        said = manifest(flavor, EXTENSION_VERSION)
-        if icon is not None:
-            (where / "icons").mkdir()
-            for size in ICON_SIZES:
-                icon.resize((size, size)).save(where / "icons" / f"{size}.png")
-        else:
-            said.pop("icons", None)
-        for code, words in WORDS.items():
-            locale = where / "_locales" / ("zh_CN" if code == "zh" else code)
-            locale.mkdir(parents=True)
-            _write_json(locale / "messages.json",
-                        {key: {"message": value} for key, value in words.items()})
-        _write_json(where / "manifest.json", said)
+        write_flavor(where, flavor, icon)
         out[flavor] = str(where)
     return out
+
+
+def write_flavor(where: Path, flavor: str, icon: Any = None) -> None:
+    """One flavor's files in `where` (made): the sources, its manifest, its words and its icons - also Safari's, in
+    its app extension (safari_extension.py `build`)."""
+    where = Path(where)
+    where.mkdir(parents=True, exist_ok=True)
+    for name in FILES:
+        shutil.copyfile(source() / name, where / name)
+    said = manifest(flavor, EXTENSION_VERSION)
+    if icon is not None:
+        (where / "icons").mkdir(exist_ok=True)
+        for size in ICON_SIZES:
+            icon.resize((size, size)).save(where / "icons" / f"{size}.png")
+    else:
+        said.pop("icons", None)
+    for code, words in WORDS.items():
+        locale = where / "_locales" / ("zh_CN" if code == "zh" else code)
+        locale.mkdir(parents=True, exist_ok=True)
+        _write_json(locale / "messages.json",
+                    {key: {"message": value} for key, value in words.items()})
+    _write_json(where / "manifest.json", said)
 
 
 def package(out_dir: Path, version: str, icon: Any = None) -> Dict[str, str]:
@@ -577,7 +584,7 @@ EXTENSIONS_PAGES = {"chromium": "chrome://extensions", "edge": "edge://extension
 #: 2026-11-23: "Remove them all"; work is started in the chat.)
 PROCESSES ={"Google Chrome": "chrome.exe", "Microsoft Edge": "msedge.exe",
              "Brave": "brave.exe", "Vivaldi": "vivaldi.exe", "Opera": "opera.exe",
-             "Firefox": "firefox.exe"}
+             "Firefox": "firefox.exe", "Safari": "Safari"}
 #: The extension said it was there within this long: it still is.
 SEEN_DAYS = 14
 
@@ -589,6 +596,10 @@ def from_store(caller: str, install: str = "") -> bool:
     store, "development" loaded by hand); else, in a Chromium browser, by the
     origin it called from - a store's id or not. Firefox's own id is the same
     either way: an extension too old to say is taken at its word."""
+    if caller == "safari":
+        # Safari's comes in its own application, signed as the agent is (safari_extension.py) - no store's id to
+        # tell it by.
+        return True
     if install:
         return install in ("normal", "admin")
     if caller.startswith("chrome-extension://"):
@@ -635,6 +646,9 @@ def mark_seen(data_dir: Path, browser: str, store: bool = True, version: str = "
 ROWS = (("chrome", "Chrome", ("Google Chrome", "Brave", "Vivaldi", "Opera")),
         ("edge", "Edge", ("Microsoft Edge",)),
         ("firefox", "Firefox", ("Firefox",)))
+#: SAFARI'S ROW, ON A MAC (the user, 2026-12-21: "设置的"通用"里加一行 Safari，点一下就打开 Safari 的扩展设置"): its
+#: extension comes in the agent's own application (safari_extension.py), turned on in Safari's own settings.
+SAFARI_ROW = ("safari", "Safari", ("Safari",))
 
 
 def _browser_homes(key: str, platform: str = sys.platform) -> List[Path]:
@@ -670,6 +684,10 @@ def _on_disk(key: str) -> Optional[bool]:
     """WHETHER THE STORES' EXTENSION IS STILL IN ITS BROWSER'S FOLDERS (the user, 2026-11-05: removed
     from Chrome, the page still called it installed - a removed extension says nothing). Only that
     its folder is there; nothing in it is read. None: no such browser's folders to look in."""
+    if key == "safari":
+        # Safari keeps it in its application: there while that is (safari_extension.installed_app).
+        from . import safari_extension
+        return safari_extension.installed_app() is not None
     homes = [home for home in _browser_homes(key) if home.is_dir()]
     if not homes:
         return None
@@ -759,7 +777,7 @@ def _seen(data_dir: Path, name: str = "store_seen.json") -> Dict[str, float]:
             if isinstance(at, (int, float))}
 
 
-def browsers(data_dir: Path) -> List[Dict[str, Any]]:
+def browsers(data_dir: Path, platform: str = sys.platform) -> List[Dict[str, Any]]:
     """WHETHER THE STORES' EXTENSION IS IN EACH: it says so itself - as it
     is installed, as its browser starts, as it is used ("here",
     native_host.py) - the stores' one alone counted (`from_store`). Its
@@ -771,7 +789,7 @@ def browsers(data_dir: Path) -> List[Dict[str, Any]]:
     seen, since = _seen(data_dir), time.time() - SEEN_DAYS * 86400
     versions = versions_said(data_dir)
     out = []
-    for key, name, said_as in ROWS:
+    for key, name, said_as in ROWS + ((SAFARI_ROW,) if platform == "darwin" else ()):
         last = max([seen[one] for one in said_as if one in seen] or [0.0])
         if last and _on_disk(key) is False:
             last = 0.0

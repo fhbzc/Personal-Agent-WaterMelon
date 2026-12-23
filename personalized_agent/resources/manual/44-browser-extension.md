@@ -4,7 +4,6 @@ title: The browser extension
 summary: The agent's extension for Chrome, Edge and Firefox lets it see the pages you read and write, fill forms for you to check, and fit pages beside the pinned side panel. Install it from Settings, General; it never reads private windows, banks or payment sites, and never keeps passwords.
 places:
   - main:settings|#extension-card
-  - main:settings|#web-kept-card
 settings: [extension_fullscreen]
 ---
 ## What it does
@@ -30,11 +29,7 @@ If a browser shows "Not heard from since…", the extension may be paused after 
 
 Never read: private (incognito) windows, anything while private mode is on, your private web addresses, sites asking agents for privacy, banks, payment and brokerage sites. Never kept: passwords, card and id numbers, codes, and what you type into boxes. On a form, it keeps which option you chose (a radio button, a checkbox, a list) by the option's own words, so the agent knows how you answered.
 
-The extension's icon marks a page that was read; its pop-up shows what was kept of that page and lets you delete it.
-
-## Seeing and deleting what it kept
-
-**Settings > Privacy > Kept from your browser** lists everything it kept, newest first. Search it, delete one page or everything from a site. After 30 days only a summary is kept.
+The extension's icon marks a page that was read. After 30 days only a summary of what was kept stays.
 
 ## Example
 

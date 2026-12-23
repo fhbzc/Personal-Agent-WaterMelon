@@ -161,6 +161,15 @@ class TheRequestsTests(_Base):
         self.assertEqual(self._send()["id"], one["id"], "the same one, asked again, is the one waiting")
         self.assertEqual(self.requests.pending_ids(), (one["id"],))
 
+    def test_a_site_not_an_address_said_back(self) -> None:
+        """The user, 2026-12-16: "https://agents society" - a second card for the same letters, another fingerprint."""
+        for bad in ("https://harbour forum", "https://harbourforum", "harbour forum"):
+            with self.assertRaisesRegex(ActionRequestError, "not a site's address"):
+                self._send(site=bad)
+        self.assertEqual(self.requests.pending_ids(), ())
+        for good in ("forum.harbour.example", "http://localhost:8756", "https://127.0.0.1"):
+            self.assertEqual(self._send(site=good)["status"], PENDING)
+
     def test_never_a_payment(self) -> None:
         self.assertNotIn("purchase", ASKED_KINDS)
         for kind in ("purchase", "pay", "payment"):

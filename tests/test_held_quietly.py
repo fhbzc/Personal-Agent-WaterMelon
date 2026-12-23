@@ -48,12 +48,9 @@ class HeldQuietlyTests(unittest.TestCase):
 
 class StepThreeWithoutLessonsTests(unittest.TestCase):
     def test_no_lessons_asked_for_or_given(self) -> None:
-        from personalized_agent.heartbeat.core import heartbeat as hb
+        # Step 3 itself deleted (the user, 2026-12-15); its source still asks for no lessons.
         source = (support.ROOT / "personalized_agent" / "heartbeat" / "core" / "heartbeat.py").read_text(encoding="utf-8")
         self.assertNotIn('rewrite_task="calendar_lessons_query"', source)
-        prompt = hb.STEP_PROMPTS["step_notify"]
-        self.assertNotIn('"lessons"', prompt["returns"])
-        self.assertNotIn("lesson you are given", prompt["instruction"])
 
 
 if __name__ == "__main__":

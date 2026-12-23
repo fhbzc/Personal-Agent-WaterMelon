@@ -13,7 +13,7 @@ settings: []
 The **Achievements** tab of the main window has three views, switched by the buttons at its top: **Achievements** (the badges, here), **Activity path** and **Growth** (how you are growing over time - see How you are growing).
 
 - At the top: how many you have unlocked of all there are, as a number and a bar, and the latest three unlocked.
-- Then the achievements in five groups: **Together** (days and hours together), **Talking** (messages, answers, pictures, the daily report), **Trusting it with work** (works finished, a work handed over from the chat, the first time it controlled the screen, an account given to it), **Matters** (matters done with its help, the agent's share of your days) and **Unlocking features** (Play and its keepsakes, the browser extension, models, the Society, your collection, a new avatar).
+- Then the achievements in five groups: **Together** (days and hours together), **Talking** (messages, answers, pictures, the daily report), **Trusting it with work** (works finished, a work handed over from the chat, the first time it controlled the screen, an account given to it), **Matters** (matters done with its help, the agent's share of your days) and **Unlocking features** (Play and its keepsakes, the browser extension, models, the Society, a new avatar).
 - An **unlocked** achievement is lit, in full colour, with the day it was met. One marked **earlier** was found already met when achievements came to the app - dated by when it really happened where that is known.
 - A **locked** one is grey, with a lock. A counted one shows its progress, for example **95 / 100**.
 - A **hidden** one shows **???** until you meet it.

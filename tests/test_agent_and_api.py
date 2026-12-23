@@ -200,21 +200,13 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(set(attention), {"offline", "first", "claude_installed", "claude_signed_in", "plan", "antigravity", "client"})
         self.assertIsNone(attention["plan"], "no subscription said apart - none refused here")
 
-    def test_projects_are_learned_from_the_api(self) -> None:
-        """Learning is started from the page, project by project; there is
-        one experience, and nothing clears what it learned."""
-        said = self.get("/api/experience")
-        self.assertNotIn("test", said)
-        self.assertNotIn("scope", said)
-        started = self.post("/api/experience/learn", {"units": ["task-nowhere"]})
-        self.assertEqual(started["started"], [])
-        for unit in said["units"]:
-            self.assertIn("tokens", unit["learning"])
+    # (The projects and their learning read from GET /api/experience went with that route, the old Work page's,
+    # 2026-12-15: "我现在没有work 页面了，删掉"; "你检查一下能不能删".)
 
     def test_experience_nature_returns_every_lesson_as_an_example(self) -> None:
         """A nature, opened from the page: each lesson it was learned from or
         linked to is one of its examples, newest first, with its history."""
-        from personalized_agent.heartbeat.experience.stage_natures import write_nature
+        from personalized_agent.data_manage.library import USER_NATURE, Record
         experience = self.app.experience
         store = experience.store
         stages = [store.add_stage({"task_id": "task-a", "kind": "evaluation",
@@ -222,19 +214,23 @@ class ApiTests(unittest.TestCase):
                                    "began": f"2026-09-0{n}T10:00:00+00:00",
                                    "ended": f"2026-09-0{n}T11:00:00+00:00"})
                   for n in range(1, 6)]
-        self.assertTrue(write_nature(
-            self.app.library, store,
-            {"title": "Reads every figure on paper", "aspect": "evaluation",
-             "content": "prints them",
-             # A real case: the user's own words (an example with neither
-             # words nor a place it can be opened is not kept).
-             "example": {"said": "print it, I can't judge it on screen",
-                         "what": "the first, printed"}},
-            [stages[0]["id"], stages[1]["id"]], {"model": "m", "provider": "p"}))
-        record = next(r for r in self.app.library.records("user_nature")
-                      if r.title == "Reads every figure on paper")
-        for stage in stages[2:]:
-            store.link_stage_nature(stage["id"], record.id)
+        # A nature as one written from the first two lessons was kept, with a real case: the user's own words.
+        # (Written here: the writing of natures from stages went, 2026-12-15: "删掉吧，work 运行也别读这个了".)
+        example = {"stage": stages[0]["id"], "at": stages[0]["ended"], "task_id": "task-a",
+                   "said": "print it, I can't judge it on screen", "what": "the first, printed",
+                   "references": []}
+        record = self.app.library.write(Record(
+            folder=USER_NATURE, title="Reads every figure on paper", summary="prints them",
+            body="prints them", source="experience",
+            metadata={"nature_kind": "work", "aspect": "evaluation",
+                      "example": json.dumps({"what": example["what"], "said": example["said"],
+                                             "references": []}),
+                      "examples": json.dumps([example]), "worded_examples": 1,
+                      "stages": [stages[0]["id"], stages[1]["id"]]}))
+        store.set_nature_kind(record.id, "work")
+        for stage in stages:
+            self.app.db.execute("INSERT OR IGNORE INTO stage_natures (stage_id, record_id, created_at) "
+                                "VALUES (?, ?, ?)", (stage["id"], record.id, stage["ended"]))
         said = self.get(f"/api/experience/nature?id={record.id}")
         self.assertEqual(said["examples_total"], 5)
         self.assertEqual([e["id"] for e in said["examples"]],
@@ -349,11 +345,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.get(f"/api/library/record?id={record_id}")["title"], "note")
 
 
-    def test_ingest_requires_authentication(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self.post("/api/listener/ingest",
-                      {"event_type": "integration.test", "data": {}})
-        self.assertEqual(ctx.exception.code, 401)
+    # (test_ingest_requires_authentication went with /api/listener/ingest, the user 2026-12-16: "删掉吧".)
 
     def test_unknown_route_is_404(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:

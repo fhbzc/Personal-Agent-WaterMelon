@@ -47,7 +47,8 @@ class CardThreadTests(unittest.TestCase):
     def test_its_own_quick_replies_are_buttons(self) -> None:
         notes = (WEB / "notes.js").read_text(encoding="utf-8")
         self.assertIn("const { words: spoken, replies: ownReplies } = sideRepliesOf(String(row.said || \"\"));", notes)
-        self.assertIn('${sideReplyHtml(row.answered ? [] : row.ownReplies)}', notes)   # learning questions gone (1b6ee70)
+        # none drawn since 2026-12-13 (the user: "这些的快速回复是不是都没用了") - words only said
+        self.assertIn('${sideReplyHtml([])}', notes)
         # "Chat about this" (2026-11-28): no box of its own
         self.assertIn('sideChatAboutHtml({ kind: "card", note: String(row.id || "")', notes)
 

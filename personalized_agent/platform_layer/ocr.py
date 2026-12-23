@@ -1,9 +1,10 @@
 """READING THE WORDS IN A PICTURE, ON THIS COMPUTER - each system its own way,
 none sending a picture anywhere (runtime/documents.py reads with it).
 
-  - WINDOWS: its own OCR (Windows.Media.Ocr), through PowerShell. A language
-    is one of Windows' optional parts; adding one asks for an
-    administrator's yes (UAC), once.
+  - WINDOWS: RapidOCR (Chinese and English in one model), in a process of
+    its own (rapid_ocr.py) - Windows' own OCR no longer (the user,
+    2026-12-22): it read 70-75 % of a page right and asked for an
+    administrator's yes to add a language.
   - MACOS: its own Vision framework, through PyObjC - every language built
     in (Japanese and Korean from macOS 13); PyObjC's Vision added to the
     application's own Python if it is not there.
@@ -19,10 +20,8 @@ the system's own list.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -133,166 +132,31 @@ class Ocr:
 
 
 # -- Windows ---------------------------------------------------------------------------------------
-_PREAMBLE = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
-"""
+class RapidOcr(Ocr):
+    """WINDOWS: RAPIDOCR, IN A PROCESS OF ITS OWN (platform_layer/rapid_ocr.py; the user, 2026-12-22: Windows' own OCR
+    not needed - "现在只支持英文和中文"): Chinese and English in one model, nothing to add and no administrator's yes;
+    measured on a known page 98.7-98.9 % of the characters right where Windows' own read 70-75 %."""
 
-_LIST_SCRIPT = _PREAMBLE + r"""
-$null = [Windows.System.UserProfile.GlobalizationPreferences, Windows.System.UserProfile, ContentType = WindowsRuntime]
-$order = @([Windows.System.UserProfile.GlobalizationPreferences]::Languages)
-foreach ($one in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) { "LANG " + $one.LanguageTag }
-foreach ($one in $order) { "PREFER " + $one }
-"""
-
-_READ_SCRIPT = _PREAMBLE + r"""
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
-  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op, [Type]$type) {
-  $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
-  $task.Wait(-1) | Out-Null
-  $task.Result
-}
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:PA_OCR_PATH)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$tags = @($env:PA_OCR_LANGS -split ',' | Where-Object { $_ })
-if ($tags.Count -eq 0) {
-  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-  if ($null -eq $engine) { exit 3 }
-  $tags = @($engine.RecognizerLanguage.LanguageTag)
-}
-foreach ($tag in $tags) {
-  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($tag))
-  if ($null -eq $engine) { continue }
-  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-  "@@LANG " + $tag
-  foreach ($line in $result.Lines) { $line.Text }
-}
-$stream.Dispose()
-"""
-
-#: THE LINES WITH THEIR PLACES (`read_spots`): each line's words' boxes put together, tab-separated after its mark.
-_SPOTS_SCRIPT = _READ_SCRIPT.replace(
-    "  foreach ($line in $result.Lines) { $line.Text }",
-    "  foreach ($line in $result.Lines) {\n"
-    "    $l = 1e9; $t = 1e9; $r = 0; $b = 0\n"
-    "    foreach ($w in $line.Words) { $x = $w.BoundingRect\n"
-    "      if ($x.X -lt $l) { $l = $x.X }; if ($x.Y -lt $t) { $t = $x.Y }\n"
-    "      if (($x.X + $x.Width) -gt $r) { $r = $x.X + $x.Width }; if (($x.Y + $x.Height) -gt $b) { $b = $x.Y + $x.Height } }\n"
-    "    \"@@L`t\" + [int]$l + \"`t\" + [int]$t + \"`t\" + [int]($r - $l) + \"`t\" + [int]($b - $t) + \"`t\" + $line.Text }")
-
-#: The optional part of Windows for each language's OCR.
-_WINDOWS_PARTS = {"en": "en-US", "zh": "zh-CN"}
-
-
-def _powershell(script: str, env: Optional[Dict[str, str]] = None,
-                timeout: float = 120) -> subprocess.CompletedProcess:
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-        capture_output=True, timeout=timeout, env=dict(os.environ, **(env or {})),
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-
-
-class WindowsOcr(Ocr):
-    name = "Windows OCR"
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._tags: Dict[str, str] = {}
+    name = "RapidOCR"
 
     def available(self) -> bool:
-        return sys.platform == "win32"
+        from . import rapid_ocr
+        return rapid_ocr.available()
 
     def _installed(self) -> List[str]:
-        done = _powershell(_LIST_SCRIPT, timeout=60)
-        lines = done.stdout.decode("utf-8", "replace").splitlines()
-        tags = [line[5:].strip() for line in lines if line.startswith("LANG ")]
-        prefer = [_code_of(line[7:].strip()) for line in lines if line.startswith("PREFER ")]
-        wanted = [code for code, _name in READS]
-        self._tags = {}
-        for tag in tags:
-            code = _code_of(tag)
-            if code in wanted and code not in self._tags:
-                self._tags[code] = tag
-        return sorted(self._tags, key=lambda code: (prefer.index(code) if code in prefer
-                                                    else 50, wanted.index(code)))
+        return [code for code, _name in LANGUAGES] if self.available() else []
 
     def read(self, path: str) -> str:
-        order = self.installed()
-        tags = [self._tags[code] for code in order if code in self._tags]
-        done = _powershell(_READ_SCRIPT, {"PA_OCR_PATH": path, "PA_OCR_LANGS": ",".join(tags)})
-        if done.returncode != 0:
-            log.info("the OCR could not read a picture (%s)", done.returncode)
-            return ""
-        readings: Dict[str, List[str]] = {}
-        current = ""
-        for line in done.stdout.decode("utf-8", "replace").splitlines():
-            if line.startswith("@@LANG "):
-                current = _code_of(line[7:].strip())
-                readings.setdefault(current, [])
-            elif current:
-                readings[current].append(line)
-        return best_reading({code: "\n".join(lines).strip()
-                             for code, lines in readings.items()}, order).strip()
+        from . import rapid_ocr
+        lines = rapid_ocr.process().read(path)
+        return rapid_ocr.lines_text(lines) if lines else ""
 
     def read_spots(self, path: str) -> List[Dict[str, Any]]:
-        order = self.installed()
-        tags = [self._tags[code] for code in order if code in self._tags]
-        done = _powershell(_SPOTS_SCRIPT, {"PA_OCR_PATH": path, "PA_OCR_LANGS": ",".join(tags)})
-        if done.returncode != 0:
-            log.info("the OCR could not read a picture's places (%s)", done.returncode)
-            return []
-        readings: Dict[str, List[Dict[str, Any]]] = {}
-        current = ""
-        for line in done.stdout.decode("utf-8", "replace").splitlines():
-            if line.startswith("@@LANG "):
-                current = _code_of(line[7:].strip())
-                readings.setdefault(current, [])
-            elif current and line.startswith("@@L\t"):
-                parts = line.split("\t", 5)
-                if len(parts) == 6:
-                    try:
-                        x, y, w, h = (int(one) for one in parts[1:5])
-                    except ValueError:
-                        continue
-                    readings[current].append({"text": parts[5].strip(), "x": x, "y": y, "w": w, "h": h})
-        best = best_reading({code: "\n".join(one["text"] for one in spots) for code, spots in readings.items()}, order)
-        for spots in readings.values():
-            if "\n".join(one["text"] for one in spots).strip() == best.strip():
-                return [one for one in spots if one["text"]]
-        return []
-
-    def can_add(self, code: str) -> bool:
-        return code in _WINDOWS_PARTS
+        from . import rapid_ocr
+        return rapid_ocr.process().read(path) or []
 
     def add(self, codes: List[str]) -> Dict[str, Any]:
-        """Windows' optional parts for these languages - in a window of their
-        own, after the administrator's yes Windows asks for (UAC)."""
-        parts = [f"Language.OCR~~~{_WINDOWS_PARTS[code]}~0.0.1.0" for code in codes
-                 if code in _WINDOWS_PARTS]
-        if not parts:
-            return {"started": False, "how": "Nothing to add."}
-        command = "; ".join(f"Add-WindowsCapability -Online -Name '{part}'" for part in parts)
-        launch = (f"Start-Process powershell -Verb RunAs -ArgumentList "
-                  f"'-NoProfile', '-Command', \"{command}\"")
-        try:
-            subprocess.Popen(["powershell", "-NoProfile", "-Command", launch],
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except OSError as exc:
-            return {"started": False, "how": f"Windows could not be asked: {exc}"}
-        self.forget()
-        self.downloading = {"codes": codes, "since": time.time(),
-                            "note": "Windows asks for an administrator's yes, then adds them."}
-        return {"started": True}
+        return {"started": False, "how": "Chinese and English are read already: there is nothing to add."}
 
 
 # -- macOS ----------------------------------------------------------------------------------------------
@@ -464,10 +328,10 @@ def current() -> Ocr:
     """This computer's OCR."""
     global _current
     if _current is None:
-        _current = (WindowsOcr() if sys.platform == "win32" else
+        _current = (RapidOcr() if sys.platform == "win32" else
                     MacVisionOcr() if sys.platform == "darwin" else LinuxOcr())
     return _current
 
 
-__all__ = ["current", "Ocr", "WindowsOcr", "MacVisionOcr", "LinuxOcr", "LANGUAGES", "READS",
+__all__ = ["current", "Ocr", "RapidOcr", "MacVisionOcr", "LinuxOcr", "LANGUAGES", "READS",
            "script_score", "best_reading"]

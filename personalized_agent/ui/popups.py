@@ -39,6 +39,8 @@ SHOWN_MS = {"achievement": 8000, "report": 20000}
 EDGE, BETWEEN = 12, 8
 #: Its slide in and out: this many steps, this far apart (ms).
 SLIDE_STEPS, SLIDE_MS = 10, 16
+#: While it stands, its place reckoned again so often (ms) - the side panel come or gone meanwhile.
+FOLLOW_MS = 500
 
 
 # -- where ------------------------------------------------------------------------------------------------------------
@@ -221,12 +223,29 @@ def _fitted(text: str, font: Tuple[Any, ...], wide: int, most: int) -> str:
     return "\n".join(lines)
 
 
+def _system_says_it(desk: Any) -> bool:
+    """Whether the system's own notifications pop what is told now: they can here, and the side panel is put away."""
+    notices = getattr(desk, "system_notices", None)
+    if notices is None or not getattr(notices, "ready", False):
+        return False
+    try:
+        from .desktop import DesktopAgent
+        return DesktopAgent._side_panel_here(desk) and not DesktopAgent._side_panel_shown(desk)
+    except Exception:
+        log.debug("whether the side panel is shown could not be read", exc_info=True)
+        return False
+
+
 def show_report(desk: Any, said: Dict[str, Any]) -> None:
     """The report told: "Your report is ready" as an achievement's name, what is in it under it (a line a section, as
     code counted them), a press opening it in the main window."""
     issue = str(said.get("issue") or "")
     title = str(said.get("title") or "").strip()
     if not title:
+        return
+    # THE SIDE PANEL PUT AWAY: the system's own notification says it (desktop.py `_pop_by_the_system`; the user,
+    # 2026-12-18) - this one only beside a panel that is shown.
+    if _system_says_it(desk):
         return
     counted = ", ".join(str(one) for one in said.get("lines") or [] if one)
     add(desk, {"kind": "report", "key": f"report:{issue or title}",
@@ -413,7 +432,30 @@ def _show(desk: Any, item: Dict[str, Any]) -> None:
             return
         _close(desk, pop)
     stay_on_top(pop)                                     # on a Mac, after it is laid out
-    _slide(desk, pop, start, x, y, lambda: desk.root.after(SHOWN_MS.get(kind, 8000), later))
+    from ..common.last_moments import note
+    note(f"a pop-up shown ({kind}) at {x},{y}")
+    _slide(desk, pop, start, x, y, lambda: (desk.root.after(SHOWN_MS.get(kind, 8000), later),
+                                            _follow(desk, pop, size)))
+
+
+def _follow(desk: Any, pop: Any, size: Tuple[int, int]) -> None:
+    """WHERE IT STANDS KEPT AT THE TOP RIGHT WHILE IT STANDS (the user, 2026-12-16: "我程序刚启动，还没有expand完成你就弹出
+    了，然后弹出在错误的地方"): its place was reckoned once, as it came - the side panel still coming in at the start, it
+    stood where the panel then took. Reckoned again every FOLLOW_MS: the panel come or gone, it moves there."""
+    if getattr(desk, "_popup", None) is not pop or getattr(pop, "_closing", False):
+        return
+    try:
+        if not pop.winfo_exists():
+            return
+        x, y = top_right(desk, pop, size, above_it(desk))
+        if abs(pop.winfo_x() - x) > 2 or abs(pop.winfo_y() - y) > 2:
+            from ..common.last_moments import note
+            note(f"a pop-up moved from {pop.winfo_x()},{pop.winfo_y()} to {x},{y}")
+            pop.geometry(f"+{x}+{y}")
+    except Exception:
+        log.debug("a popup's place could not be kept", exc_info=True)
+        return
+    desk.root.after(FOLLOW_MS, lambda: _follow(desk, pop, size))
 
 
 __all__ = ["popup_area", "top_right", "above_it", "add", "show_pending", "show_report", "LOOKS", "SHOWN_MS"]

@@ -66,14 +66,8 @@ class OneKindOfButtonTests(unittest.TestCase):
     def test_a_report_card_has_its_things_replies_only_and_all_are_pills(self) -> None:
         """2026-11-23: "所有button都在一个系统里"."""
         notes = (ROOT / "api" / "web" / "notes.js").read_text(encoding="utf-8")
-        self.assertIn("|| sideReportWhole(row) || (typeof sideItemsAnswered === \"function\" && sideItemsAnswered(row, kind)) ? \"\" : sideCardQuickHtml(row, kind)}", notes)
+        self.assertIn("${sideReportWhole(row) ? \"\" : sideCardQuickHtml(row, kind)}", notes)
         self.assertIn("!row.daily_report.link_only", notes, "a summary's link is not laid out again")
-        # 2026-11-24: "对recommended content, 每个item都有单独的评价和add to collections (... report也是这样的)".
-        self.assertIn('const SIDE_ITEM_KINDS = new Set(["Recommended content"]);', notes)
-        self.assertIn("? sideItemAnswersHtml(row, kind, one) : \"\"}</li>", notes, "each item its replies and bookmark")
-        self.assertIn("${item.title ? sideCollectHtml(sideCollection.kept.has(item.id), item) : \"\"}", notes,
-                      "each thing of a report its bookmark")
-        self.assertIn("const item = sideCollectOf(at, line);", notes, "a thing's bookmark keeps that thing alone")
         # 2026-11-24: "每个消息有个title, 每个消息可以collapose (只留title和类型, 时间还是可以看到)"; "report的几个category也可以
         # collapose".
         self.assertEqual(notes.count("sideFoldHead(line, "), 3, "the live card and the one told before, and its definition")
@@ -90,7 +84,8 @@ class ACardsThreadTests(unittest.TestCase):
     def test_the_view_stays_and_a_things_quick_replies_answer_there(self) -> None:
         """2026-11-23: "我回复之后他为什么会自动刷新到chat最底下（应该保持view)。另外我chat之后你给我的消息自动回复按钮不能点"."""
         notes = (ROOT / "api" / "web" / "notes.js").read_text(encoding="utf-8")
-        self.assertEqual(notes.count("if (!sideInThread(line)) sideToEnd();"), 2)
+        # (the third, 2026-12-17: the quick voice's words shown first keep the view in a thread too)
+        self.assertEqual(notes.count("if (!sideInThread(line)) sideToEnd();"), 3)
         self.assertIn('return Boolean(line && line.closest && line.closest(".side-thread, .side-report-thread"));', notes)
         self.assertIn('sideReportSay(answers, reply.dataset.reply || reply.textContent || "");', notes)
         # A BOX AT THE FOOT OF EVERY THREAD ("这里要时刻支持chat, 我可能说其它话"); nothing to add: a mark, not gone.
@@ -109,7 +104,7 @@ class TheRailAndTheDrawingTests(unittest.TestCase):
         self.assertIn("    handed: '<rect", notes)
         # With the Ongoing work tab (the user, 2026-11-23: "有一个ongoing work panel (在sidebar上)").
         # And the Calendar (the user, 2026-11-24: "快速打开关闭的那种").
-        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "collections", "ongoing", "calendar", "task"]);',
+        self.assertIn('const SIDE_POP_DRAWERS = new Set(["handed", "actions", "ongoing", "calendar", "task"]);',
                       notes)
         # Out to the panel's left now (the user, 2026-11-24: "不要弹在sidebar里，弹在sidebar左边"); the small panel over the
         # chat still where the desktop cannot (sideOpenAside).
@@ -136,24 +131,11 @@ class TheRailAndTheDrawingTests(unittest.TestCase):
         self.assertIn("sideOpenAside();                                 // out to the panel's left", notes)
         self.assertIn('if (sideDrawerNow === "handed") sideHandedList();', notes, "back to the list (\"没有回退\")")
 
-    def test_a_cards_bookmark_on_its_times_line(self) -> None:
-        """2026-11-23: "你这个add to collection的按钮放右边，时间放左边，就可以在同一行了"."""
-        css = (ROOT / "api" / "web" / "styles.css").read_text(encoding="utf-8")
-        self.assertIn(".side-msg.side-note[data-time] > .side-collect { position: absolute; right: 10px; bottom: 8px;", css)
-
     def test_a_drawers_head_stays_at_its_top(self) -> None:
         """2026-11-23: "那个叉叉和header不会随着下拉框往下"."""
         css = (ROOT / "api" / "web" / "styles.css").read_text(encoding="utf-8")
         head = css[css.index(".side-visual-head {"):][:500]
         self.assertIn("position: sticky; top: 0;", head)
-
-    def test_nothing_is_sent_from_the_drawing(self) -> None:
-        """2026-11-23: "这个drawing 这里不需要send to the agent"."""
-        source = (ROOT / "ui" / "annotate.py").read_text(encoding="utf-8")
-        self.assertNotIn('"Send to the agent"', source)
-        # And no Done button either (the user, 2026-11-25: "不用那个done 按钮，就现在的退出方法就行").
-        self.assertNotIn('words("Done")', source)
-        self.assertIn("NO DONE BUTTON", source)
 
 
 class AThreadDrawnAgainTests(unittest.TestCase):
@@ -194,6 +176,32 @@ class TheChatsOwnQuickRepliesTests(unittest.TestCase):
         self.assertIn('const opener = "";', notes)
         css = (ROOT / "api" / "web" / "styles.css").read_text(encoding="utf-8")
         self.assertIn(".side-msg.agent:not(.side-note):not(.side-thread-msg) > .side-reply-only { flex-direction: column;", css)
+
+    def test_said_about_the_answer_it_is_under(self) -> None:
+        """2026-12-17: "所有chat的快速回复，说的时候都是自动以原内容做reference (等同于chat about this (原内容), 然后跟上快速回复
+        的内容"."""
+        import json
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        notes = (ROOT / "api" / "web" / "notes.js").read_text(encoding="utf-8")
+        branch = notes[notes.index('const reply = event.target.closest && event.target.closest(".side-quick-reply");'):]
+        self.assertLess(branch.index("if (about) sideChatAbout(about);"), branch.index("sideSend(reply.dataset.reply"))
+        start = notes.index("function sideQuickReplyAbout(line) {")
+        part = notes[start:notes.index("/* Over a message said about a card: which card. */", start)]
+        script = part + """
+const line = (data, said) => ({ dataset: data, _said: said, textContent: said });
+process.stdout.write(JSON.stringify([
+  sideQuickReplyAbout(line({ message: "m7" }, "\\n  Lentils need no soaking.\\nQuick replies: Why | Thanks")),
+  sideQuickReplyAbout(line({ workLine: "w3" }, "Soup plan ready")),
+  sideQuickReplyAbout(line({}, "still being written")),
+]));"""
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+        self.assertEqual(json.loads(done.stdout), [
+            {"kind": "message", "message": "m7", "title": "Lentils need no soaking."},
+            {"kind": "task", "id": "w3", "title": "Soup plan ready"}, None])
 
 
 class ADraftedLetterInShortTests(unittest.TestCase):

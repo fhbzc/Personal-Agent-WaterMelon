@@ -39,9 +39,9 @@ from .models.credentials import CredentialManager
 from .models.manager import ModelManager
 from .platform_layer import get_platform
 from .platform_layer.base import attention_clock
-from .protocol.authentication.service import AuthenticationService
-from .protocol.identity.keys import AgentIdentity, CryptographyUnavailable
-from .protocol.permissions.registry import ApplicationRegistry
+# (The agent application protocol - the agent's identity key, other applications' registration
+# and sign-in, their events pushed in - went, the user 2026-12-16: "删掉吧". Nothing used it, and
+# its key, made at start, crashed the start.)
 from .runtime.permissions import WorkspacePolicy
 from .runtime.sandbox import SandboxRuntime
 from .scheduler.core.completion import TaskCompleter
@@ -385,47 +385,31 @@ class AgentApplication:
         self.experience.room = self.room
         self.pool = _Pool(self.room)
         self.experience.pool = self.pool
-        # What the heartbeat and its triggers would change on the calendar, reviewed first
-        # (the user, 2026-11-12; agent/outside_review.py) - what it holds back kept for approval.
-        self.heartbeat.reviewer = self
-        # Notification lessons: what the user's own adds, disables, deletes
-        # and "bad notification"s say about the notifications they want - kept
-        # as evidence. The agent heartbeat is given none of it (the user,
-        # 2026-11-22: it judges from the user's activity only).
+        # (The review of what the heartbeat's notifications step and its triggers would change on the calendar went
+        # with them, 2026-12-15.)
+        # What the user's own adds, edits, disables, deletes and "bad notification"s on the calendar were - kept
+        # (heartbeat/core/calendar_nature.py). The agent heartbeat is given none of it (the user, 2026-11-22: it judges
+        # from the user's activity only).
         from .heartbeat.core.calendar_nature import CalendarNature
-        from .heartbeat.lessons import LessonEngine
-        from .common.languages import display_language, name_of
+        from .heartbeat.lessons import UserActions
 
-        # EVERY KIND OF LESSON, ONE SYSTEM (heartbeat/lessons/engine.py):
-        # learned from evidence - the user's own edits - never from one
-        # action alone; what the agent is given is what it has learned.
-        self.lessons = LessonEngine(
-            self.db, self.models, self.config,
-            language=lambda: name_of(display_language(self.config)))
+        # WHAT THE USER DID, KEPT (heartbeat/lessons/evidence.py): their answers, their changes to the calendar and the
+        # contacts, their approval replies - read by the chat digest (`_digest_actions`). Nothing is learned from it:
+        # the lessons engine was deleted (the user, 2026-12-21: "好的，删吧").
+        self.lessons = UserActions(self.db)
         # WHAT WAS READ OF A PICTURE OR A DOCUMENT, kept as a copy in the
         # application's own folder - read once (runtime/documents.py).
         from .runtime import documents as _documents
         _documents.configure(Path(self.paths.data_dir) / "extractions",
                              hiding=lambda: bool(self.config.get("listener_hide_credentials",
                                                                  True)))
-        # WHAT IS WAITING FOR A TIME, given to the notification step; and the
-        # rules that run that step at once, on one window, when the screen
-        # calls for it (heartbeat/core/pending.py, triggers.py).
+        # WHAT IS WAITING FOR A TIME (heartbeat/core/pending.py): kept and shown (/api/pending). (The notifications step
+        # it was given to, and the instant triggers that ran that step, deleted - the user, 2026-12-15: "step_notify的代码
+        # 你也可以检查一下，应该也是不用的，可以删了".)
         from .heartbeat.core.pending import PendingStore
-        from .heartbeat.core.triggers import Triggers
         self.pending = PendingStore(self.db)
-        self.heartbeat.pending = self.pending
-        # Nobody at the keyboard or mouse: nothing is triggered.
         activity = getattr(self.platform, "activity", None)
-        self.triggers = Triggers(self.heartbeat, self.bus, self.raw_store, self.config,
-                                 idle=attention_clock(activity))
-        # THE NATURES OF THE WORK, learned the same way - the one kind still learned, at the
-        # end of each Work learning update (the user, 2026-11-22; `self.learning.after_update`
-        # below). The other kinds' patterns are grouped no more.
-        from .heartbeat.lessons.natures import NatureLessons
-        self.lessons.natures = NatureLessons(self.db, self.library, self.config)
-        self.calendar_nature = CalendarNature(self.db, self.models, self.config,
-                                              lessons=self.lessons)
+        self.calendar_nature = CalendarNature(self.db, lessons=self.lessons)
         # THE ACTIVITY SIGNALS (heartbeat/activity/) - what was left of the Monitor when it was deleted (the user,
         # 2026-11-23: "monitor删掉，但是现在你已经有新的每60s check一下，这个已经可以做recommendation了吧"): the real-time
         # signals on a clock of their own, read for the quiet of a meeting, "not busy" and the day's summaries. No
@@ -434,11 +418,8 @@ class AgentApplication:
         from .heartbeat.activity.signals import Signals as ActivitySignals
         # NO MODEL OF MEANINGS (v4-light, the user, 2026-11-25: "embedding模块整个都不需要了"): every reader of it compares
         # words instead - the model is never loaded nor fetched.
-        embedder = None
-        # (NO LESSONS LOOKED UP BY ANY DECISION - the user, 2026-12-08: "lessons应该是被完全弃用了": its last readers, the
-        # information queue, the work's drafts and the calendar's lookup, gone; kept built for its own tests only.)
-        from .heartbeat.lessons.retrieve import LessonRetriever
-        self.lesson_retriever = LessonRetriever(self.lessons, embedder, self.models)
+        # (NO LESSONS LOOKED UP BY ANY DECISION - the user, 2026-12-08: "lessons应该是被完全弃用了"; their retrieval
+        # deleted with the lessons engine, 2026-12-21.)
         # THE SUBSCRIPTION'S ROOM KEPT (models/usage_budget.py; the user, 2026-11-22).
         from .models import usage_budget as _usage_budget
         self.usage_budget = _usage_budget.UsageBudget(self.db, self.config)
@@ -452,8 +433,6 @@ class AgentApplication:
         # heartbeat's own check, for whatever puts something on the calendar (agent/core/tools.py).
         self.agent.tools.same_check = lambda proposed, when, alike: \
             self.heartbeat._is_it_the_same(proposed, when, alike, None)
-        # The lessons made again, once, as examples and rules in English.
-        self.lessons.rebuild_once()
         self.activity_signals = ActivitySignals(
             self.db, self.config, states=self.states,
             idle=attention_clock(activity))
@@ -516,10 +495,7 @@ class AgentApplication:
         from .heartbeat.connections.schedule import ConnectionsClock
         self.connections_clock = ConnectionsClock(self.config, self.connections_round,
                                                   self.connections)
-        # The old learning's clock: kept, never started (the learning
-        # started again, 2026-10-21 - learning/).
-        from .heartbeat.experience.auto import LearningClock
-        self.learning_clock = LearningClock(self.config, self.experience)
+        # (The old learning's clock, never started since 2026-10-21, went with the old task grouping - 2026-12-15.)
         # LEARNING (learning/): the user's own work - their Work projects, each read from the
         # directories its tasks name, with the coding agents' conversations that worked in them
         # (the user, 2026-11-22: "所有的learning只从user自己的work ... 和对应directory的代码学习，不允许
@@ -528,31 +504,15 @@ class AgentApplication:
         from .learning.service import Learning
         self.learning = Learning(self.db, self.config, self.models, self.paths.data_dir,
                                  never=[self.paths.data_dir, self.paths.workspace_dir])
-        # The learning reads its reasons by meaning too, to find the same one learned twice.
-        self.learning.embedder = None              # v4-light: no model of meanings
         # NO LOCAL INDEX ANY MORE (the user, 2026-11-22: "remove it"): the agents search the
         # user's folders directly (find_in_files, find_files, list_dir), nothing built for it.
-        # AT THE END OF EACH UPDATE, THE WORK'S LESSONS (the user, 2026-11-22: the only learning kept is the
-        # work's - one loop, every 12 hours): the lessons engine's round, the work's natures and
-        # the stages since (heartbeat/lessons/engine.py `learn_due`) - no longer the state
-        # heartbeat's.
-        self.learning.after_update = self.lessons.learn_due
-        # PACKAGE ALL LESSONS and LOAD LESSONS (Overview): every lesson -
-        # the experience, each work project's tree, the notification lessons,
-        # the natures - packed into one folder in the workspace and a zip of
-        # it, and a package from another computer merged in. Never reads the
-        # protected state; writes only in the workspace.
-        from .heartbeat.lessons_package import LessonsPackage
-        self.lessons_package = LessonsPackage(
-            self.db, self.library, self.models, self.config,
-            self.paths.workspace_dir,
-            protected=[*self.paths.protected_paths(), self.paths.credentials_dir],
-            calendar_nature=self.calendar_nature)
-        # The browser work runs test with - downloaded only when the user
-        # asks, from Settings (runtime/browser.py). Looked for now, so its
-        # folders are readable to the runs' code and the helper is current.
+        # The browser work runs test with - installed and kept current by the
+        # program itself, in the background (runtime/browser.py `Installer.keep`;
+        # the user, 2026-12-20: "一直会给"). Looked for now, so its folders are
+        # readable to the runs' code and the helper is current.
         from .runtime import browser as testing_browser
         self.testing_browser = testing_browser.Installer(self.paths.data_dir)
+        self._testing_browser_stop = threading.Event()
         try:
             testing_browser.installed(self.paths.data_dir)
         except Exception:                     # pragma: no cover - no browser, then
@@ -861,6 +821,9 @@ class AgentApplication:
         from .api.side_events import SideEvents
         self.side_events = SideEvents()
         self.bus.subscribe("notification.*", lambda _topic, _said: self.side_events.tell("notes"))
+        # ANOTHER AVATAR CHOSEN (the user, 2026-12-13: "你这个logo形象要根据你选择的avatar来"): the panel draws its face
+        # again - in the chat and on the notifications' button (notes.js sideAgentFace).
+        self.bus.subscribe("character.changed", lambda _topic, _said: self.side_events.tell("character"))
         # WHAT THE AGENT TELLS, IN THE SIDE PANEL'S CONVERSATION (the user, 2026-11-16: "所有agent的话，所有我的话都在
         # 一个session里"): a notification is the agent speaking there - the model reads it with the rest.
         self.bus.subscribe("notification.created", lambda _topic, said: self._side_said_notification(said))
@@ -900,13 +863,9 @@ class AgentApplication:
         # its reply when they are; each judged again by its time.
         from .agent.information_queue import InformationQueue
         self.side_last_said = 0.0
-        # HOW THE USER TALKS (agent/talk_style.py; the user, 2026-11-16: "用交流的语气说 ... 总结human和你交流的语气进行学习").
-        from .agent.talk_style import TalkStyle
-        self.talk_style = TalkStyle(self.db, self.agent.models, self.config)
-        self.two_speed.style_note = self.talk_style.note
         self.information = InformationQueue(self.notifications, self.agent.models, self.config,
                                             chatting=self._side_chatting, context=self._front_line,
-                                            said=self._side_said_lately, style=self.talk_style.style,
+                                            said=self._side_said_lately,
                                             screen=self._screen_now)
         self.notifications.gate = self.information.gate
         self.two_speed.held_note = self.information.for_the_chat
@@ -931,7 +890,7 @@ class AgentApplication:
         self.memory_files = MemoryFiles(Path(self.paths.data_dir) / "memory")
         _memory_file_tools(self.agent.tools, self.memory_files)
         self.agent.more_context = self._more_context
-        self.chat_digest = ChatDigest(self.conversations, self.agent, self.agent.models, self.lessons,
+        self.chat_digest = ChatDigest(self.conversations, self.agent, self.agent.models,
                                       self.memory_files, self.side_conversation, self._side_chatting)
         self.chat_digest.on_summarised = self._side_compacted
         # THE NOTIFICATIONS' OWN CONVERSATION LOOKED AT TOO - what is said there learned as of what made them.
@@ -940,12 +899,22 @@ class AgentApplication:
             self.config.get("side_notes_conversation_id", "") or "") else ""
         # THE USER'S ACTIONS LEARNED FROM WITH THE CHAT, INTO THE STEPS' mds (the user, 2026-11-25: "这些应该一起让chat处理
         # 学习"): every choice kept as evidence but what was told in the chat (that is the chat's own).
-        self.chat_digest.actions = lambda since: [
-            {"at": row["at"], "kind": row["kind"], "action": row["action"], "what": row["summary"]}
-            for row in self.db.query("SELECT at, kind, action, summary FROM lesson_evidence WHERE at > ? AND "
-                                     "action NOT IN ('told_in_chat', '') ORDER BY at LIMIT 200", (since or "",))]
+        # AND HOW THEY TOOK UP WHAT THE AGENT TOLD THEM OR THE CHATS IT STARTED (common/reactions.py `for_learning`; the
+        # user, 2026-12-21: replied, "Chat about this", opened - and the pointer resting on it, merged by the learning).
+        def _digest_actions(since: str) -> List[Dict[str, Any]]:
+            rows: List[Dict[str, Any]] = [
+                {"at": row["at"], "kind": row["kind"], "action": row["action"], "what": row["summary"]}
+                for row in self.db.query("SELECT at, kind, action, summary FROM lesson_evidence WHERE at > ? AND "
+                                         "action NOT IN ('told_in_chat', '') ORDER BY at LIMIT 200", (since or "",))]
+            from .common.reactions import for_learning
+            rows.extend(for_learning(self.db, since or ""))
+            return sorted(rows, key=lambda one: str(one.get("at") or ""))
+        self.chat_digest.actions = _digest_actions
         from .common.step_notes import StepNotes as _DigestNotes, steps_root as _digest_steps_root
         self.chat_digest.step_notes = lambda step: _DigestNotes(step, _digest_steps_root(self.paths.data_dir))
+        # THE AGENT'S CHAT NOTES, written by the learning too (the user, 2026-12-21: "可以的").
+        from .heartbeat.judgment.chat_notes import chat_notes_of as _digest_chat_notes_of
+        self.chat_digest.chat_notes = lambda: _digest_chat_notes_of(_digest_steps_root(self.paths.data_dir))
         # A SUMMARY POINT EVERY ~40 MESSAGES (the user, 2026-11-24: "1-4都做"; agent/chat_digest.py `_point`): the fold's
         # own merge, a background call - the chat marked, the model's summary (chat_summaries) left as the fold keeps it.
         from .agent.chat_digest import TASK_POINT as _POINT_TASK
@@ -971,6 +940,10 @@ class AgentApplication:
             lambda step: _WriteNotes(step, _write_steps_root(self.paths.data_dir)),
             pictures=self.project_pictures, conversations=self.conversations, recent_work=_recent_work)
         for _spec, _run in self.chat_writes.chat_tools():
+            self.agent.tools.add(_spec, _run)
+        from .heartbeat.judgment.chat_notes import chat_notes_of as _chat_notes_of
+        for _spec, _run in self.chat_writes.chat_notes_tools(
+                lambda: _chat_notes_of(_write_steps_root(self.paths.data_dir))):
             self.agent.tools.add(_spec, _run)
         self.two_speed.after_answer = self.chat_writes.after_turn
         self.two_speed.noting_on = lambda: self.chat_writes.begun
@@ -1002,6 +975,15 @@ class AgentApplication:
             never=[self.paths.data_dir, self.paths.workspace_dir, self.paths.credentials_dir],
             pairs_root=Path(self.paths.data_dir) / "projects", handed=_handed_over)
         self.learning.example_library = self.example_library
+        # THE USER'S EXAMPLES IN THE CHAT TOO (the user, 2026-12-14, of a paper review's comments the chat wrote without
+        # one - "可以的"): the work's own tool, the library's groups told as they stand at each turn.
+        from .agent.work.tools import (FIND_EXAMPLES_WORDS, examples_groups_told, find_examples_in,
+                                       find_examples_schema)
+        from .models.base import ToolSpec as _ToolSpec
+        _examples = self.example_library.finder("")
+        self.agent.tools.add(_ToolSpec("find_examples", FIND_EXAMPLES_WORDS, find_examples_schema()),
+                             lambda args: find_examples_in(_examples, args), answers_for_itself=True,
+                             told=lambda: examples_groups_told(_examples))
 
         def _drafts_handed() -> List[str]:
             # THE DRAFTS' TEXTS (the user, 2026-11-25): a message the user sent that is one of them is the agent's
@@ -1043,13 +1025,29 @@ class AgentApplication:
             tell=lambda title, message, **kw: self.delivery.send("judgment", title, message, **kw),
             # WHEN THE AGENT HAD THE SCREEN (`_screen_panel`): its readings then named the agent's in a held heads-up's
             # look again (the user, 2026-11-29: "你可以把agent操控屏幕的记录拿来用").
-            agent_times=lambda: [tuple(one) for one in getattr(self, "_screen_times", [])])
+            agent_times=lambda: [tuple(one) for one in getattr(self, "_screen_times", [])],
+            # A CHAT THE AGENT STARTS (heartbeat/judgment/agent_chat.py; the user, 2026-12-14: "主动聊天也是走
+            # notification的"): told through the one delivery outlet, its own sender - not started while the user
+            # chats or the agent has the screen.
+            say_in_chat=lambda title, message, **kw: self.delivery.send("agent_chat", title, message, **kw),
+            chat_held=self._agent_chat_held)
         # A HELD HEADS-UP LOOKED AT AGAIN ONCE A HEARTBEAT ENDS (heartbeat/judgment/look.py `recheck`; the user,
         # 2026-11-29: "hold到下一次heartbeat发现这个没做好才继续 ... 用小模型" - "用 A").
         self.bus.subscribe("heartbeat.completed", lambda _topic, _said: threading.Thread(
             target=self.judgment.recheck, name="judgment-recheck", daemon=True).start()
             if self.judgment.held() else None)
         # -- (the judgment system's wiring ends) ------------------------------------------------------------------
+        # (THE OLD 12-HOUR REFLECTION - its lessons into each step's md, its search shortening, its random wander - was
+        # deleted, 2026-12-20: "旧反思代码也删掉". What its search shortening gave the search stays in use.)
+        # THE SEARCH'S OWN WORDS OF AN ENTITY AND ITS LINKS (agent/search/overlay.py): in use by every search.
+        from .agent.search import overlay as _overlay
+        self.search_overlays = _overlay.Overlays(self.db)
+        _overlay.use(self.search_overlays)
+        # A NEW WORK'S COLD START (agent/work/cold_start.py): its thing's md, empty, given what of the earlier works may
+        # help it - before a work session or a work from the chat reads it.
+        from .agent.work.cold_start import ColdStart
+        self.cold_start = ColdStart(self.db, self.agent.models, Path(self.paths.data_dir), self.project_pictures)
+        self.work_stage.cold_start = self.cold_start.ensure
         # HOW YOU ARE GROWING (agent/growth.py; the user, 2026-12-03: "属性值每天评价一次，可以的"): after a heartbeat, the
         # day before at the computer evaluated - one call a day at most, its module's switch on (Settings > Functions).
         from .agent.growth import Growth
@@ -1059,9 +1057,8 @@ class AgentApplication:
             if self.growth.on() else None)
         # THE PLAY WORLD (the user, 2026-11-17): agent/playworld.py - grown from what the user lived, their chat
         # pictures framed in it.
-        from .agent.playworld import (PlayWorld, chat_pictures_offered, earliest_lived, files_by_name, important_tasks,
-                                      lived_between, task_lineage,
-                                      look_up, tastes_of)
+        from .agent.playworld import (PlayWorld, chat_pictures_offered, earliest_lived, files_by_name,
+                                      lived_between, look_up, tastes_of)
         from .agent.playmuse import feelings_between
         from .agent.playtrees import project_work as _play_project_work
         # PLAY READS THE DAYS ITSELF (v4-light, the user, 2026-11-25: no tasks nor projects to grow from): each day's
@@ -1129,6 +1126,23 @@ class AgentApplication:
         from .agent.search.indexer import Indexer as _SearchIndexer
         from .agent.search.tools import add_tools as _search_tools
         self.search_index = SearchIndex(Path(self.paths.data_dir) / "search" / "index.db")
+        # THE REFLECTION (agent/reflection/; the user, 2026-12-20: "reflection按照C5版本替换"): after a heartbeat, each of the
+        # user's days once it is over - its scenes, the portrait of the user, a line and a paragraph of each person, what to
+        # bring up (kept as topics of the agent's chat notes); the weekly review a week after the first day read, then
+        # every 7 days. Each of its model calls and its grouping takes a place in the one pool (common/pool.py), as all
+        # else the agent runs. Its readers (`reflection_memory`) for the chat, the glance and the agent's chats.
+        from .agent.reflection import Reflection
+        self.reflection = Reflection(self.db, self.agent.models, Path(self.paths.data_dir),
+                                     Path(self.paths.data_dir) / "search" / "index.db", pool=self.pool)
+        self.reflection_memory = self.reflection.memory
+        # WHAT IT KNOWS, GIVEN (agent/reflection/given.py; the user, 2026-12-20: "下一步"): the user's own chat (the portrait,
+        # the people's lines), the minute's glance and the chats the agent starts (the portrait and what it means to bring
+        # up, last in their system text; the last hours' states and the people in them).
+        self.agent.reflection_memory = self.reflection_memory
+        self.judgment.reflection_memory = self.reflection_memory
+        # The state step too, for reading how the user feels with who they are (given.py STATE_KNOWS; 2026-12-22).
+        self.heartbeat.reflection_memory = self.reflection_memory
+        self.bus.subscribe("heartbeat.completed", lambda _topic, _said: self.reflection.after_heartbeat())
         # THE ONE SEARCH (the user, 2026-11-28: "我觉得应该收拢search"): the index, the things, contacts and items read
         # from their own tables at each search, and what may be shown of what is found.
         from .agent.search import live as _search_live
@@ -1139,6 +1153,18 @@ class AgentApplication:
                                        board=self.things_board, cards=self.people_cards))
         self.items.search = self.searcher
         self.work.searcher = self.searcher           # a work session's search_context (agent/work/tools.py)
+        # THE RECORDS PICKED BY CODE INTO A PROMPT, from the same search (agent/search/related.py; the user, 2026-12-15:
+        # "给3个排的最高的直接放在prompt里") - the chat's two voices, the minute's look, the chat the agent starts.
+        from .agent.search import related as _related
+        _related.use(self.searcher)
+        # ITS WORDS WRITTEN BY THE SMALL MODEL from what is asked and what came before it (agent/search/query_words.py;
+        # the user, 2026-12-21: "所有的自动search都用小模型根据context生成") - the chat's, a work handed over, a new work's start.
+        from .agent.search import query_words as _query_words
+        _related.use_writer(lambda asked, before: _query_words.write(self.models, asked, before))
+        # A SEARCH LINK'S FACETS, put together by the same search from its members when it is made (agent/search/overlay.py;
+        # the user, 2026-12-16: "人，来源，标签让reflection建立的时候打上" - "好的").
+        from .agent.search import overlay as _link_overlay
+        _link_overlay.facets_by(self.searcher.facets)
         self.search_indexer = _SearchIndexer(self.db, self.search_index,
                                              private=lambda: bool(self.config.get("listener_private_mode", False)))
         _search_tools(self.agent.tools, self.searcher)
@@ -1176,6 +1202,7 @@ class AgentApplication:
             record=lambda name, arguments, outcome: log.info(
                 "the screen worker: %s%s", name, " (failed)" if isinstance(outcome, dict) and outcome.get("error")
                 else ""))
+        self.screen_worker.db = self.db
         self.screen_control.worker = self.screen_worker.run
         self.screen_control.brief_of = self._screen_brief_of
         self.screen_control.keep_brief = self._screen_keep_brief
@@ -1189,20 +1216,17 @@ class AgentApplication:
             self.config, lambda: self.models, lambda: getattr(self, "action_requests", None),
             places=self.screen_control.kept_places, language=self.screen_control._code)
         _command_tools(self.agent.tools, self.chat_commands)
+        self.agent.chat_commands = self.chat_commands     # its own commands' checks and cards (own_commands)
+        # THE USER'S CHROME FOR THE CHAT, EACH STEP CHECKED (runtime/chrome_guard.py; the user, 2026-12-21): its judge and
+        # its cards the chat's, as its commands'.
+        from .runtime.chrome_guard import ChromeChecks
+        self.chrome_checks = ChromeChecks(
+            self.config, lambda: self.models, lambda: getattr(self, "action_requests", None),
+            language=self.screen_control._code)
+        self.agent.chrome_checks = self.chrome_checks
         self._add_assign_work_tool()
-        # THE TWO LISTS IN GROUPS (agent/feedback/list_groups.py): grouped by
-        # a model whenever an item comes or changes - Task organisation's
-        # calls - the user's own moves told to it first.
-        from .agent.feedback.list_groups import ListGroups
-        from .common import modules as _modules
-        self.list_groups = ListGroups(
-            self.db, lambda: self.models,
-            {"assigned": lambda: self.drafts.assigned(),
-             "collection": lambda: self.collection_items()},
-            allowed=lambda: _modules.enabled(self.config, "tasks"))
-        # The user's moves of the groups kept as evidence; no lessons given back to a grouping
-        # (the user, 2026-11-22): it is told the user's own changes to that list, as they are.
-        self.list_groups.lessons = self.lessons
+        # (THE LISTS IN GROUPS - agent/feedback/list_groups.py, a model grouping the work assigned whenever it changed -
+        # went with Task organisation, the user, 2026-12-21: "代码都要删干净": no list it grouped is shown any more.)
         # (What a to-do leaving the list left behind, after_todo.py, and the list looked over by the heartbeat,
         # todo_check.py, went with the list - the user, 2026-11-28.)
         # THE OLD DAILY AGENDA DELETED (the user, 2026-11-23: "好的" - heartbeat/agenda: its gathering, sorting, planning,
@@ -1276,7 +1300,6 @@ class AgentApplication:
         from .common.languages import display_language as _notify_language
         from .common.step_notes import StepNotes as _NotifyNotes, steps_root as _notify_steps_root
         from .scheduler.still_so import seen_since as _notify_seen_since
-        from .heartbeat.states.task_projects import RunTasks as _NotifyTasks
 
         def _notify_not_busy() -> bool:
             # NOT BUSY: at the computer, no meeting or presentation, no silence held, not chatting now.
@@ -1400,7 +1423,7 @@ class AgentApplication:
             user_now=_notify_user_now, waiting_for_user=_notify_waiting_for_user,
             did_since=lambda since: _notify_did_since(self.db, since),
             seen_since=lambda since: _notify_seen_since(self.db, since),
-            open_url=_notify_open, tasks=lambda: _NotifyTasks(self.db, "live").latest(60),
+            open_url=_notify_open,
             words=lambda text, *values: _notify_words(text, self.config, *values),
             language=lambda: _notify_language(self.config))
         # (NO NOTIFICATION LESSONS READ AS IT DECIDES - the user, 2026-12-08: "不读"; given 12-03..12-08.)
@@ -1425,9 +1448,9 @@ class AgentApplication:
         if getattr(self, "chat_work", None) is not None:
             threading.Thread(target=self.chat_work.refresh, name="work-cards-at-start", daemon=True).start()
         # (What the work did since v4-light is brought into the Work panel once - migrations/m0004_work_activity_backfill.py.)
-        # Its inputs: the work stage's reports and to-dos, the heartbeat's "others" (step 3 and the instant triggers).
+        # Its inputs: the work stage's reports and to-dos. (The heartbeat's "others" - from its notifications step and the
+        # instant triggers - went with them, 2026-12-15.)
         self.work_stage.deliver = self.notify_model.handed
-        self.heartbeat.notification_candidate = self.notify_model.heartbeat_candidate
         # A THING'S OWN NOTIFICATIONS (agent/things/notices.py; the user, 2026-12-03: "具体notification怎么发，交给work自己定"
         # - "你直接切换"): set, changed and cancelled by the work step; at its time, its thing still going on, handed to
         # the notification model with what code knows of it now - pop now or wait for the report, by its md.
@@ -1484,8 +1507,7 @@ class AgentApplication:
         # ---- THE ONE DELIVERY OUTLET'S SENDERS; QUIET AND THE DAY'S SUMMARIES BUILT IN ----------------------------------
         # (personalized_agent/delivery/, made with the activity clock above; agent/notify_model/summaries.py.) The Monitor,
         # its Activators and their table of per-sender switches deleted (the user, 2026-11-23: "monitor删掉"): on and
-        # off are the modules' switches; the meeting invitations and agreed times on the screen run as the plain rules
-        # they were before the Monitor (heartbeat/core/triggers.py RULES), by Calendar's switch.
+        # off are the modules' switches. (The instant triggers that were left of it - deleted 2026-12-15.)
         from .agent.notify_model.summaries import DaySummaries
         self.delivery.follow_up = self.notify_model.outlet.follow_up
         # THE SENDERS, EACH TO IT: the timed reminders, the application itself, the notification model, the judgment
@@ -1581,14 +1603,8 @@ class AgentApplication:
         if new_here:
             self.updater.installed_just_now()
 
-        # -- protocol -------------------------------------------------------
-        self.app_registry = ApplicationRegistry(self.db)
-        self.auth = AuthenticationService(self.app_registry)
-        try:
-            self.identity: Optional[AgentIdentity] = AgentIdentity(self.credentials)
-        except CryptographyUnavailable as exc:
-            log.warning("agent protocol disabled: %s", exc)
-            self.identity = None
+        # (No protocol here any more - no identity key made, no applications registered: the user
+        # 2026-12-16, "删掉吧". The kv row of the old registrations is left as it is, read by nothing.)
 
         # Section 14.16: the Debugger topology comes from this registration -
         # in a build that carries it. A build made with --no-debugger (every
@@ -1921,7 +1937,7 @@ class AgentApplication:
             self.side_events.tell("notes")        # the side panel says so at its top, or no longer
         if key == "approval_summary_times" and getattr(self, "approvals", None) is not None:
             self.approvals.times_changed()        # a time passed today is not told as missed
-        if key == "listener_privacy_paths":
+        if key in ("listener_privacy_paths", "listener_website_denylist"):
             from .common import privacy_folders
             privacy_folders.forget()
             privacy_folders.share()          # the private web addresses, told to the extension
@@ -2159,16 +2175,42 @@ class AgentApplication:
                                                             "(search_context, kinds [\"thing\"]) or its work's id"}
         # ITS PROGRESS SHOWN AGAIN (the user, 2026-11-29: "用户可以让chat里再把progress panel显示出来"): a task's button the
         # user closed, back under the side panel's collapse tab.
+        # ANY WORK, WHOEVER BEGAN IT (the user, 2026-12-15: "chat 看不到 work 做出的东西 ... 这些允许chat查"): until then only a
+        # work given from the chat (chat_works) was read - now one the work step, the heartbeat or the user began too, by
+        # its run's id or its thing's, with what it made; and with no id, the latest works with their ids. Read only.
         def read_report(args: Dict[str, Any]) -> Any:
-            said = self.work_report(task=str(args.get("work") or ""), thing=str(args.get("thing") or ""))
-            return said or {"error": "no work given from the chat by that id - search_context, kinds [\"thing\"]"}
+            from .agent.things import works as _works
+            work, thing = str(args.get("work") or "").strip(), str(args.get("thing") or "").strip()
+            if not work and not thing:
+                listed = _works.recent_works(self, str(args.get("words") or ""))
+                return {"works": listed} if listed else {"works": [], "said": "no work found" + (
+                    " with those words" if str(args.get("words") or "").strip() else "")}
+            said = self.work_report(task=work, thing=thing)
+            if said:
+                run = str(said.get("run") or "")
+                if not run:
+                    try:
+                        run = str(self.chat_work.state(self.chat_work._row(str(said.get("task") or "")) or {})
+                                  .get("run") or "")
+                    except Exception:
+                        run = ""
+                return {**said, **(_works.made_of(self, run) if run else {})}
+            if not work and thing:
+                work = next((str(one.get("run") or "") for one in _works.works_of(self, thing) if one.get("run")), "")
+            said = _works.run_report(self, work) if work else {}
+            return said or {"error": "no work by that id - read_work_report with no id lists the latest works, each "
+                                     "with its id"}
         self.agent.tools.add(ToolSpec(
             "read_work_report",
-            "READ A WORK'S LATEST REPORT - a work you gave (assign_work) is known to you ONLY by its reports: where it "
-            "stands, what is done and left, what waits, what the user said to it in its own panel and what it did with "
-            "that. READ IT FIRST whenever you answer about that work or tell it more (assign_work on its thing) - never "
-            "from what you remember of it. thing: its thing's id; or work: its task's id.",
-            {"type": "object", "properties": {"thing": {"type": "string"}, "work": {"type": "string"}},
+            "READ A WORK'S LATEST REPORT - any work's, whoever began it: one you gave (assign_work), or one the work "
+            "step, the heartbeat or the user began. A work is known to you ONLY by its reports: where it stands, what "
+            "is done and left, what waits, what the user said to it in its own panel and what it did with that - and "
+            "what it made (each thing it handed with the link that opens it, its files). READ IT FIRST whenever you "
+            "answer about that work or tell it more (assign_work on its thing) - never from what you remember of it. "
+            "thing: its thing's id; or work: its task's or its run's id. Neither: the latest works, each with its id - "
+            "words: only those whose name or instruction holds every one of them.",
+            {"type": "object", "properties": {"thing": {"type": "string"}, "work": {"type": "string"},
+                                              "words": {"type": "string"}},
              "additionalProperties": False}, read_only=True), read_report)
         self.agent.tools.add(ToolSpec(
             "show_progress",
@@ -2438,6 +2480,22 @@ class AgentApplication:
                     log.info("the chat could not be told a command was approved", exc_info=True)
             threading.Thread(target=go, name="command-approved-later", daemon=True).start()
         commands.approved_later(request, send)
+
+    def _browser_approved_later(self, request: Dict[str, Any]) -> None:
+        """A STEP IN THE USER'S CHROME, ITS CARD CLICKED AFTER ITS TURN ENDED (runtime/chrome_guard.py): the chat told, and it
+        takes the step again."""
+        checks, two = getattr(self, "chrome_checks", None), getattr(self, "two_speed", None)
+        if checks is None or two is None:
+            return
+
+        def send(words: str, conversation: str) -> None:
+            def go() -> None:
+                try:
+                    two.send(words, conversation, quick=False, origin="browser_approved")
+                except Exception:
+                    log.info("the chat could not be told a browser step was approved", exc_info=True)
+            threading.Thread(target=go, name="browser-approved-later", daemon=True).start()
+        checks.approved_later(request, send)
 
     def _screen_done_directly(self, card_id: str, conversation_id: str) -> Dict[str, Any]:
         """A SCREEN CARD APPROVED LATER, DONE FROM ITS BRIEF: the screen taken on it, the worker's report the chat's answer
@@ -2789,6 +2847,18 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         ident = str(self.config.get("side_conversation_id", "") or "")
         return self.conversations.messages(ident, limit=None)[-12:] if ident else []
 
+    def _agent_chat_held(self) -> str:
+        """Why the agent may not start a chat now - "" when it may: never while the user chats or the agent answers them,
+        never while it has the screen (the user, 2026-11-30: "屏幕操控过程中主agent的其它消息都先别发")."""
+        if self._screen_taken():
+            return "the agent has the screen"
+        try:
+            if self._side_chatting():
+                return "the user is chatting"
+        except Exception:
+            return ""
+        return ""
+
     def _side_said(self, role: str, words: str, metadata: Dict[str, Any], notes: bool = False) -> None:
         """One more line of the side panel's conversation - `notes`: the NOTIFICATIONS' own (`notes_conversation`) -
         never in the way of what made it."""
@@ -2938,6 +3008,32 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             except Exception:
                 log.info("the report's popup could not be shown", exc_info=True)
 
+    def open_note(self, notification_id: str) -> Dict[str, Any]:
+        """A SYSTEM NOTIFICATION PRESSED (platform_layer/system_notice.py; the user, 2026-12-18: "点它就打开侧栏，并跳到通知
+        页里那张卡片"): the side panel opened, at that notification's card in the notifications - its message there, the
+        newest of it; not found, the notifications at their end."""
+        ident = str(notification_id or "")
+        message = ""
+        if ident:
+            try:
+                found = self.db.query_one(
+                    "SELECT id FROM messages WHERE conversation_id = ? AND json_valid(metadata) "
+                    "AND json_extract(metadata, '$.notification_id') = ? ORDER BY created_at DESC LIMIT 1",
+                    (self.notes_conversation(), ident))
+                message = str(found["id"]) if found else ""
+            except Exception:
+                log.info("a pressed notification's card could not be found", exc_info=True)
+        opener = getattr(self, "side_panel_open", None)
+        if callable(opener):
+            try:
+                opener()
+            except Exception:
+                log.info("the side panel could not be opened for a pressed notification", exc_info=True)
+        side = getattr(self, "side_events", None)
+        if side is not None:
+            side.tell("open_note", message=message, notification=ident)
+        return {"opened": True, "message": message}
+
     def learn_answer(self, notification: Optional[Dict[str, Any]], answer: str, meaning: str = "",
                      said: str = "", question: Optional[Dict[str, Any]] = None,
                      tell_side: bool = True) -> Optional[str]:
@@ -3040,50 +3136,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         return self.calendar_nature.record("bad_notification", task, shown,
                                            said=said)
 
-    #: What each choice on something kept means, for the lessons.
-    CHOICES = {"add_to_collection": "kept it in their collection",
-               "taken_out": "took it out of their collection"}
-
-    def learn_choice(self, story: Dict[str, Any], action: str) -> Optional[str]:
-        """A choice on something the agent said - kept in the collection, or taken out of it - an
-        example for the lessons."""
-        title = str(story.get("title") or "")
-        said = str(story.get("english") or story.get("detail") or "")[:400]
-        return self.lessons.record(
-            "recommendations", f"story:{story.get('id') or ''}:{action}",
-            f'The agent showed "{title}": {said} - the user {self.CHOICES.get(action, action)}.',
-            action=action, content=json.dumps(story, ensure_ascii=False, default=str))
-
-    #: ADDED BY MISTAKE (the user, 2026-11-25: a bookmark added and taken out again within two minutes): neither kept
-    #: as a choice.
-    MISTAKE_SECONDS = 120
-
-    def unlearn_mistake(self, story_id: str, action: str = "add_to_collection") -> bool:
-        """The choice `action` on `story_id` taken back if it was made within MISTAKE_SECONDS - whether it was."""
-        from datetime import datetime, timedelta, timezone
-        since = (datetime.now(timezone.utc) - timedelta(seconds=self.MISTAKE_SECONDS)).isoformat()
-        try:
-            return bool(self.lessons.forget_source("recommendations", f"story:{story_id}:{action}", since=since))
-        except Exception:
-            log.debug("a choice made by mistake could not be taken back", exc_info=True)
-            return False
-
-    def collection_items(self) -> List[Dict[str, Any]]:
-        """The collection as a list: what the Collections panel shows and groups (agent/collection.py)."""
-        from .agent.collection import items
-        out = []
-        for one in items(self.db):
-            story = one["story"]
-            sources = [str(url) for url in story.get("sources") or [] if url]
-            out.append({"id": one["story_id"], "text": str(story.get("title") or ""),
-                        "detail": str(story.get("detail") or story.get("opening") or ""),
-                        "because": str(story.get("reason") or story.get("because") or ""),
-                        "url": str(story.get("url") or (sources[0] if sources else "")),
-                        "from": "recommended" if story.get("recommended") else "newspaper",
-                        "page": str(story.get("page_title") or ""),
-                        "issue_no": story.get("issue_no"), "at": one["collected_at"]})
-        return out
-
     def _asks_of(self, run: str) -> List[Dict[str, Any]]:
         """What a run going asks of the user now: to approve a command or an install, or what to
         do about its model. A run is in a process of its own: it is asked."""
@@ -3162,9 +3214,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 "at": str(meta.get("released_at") or one.get("created_at") or ""),   # told when it was released
                 "detail": str(one.get("message") or ""), "url": str(meta.get("url") or ""),
                 "why": shown("Why: {0}", self.config).replace("{0}", why) if why else "",
-                "reactions": list(meta.get("reactions") or []),     # the user's quick reactions to it
-                "bad": bool(meta.get("bad_content")),               # and whether they said it was bad content
-                "good": bool(meta.get("good_content")),             # or good (the thumbs, 2026-11-20)
                 "note": shown("Trigger: {0}", self.config).replace(
                     "{0}", shown(told_from(meta), self.config)
                     + (f" - {what_set_it_off(meta)}" if what_set_it_off(meta) else "")),
@@ -3201,13 +3250,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         kind_of = {category: line for line, categories, _words in LINE_KINDS for category in categories}
         return [{"name": shown(name, self.config), "kind": kind_of.get(name, "notifications"), "rows": rows}
                 for name, rows in parts.items() if rows]
-
-    def collection_changed(self) -> None:
-        """Added or taken out: grouped again, as a list is on a change."""
-        try:
-            self.list_groups.notice("collection", self.collection_items())
-        except Exception:
-            log.warning("the collection could not be grouped", exc_info=True)
 
     def _active_items(self) -> List[Dict[str, Any]]:
         """What is still open, the newest first in each kind: notifications not
@@ -3271,65 +3313,19 @@ line starting with "- ", each in a few words. Leave the block out when no learne
     def _approval_carriers(self) -> None:
         """How what a review held back is carried out once the user approves it - as the step
         that proposed it would have."""
-        from .common.events.models import new_id
-
-        def heartbeat(name: str):
-            def carry(payload: Dict[str, Any]) -> None:
-                item = payload.get("item") or {}
-                if name == "pending":
-                    waiting = getattr(self.heartbeat, "pending", None)
-                    if waiting is None:
-                        raise ValueError("nothing keeps what waits for a time")
-                    waiting.apply({"pending": [item]})
-                    return
-                done = getattr(self.heartbeat, name)(new_id("approved"), [item])
-                if not done:
-                    raise ValueError("it could not be done - it may be done already")
-            return carry
-
+        # (The heartbeat's own - a reminder its notifications step or a trigger would add, change or close, a thing kept
+        # waiting for a time - went with that step, 2026-12-15: none was still open.)
         def society(name: str):
             def carry(payload: Dict[str, Any]) -> None:
                 said = getattr(self.society.interactive, name)(payload["message"], payload["action"])
                 if str(said).startswith("Not "):
                     raise ValueError(said)
             return carry
-        def project(name: str):
-            def carry(payload: Dict[str, Any]) -> None:
-                args, why = payload.get("args") or {}, str(payload.get("why") or "")
-                if name == "set_reminder":
-                    title = str(payload.get("title") or args.get("step") or "")[:120]
-                    made = self.agent.tools.call("schedule_task", {
-                        "title": title,
-                        # ITS DESCRIPTION TOO (the user, 2026-11-24: "有bug" - "a task needs a description": schedule_task
-                        # refuses a task without one, so every held reminder failed again at each report): what the
-                        # user is reminded of - its own words where the project round gave them, else its title.
-                        "description": str(args.get("description") or args.get("detail") or args.get("step")
-                                           or title)[:400],
-                        "rationale": why,
-                        "notify": "notify", "at_local": args.get("at_local"),
-                        "zone": args.get("zone")})
-                    if not (made or {}).get("task_id"):
-                        if (made or {}).get("same_as"):
-                            # THE CALENDAR HAS IT ALREADY (its own check said it is the same): let go of, not kept
-                            # waiting (agent/approvals.py AlreadyThere; the user, 2026-11-27).
-                            from .agent.approvals import AlreadyThere
-                            raise AlreadyThere(str(made.get("error") or "already on the calendar"),
-                                               str(made.get("same_as") or ""))
-                        raise ValueError(str((made or {}).get("error") or "it could not be set"))
-                else:
-                    self.notifications.mark_read(str(args.get("id") or ""))
-            return carry
-
+        # (The old project round's reminders and notifications closed went with it, 2026-12-21.)
         # (The old daily agenda's "agenda_clean_up", "agenda_done" and "check_happened" went with it, 2026-11-23.)
         self.approvals.carriers.update({
-            "project_set_reminder": project("set_reminder"),
-            "project_close_notification": project("close_notification"),
             "event_tool": self._event_tool_carry,
             "work_question": self._work_question_answered,
-            "add_a_calendar_reminder": heartbeat("_add_notifications"),
-            "change_a_calendar_reminder": heartbeat("_update_notifications"),
-            "close_a_calendar_reminder": heartbeat("_close_notifications"),
-            "keep_a_thing_waiting_for_a_time": heartbeat("pending"),
             "calendar_event": society("_put_on_calendar"),
             # THE AGENTS SOCIETY CALENDAR (society/site_calendar.py): the user's yes - and, to an
             # invitation, their no, which is itself the answer sent.
@@ -3439,10 +3435,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 "work_stage": lambda _held: self.work_stage.run_round(),
                 "notification_model": lambda _held: self.notify_model.run_batch(),
                 "society_checker": lambda _held: self.society_checker.again_now(),
-                "list_grouping": lambda _held: self.list_groups.look_again(),
                 "connections": connections,
                 "chat": chat,
-                "talk_style": lambda _held: self.talk_style.maybe_read(),
                 "learning": learning,
                 "morning_recommendations": morning_recommendations,
                 "question_agent": question_agent,
@@ -3864,6 +3858,10 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             # a command of the chat's: its turn waits for it a minute; after, the chat is told (agent/chat_commands.py)
             self._command_approved_later(request)
             return
+        if request.get("kind") == "browser":
+            # a step in the user's Chrome: its turn waits for it a minute; after, the chat is told (runtime/chrome_guard.py)
+            self._browser_approved_later(request)
+            return
         if request.get("status") in ("approved", "declined"):
             self._said_in_task(str(request.get("run") or ""), str(request.get("status")),
                                str(request.get("what") or "")[:300])
@@ -3986,7 +3984,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 # TOLD NOW, AS THE USER'S OWN NEW WORDS - and never lost (the user, 2026-11-30: "这个我批准的动作，不管他还有
                 # 多少activity, 哪怕是他已经结束了，都会重新唤醒他（相当于user给了一个新的话)"): given with its next step;
                 # ended before it took them, it is carried on with them (`tell_running_work`).
-                self.tell_running_work(run_id, said, title)
+                # A CARD'S OR A QUESTION'S ANSWER - never on its to-do list (Run.heard_meanwhile, 2026-12-16).
+                self.tell_running_work(run_id, said, title, todo=False)
                 return "going"
             stage = getattr(self, "work_stage", None)
             decided = getattr(stage, "decided", None)
@@ -4375,12 +4374,12 @@ line starting with "- ", each in a few words. Leave the block out when no learne
     #: How often a run told words is looked at till it ends, and how long at most.
     TOLD_WATCH_SECONDS, TOLD_WATCH_MOST = 3.0, 6 * 3600
 
-    def tell_running_work(self, run_id: str, words: str, title: str = "") -> bool:
+    def tell_running_work(self, run_id: str, words: str, title: str = "", todo: bool = True) -> bool:
         """WORDS FOR A RUN GOING, NEVER LOST: given with its next step (WorkRuns.tell); the run ended before it took
         them - they are still waiting in it - it is carried on with them, as an ended run told anything is
-        (`continue_work`). False when it is not going (then the caller carries it on)."""
+        (`continue_work`). False when it is not going (then the caller carries it on). `todo`: on its to-do list."""
         run = self.work._running.get(str(run_id or "")) if hasattr(self.work, "_running") else None
-        if not self.work.tell(run_id, words):
+        if not self.work.tell(run_id, words, todo):
             return False
         tools = getattr(run, "tools", None) if run is not None else None
         kept = str(words)[:6000]
@@ -4688,58 +4687,14 @@ line starting with "- ", each in a few words. Leave the block out when no learne
         the agent started by itself (common/modules.py STARTED_BY_SOURCE)."""
         draft = self.drafts.create(text=instruction, folders=folders, source="agenda", write_first=True)
         self.drafts.compose(draft["id"], instruction, title)
-        way = "auto" if getattr(self.work, "thorough_open", True) else "quick"
-        said = self.drafts.start_apart(draft["id"], plan={"way": way},
+        # The quick way: the thorough one went, 2026-12-16: "thorough 可以都删掉".
+        said = self.drafts.start_apart(draft["id"], plan={"way": "quick"},
                                        options={"sound": False, "unconfined": False, "see_tries": True})
         if said.get("error"):
             return {"error": said["error"]}
         return {"assigned": draft["id"]}
 
     # -- what leaving the to-do list sets going -------------------------------------------------
-    #: Set once the lessons were started afresh in the engine.
-    LESSONS_FRESH = "lessons_engine_started"
-
-    def lessons_fresh_start(self) -> bool:
-        """ONCE: the lessons learned the old way deleted - the notification
-        lessons and the summary of the connection changes - and every action
-        the user took kept, and given to the lessons engine as evidence, to
-        learn from again. False when it was done before."""
-        if self.config.get(self.LESSONS_FRESH, False):
-            return False
-        self.db.execute("DELETE FROM calendar_nature WHERE kind = 'lesson'")
-        self.db.execute("DELETE FROM calendar_lesson_changes")
-        self.db.execute("DELETE FROM connection_lessons")
-        self.lessons_catch_up()
-        self.config.set(self.LESSONS_FRESH, True, internal=True)
-        return True
-
-    def lessons_catch_up(self) -> int:
-        """Every action the user took that is not evidence yet - from before
-        the lessons engine, or loaded from a lessons package - made so, to be
-        learned from. How many."""
-        from .heartbeat.core.calendar_nature import _raw_of, evidence_text
-        known = {row["source_id"] for row in self.db.query(
-            "SELECT source_id FROM lesson_evidence")}
-        made = 0
-        for row in self.db.query("SELECT id, acted_at, action, event FROM calendar_actions "
-                                 "ORDER BY acted_at, rowid"):
-            if row["id"] in known:
-                continue
-            raw = _raw_of(row.get("event"))
-            self.lessons.record("notifications", row["id"],
-                                evidence_text(row["action"], raw), action=row["action"],
-                                reason=raw.get("user_said") or "", at=row["acted_at"],
-                                learn=False)
-            made += 1
-        for one in reversed(self.connections.actions("user", 10_000)):
-            if one["id"] in known:
-                continue
-            self.lessons.record("connections", one["id"], self.connections.evidence_text(one),
-                                action=one["action"], reason=one.get("reason") or "",
-                                at=one["at"], learn=False)
-            made += 1
-        return made
-
     def leftover_marks(self) -> list:
         """What only this application's own processes carry on their
         command line: the folder the agents' code loads its guard from, and
@@ -4828,6 +4783,9 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             # THE BROWSER EXTENSION, as this version has it - behind the start.
             threading.Thread(target=self.keep_extension_current, name="extension",
                              daemon=True).start()
+            # THE BROWSER WORK RUNS TEST WITH, installed and kept current - behind the start, a minute on, then daily.
+            threading.Thread(target=self.testing_browser.keep, args=(self._testing_browser_stop,),
+                             name="testing-browser", daemon=True).start()
             spent = {}
             for name, begin in (("ListenerManager", self.listener.start),
                                 ("Scheduler", self.scheduler.start),
@@ -4839,8 +4797,7 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                                 ("ConnectionsClock", self.connections_clock.start),
                                 ("Approvals", self.approvals.start),
                                 ("Learning", self.learning.begin),
-                                # (THE INSTANT TRIGGERS, NOT STARTED - the user, 2026-12-08: "直接关掉触发器";
-                                # heartbeat/core/triggers.py `enabled`.)
+                                # (THE INSTANT TRIGGERS: off since 2026-12-08 - "直接关掉触发器"; deleted 2026-12-15.)
                                 ("WorkGovernor", self.work.governor.start),
                                 ("Society", self.society.begin),
                                 ("WebRecords", self.web_records.start)):
@@ -4880,26 +4837,12 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                              args=(list(self.policy.readable_paths),
                                    list(self.policy.protected_paths)),
                              name="read-grant", daemon=True).start()
-            # THE LESSONS, LEARNED AGAIN FROM THE START once (the user's
-            # decision): the old lessons cleared, every action kept and
-            # given to the engine as its evidence; then whatever is new.
-            try:
-                self.lessons_fresh_start()
-                # Only what the user does is evidence: what the agents' own
-                # doing had added, taken out once.
-                if not self.config.get("lessons_only_the_user", False):
-                    self.lessons.forget_the_agents_own()
-                    self.config.set("lessons_only_the_user", True, internal=True)
-            except Exception:    # pragma: no cover - the evidence waits
-                log.warning("could not start the lessons afresh", exc_info=True)
             # ONCE: the questions a run asked again before it could say same_as (the user, 2026-11-24) - listed, closed
             # only where the work linked them (agent/approvals.py `tidy_asked_again`).
             try:
                 self.approvals.tidy_asked_again(self.config)
             except Exception:    # pragma: no cover - looked at at the next start
                 log.warning("the questions asked again could not be looked at", exc_info=True)
-            # Kept as evidence; of it the work's alone is learned, at the end of the next
-            # learning update (the user, 2026-11-22) - or now, asked.
             if with_api:
                 from .api.server import ApiServer
 
@@ -5127,10 +5070,6 @@ line starting with "- ", each in a few words. Leave the block out when no learne
 
     def stop(self) -> None:
         self.__dict__.setdefault("_handovers_stopped", threading.Event()).set()   # the hand-overs' beat ends
-        # Started or not: a list's grouping waiting its few seconds does not begin after this.
-        groups = getattr(self, "list_groups", None)
-        if groups is not None:
-            groups.stop()
         resuming = getattr(self, "_resuming", None)
         if resuming is not None:
             resuming.cancel()                    # what was left unanswered: never looked for after this
@@ -5205,6 +5144,8 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 before[name] = round(_time.perf_counter() - began_part, 3)
 
             timed("Updater", self.updater.stop)
+            timed("TestingBrowser", self._testing_browser_stop.set)   # its download, if one goes, cancelled below
+            self.testing_browser.cancel()
             timed("Governor", self.work.governor.stop)
             # The learning clock told first, at once: it must not read a run
             # the closing stops as finished - that run is carried on at the
@@ -5212,7 +5153,7 @@ line starting with "- ", each in a few words. Leave the block out when no learne
             # a round in flight holds the way out.
             timed("Learning", self.learning.halt)
             for component in (self.activity, self.web_records,
-                              self.connections_clock, self.triggers,
+                              self.connections_clock,
                               self.housekeeping,
                               self.heartbeat, self.scheduler, self.listener):
                 name = type(component).__name__
@@ -5370,7 +5311,7 @@ line starting with "- ", each in a few words. Leave the block out when no learne
                 role: self.models.resolve(role).to_dict()
                 for role in ("primary", "heartbeat", "scheduled_task")
             },
-            "identity": self.identity.public_identity() if self.identity else None,
+            # ("identity", the protocol's public key, went with the protocol, 2026-12-16: "删掉吧".)
             # Section 75.3: the interface needs to know when to ask, and only then.
             "reauthentication_required": self.reauthentication_required,
             # Section 25, as amended: visible without opening anything.

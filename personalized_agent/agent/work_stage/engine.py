@@ -126,7 +126,7 @@ class RunEngine:
         if unit is None:
             return {"error": "its piece of work could not be made"}
         self._read_only(unit, session.get("read_also") or [])
-        said = self.work.start(unit, instruction, limits={}, packages="auto", sound=False, way="quick",
+        said = self.work.start(unit, instruction, limits={}, packages="auto", sound=False,
                                started_by=MODULE, call_task=TASK_URGENT if urgent else TASK_BACKGROUND,
                                live_key=f"work:{session['project']}", unconfined=self._unconfined(session),
                                # ITS PROJECT: its reviewer, its waits, its design loop (item 2b; reviewer.py).

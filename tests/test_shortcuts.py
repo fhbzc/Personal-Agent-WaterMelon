@@ -1,5 +1,5 @@
-"""Settings > Shortcuts: keys that work in every program - the chat bubble,
-Ctrl+Alt+C unless the user sets others - held with the system, refused and
+"""Settings > Shortcuts: keys that work in every program - the side panel,
+Ctrl+Alt+Space unless the user sets others - held with the system, refused and
 said so when another program holds them. NO DELEGATE WORK SHORTCUT ANY MORE (the
 user, 2026-11-23: "全部在chat里说就行", then "Remove them all")."""
 
@@ -93,8 +93,8 @@ class HeldTests(unittest.TestCase):
     def test_held_and_a_second_holder_refused(self) -> None:
         from personalized_agent.platform_layer.hotkeys import Shortcuts, ShortcutError
         pressed = threading.Event()
-        first = Shortcuts(_Config(shortcut_open_chat=self.COMBO),
-                          {"open_chat": pressed.set})
+        first = Shortcuts(_Config(shortcut_side_panel=self.COMBO),
+                          {"side_panel": pressed.set})
         first.start()
         self.addCleanup(first.stop)
         said = first.describe()["shortcuts"][0]
@@ -102,20 +102,20 @@ class HeldTests(unittest.TestCase):
         self.assertEqual(said["combo"], self.COMBO)
         # Another holder of the same keys - another program, as far as the
         # system is concerned - is refused, and keeps what it had.
-        config = _Config(shortcut_open_chat="")
-        second = Shortcuts(config, {"open_chat": lambda: None})
+        config = _Config(shortcut_side_panel="")
+        second = Shortcuts(config, {"side_panel": lambda: None})
         second.start()
         self.addCleanup(second.stop)
         with self.assertRaises(ShortcutError) as refused:
-            second.change("open_chat", self.COMBO)
+            second.change("side_panel", self.COMBO)
         self.assertIn("another program already uses these keys", str(refused.exception))
-        self.assertEqual(config.get("shortcut_open_chat"), "")
+        self.assertEqual(config.get("shortcut_side_panel"), "")
         # Let go, and then they can be taken.
         first.stop()
         import time
         time.sleep(0.3)
-        second.change("open_chat", self.COMBO)
-        self.assertEqual(config.get("shortcut_open_chat"), self.COMBO)
+        second.change("side_panel", self.COMBO)
+        self.assertEqual(config.get("shortcut_side_panel"), self.COMBO)
         self.assertTrue(second.describe()["shortcuts"][0]["held"])
 
     def test_keys_another_program_held_are_taken_back_when_it_lets_go(self) -> None:
@@ -124,11 +124,11 @@ class HeldTests(unittest.TestCase):
         from personalized_agent.platform_layer import hotkeys
         if sys.platform != "win32":
             self.skipTest("held with the system on Windows here")
-        first = hotkeys.Shortcuts(_Config(shortcut_open_chat=self.COMBO, **self.NONE_ELSE), {"open_chat": lambda: None})
+        first = hotkeys.Shortcuts(_Config(shortcut_side_panel=self.COMBO, **self.NONE_ELSE), {"side_panel": lambda: None})
         first.start()
         self.addCleanup(first.stop)
         pressed = threading.Event()
-        second = hotkeys.Shortcuts(_Config(shortcut_open_chat=self.COMBO, **self.NONE_ELSE), {"open_chat": pressed.set})
+        second = hotkeys.Shortcuts(_Config(shortcut_side_panel=self.COMBO, **self.NONE_ELSE), {"side_panel": pressed.set})
         with mock.patch.object(hotkeys, "RETRY_SECONDS", 0.2), \
                 self.assertLogs("personalized_agent.platform_layer.hotkeys", "INFO") as said:
             second.start()
@@ -146,14 +146,14 @@ class HeldTests(unittest.TestCase):
         self.assertIn("is held now", text)
         self.assertEqual(text.count("could not be held"), 1, "said once, not at every try")
 
-    NONE_ELSE = {"shortcut_side_panel": "", "shortcut_board_snip": "", "shortcut_screenshot": ""}
+    NONE_ELSE = {"shortcut_screenshot": ""}
 
     def test_turned_off(self) -> None:
         from personalized_agent.platform_layer.hotkeys import Shortcuts
         config = _Config()
-        shortcuts = Shortcuts(config, {"open_chat": lambda: None})
-        shortcuts.change("open_chat", "")
-        self.assertEqual(config["shortcut_open_chat"], "")
+        shortcuts = Shortcuts(config, {"side_panel": lambda: None})
+        shortcuts.change("side_panel", "")
+        self.assertEqual(config["shortcut_side_panel"], "")
         said = shortcuts.describe()["shortcuts"][0]
         self.assertFalse(said["held"])
         self.assertEqual(said["combo"], "")
@@ -179,14 +179,14 @@ class RouteTests(unittest.TestCase):
                 return self.body.get(key, default)
         routes = build_routes(self.app)
         said = routes[("GET", "/api/shortcuts")](_Req({}))
-        self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+C")
+        self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+Space")
         self.assertNotIn("selection_button", said)
         self.assertNotIn("delegate_work", [one["key"] for one in said["shortcuts"]])
-        said = routes[("POST", "/api/shortcuts")](_Req({"key": "open_chat",
+        said = routes[("POST", "/api/shortcuts")](_Req({"key": "side_panel",
                                                         "combo": "alt+ctrl+k"}))
         self.assertEqual(said["shortcuts"][0]["combo"], "Ctrl+Alt+K")
         with self.assertRaises(ApiError):
-            routes[("POST", "/api/shortcuts")](_Req({"key": "open_chat", "combo": "K"}))
+            routes[("POST", "/api/shortcuts")](_Req({"key": "side_panel", "combo": "K"}))
         with self.assertRaises(ApiError):
             routes[("POST", "/api/shortcuts")](_Req({"key": "delegate_work", "combo": "alt+ctrl+d"}))
 
@@ -198,7 +198,7 @@ class PageTests(unittest.TestCase):
         self.assertIn('data-settings-view="shortcuts"', html)
         self.assertIn('data-settings-pane="shortcuts"', html)
         js = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('"privacy", "shortcuts", "accounts", "usage"', js)
+        self.assertIn('"privacy", "shortcuts", "accounts"]', js)
         self.assertIn('api.post("/api/shortcuts"', js)
         # No quick Delegate work box, nor its shortcut (2026-11-23).
         desktop = (WEB.parents[1] / "ui" / "desktop.py").read_text(encoding="utf-8")

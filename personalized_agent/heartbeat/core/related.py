@@ -39,7 +39,7 @@ DETAIL_CHARS = 280
 
 
 def _words(text: Any) -> set:
-    from ..lessons.retrieve import COMMON_WORDS, words_of
+    from ...common.words import COMMON_WORDS, words_of
     return words_of(str(text or "")) - COMMON_WORDS
 
 

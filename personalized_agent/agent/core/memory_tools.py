@@ -102,7 +102,7 @@ def _key(text: Any) -> str:
 
 
 def _words(text: Any) -> set:
-    from ...heartbeat.lessons.retrieve import words_of
+    from ...common.words import words_of
     return words_of(text)
 
 
@@ -196,7 +196,7 @@ _CJK = re.compile(r"[぀-ヿ一-鿿가-힯]+")
 def _looked_for(query: str) -> Tuple[str, List[str], List[str]]:
     """What a message is looked through for: the words whole, each word as written (numbers, ids and
     paths too - what a summary loses), and the pairs of Chinese, Japanese or Korean characters."""
-    from ...heartbeat.lessons.retrieve import COMMON_WORDS
+    from ...common.words import COMMON_WORDS
     whole = " ".join(query.lower().split())
     pieces = [one for one in dict.fromkeys(one.strip(_EDGES) for one in whole.split()) if one]
     # A letter alone or a word on every line ("the", "was") finds everything: looked for only when it is all.

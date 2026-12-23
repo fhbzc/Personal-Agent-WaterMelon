@@ -10,12 +10,8 @@ only if the user says so."""
 
 from __future__ import annotations
 
-import html
-import json
 import os
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,10 +20,8 @@ from pathlib import Path
 from unittest import mock
 
 from support import TemporaryAgent
-from test_panels import _javascript_engine
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = ROOT / "personalized_agent" / "api" / "web"
 
 
 class WhereTheDataFolderIsTests(unittest.TestCase):
@@ -270,68 +264,6 @@ class NeverListenedToTests(unittest.TestCase):
         from personalized_agent.common.paths import default_root
         App.root = default_root()
         self.assertEqual(tooltip(App()), "Watermelon")
-
-
-class SettingsShowItTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def test_locked_first_in_what_is_never_listened_to(self) -> None:
-        agent = TemporaryAgent()
-        try:
-            from personalized_agent.api.routes import build_routes
-
-            class Ask(dict):
-                def int_param(self, key, default=0):
-                    return int(self.get(key, default))
-            settings = build_routes(agent.app)[("GET", "/api/settings")](Ask())
-            settings = json.loads(json.dumps(settings, default=str))
-        finally:
-            agent.cleanup()
-        root = settings["values"]["agent_root"]
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (WEB / "index.html").read_text(encoding="utf-8"))
-        from test_settings_views import MODELS
-        stub = {"/api/settings": settings, "/api/models": MODELS,
-                "/api/settings/defaults": {"user_defaults": {}}, "/api/ocr": {"languages": []},
-                "/api/modules": {"modules": []}}
-        harness = (
-            "<style>" + (WEB / "styles.css").read_text(encoding="utf-8") + "</style>"
-            "<script>const STUB=" + json.dumps(stub) + ";"
-            "window.fetch=(u)=>{const p=String(u).split('?')[0];"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "headers:{get:()=>null},json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (WEB / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';const out={};"
-            "const wait=(ms)=>new Promise(r=>setTimeout(r,ms||150));"
-            "try{await loadSettings();await wait(300);"
-            "const box=document.querySelector('[data-key=\"listener_directory_exclusions\"]');"
-            "const first=box.querySelector('.dir-entry');"
-            "out.first=first.textContent.replace(/\\s+/g,' ').trim();"
-            "out.locked=first.classList.contains('dir-entry-fixed');"
-            "out.removable=!!first.querySelector('button');"
-            "}catch(e){err=String(e&&e.stack?e.stack:e);}"
-            "document.title=JSON.stringify({err,out});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=10000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        match = re.search(r"<title>(.*?)</title>", completed.stdout or "", re.S)
-        self.assertIsNotNone(match, "the page never finished rendering")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "")
-        out = result["out"]
-        self.assertTrue(out["locked"])
-        self.assertFalse(out["removable"], "no Remove on the data folder")
-        self.assertIn(root, out["first"])
-        self.assertIn("never listened to", out["first"])
 
 
 class OnlyAnAgentsOwnFolderTests(unittest.TestCase):

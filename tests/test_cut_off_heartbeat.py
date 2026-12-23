@@ -10,17 +10,14 @@ again the same way. Everything here is made up.
 from __future__ import annotations
 
 import json
-import re
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from types import SimpleNamespace
 
 from support import TemporaryAgent
 
 from personalized_agent.common.events.models import ListenerEvent, utcnow
 from personalized_agent.heartbeat.core import heartbeat as beat
-from personalized_agent.heartbeat.core import triggers
-from personalized_agent.heartbeat.states import task_projects as tp
 
 #: The ways an answer is not whole: cut by the model's word, cut mid-JSON, empty, not JSON.
 NOT_WHOLE = {
@@ -30,16 +27,8 @@ NOT_WHOLE = {
     "not JSON": ("I could not decide what the user was doing.", "end_turn"),
 }
 
-# THE NOTIFICATIONS STEP IS NOT RUN ANY MORE (the user, 2026-12-03: "你直接切换" - agent/things/notices.py): its code is
-# kept to go back to, and tested here as it would run - the pause lifted while these tests run.
-def setUpModule() -> None:
-    global _PAUSED_BEFORE
-    _PAUSED_BEFORE = beat.PAUSED_STEPS
-    beat.PAUSED_STEPS = tuple(one for one in beat.PAUSED_STEPS if one != "step_notify")
-
-
-def tearDownModule() -> None:
-    beat.PAUSED_STEPS = _PAUSED_BEFORE
+# (THE NOTIFICATIONS STEP and the instant triggers, and their tests here, deleted - the user, 2026-12-15:
+# "step_notify的代码你也可以检查一下，应该也是不用的，可以删了".)
 
 
 def _reply(text, stop="end_turn"):
@@ -158,33 +147,6 @@ class StepOneRecordsAFailedStretchAndMovesPastItTests(unittest.TestCase):
         self.assertTrue(self._moved())
 
 
-class ReadLateAfterTheNotifyStepTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.beat = self.app.heartbeat
-
-    def _run(self, notify):
-        self.app.config.set(beat.READ_LATE, ["state_orchard"], internal=True)
-        self.beat.models = _Models({"heartbeat:step_notify": notify})
-        return self.beat.run_once(trigger="manual_debug")
-
-    def test_a_failed_step_lets_them_go_and_says_which(self) -> None:
-        for name, said in NOT_WHOLE.items():
-            with self.subTest(name):
-                report = self._run((said[0].replace("states", "notifications"), said[1]))
-                self.assertEqual(self.app.config.get(beat.READ_LATE, None), [])
-                self.assertEqual(report["read_late_failed"]["ids"], ["state_orchard"])
-                self.assertTrue(report["read_late_failed"]["why"])
-
-    def test_a_whole_answer_clears_them_and_no_failure_is_said(self) -> None:
-        report = self._run(('{"notifications": []}', "end_turn"))
-        self.assertEqual(self.app.config.get(beat.READ_LATE, None), [])
-        self.assertNotIn("read_late_failed", report)
-
-
 class AStepNotAnsweredWholeIsAskedAgainInHalvesTests(unittest.TestCase):
     """The user, 2026-11-07: "失败之后分段问重做, 如果还解决不了的标为失败" - asked again shorter,
     once; what is still not whole is the failed part."""
@@ -222,9 +184,8 @@ class AStepNotAnsweredWholeIsAskedAgainInHalvesTests(unittest.TestCase):
             return second_half
         return answer
 
-    def _run(self, step_one, notify=('{"notifications": []}', "end_turn")):
-        self.beat.models = _Models({"heartbeat:step_state": step_one,
-                                    "heartbeat:step_notify": notify},
+    def _run(self, step_one):
+        self.beat.models = _Models({"heartbeat:step_state": step_one},
                                    default=('{}', "end_turn"))
         return self.beat.run_once(trigger="manual_debug")
 
@@ -267,38 +228,6 @@ class AStepNotAnsweredWholeIsAskedAgainInHalvesTests(unittest.TestCase):
         self.assertEqual(len(self._asked("heartbeat:step_state")), 3)
         self.assertNotIn("states_written", report)
         self.assertTrue(report["states_failed"]["why"])
-
-    def test_the_notifications_step_is_asked_again_in_halves(self) -> None:
-        two = (json.dumps({"states": [{"title": "Barn ledger", "detail": "d"},
-                                      {"title": "Orchard survey", "detail": "d"}]}), "end_turn")
-
-        def notify(request):
-            # The states it was given, not the line saying what the steps before wrote.
-            text = self._said(request)
-            # (written before it is asked, 2026-12-01: each by its id, marked as this round's)
-            barn, orchard = "just now)  Barn ledger" in text, "just now)  Orchard survey" in text
-            if barn and orchard:
-                return ('{"notifications": [{"title": "Feed', "max_tokens")
-            if barn:
-                return ('{"notifications": [{"title": "Feed the goats"}]}', "end_turn")
-            return ('{"notifications": []}', "end_turn")
-
-        self.beat.models = _Models({"heartbeat:step_state": lambda request: two,
-                                    "heartbeat:step_notify": notify},
-                                   default=('{}', "end_turn"))
-        report = self.beat.run_once(trigger="manual_debug")
-        asked = self._asked("heartbeat:step_notify")
-        self.assertEqual(len(asked), 3, "the whole, then each half")
-        self.assertIn("Feed the goats", asked[2], "the second half is told what the first scheduled")
-        self.assertNotIn("not_taken", next(one for one in report["steps"]
-                                           if one["id"] == "step_notify") or {})
-        self.assertFalse(any(one.get("step") == "step_notify" for one in report.get("failed") or []))
-
-    def test_the_read_late_id_is_read_from_its_line(self) -> None:
-        self.assertEqual(beat._read_late_id("[state_orchard] Mon 2 Nov .. open  Orchard"),
-                         "state_orchard")
-        self.assertEqual(beat._read_late_id("no id here"), "")
-
 
 class TheSameNotificationCheckTests(unittest.TestCase):
 
@@ -343,182 +272,13 @@ class TheSameNotificationCheckTests(unittest.TestCase):
         self.assertEqual(check["asked_again"]["alike"], ["task_1"])
 
 
-# -- 2. the triggers -------------------------------------------------------------------------
+# -- 2. the triggers - deleted with them, 2026-12-15 ------------------------------------------
 
-class _Front:
-    def __init__(self, title, text):
-        self.title, self.text = title, text
-
-
-class ATriggerNotAnsweredIsRecordedAsFailedTests(unittest.TestCase):
-    TITLE = "Orchard survey - Mail"
-    TEXT = "Ada Marlow - Invitation: orchard walk Mon 2:00 PM Yes No Maybe invite.ics"
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.watch = triggers.Triggers(heartbeat=self.app.heartbeat, bus=None,
-                                       front=lambda: _Front(self.TITLE, self.TEXT))
-
-    def _event(self, text):
-        return {"application": "firefox.exe",
-                "data": {"window_title": self.TITLE, "text": text, "handle": 0}}
-
-    def _settled(self):
-        self.watch.heard("listener.screen.text", self._event("opened"))
-        self.watch.heard("listener.screen.text", self._event(self.TEXT))
-        key = next(iter(self.watch._due))
-        return self.watch._ready(now=self.watch._due[key]["at"])[0]
-
-    def test_an_answer_not_whole_applies_nothing_says_so_and_is_not_asked_again(self) -> None:
-        for name, said in NOT_WHOLE.items():
-            with self.subTest(name):
-                self.watch._seen.clear()
-                self.watch._known.clear()
-                self.watch._looked.clear()
-                one = self._settled()
-                self.app.heartbeat.models = _Models({"heartbeat_trigger": said})
-                report = self.watch.run(one["rule"], one["window"], one["application"],
-                                        fresh=one["fresh"])
-                self.assertTrue(report["failed"])
-                self.assertTrue(report["not_taken"])
-                self.assertNotIn("notifications_scheduled", report)
-                self.assertTrue(self.watch.history[0]["not_taken"])
-                # The same lines, shown again: the same question is not asked again.
-                self.watch.heard("listener.screen.text", self._event(self.TEXT))
-                self.assertEqual(self.watch._due, {})
-
-
-# -- 3. the notification lessons ---------------------------------------------------------------
-
-class ALessonAnswerNotWholeIsRecordedAsFailedTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        from personalized_agent.heartbeat.core.calendar_nature import CalendarNature
-
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.models = _Models()
-        self.keeper = CalendarNature(self.app.db, models=self.models, config=self.app.config)
-
-    def _record(self):
-        self.keeper.record("delete", {"id": "task_orchard", "title": "Orchard walk with Ada Marlow",
-                                      "description": "Monday at two."})
-        self.keeper.wait()
-
-    def _rows(self):
-        return [dict(row) for row in self.app.db.query(
-            "SELECT reasoned_at, why, lesson FROM calendar_actions")]
-
-    def test_failed_moved_past_and_no_lesson_changed(self) -> None:
-        from personalized_agent.heartbeat.core.calendar_nature import FAILED_WHY
-
-        for name, said in NOT_WHOLE.items():
-            with self.subTest(name):
-                self.app.db.execute("DELETE FROM calendar_actions")
-                self.models.answers["notification_lessons"] = (
-                    said[0].replace("states", "why"), said[1])
-                asked = len(self.models.asked)
-                self._record()
-                row, = self._rows()
-                self.assertTrue(row["reasoned_at"], "moved past")
-                self.assertTrue(row["why"].startswith(FAILED_WHY))
-                self.assertFalse(row["lesson"])
-                self.assertEqual(self.keeper.lessons(), [])
-                self.assertEqual(len(self.models.asked), asked + 1, "asked once")
-
-    def test_a_whole_answer_is_reasoned(self) -> None:
-        self.models.answers["notification_lessons"] = (
-            json.dumps({"why": "They walk the orchard alone.", "changes": []}), "end_turn")
-        self._record()
-        row, = self._rows()
-        self.assertEqual(row["why"], "They walk the orchard alone.")
-
+# -- 3. the notification lessons - deleted with the lessons engine, 2026-12-21 ----------------
 
 # -- 4. the state heartbeat ----------------------------------------------------------------------
 
 # -- 5. the plan of what is left -------------------------------------------------------------------
-
-# -- 6. the tasks and projects of a run --------------------------------------------------------------
-
-def _rows_in(prompt):
-    return re.findall(r"^(s\d+)\|", prompt, re.M)
-
-
-class _Embed:
-    def embed(self, texts, while_ok=None):
-        return [[1.0, 0.0] if "orchard" in text.lower() else [0.0, 1.0] for text in texts]
-
-    def loaded(self):
-        import contextlib
-        return contextlib.nullcontext()
-
-
-class ACutBatchOfCopiesIsAskedInHalvesTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.addCleanup(self.agent.cleanup)
-        self.app = self.agent.app
-        self.app.config.set("display_language", "zh")
-        at = datetime.now(timezone.utc).isoformat()
-        for n, title in enumerate(("果园调查", "梅子果酱", "修剪苹果树")):
-            self.app.db.execute(
-                "INSERT INTO state_tasks (id, number, members, scope, described, created_at, "
-                "updated_at) VALUES (?, ?, '[]', 'live', ?, ?, ?)",
-                (f"t{n}", n + 1, json.dumps({"title": title}, ensure_ascii=False), at, at))
-        self.sizes = []
-
-    def _models(self, most):
-        test = self
-
-        def answer(request):
-            said = json.loads(request.messages[0]["content"])
-            test.sizes.append(len(said["items"]))
-            if len(said["items"]) > most:
-                return ('{"items": [{"id": "state_tasks:t0", "fields": {"title": "Orch',
-                        "max_tokens")
-            return (json.dumps({"items": [{"id": one["id"], "fields": {
-                k: f"EN {k}" for k in one["fields"]}} for one in said["items"]]}), "end_turn")
-
-        return _Models(default=answer)
-
-    def _english(self):
-        return [json.loads(row["described"]).get("in_english", {}).get("title")
-                for row in self.app.db.query("SELECT described FROM state_tasks ORDER BY id")]
-
-    def test_halved_until_answered_whole(self) -> None:
-        from personalized_agent.heartbeat.states import english_copies
-
-        done = english_copies.fill(self.app.db, self._models(1), self.app.config)
-        self.assertEqual(self.sizes, [3, 1, 2, 1, 1])
-        self.assertEqual(done["filled"], 3)
-        self.assertEqual(done["calls"], 5)
-        self.assertEqual(self._english(), ["EN title"] * 3)
-
-    def test_cut_at_one_row_it_is_recorded_failed_and_moved_past(self) -> None:
-        from personalized_agent.heartbeat.states import english_copies
-
-        done = english_copies.fill(self.app.db, self._models(0), self.app.config)
-        self.assertEqual(done["filled"], 0)
-        self.assertTrue(done["not_taken"])
-        self.assertEqual(self._english(), [None] * 3)
-        said = json.loads(self.app.db.query_one(
-            "SELECT described FROM state_tasks WHERE id = 't0'")["described"])
-        self.assertIn("title", said["in_english"]["_failed"])
-        self.assertTrue(said["in_english"]["_why_failed"])
-        self.sizes.clear()
-        english_copies.fill(self.app.db, self._models(9), self.app.config)
-        self.assertEqual(self.sizes, [], "not asked again the same way")
-        # Its words changed: a new question, asked.
-        said["title"] = "果园调查（第二轮）"
-        self.app.db.execute("UPDATE state_tasks SET described = ? WHERE id = 't0'",
-                            (json.dumps(said, ensure_ascii=False),))
-        english_copies.fill(self.app.db, self._models(9), self.app.config)
-        self.assertEqual(self.sizes, [1])
-
 
 if __name__ == "__main__":
     unittest.main()

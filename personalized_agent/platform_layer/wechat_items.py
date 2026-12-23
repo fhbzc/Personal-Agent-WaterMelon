@@ -119,6 +119,21 @@ def _bubble_in(fill: Any, region: Sequence[int], low: int, high: int) -> Optiona
     return (first + left, upper + top, last + left, lower + top, colour)
 
 
+def _fill_top(fill: Any, region: Sequence[int], box: Sequence[int]) -> int:
+    """Where a bubble's own fill begins: the first row across it nearly all filled. Above it, in a group, the
+    sender's name - grey words on the background, which `_block` takes in with the bubble (measured on the user's
+    machine, 2026-12-22: dark mode, the name 25 px above the fill, inside the message's item)."""
+    import numpy as np
+    _rgb, mask = fill
+    left, top = region[0], region[1]
+    a, b, c, d = (int(v) for v in box)
+    rows = mask[max(0, b - top):max(0, d - top), max(0, a - left):max(0, c - left)]
+    if not rows.size:
+        return b
+    full = np.where(rows.mean(axis=1) >= .9)[0]
+    return b + int(full[0]) if full.size else b
+
+
 def _steady_avatar(picture: Any, box: Sequence[int]) -> Optional[str]:
     """RECORDED ONLY, to be compared (the user, 2026-11-05: "先只记录、不改变分组"; scripts/
     wechat_avatar_compare.py). `_avatar`'s fingerprint is 8 bits off for one pixel of shift, and
@@ -289,8 +304,23 @@ def parse_wechat_items(image: Any, chat: Sequence[float], items: List[Dict[str, 
                 result["peer_avatar_steady"] = _steady_avatar(picture, box_now) if box_now else None
         if role == "self" and self_avatar:
             result["self_avatar"] = result["self_avatar"] or self_avatar
+        said_by: Dict[str, Any] = {}
+        if role == "other":
+            # WHO SAID IT, IN A GROUP (the user, 2026-12-22: "好的" - to reading the name above each bubble, and to
+            # telling people apart by their avatars where it cannot be read): the avatar's two fingerprints, and
+            # where the name's line is - in the window's own pixels - for `wechat_names` to read.
+            edge = _edge_box(fill, region, int(low), int(high), "left", extent, background) if other_avatar else None
+            said_by = {"sender_avatar": other_avatar,
+                       "sender_avatar_steady": _steady_avatar(picture, edge) if edge and y >= top else None}
+            if inside and y >= top:
+                upper, lower = int(low), _fill_top(fill, region, box) - 2
+                if lower - upper >= 8:
+                    x0 = box[0] - 4
+                    x1 = min(right, box[0] + .6 * list_width)
+                    said_by["name_box"] = [round(x0 / scale), round(upper / scale),
+                                           round((x1 - x0) / scale), round((lower - upper) / scale)]
         a, b, c, d = box
-        result["messages"].append({
+        result["messages"].append({**said_by,
             "text": text[:16000], "sender_role": role, "sender_basis": basis,
             "attribution_status": "inferred_from_ui" if role != "unknown" else "unresolved",
             "content_status": "visible_chat_bubble", "message_time": None,

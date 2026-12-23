@@ -65,14 +65,21 @@ TASK_PROMOTE = "chat_steps_promote"     # the old promotion call (gone 2026-11-2
 
 #: THE STEPS IT WRITES TO (common/step_notes.py STEPS), and each project's own ("project" with its id). Not the main
 #: chat's own: what the chat itself should remember the answering agent keeps in its memory (agent/memory_files.py).
-STEPS_WRITTEN = ("work_scheduler", "notification_model", "society_checker", "heads_up", "recommendation", "scam",
+STEPS_WRITTEN = ("work_scheduler", "notification_model", "society_checker",
+                 # WHEN THE AGENT SPEAKS UP OF ITSELF - the minute's glance (the user, 2026-12-15: one md for the small
+                 # model, in the heads-up's, the recommendations' and the scam check's place).
+                 "glance",
                  "work",
                  # v4-light (the user, 2026-11-25: "chat可以改每个md"): every step's md - the main chat's own too
                  # ("这个chat保存，然后chat用呀": app._more_context gives it every answer but a message's thread's).
-                 "heartbeat_notify", "people", "hanging", "main_chat",
+                 # (The notifications step's, "heartbeat_notify", went with that step, 2026-12-15.)
+                 "people", "hanging", "main_chat",
                  # THE CONNECTIONS STEP'S GROUPING, AND ASKING PEOPLE (the user, 2026-12-04: "chat也会改") - each md
                  # managed by the agent, what it judges worth keeping (not only the user's words).
-                 "connections", "asking")
+                 "connections", "asking",
+                 # THE CHATS THE AGENT STARTS (the user, 2026-12-14): what they bring up and how - the user's own
+                 # rules; what the agent keeps of its own for them is its chat notes (heartbeat/judgment/chat_notes.py).
+                 "agent_chat")
 PROJECT = "project"
 LEVELS = ("item", "history", "md")
 #: A REDO the user asked for (`redo` on an item): the class its word sets - the to-do back for a work session.
@@ -400,6 +407,47 @@ class ChatWrites:
                                                         "why": {"type": "string"}},
                        "required": ["new", "why"]}), edit),
         ]
+
+    # -- THE NOTES OF THE CHATS THE AGENT STARTS, WRITTEN BY THE MAIN CHAT TOO (the user, 2026-12-16: "这些.md chat也可以
+    # 改（所以用户可以和chat说相关的东西让他直接改)") - their own tools (heartbeat/judgment/chat_notes.py `tools_of`),
+    # named for the main chat; every version before kept as the notes keep it; what was changed said under the answer.
+    #: The main chat's names of them.
+    CHAT_NOTES_TOOLS = {"notes_read": "chat_notes_read", "notes_write": "chat_notes_write",
+                        "notes_set_aside": "chat_notes_set_aside"}
+
+    def chat_notes_tools(self, notes: Callable[[], Any]) -> List[Tuple[Any, Callable[[Dict[str, Any]], Any]]]:
+        """chat_notes_read (a note whole, or - no name - their index), chat_notes_write, chat_notes_set_aside. `notes`:
+        the notes (ChatNotes), had each time."""
+        from dataclasses import replace
+        from ..heartbeat.judgment.chat_notes import tools_of
+        head = ("THE NOTES OF THE CHATS THE AGENT STARTS ITSELF in the side panel (what to bring up, what interests the "
+                "user, what finds are worth bringing them, how to talk to them) - read before each of those chats. ")
+        out: List[Tuple[Any, Callable[[Dict[str, Any]], Any]]] = []
+        for spec, _runs in tools_of(notes()):
+            name = self.CHAT_NOTES_TOOLS[spec.name]
+
+            def runs(args: Dict[str, Any], own: str = spec.name) -> Any:
+                args = dict(args or {})
+                here = str(args.pop("_here", "") or "")
+                kept = notes()
+                if own == "notes_read" and not str(args.get("name") or "").strip():
+                    return {"index": kept.index() or "(no notes yet)"}
+                done = next(run for spec_, run in tools_of(kept) if spec_.name == own)(args)
+                changed = (done.get("kept") or done.get("name") or done.get("aside")) \
+                    if isinstance(done, dict) and not done.get("error") and own != "notes_read" else ""
+                if changed:
+                    line = self._say("Updated {0}", f"agent_chat notes/{changed}.md")
+                    with self._lock:
+                        lines = self._written.setdefault(here, [])
+                        if line not in lines:
+                            lines.append(line)
+                return done
+            description = head + spec.description + (" No name: their index." if spec.name == "notes_read" else "")
+            schema = spec.input_schema
+            if spec.name == "notes_read":
+                schema = {**schema, "required": []}
+            out.append((replace(spec, name=name, description=description, input_schema=schema), runs))
+        return out
 
     def written(self, conversation_id: str) -> List[str]:
         """What the main chat changed in this conversation since it was last asked - each line once - and forgotten."""

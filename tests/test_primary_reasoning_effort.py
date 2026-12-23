@@ -120,6 +120,8 @@ class PrimaryReasoningEffortTests(unittest.TestCase):
             self.assertIsNone(invoke.call_args.args[0].reasoning_effort)
         self.app.config.set("primary_provider", "offline")
         self.app.config.set("primary_model", "offline-1")
+        # No model on the list - the stand-in answers (the user, 2026-12-16), given no effort either.
+        self.app.config.set("model_fallback_enabled", False)
         self.app.models.check_availability = lambda role="primary": ModelAvailability(True)
         offline = self.app.models.provider("offline")
         with patch.object(offline, "invoke", return_value=ModelResponse()) as invoke:

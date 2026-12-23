@@ -476,9 +476,10 @@ class FetchedOutsideTests(_WithTools):
     def test_the_tools_open_only_an_address_that_exists(self) -> None:
         for tool in ("download", "git_fetch"):
             with self.subTest(tool=tool):
-                # Made up with a query: refused before anything is sent.
-                said = self.tools.call(tool, {"url": "https://made-up.example/x?k=1"})
-                self.assertIn("query", said["error"])
+                # Made up, carrying what is secret: refused before anything is sent (a made-up address's query
+                # is checked as its path, for secrets only - the user, 2026-12-21).
+                said = self.tools.call(tool, {"url": "https://made-up.example/x?to=rain@example.com"})
+                self.assertIn("secret", said["error"])
         self.tools.know_addresses("see https://github.example/me/repo", "web",
                                   "github.example")
         with mock.patch.object(fetching, "git_clone",

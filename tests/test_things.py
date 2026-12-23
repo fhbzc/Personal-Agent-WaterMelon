@@ -383,9 +383,17 @@ class WhatCameReachesItsWaitTests(_Base):
 
         def first(request):
             self.assertIn(release["id"], request.messages[0]["content"], "listed to it - no search asked")
-            return json.dumps({"items": [{"item": news, "thing": release["id"]}], "things": []})
+            # NUMBERED, AS CODE GAVE IT (the user, 2026-12-16: "就直接都让模型标注"): its "used" can name it.
+            self.assertIn(f"(r1) [{release['id']}]", request.messages[0]["content"])
+            self.assertIn("What code gave you - the candidate things", request.system)
+            return json.dumps({"items": [{"item": news, "thing": release["id"]}], "things": [
+                {"thing": release["id"], "status": "open", "class": "session", "why": "approved", "used": ["r1"]}]})
         self.answer(first)
         self.step.classify()
+        logged = self.app.db.query_one("SELECT args FROM search_log WHERE place = 'work_step' AND tool = 'heuristic'")
+        self.assertEqual(json.loads(logged["args"])["place"], "work_step_candidates")
+        used = self.app.db.query_one("SELECT entities FROM used_entities WHERE place = 'work_step'")
+        self.assertIn(release["id"], used["entities"])
 
     def test_a_waiting_thing_the_work_step_opens_is_its_waits_arrival(self) -> None:
         thing = self.things.add("Publish the harbour extension 0.0.12", type_="release", status="waiting",

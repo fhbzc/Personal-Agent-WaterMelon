@@ -3,9 +3,9 @@
 ITS INPUTS:
   - the work stage's HAND-OFF QUEUE (agent/work_stage/handoff.py): its deliverable reports and the to-dos it handed
     straight over - and any kind it may add later ("not_done"), shown to the model as it is;
-  - THE HEARTBEAT'S "OTHERS" (section 26): a notification step 3 or an instant trigger proposed that is linked to no
-    task (`heartbeat_candidate`) - handed here AT ONCE instead of being put on the calendar; one linked to a task
-    stays a timed reminder. The Society checker's urgent ones come the same way (section 31, item 5: `others`);
+  - "OTHERS" (section 26), handed here AT ONCE: the Society checker's urgent ones (section 31, item 5: `others`). (The
+    heartbeat's notifications step and instant triggers that handed theirs, `heartbeat_candidate`, were deleted - the
+    user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了".);
   - as CONTEXT ONLY: the timed reminders around now, the notices told lately, what waits for the next report, the
     projects' pictures, its own md and history doc (common/step_notes.py "notification_model", `context(now)`).
 
@@ -28,18 +28,16 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ...common import card_replies as _card_replies
-from ...common.words import words as words_of
 from .asks import DoneAsks
 from . import context as _context
 from .decide import Decider, fallback
-from .outlet import Outlet, _PLAIN, things_of
+from .outlet import Outlet, things_of
 from . import report as _report
 from .store import DECISIONS, HELD, QUEUE, SENT, STATE, NotifyStore, moment, new_id
 
@@ -60,12 +58,19 @@ OLDEST_DAYS = 3
 UNANSWERED_KINDS = frozenset(("unconfirmed", "set_aside", "let_go_unanswered"))
 #: A recommendation kept for the report (heartbeat/judgment/look.py RECOMMENDATION_KEPT).
 RECOMMENDATION_KEPT = "recommendation_kept"
+#: "DONE BY YOUR AGENT" IS WHAT IT DID OF ITSELF (the user, 2026-12-14: "done by agent有很多事情都不应该在report里，比如我用
+#: chat里的work做的好像也在里面" - the split agreed the same day). Its own bookkeeping - a check set or done, an agenda item
+#: cleared, a reminder put on or changed, a to-do seen done - goes in no report (kept in `agent_did` as before).
+INTERNAL_KINDS = frozenset(("check_set", "check_done", "cleared", "notifications_scheduled", "notifications_updated",
+                            "agenda_seen_done"))
+#: A reader of the extension that stopped reading, an account kept, taken off or used: "System and accounts".
+SYSTEM_KINDS = frozenset(("site_reader", "account_used", "account_added", "account_removed"))
+#: A work the user gave - in the chat, or a routine of theirs: "What you asked for", one line each.
+ASKED_SOURCES = frozenset(("chat", "routine"))
 #: The timed reminders shown as context: from so long ago to so far ahead.
 REMINDERS_BACK_HOURS, REMINDERS_AHEAD_HOURS = 24, 72
 #: What was told lately, shown as context.
 EARLIER_HOURS = 48
-#: A heartbeat candidate is linked to a task when it shares this many rare words, this heavy, with one.
-LINK_LEAST_SHARED, LINK_LEAST_WEIGHT, LINK_FEW_DOCS = 2, 2.5, 30
 
 
 def _clip(value: Any, most: int) -> str:
@@ -85,7 +90,6 @@ class NotificationModel:
                  did_since: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
                  seen_since: Optional[Callable[[datetime], Dict[str, List[str]]]] = None,
                  open_url: Optional[Callable[[str], bool]] = None,
-                 tasks: Optional[Callable[[], List[Dict[str, Any]]]] = None,
                  words: Optional[Callable[..., str]] = None, language: Optional[Callable[[], str]] = None,
                  clock: Optional[Callable[[], datetime]] = None) -> None:
         self.config, self.models, self.notes = config, models, notes
@@ -94,7 +98,7 @@ class NotificationModel:
         self.not_busy = not_busy or (lambda: True)
         self.user_now = user_now
         self.waiting_for_user, self.did_since = waiting_for_user, did_since
-        self.open_url, self.tasks = open_url, tasks
+        self.open_url = open_url
         self.words = words or (lambda text, *values: text.format(*values))
         self.language = language or (lambda: "en")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -308,72 +312,8 @@ class NotificationModel:
         self.wake()
         return record
 
-    def heartbeat_candidate(self, candidate: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """A NOTIFICATION STEP 3 OR A TRIGGER PROPOSED (heartbeat/core/heartbeat.py `_add_notifications`): linked to a
-        task - None, it stays a timed reminder; linked to none - taken here as an "other", its record. Not
-        while it is not running (`taking`): then it stays timed."""
-        if not self.taking:
-            return None
-        words = f"{candidate.get('title') or ''}\n{candidate.get('message') or ''}"
-        link = self.linked_task(words)
-        if link is not None:
-            log.info("a heartbeat notification stays timed - it is about %s: %s", link.get("title"),
-                     _clip(candidate.get("title"), 80))
-            return None
-        schedule = candidate.get("schedule") if isinstance(candidate.get("schedule"), dict) else {}
-        return self.others(candidate.get("source") or "the heartbeat's notifications step",
-                           str(candidate.get("title") or ""), str(candidate.get("message") or ""),
-                           why=str(candidate.get("why") or ""), when=str(schedule.get("scheduled_at") or ""),
-                           schedule=schedule, kind=candidate.get("kind") or "", place=candidate.get("place") or "",
-                           time=candidate.get("time") or {})
-
-    def linked_task(self, text: str) -> Optional[Dict[str, Any]]:
-        """THE TASK A CANDIDATE IS ABOUT, BY ITS WORDS (code, free): the work projects' pictures - their titles, one
-        lines, to-dos and what is linked under them - and the state heartbeat's latest tasks. Linked when it shares
-        LINK_LEAST_SHARED words with one, weighing LINK_LEAST_WEIGHT (a rare word weighs much, one on every line
-        nothing)."""
-        docs: List[Dict[str, Any]] = []
-        if self.pictures is not None:
-            try:
-                for project in self.pictures.projects():
-                    if project.get("joined_into"):
-                        continue
-                    structured = (self.pictures.picture(project["id"]) or {}).get("structured") or {}
-                    docs.append({"project": project["id"], "title": project.get("title") or "",
-                                 "text": f"{project.get('title') or ''} {structured.get('one_line') or ''}"})
-                    for one in (structured.get("todos") or []) + (structured.get("linked") or []):
-                        if isinstance(one, dict) and one.get("text"):
-                            docs.append({"project": project["id"], "title": project.get("title") or "",
-                                         "todo": str(one.get("id") or ""), "text": str(one["text"])})
-            except Exception:
-                log.debug("the pictures could not be read to link a candidate", exc_info=True)
-        if callable(self.tasks):
-            try:
-                for one in self.tasks() or []:
-                    docs.append({"project": str(one.get("project_id") or ""), "title": str(one.get("title") or ""),
-                                 "task": str(one.get("id") or ""), "text": str(one.get("title") or "")})
-            except Exception:
-                log.debug("the tasks could not be read to link a candidate", exc_info=True)
-        asked = {one for one in words_of(str(text or "").lower()) if one not in _PLAIN and len(one) > 1}
-        if not docs or not asked:
-            return None
-        worded = [{one for one in words_of(doc["text"].lower()) if one not in _PLAIN and len(one) > 1} for doc in docs]
-        seen: Dict[str, int] = {}
-        for words in worded:
-            for word in words:
-                seen[word] = seen.get(word, 0) + 1
-        total = len(worded)
-        best, best_weight = None, 0.0
-        for doc, words in zip(docs, worded):
-            shared = asked & words
-            if len(shared) < LINK_LEAST_SHARED:
-                continue
-            weight = sum(math.log((total + 1) / seen[word]) for word in shared)
-            # Among few texts how rare a word is says little: sharing three is enough (as heartbeat/core/related.py).
-            linked = weight >= LINK_LEAST_WEIGHT or (total < LINK_FEW_DOCS and len(shared) >= 3)
-            if linked and weight > best_weight:
-                best, best_weight = dict(doc, weight=round(weight, 2)), weight
-        return best
+    # (`heartbeat_candidate` and `linked_task`, for what the heartbeat's notifications step and the instant triggers
+    # proposed, went with them - the user, 2026-12-15.)
 
     # == THE BATCH ====================================================================================================
     def pending(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -624,9 +564,9 @@ class NotificationModel:
                 "panel": decided.get("panel") is not False,     # its Open for the work, or its words alone
                 "made": entry.get("made") or [], "run": entry.get("run") or "", "left": entry.get("left") or [],
                 "asks_user": bool(entry.get("asks_user")), "deadline": entry.get("deadline") or {},
-                # ITS OWN QUICK REPLIES, AS THE MODEL WROTE THEM, AND THE QUESTION WAITING IT IS ABOUT (outlet.py
-                # `quick_of`; the user, 2026-11-24: "这个快速回复也不对").
-                "replies": decided.get("replies"), "question": decided.get("question") or "",
+                # THE QUESTION WAITING IT IS ABOUT, ITS ANSWERS ON THE CARD (outlet.py `quick_of`; the user, 2026-11-24:
+                # "这个快速回复也不对") - no words-only replies of the model's (2026-12-13).
+                "question": decided.get("question") or "",
                 # WHAT IT ASKS OF THE USER, ITS CATEGORY (common/notifications.py; 2026-11-29, no "Other"): the model's
                 # word, else the entry's own - asking them, done, or how it goes.
                 "work_kind": decided.get("kind") or ("needs_you" if entry.get("asks_user") or entry.get("needs_user")
@@ -1070,13 +1010,14 @@ class NotificationModel:
                 out["waits"].append(dict(line, why=self.words("Left for you: {0}", "; ".join(left))
                                          if left else entry.get("status")))
             if entry.get("status") != "needs the user":
-                out["done"].append(line)
+                # A WORK THE USER GAVE (ASKED_SOURCES): its own section, one line - not "done by your agent".
+                (out["asked"] if str(entry.get("source") or "") in ASKED_SOURCES else out["done"]).append(line)
         quiet: List[Dict[str, Any]] = []
         if callable(self.did_since):
             try:
                 for one in self.did_since(since) or []:
                     line = {"title": one.get("title"), "text": one.get("detail") or "", "at": one.get("at"),
-                            # where it came from (heartbeat, project_round ...) - not a project: its project
+                            # where it came from (heartbeat, a work ...) - not a project: its project
                             # found from its words, if one is named there (`_projected`)
                             "why": one.get("why") or "", "project": "", "source": one.get("source") or ""}
                     # WHAT WAS ASKED AND NEVER ANSWERED, SAID ONCE WHERE IT BELONGS (the user, 2026-12-03: "在下一次报告里
@@ -1085,7 +1026,11 @@ class NotificationModel:
                         # A RECOMMENDATION THE USER HAD MOVED ON FROM (heartbeat/judgment/look.py): its own section.
                         out["recommended"].append(dict(line, url=one.get("ref") or ""))
                         continue
-                    (quiet if one.get("kind") in UNANSWERED_KINDS else out["done"]).append(line)
+                    kind = one.get("kind")
+                    if kind in INTERNAL_KINDS:
+                        continue
+                    (quiet if kind in UNANSWERED_KINDS else out["system"] if kind in SYSTEM_KINDS
+                     else out["done"]).append(line)
             except Exception:
                 log.warning("what the agent did could not be read for the report", exc_info=True)
         # TOLD SINCE THE LAST ONE.

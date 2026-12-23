@@ -175,18 +175,16 @@ class TheQueueTests(unittest.TestCase):
         ran = []
         budget = _Recorder()
         queue = ResumeQueue(budget, {name: (lambda held, name=name: ran.append((name, sorted(held))) or {})
-                                     for name in ("state_heartbeat", "work_stage", "play_world", "learning")})
+                                     for name in ("work_stage", "play_world", "learning")})
         queue.threaded = False
         queued = queue.resumed(_held("play_world_grow", "play_world_room:grown", "work_session", "work_small_batch",
-                                     "state_heartbeat", "learning_read", "lessons_work", "heartbeat:step_state",
+                                     "learning_read", "lessons_work", "heartbeat:step_state",
                                      "judgment_look", "work_quality_check", "newspaper"))
-        self.assertEqual(queued, ["state_heartbeat", "work_stage", "learning", "play_world"])
-        self.assertEqual(ran, [("state_heartbeat", ["state_heartbeat"]),
-                               ("work_stage", ["work_session", "work_small_batch"]),
+        self.assertEqual(queued, ["work_stage", "learning", "play_world"])
+        self.assertEqual(ran, [("work_stage", ["work_session", "work_small_batch"]),
                                ("learning", ["learning_read", "lessons_work"]),
                                ("play_world", ["play_world_grow", "play_world_room:grown"])])
-        self.assertEqual(budget.names, [["State heartbeat", "Work sessions", "Learning from your work and feedback",
-                                         "Play"]])
+        self.assertEqual(budget.names, [["Work sessions", "Learning from your work and feedback", "Play"]])
 
     def test_what_is_left_to_its_own_clock(self) -> None:
         for task in ("heartbeat:step_state", "judgment_look", "work_quality_check", "scheduled_task", "newspaper",
@@ -200,15 +198,15 @@ class TheQueueTests(unittest.TestCase):
         ran = []
         budget = _Recorder()
 
-        def heartbeat(_held):
-            ran.append("state_heartbeat")
+        def pictures(_held):
+            ran.append("pictures")
             budget.now = "pause"                  # a fresh pause while it runs
-        queue = ResumeQueue(budget, {"state_heartbeat": heartbeat, "notification_model": lambda _h: ran.append("notify"),
+        queue = ResumeQueue(budget, {"project_pictures": pictures, "notification_model": lambda _h: ran.append("notify"),
                                      "work_stage": lambda _h: ran.append("work"),
                                      "play_world": lambda _h: ran.append("play")})
         queue.threaded = False
-        queue.resumed(_held("state_heartbeat", "notify_model", "work_session", "play_world_grow"))
-        self.assertEqual(ran, ["state_heartbeat", "notify"], "important goes at pause; the rest waits")
+        queue.resumed(_held("project_picture", "notify_model", "work_session", "play_world_grow"))
+        self.assertEqual(ran, ["pictures", "notify"], "important goes at pause; the rest waits")
         self.assertEqual(sorted(budget.again), ["play_world_grow", "work_session"])
 
     def test_the_work_stage_is_not_run_again_behind_the_pictures_round(self) -> None:
@@ -250,25 +248,23 @@ class EachFeaturesOwnPathTests(unittest.TestCase):
         with mock.patch.object(app.work_stage, "run_round", return_value={}) as stage, \
                 mock.patch.object(app.notify_model, "run_batch", return_value={}) as batch, \
                 mock.patch.object(app.society_checker, "again_now", return_value={}) as checker, \
-                mock.patch.object(app.list_groups, "look_again") as grouping, \
                 mock.patch.object(app.connections_round, "start", return_value=True) as contacts, \
                 mock.patch.object(app.linking, "run", return_value={}) as linking, \
                 mock.patch.object(app.linking, "look", return_value={}) as linking_look, \
                 mock.patch.object(app.chat_writes, "catch_up", return_value=[{}]) as catch_up, \
-                mock.patch.object(app.talk_style, "maybe_read") as style, \
                 mock.patch.object(app.learning, "running", return_value=False), \
                 mock.patch.object(app.learning, "open_update", return_value=None), \
                 mock.patch.object(app.learning, "update_now", return_value={}) as learning, \
                 mock.patch.object(app.question_agent, "held_back", return_value=""), \
                 mock.patch.object(app.question_agent, "run", return_value={}) as question, \
                 mock.patch.object(app.play_world, "grow", return_value={}) as play:
-            queue = self._resume("state_heartbeat", "project_picture", "work_session", "notify_model",
-                                 "society_checker_summary", "list_grouping", "connections",
-                                 "hang activity on its matters", "chat_after_answer", "chat_steps_fold", "talk_style",
+            queue = self._resume("project_picture", "work_session", "notify_model",
+                                 "society_checker_summary", "connections",
+                                 "hang activity on its matters", "chat_after_answer", "chat_steps_fold",
                                  "learning_read", "judgment_morning_news", "question_agent_look", "play_world_grow",
                                  "heartbeat:step_state", "judgment_look")
-        for patched in (stage, batch, checker, grouping, contacts,
-                        style, question, play, summaries.recommendations_again):
+        for patched in (stage, batch, checker, contacts,
+                        question, play, summaries.recommendations_again):
             self.assertEqual(patched.call_count, 1, patched)
         # THE CHAT'S, NOTHING (2026-12-08): no call after its answers, no background summary - nothing held to catch up.
         catch_up.assert_not_called()

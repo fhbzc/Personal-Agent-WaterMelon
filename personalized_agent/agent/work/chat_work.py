@@ -6,8 +6,8 @@ conversation)这样"; "相对复杂的，或者需要context的task都要进work
              user's instruction as theirs, and beside it what the chat found and the work's lessons for its kind (work.md
              and its history doc, the project's md when it is one of theirs - as a work session reads them); started
              the quick way, as a session's run, with THE SAME REFERENCE STEP (agent/work/runner.py `_reference_step`:
-             judge_reference, the hand-over waiting for a judged one, the user's own earlier work of the same type
-             first). It runs in A NEW CONVERSATION OF ITS OWN, titled by the work: what was asked, its steps as they
+             judge_reference; the model searches the library itself when it makes a deliverable, nothing held for
+             it - 2026-12-13). It runs in A NEW CONVERSATION OF ITS OWN, titled by the work: what was asked, its steps as they
              come, its result.
              ITS OWN RUN, NOT A PROJECT'S SESSION (the brief let it go to the project's session, as stage.society_message
              does): a session's run is shared by the project's to-dos and hands over through the work stage's batch, so
@@ -36,10 +36,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...common.md_words import md_line
@@ -163,6 +165,36 @@ def _opens(said: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _clip(text: Any, most: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= most else text[:most - 1] + "…"
+
+
+#: A WORK'S REPORT SAID WHEN IT IS DONE (the user, 2026-12-16: its table one long line of "| To | Result | ... |---|", cut
+#: at 300 characters - "按行截取 ... 表格要么整张带上，要么一行都不带" - "好"): its first lines, as written, at most so many
+#: characters - cut only between whole lines, a table whole or not at all (the chat draws it as Markdown, notes.js).
+DONE_REPORT_CHARS = 600
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+
+
+def _report_lines(text: Any, most: int = DONE_REPORT_CHARS) -> str:
+    """The report's first lines that fit in `most` characters, each line whole and a table whole, "…" under them when
+    more was left; one first line longer than that, cut."""
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if len(text) <= most:
+        return text
+    pieces: List[List[str]] = []
+    for line in text.split("\n"):
+        if _TABLE_ROW.match(line) and pieces and pieces[-1] and _TABLE_ROW.match(pieces[-1][-1]):
+            pieces[-1].append(line)
+        else:
+            pieces.append([line])
+    taken: List[str] = []
+    for piece in pieces:
+        if len("\n".join(taken + piece)) > most:
+            break
+        taken.extend(piece)
+    kept = "\n".join(taken).strip()
+    if not kept:
+        return text[:most - 1].rstrip() + "…"
+    return kept + "\n…"
 
 
 def _short(row: Dict[str, Any]) -> str:
@@ -435,6 +467,14 @@ class ChatWork:
         if common.strip():
             parts.append("WORK.MD - THE USER'S RULES FOR THE AGENT'S WORK, AND ITS HISTORY DOC:\n" + common[:LESSONS_CHARS])
         pictures = getattr(self.app, "project_pictures", None)
+        # A NEW WORK'S COLD START (agent/work/cold_start.py; the user, 2026-12-14): its thing's md, when empty, given
+        # what of the earlier works may help it - before it is read.
+        cold = getattr(self.app, "cold_start", None)
+        if project.get("id") and cold is not None:
+            try:
+                cold.ensure(str(project["id"]))
+            except Exception:
+                log.info("a work's cold start could not be had", exc_info=True)
         if project.get("id") and pictures is not None:
             try:
                 mine = str(pictures.notes(project["id"]).context(most_chars=LESSONS_CHARS) or "")
@@ -500,7 +540,10 @@ class ChatWork:
             # handed over in the chat itself: without the sandbox; a routine's, never (the user, 2026-12-08)
             said = drafts.start_apart(draft["id"], plan={"way": "quick"},
                                       options={"sound": False, "see_tries": True,
-                                               "unconfined": bool(from_chat) and not args.get("routine")})
+                                               "unconfined": bool(from_chat) and not args.get("routine"),
+                                               # A ROUTINE'S RUN: reviewed as a work session's is (runner.py
+                                               # `_final_checks`; the user, 2026-12-22).
+                                               **({"routine": str(args["routine"])} if args.get("routine") else {})})
         except Exception as exc:
             return {"error": f"it could not be assigned: {exc}"[:300]}
         if said.get("error"):
@@ -923,13 +966,14 @@ class ChatWork:
         # had its old one ended and none in its place - "stopped" while it waited on Google): the thing's own wait
         held = (thing or {}).get("waiting") if (thing or {}).get("status") == "waiting" else None
         if isinstance(held, dict) and (held.get("label") or held.get("for")):
-            from ..work_stage.waits import on_of
-            on = on_of(held.get("on"), "", held.get("from"))
-            short = _clip(held.get("label") or held.get("for"), 120)
+            from ..work_stage.waits import on_now, parts_of
+            # EACH PART ITS OWN, AS ABOVE (the user, 2026-12-21, the extension's upload: "为什么等审核是waiting for
+            # you" - its three parts were said as one, the label of Google's review under Waiting for you): whom the
+            # whole is on stays as it was - the user's while any part is theirs.
+            on = on_now(held)
+            short = _clip("; ".join(one["label"] for one in parts_of(held)) or held.get("label") or held.get("for"), 120)
             out["waiting_on"] = {"on": on, "for": str(held.get("for") or ""), "from": self._person(held.get("from")),
-                                 "until": str(held.get("until") or ""),
-                                 "parts": [{"label": short, "for": str(held.get("for") or ""),
-                                            "from": str(held.get("from") or ""), "on": on}]}
+                                 "until": str(held.get("until") or ""), "parts": parts_of(held)}
             if on == "you":
                 return dict(out, state=WAITING, why=short, waiting_for="you")
             return dict(out, state=OTHERS, why=short)
@@ -954,12 +998,14 @@ class ChatWork:
                 return {"deliverables": [{"run": one["run"], "n": one["n"], "title": one["title"][:160],
                                           "kind": one["kind"]} for one in said["current"]][-MADE_MOST:],
                         "obsolete": len(said["obsolete"]),
-                        "report": _clip((run.get("final") or {}).get("answer") or plan.get("last_report"), 1200)}
+                        "report": _clip((run.get("final") or {}).get("answer") or plan.get("last_report"), 1200),
+                        "report_lines": _report_lines((run.get("final") or {}).get("answer") or plan.get("last_report"))}
         items = [one for one in plan.get("handed") or [] if isinstance(one, dict)]
         # THE NEWEST KEPT (2026-12-01: its row says how many and the newest): the last of them, each with its own n
         return {"deliverables": [{"n": n, "title": str(one.get("title") or one.get("kind") or "")[:160],
                                   "kind": str(one.get("kind") or "")} for n, one in enumerate(items)][-MADE_MOST:],
-                "report": _clip((run.get("final") or {}).get("answer") or plan.get("last_report"), 1200)}
+                "report": _clip((run.get("final") or {}).get("answer") or plan.get("last_report"), 1200),
+                "report_lines": _report_lines((run.get("final") or {}).get("answer") or plan.get("last_report"))}
 
     def state(self, row: Dict[str, Any]) -> Dict[str, Any]:
         """WHERE IT STANDS, from its draft and its run: starting, running (its latest step), waiting (what for), done
@@ -1032,6 +1078,7 @@ class ChatWork:
             out["deliverables"] = [{"n": n, "title": str(one.get("title") or one.get("kind") or "")[:160],
                                     "kind": str(one.get("kind") or "")} for n, one in enumerate(items)][-MADE_MOST:]
             out["report"] = _clip((run.get("final") or {}).get("answer") or plan.get("last_report"), 1200)
+            out["report_lines"] = _report_lines((run.get("final") or {}).get("answer") or plan.get("last_report"))
             return dict(out, state=DONE)
         return dict(out, state=STOPPED, why=_clip((run.get("final") or {}).get("reason") or status, 300))
 
@@ -2107,26 +2154,8 @@ class ChatWork:
                 open_ += 1
         return open_
 
-    def _sound(self, state: str, row: Optional[Dict[str, Any]] = None) -> bool:
-        """A task's sound - unless switched off in Settings (task_sounds) - ONLY FOR A WORK BEGUN FROM THE CHAT WHOSE
-        BUTTON STILL HANGS BY THE SIDE PANEL (the user, 2026-11-30: "只对chat启动的session生效，只对挂在sidebar旁边的时候生效").
-        Said in the log either way."""
-        name = str((row or {}).get("label") or (row or {}).get("title") or "")[:60]
-        try:
-            if row is not None and (not is_task(row) or str(row.get("panel_closed") or "").strip()):
-                log.info("a task's sound (%s) not played: %s - %s", state, "its panel closed"
-                         if is_task(row) else "not a work from the chat", name)
-                return False
-            if not bool(self.app.config.get("task_sounds", True)):
-                log.info("a task's sound (%s) not played: switched off in Settings - %s", state, name)
-                return False
-            from ...common.sound import DONE as SOUND_DONE, NEEDS_YOU, play_task_sound
-            played = play_task_sound(SOUND_DONE if state == DONE else NEEDS_YOU)
-            log.info("a task's sound (%s) %s - %s", state, "played" if played else "could not be played", name)
-            return played
-        except Exception:
-            log.info("a task's sound could not be played", exc_info=True)
-            return False
+    # (NO TASK SOUND - the user, 2026-12-20: "这个功能现在好像没什么用，直接删了": a task waiting for them or done is told in
+    # the chat and by its button, heard no more.)
 
     def _thing_look(self, row: Dict[str, Any]) -> bool:
         """A TASK THAT IS A THING, LOOKED AT: each new stand said once in the chat it was asked in - what it waits for
@@ -2176,20 +2205,13 @@ class ChatWork:
                     filter(None, [labels, on.get("until") and f"until {on['until'][:10]}"])))
                 kind = "chat_work_others"
             elif state == DONE:
-                made = said.get("deliverables") or []
-                words = _words(self.app, "{0} is done", _short(row)) + "\n" + (
-                    _words(self.app, "It made: {0}", ", ".join(one["title"] for one in made if one["title"])[:300])
-                    if made else _clip(said.get("report") or "", 300))
+                words = _words(self.app, "{0} is done", _short(row)) + "\n" + self._made_line(said, "")
                 kind = "chat_work_done"
             else:
                 words = _words(self.app, "{0} stopped", _short(row)) + "\n" + _clip(said.get("why"), 300)
                 kind = "chat_work_done"
             message = self._in_chat(row, words, kind, opens=opens)
             self._tell(row["id"], said=words, message=message, opens=opens)
-            # HEARD TOO (the user, 2026-11-29: "如果需要approve, done什么的也是有音效的 ... 这个可以在setting里设置关掉"):
-            # waiting for the user or stopped - one sound; done - another. Waiting on others: none.
-            if state in (WAITING, DONE, STOPPED):
-                self._sound(state, row)
         things = getattr(self.app, "things", None)
         thing = things.get(str(row.get("thing"))) if things is not None else None
         if thing is None or thing.get("status") in ("done", "closed"):
@@ -2213,7 +2235,8 @@ class ChatWork:
         try:
             # TOLD AGAIN WHAT THE STRETCH CUT OFF WAS GIVEN (the user, 2026-12-12: "为什么重启后的继续没带上我的要求").
             from .runner import restart_words
-            said = self.app.work.continue_run(run_id, unit, instruction=restart_words(RESUME_WORDS, run),
+            said = self.app.work.continue_run(run_id, unit, instruction=restart_words(
+                RESUME_WORDS, run, getattr(self.app.work, "db", None)),
                                               packages="auto", sound=False,
                                               call_task=str(plan.get("call_task") or ""))
         except Exception as exc:
@@ -2251,10 +2274,13 @@ class ChatWork:
         if control is not None and getattr(control, "on", False) is True:
             self._held_said.append((dict(row), words, kind))
             return {}
-        where = str(row.get("from_chat") or "")
+        # A ROUTINE'S, IN THE NOTIFICATIONS (the user, 2026-12-18: "例行任务真做了事的时候，那条消息发到通知里，不进主
+        # chat"): asked in no chat, it is the agent's own word - the notifications' conversation (app.notes_conversation).
+        routine = bool(str(row.get("routine") or "").strip())
+        where = "" if routine else str(row.get("from_chat") or "")
         if not where:
             try:
-                where = self.app.side_conversation()
+                where = self.app.notes_conversation() if routine else self.app.side_conversation()
             except Exception:
                 return {}
         try:
@@ -2280,8 +2306,6 @@ class ChatWork:
         words = _words(self.app, "{0} is waiting for you - {1}", _short(row), said.get("why") or "")
         message = self._in_chat(row, words, "chat_work_waiting")
         self.db.execute("UPDATE chat_works SET waiting_told = ? WHERE id = ?", (str(said.get("why") or ""), row["id"]))
-        if is_task(row):
-            self._sound(WAITING, row)
         # ITS RESUME, TOLD AS ITS RESULT IS (the user, 2026-11-26): through the notification model. A question or a click
         # it waits on is a card of its own already (app.ask_from_work, the approvals) - not told twice.
         if said.get("resume"):
@@ -2294,16 +2318,16 @@ class ChatWork:
             if fresh.get("done_told"):
                 return
             self.db.execute("UPDATE chat_works SET done_told = ? WHERE id = ?", (_now(), row["id"]))
-        made = said.get("deliverables") or []
         if said["state"] == DONE:
-            line = (_words(self.app, "It made: {0}", ", ".join(one["title"] for one in made if one["title"])[:300])
-                    if made else _clip(said.get("report") or _words(self.app, "Its report is in its panel."), 300))
-            words = _words(self.app, "{0} is done", _short(row)) + "\n" + line
+            words = _words(self.app, "{0} is done", _short(row)) + "\n" + self._made_line(
+                said, _words(self.app, "Its report is in its panel."))
         else:
             words = _words(self.app, "{0} stopped", _short(row)) + "\n" + _clip(said.get("why"), 300)
-        message = self._in_chat(row, words, "chat_work_done", opens=_opens(said))
-        if is_task(row):
-            self._sound(said["state"], row)
+        # A ROUTINE'S RUN THAT DID NOTHING (the user, 2026-12-16: "例行任务跑完如果什么都没做，就不弹窗，只在记录里留一行" -
+        # "可以的"): not said in the chat, no sound, the side panel told without words - kept in its own conversation
+        # below, and handed to the notification model as any run is (it decides whether that is worth telling).
+        quiet = self._did_nothing(row, said)
+        message = {} if quiet else self._in_chat(row, words, "chat_work_done", opens=_opens(said))
         if row.get("thread"):
             try:
                 self.app.conversations.add_message(row["thread"], "assistant", words + (
@@ -2312,7 +2336,44 @@ class ChatWork:
             except Exception:
                 log.debug("the work's end could not be kept in its conversation", exc_info=True)
         self._notify(row, said, words, status="done" if said["state"] == DONE else f"stopped: {said.get('why') or ''}")
-        self._tell(row["id"], said=words, message=message)
+        if quiet:
+            self._tell(row["id"])
+        else:
+            self._tell(row["id"], said=words, message=message)
+
+    def _made_line(self, said: Dict[str, Any], none: str) -> str:
+        """"IT MADE": what its run handed - never its own report, handed as an answer (the user, 2026-12-16: '"It made" 只列
+        真正做出来的文件或消息；只有它自己的报告时就不写这一行' - "可以的"); nothing else handed - its report's first lines
+        (`none` with no report)."""
+        made = [one for one in said.get("deliverables") or [] if one.get("title") and one.get("kind") != "answer"]
+        if made:
+            return _words(self.app, "It made: {0}", ", ".join(one["title"] for one in made)[:300])
+        return said.get("report_lines") or _report_lines(said.get("report") or none)
+
+    def _did_nothing(self, row: Dict[str, Any], said: Dict[str, Any]) -> bool:
+        """Whether a ROUTINE's run, done, did nothing: it handed nothing but its own report, changed no file but its
+        report.md in its own folder, and no card of it was approved - by its run's own record. ITS REPORT.MD IS NO
+        CHANGE (the user, 2026-12-18: "判断时不算它自己的 report.md" - a routine that keeps its report there was said in
+        the chat every run, having done nothing)."""
+        if said.get("state") != DONE or not str(row.get("routine") or "").strip() or not said.get("run"):
+            return False
+        try:
+            run = self.app.work.run(said["run"]) or {}
+        except Exception:
+            return False
+        plan = run.get("plan") if isinstance(run.get("plan"), dict) else {}
+        own = str(Path(str(run.get("folder") or "")) / "report.md").casefold() if run.get("folder") else ""
+        changed = [one for one in plan.get("changed_files") or []
+                   if str(Path(str(one))).casefold() != own]
+        if not run or changed or any(
+                isinstance(one, dict) and one.get("kind") != "answer" for one in plan.get("handed") or []):
+            return False
+        try:
+            used = self.db.query_one("SELECT COUNT(*) AS n FROM action_requests WHERE run = ? AND status IN "
+                                     "('approved', 'used')", (said["run"],))
+        except Exception:
+            return False
+        return not (used and used["n"])
 
     def _notify(self, row: Dict[str, Any], said: Dict[str, Any], words: str, status: str = "done") -> None:
         """THE NOTIFICATION MODEL DECIDES (the user, 2026-11-26: "每个work 不管当前是什么情况，遇到用户一定要参与的时候 ... 都要
@@ -2373,7 +2434,9 @@ class ChatWork:
             return
         try:
             row = self._row(ident) or {}
-            side.tell("ongoing", work=ident, conversation=str(row.get("from_chat") or ""),
+            # where its word was said (a routine's: the notifications', _in_chat) - else the chat it was asked in
+            side.tell("ongoing", work=ident, conversation=str((more.get("message") or {}).get("conversation_id")
+                                                              or row.get("from_chat") or ""),
                       **({"said": more["said"]} if more.get("said") else {}),
                       **({"opens": more["opens"]} if more.get("opens") else {}),
                       **({"message": str((more.get("message") or {}).get("id") or "")} if more.get("message") else {}))

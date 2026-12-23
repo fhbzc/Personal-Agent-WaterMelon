@@ -325,6 +325,186 @@ function playKeepWhere() {
     localStorage.setItem(PLAY_WHERE_KEY, JSON.stringify({ born: play.world.born, x: +play.me.x.toFixed(2),
                                                           y: +play.me.y.toFixed(2), facing: play.me.facing, area: play.area }));
   } catch (_err) { /* this time only */ }
+  playExploredKeep();
+}
+
+/* THE FOG OF WHAT IS NOT EXPLORED YET - BY CODE, AS IN HEROES OF MIGHT AND MAGIC (the user, 2026-12-15: "把user还没有走过的
+   路（比如刚生成出来的路）标注出来" - then "能不能类似英雄无敌的阴影的样子，探到就显示并且保持显示"). Every tile within
+   PLAY_SIGHT of the walker - on foot or riding, never only looked at on the map - is explored and stays so; the rest of
+   the land lies under a dark fog, its edge soft (playFogDraw; on the map, playMiniDraw). A road grown where no one went
+   is under it till it is walked to. Kept in this browser for this world, each area its own - a bit a tile, a block of
+   PLAY_CHUNK x PLAY_CHUNK at a time; another world, all fog again. */
+const PLAY_FOG_KEY = "playExplored";
+const PLAY_SIGHT = 6;                          // tiles seen round the walker, a circle
+// WHOLLY BLACK, nothing of the land under it seen (the user, 2026-12-16: "没探过的地方小地图和大地图都是全黑的（和英雄无敌的
+// 迷雾一模一样）" - "我说的是完全全黑"); its edge still soft.
+const PLAY_FOG_RGB = [0, 0, 0], PLAY_FOG_ALPHA = 1;
+const PLAY_FOG_BYTES = (PLAY_CHUNK * PLAY_CHUNK) / 8;
+function playExplored() {
+  if (!play.world || !play.map) return null;
+  const born = play.world.born, area = play.area;
+  if (play.explored && play.explored.born === born && play.explored.area === area) return play.explored;
+  const blocks = new Map();
+  try {
+    const kept = JSON.parse(localStorage.getItem(PLAY_FOG_KEY) || "null");
+    const mine = kept && kept.born === born && kept.areas && kept.areas[area];
+    for (const [key, text] of Object.entries(mine || {})) {
+      const raw = atob(String(text || ""));
+      if (raw.length !== PLAY_FOG_BYTES) continue;
+      blocks.set(key, Uint8Array.from(raw, (ch) => ch.charCodeAt(0)));
+    }
+  } catch (_err) { /* all fog */ }
+  play.explored = { born, area, blocks, at: "", dirty: false, version: 1, changed: performance.now() };
+  return play.explored;
+}
+function playIsExplored(explored, x, y) {
+  const cx = Math.floor(x / PLAY_CHUNK), cy = Math.floor(y / PLAY_CHUNK);
+  const bits = explored.blocks.get(`${cx},${cy}`);
+  if (!bits) return false;
+  const i = (y - cy * PLAY_CHUNK) * PLAY_CHUNK + (x - cx * PLAY_CHUNK);
+  return (bits[i >> 3] & (1 << (i & 7))) !== 0;
+}
+/* What is round the walker, explored - each frame, only when it has come to another tile. */
+function playExploreNote() {
+  const explored = playExplored();
+  if (!explored) return;
+  const tx = Math.floor(play.me.x), ty = Math.floor(play.me.y);
+  const at = `${tx},${ty}`;
+  if (explored.at === at) return;
+  explored.at = at;
+  let grew = false;
+  for (let dy = -PLAY_SIGHT; dy <= PLAY_SIGHT; dy += 1) {
+    for (let dx = -PLAY_SIGHT; dx <= PLAY_SIGHT; dx += 1) {
+      if (dx * dx + dy * dy > PLAY_SIGHT * PLAY_SIGHT + PLAY_SIGHT) continue;
+      const x = tx + dx, y = ty + dy, cx = Math.floor(x / PLAY_CHUNK), cy = Math.floor(y / PLAY_CHUNK);
+      const key = `${cx},${cy}`;
+      let bits = explored.blocks.get(key);
+      if (!bits) { bits = new Uint8Array(PLAY_FOG_BYTES); explored.blocks.set(key, bits); }
+      const i = (y - cy * PLAY_CHUNK) * PLAY_CHUNK + (x - cx * PLAY_CHUNK);
+      if (!(bits[i >> 3] & (1 << (i & 7)))) { bits[i >> 3] |= 1 << (i & 7); grew = true; }
+    }
+  }
+  if (grew) { explored.dirty = true; explored.version += 1; explored.changed = performance.now(); }
+}
+function playExploredKeep() {
+  const explored = play.explored;
+  if (!explored || !explored.dirty) return;
+  try {
+    let kept = JSON.parse(localStorage.getItem(PLAY_FOG_KEY) || "null");
+    if (!kept || kept.born !== explored.born || typeof kept.areas !== "object" || !kept.areas) kept = { born: explored.born, areas: {} };
+    const mine = {};
+    for (const [key, bits] of explored.blocks) mine[key] = btoa(String.fromCharCode(...bits));
+    kept.areas[explored.area] = mine;
+    localStorage.setItem(PLAY_FOG_KEY, JSON.stringify(kept));
+    explored.dirty = false;
+  } catch (_err) { /* kept the next time */ }
+}
+/* A picture of the fog over tiles x0..x0+cols-1, y0..y0+rows-1: a pixel a tile, dark where not explored - drawn large
+   and smoothed, its edge falls soft over a tile. */
+function playFogPicture(explored, x0, y0, cols, rows, canvas) {
+  canvas = canvas || document.createElement("canvas");
+  if (canvas.width !== cols || canvas.height !== rows) { canvas.width = cols; canvas.height = rows; }
+  const c = canvas.getContext("2d");
+  const image = c.createImageData(cols, rows), data = image.data;
+  const alpha = Math.round(PLAY_FOG_ALPHA * 255);
+  for (let r = 0; r < rows; r += 1) {
+    for (let q = 0; q < cols; q += 1) {
+      if (playIsExplored(explored, x0 + q, y0 + r)) continue;
+      const p = (r * cols + q) * 4;
+      data[p] = PLAY_FOG_RGB[0]; data[p + 1] = PLAY_FOG_RGB[1]; data[p + 2] = PLAY_FOG_RGB[2]; data[p + 3] = alpha;
+    }
+  }
+  c.putImageData(image, 0, 0);
+  return canvas;
+}
+/* In the view: the fog over what is in sight, its picture made again only when the view has moved a tile or more was
+   explored. */
+function playFogDraw(size) {
+  const explored = playExplored();
+  if (!explored) return;
+  const { ctx, canvas, camera } = play;
+  // FAR OUT, THE MAP'S OWN PICTURE OF THE FOG (playFogMap), the whole world's - not a view's worth made again each tile.
+  const whole = size < PLAY_TILE * 0.5 && play.miniBase && play.miniBase.tiles ? playFogMap(play.miniBase) : null;
+  if (whole) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(whole.canvas, Math.round(play.miniBase.left * size - camera.x), Math.round(play.miniBase.top * size - camera.y),
+                  whole.cols * size, whole.rows * size);
+    ctx.imageSmoothingEnabled = false;
+    return;
+  }
+  const x0 = Math.floor(camera.x / size) - 1, y0 = Math.floor(camera.y / size) - 1;
+  const cols = Math.ceil(canvas.width / size) + 3, rows = Math.ceil(canvas.height / size) + 3;
+  const key = `${x0},${y0},${cols},${rows},${explored.version},${explored.born},${explored.area}`;
+  let fog = play.fogView;
+  if (!fog || fog.key !== key) {
+    fog = play.fogView = { key, canvas: playFogPicture(explored, x0, y0, cols, rows, fog && fog.canvas) };
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(fog.canvas, Math.round(x0 * size - camera.x), Math.round(y0 * size - camera.y), cols * size, rows * size);
+  ctx.imageSmoothingEnabled = false;
+}
+/* On the map: the fog over the whole of its world, made again when more was explored (at most every
+   PLAY_FOG_MAP_MS) or the map was drawn again. */
+const PLAY_FOG_MAP_MS = 500;
+function playFogMap(base) {
+  const explored = playExplored();
+  if (!explored || !base || !base.tiles) return null;
+  const cols = Math.round(base.tiles.width / PLAY_MINI_PX), rows = Math.round(base.tiles.height / PLAY_MINI_PX);
+  let mine = play.fogMap;
+  const stale = !mine || mine.base !== base || mine.explored !== explored
+    || (mine.version !== explored.version && performance.now() - mine.made > PLAY_FOG_MAP_MS);
+  if (stale) {
+    mine = play.fogMap = { base, explored, version: explored.version, made: performance.now(), cols, rows,
+                           canvas: playFogPicture(explored, base.left, base.top, cols, rows, mine && mine.canvas) };
+  }
+  return mine;
+}
+/* THE KEEPSAKES NOT LOOKED AT YET, MARKED TOO (the user, 2026-12-15: "包括还没有看过的纪念品也要标出来"): one is looked at
+   once its card has been shown (playCard - the walker came to it); till then a mint mark bobs over it in the view and it
+   is a dot on the map - where it is explored (playExplored): under the fog nothing shows. Kept in this browser for
+   this world. */
+const PLAY_SEEN_KEY = "playKeepsakesSeen";
+const PLAY_UNSEEN_MINT = [124, 240, 176];     // its mark: a mint the map's yellow view and blue portals are not
+function playKeepsakesSeen() {
+  if (!play.world) return null;
+  const born = play.world.born;
+  if (play.keepsakesSeen && play.keepsakesSeen.born === born) return play.keepsakesSeen.ids;
+  let ids = new Set();
+  try {
+    const kept = JSON.parse(localStorage.getItem(PLAY_SEEN_KEY) || "null");
+    if (kept && kept.born === born && Array.isArray(kept.ids)) ids = new Set(kept.ids.map(String));
+  } catch (_err) { /* none looked at yet */ }
+  play.keepsakesSeen = { born, ids };
+  return ids;
+}
+function playKeepsakeSeen(item) {
+  const ids = playKeepsakesSeen();
+  if (!ids || !item || !item.keepsake || item.id === undefined || ids.has(String(item.id))) return;
+  ids.add(String(item.id));
+  try { localStorage.setItem(PLAY_SEEN_KEY, JSON.stringify({ born: play.world.born, ids: [...ids] })); } catch (_err) { /* this time only */ }
+}
+function playKeepsakesUnseen() {
+  const ids = playKeepsakesSeen();
+  return ids ? playKeepsakeList().filter((one) => one.id !== undefined && !ids.has(String(one.id))) : [];
+}
+/* In the view: over each keepsake not looked at, a mint diamond bobbing. */
+function playUnseenDraw(size) {
+  const list = playKeepsakesUnseen();
+  if (!list.length) return;
+  const { ctx, canvas } = play;
+  const t = performance.now() / 1000, still = playKeepsakeStill();
+  const r = Math.max(3, size * 0.22);
+  for (const item of list) {
+    const w = Math.max(1, item.w || 1);
+    const up = item.kind === "piece" ? Math.min(Math.max(1, item.h || 1) + 2, 4) : 0;
+    const x = (item.x + w / 2) * size - play.camera.x;
+    const y = (item.y - up) * size - play.camera.y - size * 0.55 - (still ? 0 : Math.sin(t * 3 + item.x) * size * 0.12);
+    if (x < -size || x > canvas.width + size || y < -size || y > canvas.height + size) continue;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.75, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.75, y); ctx.closePath();
+    ctx.fillStyle = `rgb(${PLAY_UNSEEN_MINT.join(", ")})`; ctx.fill();
+    ctx.lineWidth = Math.max(1, size / 16); ctx.strokeStyle = "rgba(20, 60, 40, 0.85)"; ctx.stroke();
+  }
 }
 
 /* -- the view, opened and shut ---------------------------------------------------------------------------------- */
@@ -337,8 +517,8 @@ function playEl() {
   box.setAttribute("aria-label", "Play");
   box.innerHTML = `<canvas class="side-play-canvas" tabindex="0" data-play-label="Your world - walk with the arrow keys" aria-label="${escapeHtml(playWords("Your world - walk with the arrow keys"))}"></canvas>
     <p class="side-play-hint" data-play-say="Arrow keys to walk, WASD to look around, Shift to run, Space to jump, E to look, Q for the next thing, M for the map">${escapeHtml(playWords("Arrow keys to walk, WASD to look around, Shift to run, Space to jump, E to look, Q for the next thing, M for the map"))}</p>
-    <p class="side-play-off" hidden data-play-say="Your world is not growing - switched off in Settings > Functions > Play.">${
-      (typeof gotoLinkify === "function" ? gotoLinkify : (html) => html)(escapeHtml(playWords("Your world is not growing - switched off in Settings > Functions > Play.")))}</p>
+    <p class="side-play-off" hidden data-play-say="Your world is not growing - switched off in Settings > Usage > Play.">${
+      (typeof gotoLinkify === "function" ? gotoLinkify : (html) => html)(escapeHtml(playWords("Your world is not growing - switched off in Settings > Usage > Play.")))}</p>
     <div class="side-play-corner"><p class="side-play-growing" hidden></p>
     <canvas class="side-play-mini" width="336" height="256" data-play-label="Map of your world" aria-label="${escapeHtml(playWords("Map of your world"))}"
       data-play-title="Map of your world - press or drag to look there, an arrow key to come back; press twice to make it larger or smaller" title="${escapeHtml(playWords("Map of your world - press or drag to look there, an arrow key to come back; press twice to make it larger or smaller"))}"></canvas></div>
@@ -519,7 +699,6 @@ async function playOpen() {
   if (play.off) { playNote("opened switched off: nothing loaded"); return; }
   if (!play.motionTimer) play.motionTimer = setTimeout(playMotionTick, 1000 / PLAY_MOTION_FPS);   // the land moving
   document.body.classList.add("side-playing");
-  if (typeof sideBoard !== "undefined" && sideBoard.open && typeof sideBoardClose === "function") sideBoardClose();   // no small screen in play
   playPressed();
   playAvatarOff(true);
   // opened by a press: the page may make sound now. ITS OWN MOMENT (the user, 2026-11-24: "你现在的play还是一闪一闪的，你看看"
@@ -2703,6 +2882,7 @@ function playRidingPiece(item) {
 function playDraw() {
   if (!play.on || play.off || !play.map || !play.ctx) return;
   playRideOverdue();
+  playExploreNote();                                       // what is round the walker, explored (playExplored)
   const { ctx, canvas, scale } = play;
   const size = PLAY_TILE * scale;
   // The agent in the middle - or, looked elsewhere on the map (playMiniLook), there till a step is taken.
@@ -2815,6 +2995,7 @@ const PLAY_LAYERS = [
   { name: "fine things", h: 2.1, near: true, draw: (v) => playFineThingsDraw(v.size) },   // pictures and paintings
   { name: "facades", h: 2.2, draw: (v) => playFacadesDraw(v.size) },
   { name: "keepsakes", h: 2.3, near: true, draw: (v) => playKeepsakesDraw(v.size) },   // each keepsake's gold glow (2026-11-24)
+  { name: "unseen keepsakes", h: 2.35, near: true, draw: (v) => playUnseenDraw(v.size) },   // not looked at yet (2026-12-15)
   // RAISED, AND WHAT MOVES: rails over the water, the lines and what runs on them, creatures, portals
   { name: "acts", h: 3.0, when: () => typeof playActDraw === "function", draw: (v) => playActDraw(v.size) },
   { name: "signs", h: 3.2, near: true, draw: (v) => playSignsDraw(v.size) },
@@ -2823,6 +3004,8 @@ const PLAY_LAYERS = [
   { name: "bush over feet", h: 4.0, draw: (v) => playBushesDraw(v.size, v.c0, v.c1, v.r0, v.r1, true) },
   { name: "act over", h: 4.1, when: () => typeof playActOver === "function", draw: (v) => playActOver(v.size) },
   { name: "clouds over", h: 4.5, draw: (v) => playCloudsOverDraw(v.size, v.c0, v.c1, v.r0, v.r1, v.far) },
+  // THE FOG OVER WHAT IS NOT EXPLORED (playExplored; the user, 2026-12-15: "类似英雄无敌的阴影"), near and far
+  { name: "fog", h: 4.6, draw: (v) => playFogDraw(v.size) },
   // THE SKY OVER IT ALL (play-sky.js); THEN WHAT IS READ ON THE SCREEN, read at night as by day
   { name: "sky", h: 5.0, draw: () => playSkyDraw(play.ctx, play.canvas) },
   { name: "map", h: 6.0, draw: () => playMiniDraw() },
@@ -4031,6 +4214,20 @@ function playMiniDraw() {
   const { canvas: base, at, k } = play.miniBase;
   const c = play.mini.getContext("2d");
   c.drawImage(base, 0, 0);
+  // THE FOG OVER WHAT IS NOT EXPLORED (playExplored), and the keepsakes explored but not looked at (playKeepsakesSeen) -
+  // under the view's frame.
+  const fog = playFogMap(play.miniBase), explored = playExplored();
+  if (fog) {
+    const [fx, fy] = at(play.miniBase.left, play.miniBase.top);
+    c.imageSmoothingEnabled = true;
+    c.drawImage(fog.canvas, fx, fy, fog.cols * k, fog.rows * k);
+  }
+  for (const one of playKeepsakesUnseen()) {
+    if (explored && !playIsExplored(explored, one.x, one.y)) continue;
+    const [qx, qy] = at(one.x + Math.max(1, one.w || 1) / 2, one.y + 0.5);
+    c.fillStyle = "rgba(20, 60, 40, 0.9)"; c.fillRect(Math.round(qx) - 3, Math.round(qy) - 3, 6, 6);
+    c.fillStyle = `rgb(${PLAY_UNSEEN_MINT.join(", ")})`; c.fillRect(Math.round(qx) - 2, Math.round(qy) - 2, 4, 4);
+  }
   const size = PLAY_TILE * play.scale;
   const vw = (play.canvas.width / size) * k, vh = (play.canvas.height / size) * k;
   // WHERE THE AGENT IS, IN YELLOW (the user, 2026-11-18: "agent view用黄色边框，这样可以很清楚的看到agent在哪"): the view
@@ -4529,6 +4726,7 @@ function playCard() {
   const item = play.near;
   if (!item) { card.hidden = true; return; }
   if (item.at) { card.innerHTML = playSignCard(item); card.hidden = false; playCardAboveHint(card); return; }   // a sign, not a thing
+  if (item.keepsake) playKeepsakeSeen(item);                 // its card shown: looked at (playKeepsakesSeen)
   const made = String(item.made || "").slice(0, 10);
   // ITS REAL PICTURE, IN ITS CARD (the user, 2026-11-19: "item会和截图connect起来"; "图片用户可以点击，显示原图"): its
   // screenshot, or the picture it shows - pressed, the original whole, in its own box (sideLarger).

@@ -42,10 +42,7 @@ class WhatThereIsToOpenTests(unittest.TestCase):
             {"kind": "email", "title": "Reply to the club"}]}})
         self.assertEqual(said["items"][0]["kind"], "email")
 
-    def test_else_the_deliverable(self) -> None:
-        said = self._made({"id": "r1", "folder": "/f", "plan": {"deck": {"deliverables": [
-            {"location": "/f/report.docx"}]}}})
-        self.assertEqual(said["result"], "/f/report.docx")
+    # (Else the results deck's deliverable went with the thorough way's deck, 2026-12-16: "thorough 可以都删掉".)
 
     def test_else_its_folder(self) -> None:
         self.assertEqual(self._made({"id": "r1", "folder": "/f", "plan": {}})["result"], "/f")

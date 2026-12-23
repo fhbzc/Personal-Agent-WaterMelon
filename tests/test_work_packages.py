@@ -239,8 +239,8 @@ class PipRunsInsideTheGuardTests(unittest.TestCase):
 
 
 class _WantsPackages(_TwoAgents):
-    """The work agent asks for packages at the start of its first round,
-    then carries on as the two agents do."""
+    """The quick agent asks for packages at the start of its first turn,
+    then carries on as it does. (A round of the thorough way's went with it, 2026-12-16: "thorough 可以都删掉".)"""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -250,13 +250,15 @@ class _WantsPackages(_TwoAgents):
 
     def invoke(self, request, role=""):
         from personalized_agent.models.base import ToolCall
-        first = request.messages[0]["content"]
-        first = first if isinstance(first, str) else json.dumps(first)
         last = request.messages[-1]["content"]
-        if "You review a work agent" not in request.system and "WORK ONE ROUND" in first:
+        said = last if isinstance(last, str) else json.dumps(last)
+        if ("on your own" in (request.system or "") and "WRITE THE README" not in said
+                and "BEFORE YOU START THIS WORK" not in said):
             self.systems.append(request.system)
             if not self.asked_for:
                 self.asked_for = True
+                self.asked.append(request)
+                self.turns += 1
                 return self._reply("", [ToolCall(
                     id="p1", name="install_packages",
                     arguments={"packages": ["six", "numpy>=1.26"],
@@ -265,6 +267,7 @@ class _WantsPackages(_TwoAgents):
                         and one.get("tool_use_id") == "p1"] if isinstance(last, list) else []
             if answered:
                 self.install_results.append(json.loads(answered[0]["content"]))
+                self.asked.append(request)
                 return self._reply("", [ToolCall(id="c1", name="write_file",
                                                  arguments={"path": "notes.md",
                                                             "content": "hello"})])
@@ -367,9 +370,8 @@ class AskMeOrAutoTests(unittest.TestCase):
         self.assertEqual(book["requests"][0]["status"], "installed")
         self.assertEqual({one["name"] for one in book["installed"]}, {"six", "numpy"})
         self.assertTrue(any(e.get("what") == "installed packages" for e in row["log"]))
-        report = (run_dir / "report.md").read_text(encoding="utf-8")
-        self.assertIn("## Installed packages (you approved each request)", report)
-        self.assertIn("six 1.17.0", report)
+        # (The report's own list of installed packages was the thorough way's report, gone with it, 2026-12-16:
+        # "thorough 可以都删掉".)
         # Answered once: a second answer changes nothing, and is not found
         # once the run is over.
         from personalized_agent.api.errors import ApiError
@@ -439,9 +441,7 @@ class AskMeOrAutoTests(unittest.TestCase):
         self.assertEqual(book["requests"][0]["status"], "installed")
         self.assertFalse(any(e.get("what") == "asked to install packages"
                              for e in row["log"]))
-        report = (Path(started["folder"]) / "runs" / started["run"]
-                  / "report.md").read_text(encoding="utf-8")
-        self.assertIn("installed without asking you - Auto", report)
+        # (The report saying so was the thorough way's report, gone with it, 2026-12-16: "thorough 可以都删掉".)
 
     def test_continue_keeps_the_choice_unless_changed(self) -> None:
         started = self._start("auto")
@@ -478,102 +478,8 @@ class AskMeOrAutoTests(unittest.TestCase):
 
 
 
-class _NamedInstaller:
-    """Installs what it is asked for, and only that - slowly, when told."""
-
-    def __init__(self, seconds=0.0):
-        self.calls = []
-        self.seconds = seconds
-
-    def install(self, run_dir, requirements):
-        import re
-        self.calls.append(list(requirements))
-        time.sleep(self.seconds)
-        names = [re.split(r"[<>=!~]", one, 1)[0] for one in requirements]
-        return {"requested": list(requirements), "folder": str(Path(run_dir) / ".packages"),
-                "installed": [{"name": name, "version": "1.0"} for name in names]}
-
-
-class _NamesPackages(_WantsPackages):
-    """Its contract names the packages the first round then asks for."""
-
-    def __init__(self, contract_packages, **kwargs):
-        super().__init__(**kwargs)
-        self.contract_packages = contract_packages
-
-    def invoke(self, request, role=""):
-        reply = super().invoke(request, role)
-        first = request.messages[0]["content"]
-        first = first if isinstance(first, str) else json.dumps(first)
-        if "DRAFT THE CONTRACT" in first and "You review a work agent" not in request.system:
-            draft = json.loads(reply.text)
-            draft["packages"] = list(self.contract_packages)
-            reply.text = reply.raw_content = json.dumps(draft)
-        return reply
-
-
-class AheadOfTheRoundsTests(unittest.TestCase):
-    """THE CONTRACT'S PACKAGES, READY BEFORE A ROUND NEEDS THEM (the user,
-    2026-10-28): installed in the background once it is approved - asked
-    once, when the user wants to be asked - and a round asking for one of
-    them waits for that install rather than starting another."""
-
-    # The same run and requests as AskMeOrAutoTests - its helpers, not its tests.
-    setUp = AskMeOrAutoTests.setUp
-    tearDown = AskMeOrAutoTests.tearDown
-    _until = staticmethod(AskMeOrAutoTests._until)
-    _post = AskMeOrAutoTests._post
-    _row = AskMeOrAutoTests._row
-    _pending = AskMeOrAutoTests._pending
-    _finished = AskMeOrAutoTests._finished
-
-    def _start_named(self, packages, contract_packages, seconds=0.0):
-        self.installer = _NamedInstaller(seconds)
-        self.app.work.installer_for = lambda policy: self.installer
-        self.app.work.models = self.models = _NamesPackages(contract_packages)
-        said = self.app.work.start(self.unit, "read the data", packages=packages)
-        self.assertNotIn("error", said, said)
-        return said
-
-    def test_the_contracts_packages_drafted_for(self) -> None:
-        from personalized_agent.agent.work.runner import DRAFT_CONTRACT
-        self.assertIn('"packages": ["the Python packages', DRAFT_CONTRACT)
-
-    def test_auto_installs_them_ahead_and_a_round_does_not_install_again(self) -> None:
-        self._start_named("auto", ["six", "numpy"], seconds=1.0)
-        row = self._finished()
-        # One pip: the contract's, ahead; the round's request waited for it.
-        self.assertEqual(self.installer.calls, [["six", "numpy"]])
-        requests = row["plan"]["packages"]["requests"]
-        self.assertTrue(requests[0]["ahead"])
-        self.assertEqual(requests[0]["status"], "installed")
-        self.assertEqual(len(requests), 1, "the round's request needed no other")
-        self.assertIn("already installed", json.dumps(self.models.install_results))
-        whats = [one.get("what") for one in row["log"]]
-        self.assertIn("installed packages ahead of the rounds", whats)
-
-    def test_what_the_contract_did_not_name_is_installed_by_the_round(self) -> None:
-        self._start_named("auto", ["six"])
-        row = self._finished()
-        self.assertEqual(self.installer.calls, [["six"], ["numpy>=1.26"]])
-        self.assertEqual(len(row["plan"]["packages"]["requests"]), 2)
-
-    def test_ask_asks_once_and_the_work_waits_only_when_it_needs_them(self) -> None:
-        self._start_named("ask", ["six", "numpy"])
-        request = self._pending()
-        self.assertTrue(request["ahead"])
-        self.assertEqual(request["packages"], ["six", "numpy"])
-        self.assertEqual(self.installer.calls, [])
-        self._post("/api/work/approve", {"run": self._row()["id"],
-                                         "request": request["id"], "allow": True})
-        row = self._finished()
-        self.assertEqual(self.installer.calls, [["six", "numpy"]])
-        self.assertEqual(len(row["plan"]["packages"]["requests"]), 1, "asked once")
-
-    def test_none_named_none_installed_ahead(self) -> None:
-        self._start_named("auto", [])
-        row = self._finished()
-        self.assertFalse(any(one.get("ahead") for one in row["plan"]["packages"]["requests"]))
+# (_NamedInstaller, _NamesPackages and AheadOfTheRoundsTests - the contract's packages installed ahead of the rounds -
+# went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
 
 
 class RunPythonSeesThePackagesTests(unittest.TestCase):
@@ -618,124 +524,6 @@ class RunPythonSeesThePackagesTests(unittest.TestCase):
         able = WorkTools(runtime, install=lambda packages, why: {})
         self.assertIn("install_packages", names(able, True))
         self.assertNotIn("install_packages", names(able, False))
-
-
-class ThePanelAsksTests(unittest.TestCase):
-    """The work panel: a request waiting for an answer, with Approve and
-    Deny, each posted as it should be; the choice of asking in the start
-    form; and beside Continue, the run's own choice, changeable."""
-
-    def setUp(self) -> None:
-        from test_panels import _javascript_engine
-        self.kind, self.engine = _javascript_engine()
-        if self.kind != "chrome":
-            self.skipTest("no browser available to render the page")
-
-    def test_a_waiting_request_and_the_choice_of_asking(self) -> None:
-        import html
-        import re
-        web = Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
-        page = re.sub(r"<script[^>]*src=[^>]*></script>", "",
-                      (web / "index.html").read_text(encoding="utf-8"))
-        base = {"folder": "C:/w/agent_work/x", "started_at": "2026-10-08T12:00:00",
-                "instruction": "read the data", "final": {}, "log": []}
-        going = dict(base, id="run_1", alive=True, status="waiting for you",
-                     continuable=False, plan={"packages": {"mode": "ask", "requests": [
-                         {"id": "req_0", "packages": ["pandas"], "why": "tables",
-                          "status": "installed",
-                          "installed": [{"name": "pandas", "version": "2.2.3"}]},
-                         {"id": "req_1", "packages": ["six", "numpy>=1.26"],
-                          "why": "to read the data files", "status": "pending"}]}})
-        idle = dict(base, id="run_2", alive=False, status="not finished",
-                    continuable=True, plan={"packages": {"mode": "auto", "requests": [
-                        {"id": "req_9", "packages": ["six"], "why": "x",
-                         "status": "installed", "installed": []}]}})
-        stub = {"/api/work/runs": {"runs": [going]},
-                "/api/work/folders": {"folders": [], "warning": ""},
-                "/api/work/limits": {"defaults": {"minutes": 45, "tokens": 1000000,
-                                                  "calls": 200}},
-                "/api/work/tree": {"cards": [], "stages": [], "edges": []}}
-        steps = (
-            "experienceState.unit='task-pkg';await xpLoadRuns();"
-            "const box=document.querySelector('.xp-package-ask');"
-            "out.ask=box.textContent.replace(/\\s+/g,' ');"
-            "out.buttons=[...box.querySelectorAll('[data-xp-approve]')].map(b=>b.textContent.trim());"
-            "out.summary=document.querySelector('.xp-run summary').textContent.replace(/\\s+/g,' ');"
-            "out.history=document.querySelector('.xp-packages').textContent.replace(/\\s+/g,' ');"
-            "out.radios=[...document.querySelectorAll('input[name=\"xp-packages\"]')]"
-            "  .map(r=>r.value+':'+r.checked+':'+r.parentElement.textContent.trim());"
-            "box.querySelector('[data-xp-allow=\"1\"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));"
-            "await wait();"
-            "document.querySelector('.xp-package-ask [data-xp-allow=\"0\"]')"
-            "  .dispatchEvent(new MouseEvent('click',{bubbles:true}));await wait();"
-            "STUB['/api/work/runs']={runs:[IDLE]};await xpLoadRuns();"
-            "out.boxes=document.querySelectorAll('.xp-package-ask').length;"
-            "const pick=document.querySelector('[data-xp-continue-packages=\"run_2\"]');"
-            "out.kept=pick.value;"
-            "document.querySelector('[data-xp-continue=\"run_2\"]')"
-            "  .dispatchEvent(new MouseEvent('click',{bubbles:true}));await wait();"
-            "document.querySelector('[data-xp-continue-packages=\"run_2\"]').value='ask';"
-            "document.querySelector('[data-xp-continue=\"run_2\"]')"
-            "  .dispatchEvent(new MouseEvent('click',{bubbles:true}));await wait();"
-            "document.querySelector('input[name=\"xp-packages\"][value=\"auto\"]').checked=true;"
-            "await xpLoadRuns();"
-            "out.keptAuto=document.querySelector('input[name=\"xp-packages\"][value=\"auto\"]').checked;"
-            "document.getElementById('xp-start').dispatchEvent(new MouseEvent('click',{bubbles:true}));"
-            "await wait();"
-            "out.posts=window.__posts;")
-        harness = (
-            "<script>window.__posts=[];const STUB=" + json.dumps(stub) + ";"
-            "const IDLE=" + json.dumps(idle) + ";"
-            "window.fetch=(u,o)=>{const p=String(u).split('?')[0];"
-            "if(o&&o.method==='POST')window.__posts.push({p,body:JSON.parse(o.body||'{}')});"
-            "return Promise.resolve({ok:true,status:200,statusText:'OK',"
-            "headers:{get:()=>null},json:()=>Promise.resolve(STUB[p]||{})});};</script>"
-            "<script>" + (web / "app.js").read_text(encoding="utf-8") + "</script>"
-            "<script>window.addEventListener('load',async()=>{let err='';const out={};"
-            "const wait=()=>new Promise(r=>setTimeout(r,60));"
-            "try{" + steps + "}catch(e){err=String(e&&e.stack?e.stack:e);}"
-            "document.title=JSON.stringify({err,out});});</script>")
-        with tempfile.TemporaryDirectory() as work:
-            probe = Path(work) / "probe.html"
-            probe.write_text(page + harness, encoding="utf-8")
-            completed = subprocess.run(
-                [self.engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=9000",
-                 "--dump-dom", probe.as_uri()],
-                capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=300)
-        match = re.search(r"<title>(.*?)</title>", completed.stdout or "", re.S)
-        self.assertIsNotNone(match, "the page never finished rendering")
-        result = json.loads(html.unescape(match.group(1)))
-        self.assertEqual(result["err"], "", result["err"])
-        out = result["out"]
-        self.assertIn("The agent asks to install six, numpy>=1.26", out["ask"])
-        self.assertIn("Why: to read the data files", out["ask"])
-        self.assertEqual(out["buttons"], ["Approve", "Deny"])
-        self.assertIn("waiting for you", out["summary"])
-        self.assertIn("pandas: installed - pandas 2.2.3", out["history"])
-        self.assertIn("each request approved by you", out["history"])
-        # Work's settings are for the next start (the user, 2026-10-27): Auto
-        # by default, whatever the run going asks - its own are on its card.
-        self.assertEqual(out["radios"], ["ask:false:Ask me before installing packages",
-                                         "auto:true:Auto"])
-        posts = out["posts"]
-        self.assertEqual(posts[0], {"p": "/api/work/approve", "body": {
-            "run": "run_1", "request": "req_1", "allow": True}})
-        self.assertEqual(posts[1], {"p": "/api/work/approve", "body": {
-            "run": "run_1", "request": "req_1", "allow": False}})
-        # A run not going asks nothing; Continue keeps its choice, or the
-        # one made beside it.
-        self.assertEqual(out["boxes"], 0)
-        self.assertEqual(out["kept"], "auto")
-        self.assertEqual([(one["p"], one["body"].get("packages")) for one in posts[2:4]],
-                         [("/api/work/continue", "auto"), ("/api/work/continue", "ask")])
-        # The start form's choice survives a redraw and is sent - with the
-        # rest, to the Delegate work box, which drafts the plan to check first.
-        self.assertTrue(out["keptAuto"])
-        self.assertEqual(posts[4]["p"], "/api/work/drafts")
-        self.assertEqual(posts[4]["body"]["packages"], "auto")
-        self.assertTrue(posts[4]["body"]["write_first"])
 
 
 def _pypi_reachable() -> bool:

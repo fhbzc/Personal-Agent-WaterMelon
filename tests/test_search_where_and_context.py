@@ -64,8 +64,40 @@ class WhereTests(unittest.TestCase):
         keeper._once()
         self.assertEqual(self.index.search("pear")[0]["source"], "screen.text firefox.exe 哔哩哔哩 bilibili")
         keeper._once()
-        self.assertEqual(self.index.mark(I.ONCE), I.ONCE_VERSION)
+        self.assertEqual(self.index.mark(I.ONCE), "2026-12-01 where")
         self.assertEqual(self.index.mark("state"), "", "the states read again with where they were seen")
+        # KEPT FOR GOOD (2026-12-15): the states, chats, WeChat and letters read again from the first.
+        keeper._once()
+        self.assertEqual(self.index.mark(I.ONCE), I.ONCE_VERSION)
+        for name in ("state", "chat", "wechat", "society"):
+            self.assertEqual(self.index.mark(name), I.FROM_THE_FIRST, name)
+
+    def test_a_state_is_found_by_how_the_user_felt(self) -> None:
+        """HOW THE USER FELT, AS THE STATE STEP SAID (the user, 2026-12-20): searched with the state - its words and
+        the user's own quoted."""
+        import json
+        from personalized_agent.agent.search import indexer as I
+
+        class _Db:
+            def query(self, sql, params):
+                if "FROM states" not in sql:
+                    return []
+                return [{"id": "state_1", "title": "They are waiting for a reply.", "detail": "Rereading the email.",
+                         "starts_at": _ago(20), "ends_at": _ago(5), "status": "active", "created_at": _ago(20),
+                         "about": "user", "metadata": json.dumps({"emotion": {
+                             "feeling": "worried", "about": "the reply", "strength": "moderate", "tone": "meant",
+                             "evidence": [{"id": "event_1", "quote": "still nothing from him"}]}})},
+                        {"id": "state_2", "title": "They are filing receipts.", "detail": "Expenses.",
+                         "starts_at": _ago(20), "ends_at": _ago(5), "status": "active", "created_at": _ago(19),
+                         "about": "user", "metadata": "{}"}]
+
+        I.Indexer(_Db(), self.index)._states()
+        found = self.index.search("worried")
+        self.assertEqual([one["id"] for one in found], ["state_1"])
+        self.assertEqual(self.index.search("still nothing from him")[0]["id"], "state_1")
+        self.assertEqual(I._feeling_of({}), "")
+        self.assertIn("Feeling: worried (moderate, meant), about the reply. In their words: still nothing from him",
+                      I._feeling_of(json.loads(_Db().query("FROM states", ())[0]["metadata"])))
 
     def test_beside_words_the_words_index_finds_the_rows(self) -> None:
         """2026-12-01: kinds and a time beside the words took 70 seconds - the rows of those kinds read one by one."""

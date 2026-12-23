@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import logging
 import uuid
@@ -59,7 +60,9 @@ KINDS = ("login", "send", "invite", "delete", "publish", "other", "account", "co
          # a command the chat agent runs in the background (agent/chat_commands.py; the user, 2026-12-10)
          "run",
          # a command a work runs outside its sandbox (`request_outside`; the user, 2026-12-10)
-         "outside")
+         "outside",
+         # a step in the user's Chrome the chat takes (runtime/chrome_guard.py; the user, 2026-12-21)
+         "browser")
 #: What an "account" request may carry beyond its words - nothing secret: the account's kind, what it may do, a name,
 #: the page it signs in on, the store item's or add-on's id.
 ACCOUNT_HINTS = ("item_id", "publisher_id", "addon_id", "login_url", "username")
@@ -346,8 +349,13 @@ class ActionRequests:
         if not does:
             raise ActionRequestError("say what approving it lets you do (does)")
         shown_site = site_of(site) if site else ""
-        if site and not shown_site:
-            raise ActionRequestError("site: the address of the site it is on (https://...)")
+        # AN ADDRESS AS A SITE HAS ONE (the user, 2026-12-16: "https://agents society" - a second card for the same
+        # letters, its fingerprint another's - "可以的"): a host of letters, digits, dots and dashes, with a dot in it
+        # (or localhost) - else said back to be written again.
+        host = host_of(shown_site) if shown_site else ""
+        if site and (not shown_site or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+|localhost|\[?[0-9a-f:.]+\]?", host)):
+            raise ActionRequestError(f"site: {str(site)[:80]!r} is not a site's address - write it as the site has it, "
+                                     "e.g. https://example.com")
         made_print = fingerprint_of or fingerprint(kind, site=shown_site, account=account, what=what)
         # THE ONE LIKE IT ALREADY WAITING: the same action - and, but for a sign-in, in the same words (two things the
         # work asked to send with one kept account are two asks, though either counts for its next send).

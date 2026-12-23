@@ -36,6 +36,3 @@ Each account shows its site, what it may do, its kind, and how many times and wh
 - Each sign-in, and each send, post, delete, invite or share, waits for your click in the side panel's Approvals. For a key or token, each use waits for your click.
 - The agent never pays, and no bank, payment or other finance account can be added.
 
-## Commands you always allow
-
-Below the accounts, **Commands you always allow** lists each exact command, and the folder it runs in, that you allowed for good from an approval card. They run as you, with your own sign-ins on this computer, without asking. Press **Take away** to have one asked again.

@@ -44,9 +44,10 @@ in, in the user's own browser where they are signed in; what is done with it
 - send, save - is theirs. The agent never signs in anywhere and never writes
 to the user's accounts.
 
-WHERE IT IS OPENED - their mail, which account, their calendar - is the
-user's setting ("mail_app", "mail_account", "calendar_app"), "auto" by
-default: found from what they use, by the windows they had open (`found`).
+WHERE IT IS OPENED - their mail, which account, their calendar - is found
+from what they use, by the windows they had open (`found`); never set (the
+user, 2026-12-20: "那就都auto好了，直接删掉" - the settings "mail_app",
+"mail_account" and "calendar_app" were deleted).
 
 A REPLY IN ITS THREAD (the user, 2026-11-01: a reply opened as a new message
 was not in the thread it answered). No mail page opens a reply filled in, in
@@ -610,23 +611,13 @@ def found(db: Any) -> Dict[str, str]:
     return dict(said)
 
 
-def where(config: Any, db: Any) -> Dict[str, str]:
-    """Where an item is opened: the user's settings, "auto" found from what
-    they use - and, found nothing, the computer's own mail program and a
-    calendar file."""
-    def setting(key: str, default: str) -> str:
-        try:
-            return str(config.get(key, default) or default)
-        except Exception:                  # pragma: no cover - the default then
-            return default
-    mail, account, calendar = (setting("mail_app", "auto"), setting("mail_account", ""),
-                               setting("calendar_app", "auto"))
-    if "auto" in (mail, calendar) or not account:
-        seen = found(db)
-        mail = (seen["mail"] or "default") if mail == "auto" else mail
-        calendar = (seen["calendar"] or "file") if calendar == "auto" else calendar
-        account = account or (seen["account"] if mail == "gmail" else "")
-    return {"mail": mail, "account": account, "calendar": calendar}
+def where(db: Any) -> Dict[str, str]:
+    """Where an item is opened: found from what they use - and, found nothing,
+    the computer's own mail program and a calendar file."""
+    seen = found(db)
+    mail = seen["mail"] or "default"
+    return {"mail": mail, "account": seen["account"] if mail == "gmail" else "",
+            "calendar": seen["calendar"] or "file"}
 
 
 def _q(params: Dict[str, Any]) -> str:

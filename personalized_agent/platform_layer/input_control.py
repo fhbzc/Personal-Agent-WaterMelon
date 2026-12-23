@@ -27,6 +27,9 @@ MARK = 0x50414741
 # QUICKER (the user, 2026-12-01: "能不能让他做的快一点" - 0.6 s a move, 0.06 s a letter before): still seen moving and
 # typing, letter by letter.
 MOVE_SECONDS, MOVE_STEPS, TYPE_EVERY = 0.25, 15, 0.02
+#: A LONG TEXT TYPED QUICKER (the user, 2026-12-16: "长段文字 ... 把每字间隔调得更短" - "可以的"): still letter by letter, but
+#: the whole of it in at most so many seconds - TYPE_EVERY a letter up to a hundred letters, less each past them.
+TYPE_MOST_SECONDS = 2.0
 
 
 def picture() -> Optional[Any]:
@@ -158,11 +161,14 @@ class Hands:
         return True
 
     def type(self, text: str) -> bool:
-        for ch in text:
+        every = min(TYPE_EVERY, TYPE_MOST_SECONDS / max(1, len(text)))
+        began = time.monotonic()
+        for n, ch in enumerate(text, 1):
             if self._stopped():
                 return False
             _driver().letter(ch)
-            time.sleep(TYPE_EVERY)
+            # by the clock: a short sleep runs over, and the letters would fall behind
+            time.sleep(max(0.0, began + n * every - time.monotonic()))
         return True
 
     def keys(self, combo: Sequence[str]) -> bool:

@@ -85,7 +85,7 @@ class AQuestionWholeTests(unittest.TestCase):
         cut = lambda start, end: notes[notes.index(start):notes.index(end, notes.index(start))]
         script = ("const escapeHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');"
                   "const linkify = (t) => t, sideWords = (t) => t;"
-                  + cut("function sideMdHtml(md) {", "function sideContextDetails(")
+                  + cut("const SIDE_MD_ROW", "function sideContextDetails(")
                   + cut("const SIDE_QUESTION_SHOWN", "function sideWaitingHtml(")
                   + f"console.log(JSON.stringify([sideQuestionHtml({json.dumps(kept)}), "
                   f"sideQuestionHtml({json.dumps(kept + chr(10) + 'More words. ' * 40)})]));")
@@ -248,8 +248,9 @@ class ThePanelDrawsThemTests(unittest.TestCase):
         app = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn('else {"quick": []} if isinstance(meta.get("work_question"), dict) else {}),', app)
 
-    def test_others_keep_their_words(self) -> None:
-        self.assertIn("Got it", self.draw({"id": "n3"}))
+    def test_others_no_words_only_said(self) -> None:
+        # the user, 2026-12-13: "这些的快速回复是不是都没用了"
+        self.assertEqual(self.draw({"id": "n3"}).strip(), "")
 
 
 if __name__ == "__main__":

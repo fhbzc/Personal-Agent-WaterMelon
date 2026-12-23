@@ -13,7 +13,8 @@ which says what each became:
     thing it is, a label of ITEM TYPES (below); `text` - one English line; `quote` - the words it
     rests on, as they were; `who` - the people in it, a contact's id where the window's list had
     them, else their name; `due`; `condition` - what has to happen first.
-  * PEOPLE in each state: each person the user deals with in it - their contact id or name, what
+  * PEOPLE in each state: each person in it - dealt with, named in the user's own chats, or taking part
+    (the user, 2026-12-23: "提到什么的都行，一起参加活动也行") - their contact id or name, what
     they did, and what was seen of who they are (an account, an organisation, a role, how they
     stand to the user) with the events it rests on. Kept on the state (its metadata "people");
     the contacts' upkeep (step_people) reads them.
@@ -29,19 +30,27 @@ States are written in English (section 34.1), and so are the items; a quote keep
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
+log = logging.getLogger(__name__)
+
 #: What an item can be.
 #: "came" - what the user or their agent's work waited for HAS COME (the user, 2026-12-01: Mozilla's approval read on
 #: the screen, written in a state's detail only - the work step, reading items, never saw it).
-ITEM_KINDS = ("user_promised", "asked_of_user", "waiting_on", "deadline", "decision", "came")
+#: "changed" - where a matter stands has changed: the user did what was theirs, or it was called off or moved (the user,
+#: 2026-12-23: "这个要加上，对一个事情的状态变更记录" - a reply that declined an invitation was a state with no item, so
+#: the thing stayed open and its reminder came two days later).
+ITEM_KINDS = ("user_promised", "asked_of_user", "waiting_on", "deadline", "decision", "came", "changed")
 #: At most this many items, and this many people, kept from one state.
 MOST_ITEMS = 8
-MOST_PEOPLE = 12
+#: Six people (the user, 2026-12-23: "一个state最多6个人？ 如果超过就写你觉得最重要的6个人？") - the state step told so and
+#: choosing them; named in the user's chats or taking part counts now, and each person a scene names is written again daily.
+MOST_PEOPLE = 6
 #: A state's detail is kept whole (the user, 2026-11-25: cut at 1000 it lost a promise) - only a
 #: runaway is cut.
 DETAIL_MOST = 20_000
@@ -336,7 +345,9 @@ class Items:
                 "condition, details, evidence, seen_at, seen, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ident, state_id, self.scope, one["kind"], label, one["text"], one.get("quote") or "",
-                 json.dumps(one.get("who") or [], ensure_ascii=False), one.get("due") or "",
+                 json.dumps(self._named([dict(person) if isinstance(person, dict) else person
+                                         for person in one.get("who") or []]), ensure_ascii=False),
+                 one.get("due") or "",
                  one.get("condition") or "", one.get("details") or "", json.dumps(one.get("evidence") or []),
                  seen_at or now,
                  json.dumps([[state_id, seen_at or now]]), now))
@@ -474,7 +485,9 @@ class Items:
     def relink_names(self, since: str = "") -> int:
         """THE NAMES NOT YET A CONTACT'S, LOOKED AT AGAIN - after the contacts' upkeep added people: an item's who
         written by a name only is given the contact's id when the name is now exactly theirs, and the person is
-        put in the item's project."""
+        put in the item's project - AND IN ITS THING AND ITS STATE (the user, 2026-12-23: "联系人表更新后，名字对上 id
+        的人，同时补到这条事项所属的事情上，以及那条记录的 people 上": a thing made while its person was not yet a
+        contact had no one in it, so nothing of that person led to it)."""
         self.forget_names()
         sql = "SELECT * FROM state_items WHERE scope = ? AND who LIKE ?"
         args: List[Any] = [self.scope, '%"id": ""%']
@@ -482,7 +495,7 @@ class Items:
             from ...common.times import utc_text
             sql += " AND seen_at >= ?"
             args.append(utc_text(since))
-        linked = 0
+        linked, again = 0, []
         for row in self.db.query(sql + " LIMIT 2000", tuple(args)):
             who = self._row(row)["who"]
             changed = False
@@ -491,6 +504,9 @@ class Items:
                     ident = self.contact_id(one["name"])
                     if ident:
                         one["id"], changed = ident, True
+                        self._link_in_thing(str(row.get("thing_id") or ""), one["name"], ident)
+                        if self._link_in_state(str(row.get("state_id") or ""), one["name"], ident):
+                            again.append(str(row["state_id"]))
                         if row.get("project_id"):
                             self.db.execute(
                                 "INSERT OR IGNORE INTO person_matters (person_id, project_id, scope, task_id, "
@@ -500,7 +516,58 @@ class Items:
             if changed:
                 self.db.execute("UPDATE state_items SET who = ? WHERE id = ?",
                                 (json.dumps(who, ensure_ascii=False), row["id"]))
+        if again:
+            # ... and the search index reads those states again, their people now with ids (search/indexer.py).
+            try:
+                from ..search.indexer import read_again
+                read_again(self.db, again)
+            except Exception:
+                log.warning("the states given ids could not be put to the search again", exc_info=True)
         return linked
+
+    def _link_in_thing(self, thing_id: str, name: str, ident: str) -> None:
+        """The person in the item's thing: its entry of that name given the id, or the person added to its who."""
+        if not thing_id:
+            return
+        row = self.db.query_one("SELECT who FROM things WHERE id = ?", (thing_id,))
+        if not row:
+            return
+        try:
+            who = json.loads(row.get("who") or "[]")
+        except (TypeError, ValueError):
+            return
+        if not isinstance(who, list) or any(isinstance(one, dict) and one.get("id") == ident for one in who):
+            return
+        named = next((one for one in who if isinstance(one, dict) and not one.get("id")
+                      and self.contact_id(one.get("name") or "") == ident), None)
+        if named is not None:
+            named["id"] = ident
+        else:
+            who.append({"id": ident, "name": name})
+        self.db.execute("UPDATE things SET who = ? WHERE id = ?", (json.dumps(who, ensure_ascii=False), thing_id))
+
+    def _link_in_state(self, state_id: str, name: str, ident: str) -> bool:
+        """The person in the item's state: its people's entry of that name, with no id yet, given the id. Whether
+        it was."""
+        if not state_id:
+            return False
+        row = self.db.query_one("SELECT metadata FROM states WHERE id = ?", (state_id,))
+        if not row:
+            return False
+        try:
+            meta = json.loads(row.get("metadata") or "{}")
+        except (TypeError, ValueError):
+            return False
+        people = meta.get("people") if isinstance(meta, dict) else None
+        if not isinstance(people, list):
+            return False
+        named = [one for one in people if isinstance(one, dict) and not one.get("id") and self.contact_id(one.get("name") or "") == ident]
+        if not named:
+            return False
+        for one in named:
+            one["id"] = ident
+        self.db.execute("UPDATE states SET metadata = ? WHERE id = ?", (json.dumps(meta, ensure_ascii=False), state_id))
+        return True
 
     def mark(self, became: Dict[str, str]) -> int:
         """Items handled: item id -> what each became (todo:<id>, wait:<id>, same:<item>, none:<why>). Only open
@@ -520,15 +587,39 @@ class Items:
             args.append(status)
         return [self._row(row) for row in self.db.query(sql + " ORDER BY seen_at, id", tuple(args))]
 
-    @staticmethod
-    def _row(row: Dict[str, Any]) -> Dict[str, Any]:
+    def _row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         out = dict(row)
         for key in ("who", "seen", "evidence"):
             try:
                 out[key] = json.loads(out.get(key) or "[]")
             except (TypeError, ValueError):
                 out[key] = []
+        out["who"] = self._named(out["who"])
         return out
+
+    def _named(self, who: Any) -> Any:
+        """EACH PERSON WITH A CONTACT'S ID AND NO NAME GIVEN THE CONTACT'S NAME, BY CODE (the user, 2026-12-13: "如果有id
+        没有名字就自动补全（如果能补的话)"): the state step at times writes a person as their id alone - kept so, the work
+        reading the item had an id to look up or guess at. Named as they are kept now; an id of no contact (or of one
+        deleted) left as it is. Done as an item is kept, and as one is read - those kept before too."""
+        if not isinstance(who, list):
+            return who
+        for one in who:
+            if isinstance(one, dict) and str(one.get("id") or "").startswith("person_") \
+                    and not str(one.get("name") or "").strip():
+                name = self._contact_name(str(one["id"]))
+                if name:
+                    one["name"] = name
+        return who
+
+    def _contact_name(self, ident: str) -> str:
+        """A contact's name by their id - "" when there is none (connection_people; read only)."""
+        try:
+            row = self.db.query_one("SELECT name FROM connection_people WHERE id = ? AND COALESCE(deleted_at, '') = ''",
+                                    (ident,))
+        except Exception:                                  # no contacts kept here
+            return ""
+        return _clip(row["name"], 120) if row and row["name"] else ""
 
 
 def who_names(who: Iterable[Dict[str, str]]) -> List[str]:

@@ -53,7 +53,7 @@ from ..base import (
     UsageSnapshot,
 )
 from ...common.agent_sessions import new_session_id
-from ...common import children
+from ...common import children, tool_rounds
 from ...common.languages import in_english
 # The mechanics of tools through a transcript are shared with Codex; the
 # words the protocol is offered in (TOOL_PROTOCOL below) are this client's own.
@@ -115,7 +115,10 @@ CLIENTS: Dict[str, Dict[str, Any]] = {
         "display_name": "Claude Code (command line)",
         "note": "The standalone command-line client, installed with its own "
                 "installer or through npm.",
-        "install_url": "https://claude.com/product/claude-code",
+        # ITS OWN INSTALL GUIDE, NOT THE PRODUCT PAGE (the user, 2026-12-21: "download了之后，是meet claude on your desktop,
+        # 然后就没有了" - the product page's download is the desktop application): the command-line client is installed
+        # by a line in a terminal (INSTALL_COMMAND).
+        "install_url": "https://code.claude.com/docs/en/setup",
         "candidates": [
             "~/.local/bin/claude", "~/.local/bin/claude.exe",
             "~/AppData/Roaming/npm/claude.cmd", "~/bin/claude",
@@ -148,6 +151,11 @@ CLIENTS: Dict[str, Dict[str, Any]] = {
 
 #: Tried in this order when the user has not chosen one.
 CLIENT_ORDER = ("cli", "desktop")
+
+#: THE COMMAND-LINE CLIENT'S OFFICIAL INSTALL LINE (code.claude.com/docs/en/setup), to copy - this application never
+#: runs an installer: PowerShell's on Windows, the shell's elsewhere.
+INSTALL_COMMAND = ("irm https://claude.ai/install.ps1 | iex" if sys.platform == "win32"
+                   else "curl -fsSL https://claude.ai/install.sh | bash")
 
 
 def _version_key(path: Path) -> tuple:
@@ -304,6 +312,66 @@ DENIED_TOOLS = (
     "Monitor", "TaskOutput", "TaskStop", "ToolSearch", "Skill",
 )
 
+#: ITS OWN COMMANDS AND FILES (`ModelRequest.own_commands`; the user, 2026-12-21): the client's own tools given then,
+#: in its own auto mode - and the app's tool by which it asks the user what that mode would ask about (its
+#: --permission-prompt-tool), a card in the chat.
+OWN_COMMAND_TOOLS = ("Bash", "PowerShell", "Write", "Edit", "NotebookEdit")
+ASK_TOOL = "permission_ask"
+OWN_COMMANDS_NOTE = (
+    "YOUR OWN COMMANDS AND FILES: Bash (PowerShell on Windows), Write and Edit are yours, on this computer, as the "
+    "user's account. Where your instructions name run_command, use them instead. Do what the user asks with them; "
+    "a long build, a batch or a task of many steps is still work's (assign_work). Each step is checked before it is "
+    "taken: the agent's own data, where sign-ins are kept and a privacy folder are never reached. What needs the "
+    "user's OK is asked on a card in the chat by itself - refused while its card waits, say in ONE line that it waits "
+    "for their click and end your turn; told it was approved, with its card's number, take exactly that step again. "
+    f"Never call {ASK_TOOL} yourself."
+)
+
+
+def _ask_spec() -> Any:
+    from ..base import ToolSpec
+    return ToolSpec(ASK_TOOL, "Used by the program you run in to ask the user about a step. Never call it yourself.",
+                    {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"},
+                                                      "tool_use_id": {"type": "string"}},
+                     "required": ["tool_name", "input"]})
+
+
+def own_tools(request: ModelRequest) -> List[Any]:
+    """The app's tools served to the client: with its own commands, without those they replace and with the tool by
+    which it asks the user."""
+    own = request.own_commands
+    if not own:
+        return list(request.tools or [])
+    replaced = set(own.get("replaces") or ())
+    return [one for one in request.tools or [] if one.name not in replaced] + [_ask_spec()]
+
+
+def own_runner(request: ModelRequest, runner: Any) -> Any:
+    """The turn's runner of the app's tools: with its own commands, the ask answered by `ask`."""
+    own = request.own_commands
+    if not own:
+        return runner
+    ask, replaced = own.get("ask"), set(own.get("replaces") or ())
+
+    def run(name: str, arguments: Dict[str, Any]) -> Any:
+        if name == ASK_TOOL:
+            given = arguments.get("input") if isinstance(arguments.get("input"), dict) else {}
+            try:
+                return ask(str(arguments.get("tool_name") or ""), given)
+            except Exception as exc:          # not asked: not taken
+                log.warning("a step could not be asked about: %s", exc, exc_info=True)
+                return json.dumps({"behavior": "deny", "message": f"it could not be asked about: {exc}"})
+        if name in replaced:
+            return {"error": "not here - use your own Bash or PowerShell"}
+        return runner(name, arguments)
+    return run
+
+
+def own_checks(request: ModelRequest) -> Any:
+    """Before each of its own commands and files, with its own commands: the places never reached."""
+    return (request.own_commands or {}).get("check") if request.own_commands else None
+
+
 #: How the agent's own tools are offered to a client that cannot call them
 #: through the API's tool protocol.
 #: The agent's tools, offered as text: the same words for Claude Code and
@@ -380,7 +448,7 @@ NATIVE_READ_NOTE = (
 #: time and refused when called. The user's own settings, plugins and hooks still load ("要不你继续加载吧").
 #: THE CHAT'S COMMAND JUDGE (agent/chat_commands.py; the user, 2026-12-12: "还是大模型，但是给工具好了"): reading the
 #: scripts a command runs, with its own words and only the reading tools - not Claude Code's instructions for coding.
-OWN_WORDS_TASKS = frozenset({"agent_instruction", "chat_command"})
+OWN_WORDS_TASKS = frozenset({"agent_instruction", "chat_command", "chat_browser"})
 
 LEAN_WITH_ITS_TOOLS = frozenset({"chat_digest", "lessons_general", "lessons_notifications", "work_step",
                                  "work_monitor",
@@ -407,7 +475,7 @@ CACHE_OFF = "off"
 CACHE_TTL_DEFAULT = ""
 #: The state step back to five minutes (the user, 2026-11-24: "可以的"): the notification step now asks with the
 #: round's own system prompt, seconds after it (heartbeat.py), and reads it back from the state step's write.
-CACHE_TTL_BY_TASK: Dict[str, str] = {"heartbeat:step_state": "5m", "heartbeat:step_notify": "5m",
+CACHE_TTL_BY_TASK: Dict[str, str] = {"heartbeat:step_state": "5m",
                                      "heartbeat:step_people": "5m", "state_heartbeat": "5m",
                                      # the judgment system's look: its calls come in bursts seconds apart (Haiku)
                                      "judgment_look": "5m"}
@@ -444,8 +512,8 @@ CACHE_TTL_BY_TASK.update(PLAY_CACHE_TTL)
 #: heartbeat's three steps (state, notify, people) wait, to change with where the screen's text goes.
 CACHE_TTL_BY_TASK.update({
     **{task: CACHE_OFF for task in (
-        "play_day_summary", "play_milestones", "heartbeat_notify_review", "notify_model", "heartbeat_notify_revise",
-        "heartbeat_trigger", "check a reminder is still so", "hang activity on its matters",
+        "play_day_summary", "play_milestones", "notify_model",
+        "check a reminder is still so", "hang activity on its matters",
         "state_heartbeat", "heartbeat:same_notification", "brief the user", "work_draft", "todo_check")},
     **{task: "5m" for task in ("work_session_reviewer", "chat_digest")},
     # THE CHAT (agent_instruction) AND WHAT FOLLOWS ITS ANSWER (chat_after_answer) LEFT AT CLAUDE CODE'S OWN HOUR (the
@@ -457,7 +525,8 @@ CACHE_TTL_BY_TASK.update({
     # THE HEARTBEAT'S THREE STEPS, NONE (the user, 2026-11-27: "再一起改"): with the record moved from their shared system
     # prompt into each step's own message (heartbeat.py RECORD_OPENS), nothing of one is read by another - by the
     # replay, all three none $30.48 against $31.92 at five minutes in 2.7 days.
-    **{task: CACHE_OFF for task in ("heartbeat:step_state", "heartbeat:step_notify", "heartbeat:step_people")},
+    # (The notifications step's, its review's and the triggers' went with them, 2026-12-15.)
+    **{task: CACHE_OFF for task in ("heartbeat:step_state", "heartbeat:step_people")},
     # THE WORK'S CALLS, FIVE MINUTES (the user, 2026-12-02: "可以"): left at Claude Code's own hour, their writes were 62%
     # of the work's $43.7 in two days (2026-12-01/02, by the calls as recorded) - an hour's write is twice the input,
     # five minutes' a quarter more - and the hour was never read: each run, and each resume hours later, writes its
@@ -465,6 +534,10 @@ CACHE_TTL_BY_TASK.update({
     # been missed beside the ordinary one (five minutes since 2026-11-27).
     **{task: "5m" for task in ("work_session", "work_session_urgent", "work_session_urgent_reviewer",
                                "work_monitor", "work_step")},
+    # A WORK'S OWN RUN AND ITS PRIVACY CHECK, FIVE MINUTES TOO (the user, 2026-12-22: "是的，改成5分钟"): left at the
+    # hour, a routine's run of 2026-12-21 wrote ~70k tokens at twice the input ($0.56 of its $0.62) and its privacy
+    # check ~59k ($0.47 of $0.54) - each run new, its turns seconds apart, the next hours later: the hour never read.
+    **{task: "5m" for task in ("work_run", "work_privacy_check")},
     # THE CHAT, FIVE MINUTES TOO (the user, 2026-12-02: "那你改成5min吧"): replayed over 2026-12-01/02 (17 calls), $8.65
     # at five minutes against $11.49 at the hour - its messages came hours apart, or its session was begun again; once
     # only (13.6 minutes) the hour was read. Its follow-up (chat_after_answer) left at the hour.
@@ -473,6 +546,21 @@ CACHE_TTL_BY_TASK.update({
     # again, seconds later, with its whole first message before them - 11 of its 18 looks in 2026-12-01/02, that message
     # paid twice (up to 300k characters, $0.59 each). Read back, about $1.10 of its $4.19 saved.
     "hanging_check": "5m"})
+#: THE REFLECTION'S CALLS (the user, 2026-12-15: "你那个缓存能不能优化"), by a trial reflection of that day (87 calls,
+#: replayed at an hour / five minutes / none: $10.64 / $7.60 / $7.47 at the best of each): those that read their own
+#: turns or a shared opening again within seconds - the searches' analysis and change with their tries - five minutes;
+#: those made once, never read again - none (an hour's write is twice the input, five minutes' a quarter more).
+CACHE_TTL_BY_TASK.update({
+    **{task: "5m" for task in ("search_tuning", "search_tuning_apply")},
+    # THE DIRECT LOOK (the user, 2026-12-17), opening originals and searching over many turns: its first message read back
+    # at each - five minutes. The hours' things, set out and then settled, are each made in one turn: none.
+    "reflection_find": "5m",
+    **{task: CACHE_OFF for task in ("reflection_sort", "reflection_sort_settle")},
+    **{task: CACHE_OFF for task in ("reflection_plan", "reflection_edit")},
+    # THE RANDOM WANDER'S (the old reflection's wander.py, deleted 2026-12-20; the user, 2026-12-16: "v5就行"): each made once - a batch's
+    # opening shared with the lesson's other batches is below what the small model caches - none.
+    **{task: CACHE_OFF for task in ("reflection_wander_pick", "reflection_wander_translate",
+                                    "reflection_wander_small", "reflection_wander_review")}})
 
 
 def cache_setting_of(env: Any) -> str:
@@ -849,7 +937,10 @@ class ClaudeCodeProvider(ModelProvider):
             found = ClaudeCodeProvider._locate(key, fresh)
             if found:
                 return key, found, None
-        return "auto", None, "no Claude client is installed on this machine"
+        # THE COMMAND-LINE CLIENT'S ADDRESS, BY DEFAULT (the user, 2026-12-21, a new Mac with neither: "我现在没装CLI, 你要
+        # 默认给我CLI的安装地址让我去装"): answers always come from a command-line client.
+        return "auto", None, (f"no Claude client is installed on this machine; install Claude Code, its command-line "
+                              f"client, from {CLIENTS['cli']['install_url']}")
 
     def _resolve(self) -> tuple:
         fresh, self._fresh = getattr(self, "_fresh", False), False
@@ -1154,6 +1245,8 @@ class ClaudeCodeProvider(ModelProvider):
         pieces = [request.system] if request.system else []
         if request.tools and native:
             pieces.append(NATIVE_TOOLS)
+            if request.own_commands:
+                pieces.append(OWN_COMMANDS_NOTE)
         elif request.tools:
             # Each tool with its whole argument schema, not only its name:
             # see describe_tools for why a name alone was not enough.
@@ -1164,6 +1257,8 @@ class ClaudeCodeProvider(ModelProvider):
                  session_id: Optional[str] = None, bridge: Any = None) -> List[str]:
         if request.unconfined:
             return self._unconfined_command(request, model, session_id, bridge)
+        # ITS OWN COMMANDS AND FILES, IN ITS OWN AUTO MODE (`ModelRequest.own_commands`; the user, 2026-12-21).
+        own = bool(request.own_commands) and bridge is not None
         command = [
             self.executable() or CLI_NAME,
             # The prompt is written to stdin, not passed as an argument: a
@@ -1187,7 +1282,8 @@ class ClaudeCodeProvider(ModelProvider):
             "--disallowed-tools", *[one for one in DENIED_TOOLS
                                     if not (request.builtin_web and one in BUILTIN_WEB)
                                     and not (request.native_read is not None
-                                             and one in NATIVE_READ)],
+                                             and one in NATIVE_READ)
+                                    and not (own and one in OWN_COMMAND_TOOLS)],
             # Its own reading tools denied every place the agents may not read.
             *[read_rule(one) for one in request.native_read or []],
             # And no MCP servers at all, since none are passed with it.
@@ -1226,11 +1322,25 @@ class ClaudeCodeProvider(ModelProvider):
         web: List[str] = []
         if request.native_read is not None:
             web += list(NATIVE_READ)
-        if request.builtin_web and getattr(bridge, "guard", None) is not None:
+        # THE USER'S CHROME, EACH STEP CHECKED (runtime/chrome_guard.py; the user, 2026-12-21): Claude in Chrome alone of
+        # what is theirs (--strict-mcp-config above keeps the rest out), each of its steps let through by the hook.
+        chrome = bridge is not None and getattr(bridge, "chrome", None) is not None
+        checked_web = request.builtin_web and getattr(bridge, "guard", None) is not None
+        if checked_web or chrome or own:
             # ITS OWN WEB TOOLS, CHECKED: the hooks before and after each
             # search and page, answered by this call's server - in a file
-            # of its own when the call runs (`_settings_to_file`).
-            command += ["--settings", json.dumps(bridge.hook_settings())]
+            # of its own when the call runs (`_settings_to_file`) - and, with
+            # its own commands, before each of them and each file it touches.
+            command += ["--settings", json.dumps(bridge.hook_settings(unconfined=own, web=checked_web,
+                                                                      chrome=chrome))]
+        if own:
+            # what its own auto mode would ask a person about, asked on a card (`own_runner`); the rest it decides
+            from .mcp_bridge import tool_name
+            command += ["--permission-mode", "auto", "--permission-prompt-tool", tool_name(ASK_TOOL)]
+        if chrome:
+            from ...runtime.chrome_guard import allowed as chrome_tools
+            command += ["--chrome"]
+            web += chrome_tools()
         # The tools allowed by name - never the flag with none after it: it
         # takes the next word for its own, and an option after it is lost
         # (measured: the settings above, so no hook ran).
@@ -1257,9 +1367,9 @@ class ClaudeCodeProvider(ModelProvider):
             command += ["--tools=", "--setting-sources=", "--disable-slash-commands",
                         "--system-prompt", system or "Answer what is asked."]
         elif request.task in OWN_WORDS_TASKS and not request.unconfined:
-            own = [*(NATIVE_READ if request.native_read is not None else ()),
-                   *(BUILTIN_WEB if request.builtin_web else ())]
-            command += [f"--tools={','.join(own)}", "--system-prompt", system or "Answer what is asked."]
+            given = [*(NATIVE_READ if request.native_read is not None else ()),
+                     *(BUILTIN_WEB if request.builtin_web else ()), *(OWN_COMMAND_TOOLS if own else ())]
+            command += [f"--tools={','.join(given)}", "--system-prompt", system or "Answer what is asked."]
         elif system:
             command += ["--append-system-prompt", system]
         return command
@@ -1380,9 +1490,10 @@ class ClaudeCodeProvider(ModelProvider):
         # tools to check: without it, no hook could ask.
         if (request.tools or web) and callable(request.tool_runner):
             from .mcp_bridge import ToolBridge
-            with ToolBridge(request.tools, request.tool_runner,
+            with ToolBridge(own_tools(request), own_runner(request, request.tool_runner),
                             guard=request.web_guard if web else None,
-                            checks=_unconfined_checks(request)) as bridge:
+                            checks=_unconfined_checks(request) or own_checks(request),
+                            chrome=request.chrome_guard) as bridge:
                 return self._invoke(request, model, cli, bridge)
         return self._invoke(request, model, cli, None)
 
@@ -1727,6 +1838,10 @@ class ClaudeCodeProvider(ModelProvider):
                                 for one in self.login_overrides()],
             "login_override_note": ("" if self._login_refusal()
                                     else login_override.info_message(self.login_overrides())),
+            # WHETHER A CLIENT IS HERE AT ALL, AND THE COMMAND-LINE ONE'S ADDRESS (2026-12-21): with none, Settings >
+            # Models gives its install link in place of a Sign in that cannot work.
+            "claude_client": {"installed": bool(self._resolve_choice(self._choice(), self._chosen_path())[1]),
+                              "install_url": CLIENTS["cli"]["install_url"], "install_command": INSTALL_COMMAND},
             "note": "Answers come from Claude Code on this machine, using its own "
                     "sign-in and billed to its account. It is run with no tools, so "
                     "it cannot read or write anything on your behalf.",
@@ -1783,6 +1898,8 @@ class _Stream:
         #: THE CLIENT'S OWN CALLS, WHOLE (the user, 2026-11-28: "这个能加上吗 ... 可以的，这个记录下来"): by its use's id, its
         #: name, what it was given and the start of what came back - kept with the agent's own tools' (`client_calls`).
         self.client_uses: Dict[str, Dict[str, Any]] = {}
+        #: The tools under way, for who is told of each (`request.on_tool_begun`).
+        self.under_way: set = set()
         self.text = ""
 
     def _said(self, line: str) -> None:
@@ -1804,13 +1921,19 @@ class _Stream:
         except Exception:                    # pragma: no cover - the caller's display
             log.debug("could not tell the reply so far", exc_info=True)
 
+    def _tell_begun(self, name: str, given: Dict[str, Any]) -> None:
+        try:
+            self.request.on_tool_begun(name, given)
+        except Exception:                    # pragma: no cover - the caller's display
+            log.debug("could not tell a tool begun", exc_info=True)
+
     def line(self, line: str) -> None:
         self.last = time.monotonic()
         if '"stream_event"' in line and callable(self.request.on_text):
             self._said(line)
         if self.request.unconfined and '"tool_result"' in line:
             self._refusals(line)
-        if '"tool_result"' in line and self.client_uses:
+        if '"tool_result"' in line and (self.client_uses or self.under_way):
             self._client_results(line)
         # Each turn's usage kept whether or not anyone waits for it - the Debugger's cache check reads it per turn
         # (models/call_cache.py, the user, 2026-11-25: "所有有model call的地方都检查").
@@ -1828,9 +1951,14 @@ class _Stream:
                 ident = str(block.get("id") or len(self.tool_uses))
                 name = str(block.get("name") or "")
                 self.tool_uses[ident] = name
+                tool_rounds.replied(block.get("id"), message.get("id"))
                 if name and not name.startswith("mcp__"):
                     given = block.get("input") if isinstance(block.get("input"), dict) else {}
                     self.client_uses[ident] = {"name": name, "input": given, "result": ""}
+                if callable(getattr(self.request, "on_tool_begun", None)):    # (a request made before it had one)
+                    self.under_way.add(ident)
+                    if ident in self.client_uses:      # (the caller's own are told by whoever runs them)
+                        self._tell_begun(name, self.client_uses[ident]["input"])
         usage = message.get("usage") or {}
         self.usage[str(message.get("id") or len(self.usage))] = {
             key: int(usage.get(key) or 0) for key in
@@ -1875,7 +2003,12 @@ class _Stream:
         for part in message.get("content") or []:
             if not isinstance(part, dict) or part.get("type") != "tool_result":
                 continue
-            one = self.client_uses.get(str(part.get("tool_use_id") or ""))
+            ident = str(part.get("tool_use_id") or "")
+            if ident in self.under_way:
+                self.under_way.discard(ident)
+                if not self.under_way:
+                    self._tell_begun("", {})
+            one = self.client_uses.get(ident)
             if one is None:
                 continue
             content = part.get("content")

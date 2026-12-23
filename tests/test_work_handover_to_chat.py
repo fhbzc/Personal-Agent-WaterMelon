@@ -283,6 +283,56 @@ class TheWorksReportsTests(unittest.TestCase):
         self.app.handover_look()
         self.assertIn("The user said: use the new privacy page.", sent[0]["about_said"])
 
+    def test_any_work_read_by_its_run_with_what_it_made_and_the_latest_listed(self) -> None:
+        """2026-12-15: "chat 看不到 work 做出的东西 ... 这些允许chat查" - a work no chat gave, by its run's id; what it
+        handed (none from a privacy folder); the latest works with their ids, by words too."""
+        import json
+        import tempfile
+        from pathlib import Path
+        import shutil
+        private = Path(tempfile.mkdtemp(prefix="pa-private-"))
+        self.addCleanup(shutil.rmtree, private, True)
+        (private / "ledger.txt").write_text("kept apart", encoding="utf-8")
+        self.app.config.set("listener_privacy_paths", str(private))
+        from personalized_agent.common import privacy_folders
+        privacy_folders.forget()
+        self.addCleanup(privacy_folders.forget)
+        plan = {"last_report": "Drafting the tide-table note.", "handed": [
+            {"kind": "text", "title": "Tide-table note", "text": "High water at 06:10.", "at": "2026-12-14T09:20:00+00:00"},
+            {"kind": "file", "title": "Ledger", "path": str(private / "ledger.txt"), "at": "2026-12-14T09:25:00+00:00"}]}
+        self.app.db.execute(
+            "INSERT INTO work_runs (id, unit_id, unit_name, folder, status, instruction, plan, log, final, started_at, "
+            "ended_at, updated_at) VALUES ('run_tide', 'work_tide', 'Tide-table note for the harbour', '', 'done', "
+            "'Write the tide-table note', ?, '[]', ?, '2026-12-14T09:00:00+00:00', '2026-12-14T09:30:00+00:00', "
+            "'2026-12-14T09:30:00+00:00')", (json.dumps(plan), json.dumps({"answer": "The note is ready."})))
+
+        def call(args):
+            return self.app.agent.tools.call("read_work_report", args)
+        said = call({"work": "run_tide"})
+        self.assertEqual((said["work"], said["report"], said["by"], said["state"]),
+                         ("run_tide", "The note is ready.", "its last answer", "done"))
+        self.assertEqual([(one["title"], one["open"]) for one in said["made"]],
+                         [("Tide-table note", "agent://instructions/run_tide/0")])
+        self.assertIn("High water at 06:10.", said["made"][0]["shown"])
+        self.assertIn("privacy folder", said["left_out"])
+        self.assertNotIn("ledger", json.dumps(said).lower(), "nothing of the private file")
+        self.assertIn("run_tide", [one["work"] for one in call({})["works"]])
+        self.assertEqual([one["work"] for one in call({"words": "harbour tide"})["works"]], ["run_tide"])
+        self.assertEqual(call({"words": "orchard"})["works"], [])
+        self.assertIn("error", call({"work": "run_none"}))
+        # A WORK FROM THE CHAT: its report as before, what it made with it.
+        self.app.db.execute(
+            "INSERT INTO work_runs (id, unit_id, unit_name, folder, status, instruction, plan, log, final, started_at, "
+            "ended_at, updated_at) VALUES ('run_r', 'work_r', 'Extension', '', 'running', 'Upload it', ?, '[]', '{}', "
+            "'2026-11-30T10:00:00+00:00', '', '2026-11-30T10:05:00+00:00')",
+            (json.dumps({"handed": [{"kind": "text", "title": "Store listing", "text": "A short listing."}]}),))
+        self.app.work_report_add({"run": "run_r", "report": "Chrome submitted."})
+        said = call({"thing": "th_r"})
+        self.assertEqual((said["task"], said["report"]), ("cw_r", "Chrome submitted."))
+        self.assertEqual([one["title"] for one in said["made"]], ["Store listing"])
+        tool = next(spec for spec in self.app.agent.tools.specs if spec.name == "read_work_report")
+        self.assertIn("any work's, whoever began it", tool.description)
+
 
 class OneScreenAtATimeTests(unittest.TestCase):
     """The user, 2026-11-30: "你可以同时弹多张屏幕卡，但是我每次只能用一个，点开一个之后chat的其它地方不能操作，防止我点多个"."""
@@ -357,14 +407,14 @@ class NotTheUsersWordsTests(unittest.TestCase):
     def test_drawn_grey_and_never_learned_as_theirs(self) -> None:
         from pathlib import Path
         from personalized_agent.agent.two_speed import NOT_THE_USERS, said_by
-        self.assertEqual(set(NOT_THE_USERS), {"work_handover", "screen_approved", "command_approved"})
+        self.assertEqual(set(NOT_THE_USERS), {"work_handover", "screen_approved", "command_approved", "browser_approved"})
         self.assertEqual(said_by({"role": "user", "metadata": {"origin": "user"}}), "user")
         self.assertEqual(said_by({"role": "user", "metadata": {"origin": "work_handover"}}),
                          "the application (not the user)")
         self.assertEqual(said_by({"role": "assistant"}), "agent")
         root = Path(__file__).resolve().parents[1] / "personalized_agent"
         notes = (root / "api" / "web" / "notes.js").read_text(encoding="utf-8")
-        self.assertIn('if (["work_handover", "screen_approved", "command_approved"].includes(meta.origin)) { sideAppLine(one); continue; }',
+        self.assertIn('if (["work_handover", "screen_approved", "command_approved", "browser_approved"].includes(meta.origin)) { sideAppLine(one); continue; }',
                       notes)
         for name in ("chat_digest.py", "chat_writes.py"):
             self.assertIn("said_by(one)", (root / "agent" / name).read_text(encoding="utf-8"))

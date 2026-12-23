@@ -8,7 +8,8 @@
   const state = { active: false, timer: null, request: 0, conversation: null };
   const time = (v) => v ? new Date(v).toLocaleString() : "none yet";
   const names = { application: "Application in front", browser: "Browser visits", screen: "Screen text",
-    screenshot: "Pictures", filesystem: "Files", assistant: "Assistant", app_integration: "Application integration" };
+    screenshot: "Pictures", filesystem: "Files", assistant: "Assistant" };
+  // (app_integration went with the application protocol, the user 2026-12-16: "删掉吧".)
   const appName = (v) => /^(wechat|weixin|微信)$/i.test(v || "") ? "WeChat" : v;
   const methods = { macos_accessibility: "Accessibility", macos_vision_ocr: "Apple Vision" };
   const layoutReasons = {

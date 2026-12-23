@@ -34,10 +34,10 @@ TOOLS = {
     "list_items": ToolSpec(
         "list_items", "List items - what someone is to do or decide: user_promised, asked_of_user, waiting_on, "
         "deadline, decision - or what came that was waited for: came - by any of: kind, type (exact label), who (a contact's id or a name), since / until "
-        "(ISO dates), state (a state id), status (open, handled or all; open by default), project (an id, \"this\" "
-        "by default, \"all\" for every project). One line each.",
-        _schema({"kind": _S, "type": _S, "who": _S, "since": _S, "until": _S, "state": _S, "status": _S,
-                 "project": _S})),
+        "(ISO dates), state (a state id), status (all, open or handled; all by default). An item is handled once it "
+        "was handed to a thing (its \"became\" says which: thing:<id>) or found to need nothing (none:<why>) - most "
+        "are within a minute of being seen. One line each.",
+        _schema({"kind": _S, "type": _S, "who": _S, "since": _S, "until": _S, "state": _S, "status": _S})),
     "read_items": ToolSpec(
         "read_items", "Read items whole by their ids: their words, who, condition, every time they were seen, and "
         "what they became.", _schema({"ids": {"type": "array", "items": _S}}, ["ids"])),
@@ -190,15 +190,13 @@ class Lookups:
 
     # -- the items -----------------------------------------------------------------------------------------------
     def _list_items(self, args: Dict[str, Any]) -> Any:
+        # NO PROJECT OF THE OLD GROUPING (the user, 2026-12-13: "这个应该删掉"): an item's `project_id` was set by the
+        # grouping stopped on 2026-11-28 and names a project that is no more - a work's own thing never is one, so
+        # "this project" listed nothing in a work's run. Every item is listed by what it is.
         sql, params = "SELECT * FROM state_items WHERE scope = ?", [self.items.scope]
-        project = str(args.get("project") or "this").strip()
-        if project == "this" and self.project:
-            sql += " AND project_id = ?"
-            params.append(self.project)
-        elif project not in ("all", "this", ""):
-            sql += " AND project_id = ?"
-            params.append(project)
-        status = str(args.get("status") or "open").strip().lower()
+        # EVERY ITEM BY DEFAULT (the user, 2026-12-13: "可以"): each is handed to a thing within a minute or so (thing:<id>),
+        # so "open" alone - the default till now - listed nothing (all 525 handled that day).
+        status = str(args.get("status") or "all").strip().lower()
         if status in ("open", "handled"):
             sql += " AND status = ?"
             params.append(status)
@@ -209,8 +207,15 @@ class Lookups:
             sql += " AND kind = ?"
             params.append(kind)
         if str(args.get("type") or "").strip():
-            sql += " AND type = ?"
-            params.append(self.items.canonical(args["type"]))
+            # THE CATEGORY THE SEARCH WAS GIVEN FOR AN ITEM (agent/search/overlay.py): its type for the search.
+            from ..search.overlay import ids_with
+            named = ids_with("item", "category", str(args["type"]))[:200]
+            if named:
+                sql += f" AND (type = ? OR id IN ({','.join('?' * len(named))}))"
+                params += [self.items.canonical(args["type"]), *named]
+            else:
+                sql += " AND type = ?"
+                params.append(self.items.canonical(args["type"]))
         for key, op in (("since", ">="), ("until", "<=")):
             if str(args.get(key) or "").strip():
                 sql += f" AND seen_at {op} ?"
@@ -243,9 +248,9 @@ class Lookups:
                 continue
             self.seen_ids.add(ident)
             self.seen_ids.add(row["state_id"])
+            # Its people named where their contact is (items.py `_named`); no project of the old grouping.
             out[ident] = {key: row.get(key) for key in ("kind", "type", "text", "quote", "details", "evidence", "who", "due",
-                                                        "condition",
-                                                        "seen_at", "seen", "state_id", "project_id", "status",
+                                                        "condition", "seen_at", "seen", "state_id", "status",
                                                         "became")}
         return {"found": out}
 
@@ -300,7 +305,7 @@ class Lookups:
         done = []
         for ident in [str(one).strip() for one in args.get("ids") or [] if str(one).strip()][:MOST_LISTED]:
             row = self.items.get(ident)
-            if row is None or (self.project and row.get("project_id") != self.project):
+            if row is None or row.get("scope") != self.items.scope:      # never by the old grouping's project
                 continue
             self.marks[ident] = became[:300]
             done.append(ident)

@@ -12,6 +12,7 @@ screen it can ask for by time (agent/screen_history.py).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ from ...scheduler.core.recurrence import (
 )
 from ...scheduler.core.given import HOW_TO_GIVE, ZONE_REFUSED, now_line, time_given
 from ...models.base import ToolSpec
+from ...common.record_sources import SOURCE_LINK_WORDS, SOURCES_WORDS
 from ...runtime.permissions import SecurityViolation
 from ...scheduler.execution.executors import (DEFAULT_CHECK_AFTER_SECONDS,
                                               DEFAULT_RECHECK_AFTER_SECONDS,
@@ -44,10 +46,13 @@ class ToolRegistry:
         #: Tools offered only while they may be used (name -> fn() -> "" when it may, else why not):
         #: the Agents Society's, by what its key permits now (2026-11-12: "或者就不给他没权限的tool").
         self._when: Dict[str, Callable[[], str]] = {}
+        #: Words added to a tool's description as they stand at each turn (`add`'s `told`).
+        self._told: Dict[str, Callable[[], str]] = {}
 
     def add(self, spec: ToolSpec, handler: Callable[[Dict[str, Any]], Any],
             answers_for_itself: bool = False,
-            unless: Optional[Callable[[], str]] = None) -> None:
+            unless: Optional[Callable[[], str]] = None,
+            told: Optional[Callable[[], str]] = None) -> None:
         """Register a tool.
 
         ``answers_for_itself`` says this tool already refuses an incomplete
@@ -64,6 +69,8 @@ class ToolRegistry:
             self._answers_for_itself.add(spec.name)
         if unless is not None:
             self._when[spec.name] = unless
+        if told is not None:
+            self._told[spec.name] = told
 
     def _barred(self, name: str) -> str:
         check = self._when.get(name)
@@ -77,7 +84,19 @@ class ToolRegistry:
     @property
     def specs(self) -> List[ToolSpec]:
         """The tools offered now - none that may not be used now."""
-        return [one for one in self._specs if not self._barred(one.name)]
+        return [self._described(one) for one in self._specs if not self._barred(one.name)]
+
+    def _described(self, spec: ToolSpec) -> ToolSpec:
+        """The spec with what its `told` says now after its description (the example library's groups, which change
+        when the learning's update groups new values) - the spec itself when it has none or it says nothing."""
+        told = self._told.get(spec.name)
+        if told is None:
+            return spec
+        try:
+            words = str(told() or "")
+        except Exception:
+            words = ""
+        return dataclasses.replace(spec, description=f"{spec.description}\n{words}") if words else spec
 
     def has(self, name: str) -> bool:
         return name in self._handlers
@@ -385,6 +404,16 @@ def build_registry(
         place = " ".join(str(args.get("place") or "").split())[:300]
         if place:
             metadata["details"] = dict(metadata.get("details") or {}, place=place)
+        # WHERE IT CAME FROM (the user, 2026-12-16: "source 也要记录"; common/record_sources.py)
+        if args.get("sources"):
+            from ...common.record_sources import sources_of
+            sources = sources_of(getattr(getattr(scheduler, "store", None), "db", None), args.get("sources"))
+            if sources:
+                metadata["sources"] = sources
+        if args.get("source_link"):
+            from ...common.record_sources import source_link
+            if source_link(args.get("source_link")):
+                metadata["source_link"] = source_link(args.get("source_link"))
         # NOT TWICE (the user, 2026-11-09: one meeting went on the calendar five times in twenty
         # minutes - from the heartbeat, the chat and a project's steps, none looking first) - AND
         # HELD BACK ONLY WHEN A MODEL SAYS IT IS THE SAME THING ("要模型确认是同一件事拦截"): what is
@@ -482,6 +511,8 @@ def build_registry(
                                 "description": "true only when you were told something like it "
                                                "is on the calendar already and it is NOT the "
                                                "same thing - say why in rationale"},
+                    "sources": {"type": "array", "items": {"type": "string"}, "description": SOURCES_WORDS},
+                    "source_link": {"type": "string", "description": SOURCE_LINK_WORDS},
                     "recurrence": {
                         "type": "object",
                         "description": "omit for a task that runs once. To repeat: "

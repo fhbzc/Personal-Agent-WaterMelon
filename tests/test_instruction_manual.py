@@ -25,7 +25,7 @@ from personalized_agent.agent.instruction.manual import Manual, parse, place_par
 
 ROOT = Path(__file__).resolve().parents[1] / "personalized_agent"
 WEB = ROOT / "api" / "web"
-SIDE_FILES = ("notes.html", "notes.js", "instruction.js", "side-visual.js", "side-board.js", "play.js", "play-act.js",
+SIDE_FILES = ("notes.html", "notes.js", "instruction.js", "side-visual.js", "play.js", "play-act.js",
               "play-regions.js", "play-sky.js", "play-sound.js")
 MAIN_FILES = ("index.html", "app.js", "instruction.js", "debugger.js")
 
@@ -341,7 +341,7 @@ class ItsRoutesTests(unittest.TestCase):
         places = {one["id"]: one["places"] for one in self.call("GET", "/api/instruction/places")["places"]}
         # NO INSTRUCTION TAB (the user, 2026-12-06: "去掉面板，保留 ? 按钮和链接"): its section gone, the "?" kept.
         self.assertNotIn("instruction-panel", places)
-        self.assertIn("side|#side-notes-handle", places["side-views"])
+        self.assertIn("side|#side-notes-logo", places["side-views"])
 
 
 @unittest.skipUnless(_chrome(), "no Chrome or Edge here")

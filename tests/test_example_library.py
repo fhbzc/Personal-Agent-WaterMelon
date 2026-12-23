@@ -72,7 +72,11 @@ class _Small:
         self.asked.append((request, role))
         if self.fail:
             return ModelResponse(text="not json at all")
-        items = json.loads(request.messages[0]["content"])["items"]
+        asked = json.loads(request.messages[0]["content"])
+        if "fields" in asked:                 # THE GROUPING STEP: each new value a group of its own name
+            return ModelResponse(text=json.dumps({"groups": {
+                field: {value: value for value in one["new_values"]} for field, one in asked["fields"].items()}}))
+        items = asked["items"]
         out = []
         for one in items:
             name = one["name"].lower()
@@ -284,7 +288,7 @@ class TheTagsTests(_Base):
         self.assertIn("lighthouse restoration grant", sent)
         self.assertNotIn(TAIL, sent, "never the whole of anything")
         entry = self.library.entries()[0]
-        self.assertEqual(entry["tags"]["audience"], "funder")
+        self.assertEqual(entry["tags"]["audience"], ["funder"], "a field holds one value or several")
         self.assertFalse(any(key in entry for key in ("summary", "where_to_look")), "an index only")
 
     def test_a_name_that_says_nothing_gets_more_of_its_beginning(self) -> None:
@@ -650,7 +654,8 @@ class OnlineFindsGoneTests(unittest.TestCase):
 
 
 class TheLessonsRoundOffTests(unittest.TestCase):
-    """While the library is on, the lessons engine's round at the end of an update is not made (its code kept)."""
+    """The library is built at the end of an update. (The lessons engine's round it once stood in for was deleted,
+    2026-12-21.)"""
 
     def setUp(self) -> None:
         from personalized_agent.learning.service import Learning
@@ -665,8 +670,6 @@ class TheLessonsRoundOffTests(unittest.TestCase):
         self.learning._plan = lambda *args, **kwargs: {
             "units": [{"id": "work:made-up", "size": 0, "done_recent": True}], "reasoned": True}
         self.store = LearningStore(self.db)
-        self.calls = []
-        self.learning.after_update = lambda: self.calls.append("lessons") or {}
         self.library = ExampleLibrary(self.db, self.config, _Small(), self.dir / "data" / "examples",
                                       places=_Places([]))
         self.learning.example_library = self.library
@@ -680,16 +683,10 @@ class TheLessonsRoundOffTests(unittest.TestCase):
     def test_the_library_in_place_of_the_lessons(self) -> None:
         update = self._go()
         self.assertEqual(update["state"], "done")
-        self.assertEqual(self.calls, [], "no lessons round while the library is on")
         self.assertTrue(update["plan"]["examples_built"])
         self.assertIn("added", update["plan"]["examples"])
         self.assertIn("examples", self.learning.status())
 
-    def test_off_the_lessons_round_again(self) -> None:
-        self.config["learning_example_library"] = False
-        update = self._go()
-        self.assertEqual(self.calls, ["lessons"])
-        self.assertNotIn("examples_built", update["plan"])
 
 
 class TheModuleAndTierTests(unittest.TestCase):
@@ -727,12 +724,14 @@ class InTheApplicationTests(unittest.TestCase):
     def test_wired(self) -> None:
         self.assertIs(self.app.learning.example_library, self.app.example_library)
         self.assertIs(self.app.work_stage.examples, self.app.example_library)
+        # NOTHING SEARCHED BY CODE (the user, 2026-12-13: "让模型自己搜更好"): neither the reviewer nor the opening is
+        # given matches - the session's worker searches (find_examples).
         said = self.app.work_stage.review_context("proj_light", work="Make the slides for the funder's review")
-        self.assertIn("DOES IT LOOK LIKE THE USER'S", said)
-        self.assertIn("funder_review_deck.pptx", said)
+        self.assertNotIn("funder_review_deck.pptx", said)
         opening = self.app.work_stage._opening("proj_light", {"title": "Lighthouse", "items": [
             {"todo": "td1", "text": "Slides for the funder's review", "where": "-"}]})
-        self.assertIn("THE USER'S OWN EXAMPLES THAT MATCH THIS WORK", opening)
+        self.assertNotIn("funder_review_deck.pptx", opening)
+        self.assertIn("find_examples", opening)
 
     def test_no_route_of_the_learning_panel_left(self) -> None:
         """NO LEARNING PANEL (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"): its
@@ -751,8 +750,8 @@ from test_work_stage_review import _Run as _SessionRun, _SessionModels  # noqa: 
 
 
 class InASessionsRunTests(_SessionRun):
-    """A work session's run, in this process: its worker is offered find_examples, its final reviewer is given the
-    user's own examples that match - "does it look like the user's?" - and may look in the library too."""
+    """A work session's run, in this process: its worker is offered find_examples; its final reviewer is given no
+    match found by code - no "does it look like the user's?" (2026-12-13) - and may open the references used."""
 
     def test_the_worker_and_its_reviewer(self) -> None:
         library = self.app.example_library
@@ -772,14 +771,13 @@ class InASessionsRunTests(_SessionRun):
         worker_tools = {spec.name for spec in (models.quick[0].tools or [])}
         self.assertIn("find_examples", worker_tools)
         shown = models.final[0].messages[0]["content"]
-        self.assertIn("DOES IT LOOK LIKE THE USER'S", shown)
-        self.assertIn("tide_note.md", shown)
+        self.assertNotIn("tide_note.md", shown, "the reviewer is given no match found by code (2026-12-13)")
         self.assertIn("find_examples", {spec.name for spec in (models.final[0].tools or [])})
 
 
 class TheDesignLoopTests(unittest.TestCase):
 
-    def test_the_users_own_given_when_none_was_chosen(self) -> None:
+    def test_none_of_the_users_own_chosen_is_said_and_nothing_searched_by_code(self) -> None:
         from personalized_agent.agent.work_stage.design import DesignLoop
 
         class _Finder:
@@ -795,7 +793,8 @@ class TheDesignLoopTests(unittest.TestCase):
                                    "whose": "online"},
                                   {"where": "https://example.org/b", "why": "dense", "borrows": "density",
                                    "whose": "online"}]})
-        self.assertEqual(said["the_users_own_examples"][0]["id"], "ex_1")
+        self.assertNotIn("the_users_own_examples", said, "the model searches itself (2026-12-13)")
+        self.assertIn("find_examples", said["said"])
 
 
 if __name__ == "__main__":

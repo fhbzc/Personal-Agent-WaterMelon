@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SCHEMA = """
@@ -36,8 +36,9 @@ CREATE TABLE IF NOT EXISTS long_texts (
 CREATE INDEX IF NOT EXISTS idx_long_texts_at ON long_texts(at);
 """
 #: Kept this long from its last use - as long as the raw activity it came with (housekeeping's
-#: raw_activity_keep_days, 8 by default; data_manage/storage/raw_store.py lets both go) - and the most of one text kept.
-KEEP_DAYS = 8
+#: raw_activity_keep_days, 30 by default; data_manage/storage/raw_store.py lets both go, never one of a record kept for
+#: good - common/kept_for_good.py) - and the most of one text kept.
+KEEP_DAYS = 30
 MOST_KEPT = 400_000
 #: The share of the room the part that matters takes; each section's start at most, and below this a section is
 #: listed by its heading alone.
@@ -196,8 +197,8 @@ def keep(db: Any, text: str, source: str = "", title: str = "",
     sections = sections_of(text, hints)
     db.execute("INSERT INTO long_texts (id, source, title, text, sections, at) VALUES (?, ?, ?, ?, ?, ?)",
                (ident, str(source)[:80], str(title)[:300], text, json.dumps(sections, ensure_ascii=False), at))
-    cutoff = (datetime.fromisoformat(at) - timedelta(days=KEEP_DAYS)).isoformat()
-    db.execute("DELETE FROM long_texts WHERE at < ?", (cutoff,))
+    # (Let go by the raw activity's housekeeping alone - raw_store `prune_older_than`, which spares the pages of the
+    # records kept for good; 2026-12-15.)
     return ident
 
 

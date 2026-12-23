@@ -174,7 +174,9 @@ class OnlyItsRunsFilesTests(unittest.TestCase):
 
     def test_the_chat_presses_its_paths_open(self) -> None:
         js = NOTES
-        self.assertIn("line.innerHTML = sideLinkPaths(linkify(escapeHtml(told)))", js, "the side chat's words")
+        self.assertIn("? `<div class=\"side-md side-handed-md\">${sideLinkPaths(sideMdHtml(told))}</div>`", js,
+                      "the side chat's words - the agent's laid out as Markdown (2026-12-16)")
+        self.assertIn(": sideLinkPaths(linkify(escapeHtml(told)));", js, "the user's as typed")
         start = js.index("function sideLinkPaths(")
         linked = js[start:js.index("function sideLinkBare(", start)]
         self.assertNotIn("if (!run) return html;", linked, "no run: still linked")

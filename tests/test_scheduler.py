@@ -246,16 +246,7 @@ class TaskDetailIsForTheUserTests(unittest.TestCase):
         task = self.app.scheduler_store.get(outcome["task_id"])
         self.assertIn("WEST", task.metadata["rationale"])
 
-    def test_the_agent_is_told_the_difference(self) -> None:
-        # The heartbeat's notifications: what the user reads - and, since the
-        # notify step was made shorter (524f917), "why" is shown under it, so
-        # it is written to the user too, short, never about the agent's steps.
-        from personalized_agent.heartbeat.core.heartbeat import SYSTEM_PROMPT
-
-        self.assertIn("WRITTEN FOR THE USER", SYSTEM_PROMPT)
-        self.assertIn('"why" is REQUIRED', SYSTEM_PROMPT)
-        self.assertIn("so it is written to them too: AT MOST 40 WORDS", SYSTEM_PROMPT)
-        self.assertIn("never how the\nagent's records, steps or scheduler handled it", SYSTEM_PROMPT)
+    # (The heartbeat's notifications step told what the user reads - deleted with that step, 2026-12-15.)
 
 
 class TaskNotificationBackfillTests(unittest.TestCase):
@@ -888,45 +879,7 @@ class InterruptionAsksIfItWasWorthItTests(unittest.TestCase):
         self.assertIsNone(self.app.questions.pending_for(task.id, "review"))
 
 
-class TheAgentHeartbeatCanRepeatANotificationTests(unittest.TestCase):
-    """Step 3 of the agent heartbeat may make a notification that repeats -
-    the same rule the chat's schedule_task reads - and one whose repeat
-    cannot be read is refused, not made to run once."""
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def _add(self, **extra):
-        return self.app.heartbeat._add_notifications("heartbeat_test", [dict({
-            "type": "notice", "title": "Team meeting",
-            "message": "The weekly team meeting starts in ten minutes.",
-            "why": "The invitation read on screen says every Monday at 10.",
-            "at": (utcnow() + timedelta(days=2)).isoformat()}, **extra)])
-
-    def test_a_weekly_notice_until_a_date(self) -> None:
-        until = (utcnow() + timedelta(days=60)).replace(microsecond=0)
-        done = self._add(repeat={"every": 1, "unit": "weeks",
-                                 "until": until.isoformat()})
-        self.assertTrue(done[0]["ok"], done)
-        self.assertIn("every week", done[0]["repeats"])
-        task = self.app.scheduler_store.get(done[0]["task_id"])
-        self.assertEqual(task.recurrence["every_seconds"], 7 * 86400)
-        # Read back from storage, its end is still a date.
-        self.assertEqual(task.recurrence["until"], until)
-
-    def test_one_that_happens_once_has_no_repeat(self) -> None:
-        done = self._add()
-        self.assertTrue(done[0]["ok"], done)
-        self.assertNotIn("repeats", done[0])
-
-    def test_a_repeat_that_cannot_be_read_is_refused(self) -> None:
-        done = self._add(repeat={"every": 1, "unit": "fortnights"})
-        self.assertFalse(done[0]["ok"])
-        self.assertIn("repeat could not be read", done[0]["error"])
+# (The heartbeat's step 3 repeating a notification - deleted with that step, the user, 2026-12-15.)
 
 
 class ScheduledTaskGetsAStateTests(unittest.TestCase):
@@ -940,13 +893,12 @@ class ScheduledTaskGetsAStateTests(unittest.TestCase):
         self.agent.cleanup()
 
     def _schedule(self):
-        # The heartbeat schedules through its third step, which adds
-        # notifications.
-        return self.app.heartbeat._add_notifications("heartbeat_test", [{
-            "type": "reminder", "title": "Check the supplier quote",
-            "message": "Look at whether they replied.",
-            "why": "The quote was asked for on Monday.",
-            "at": (utcnow() + timedelta(hours=3)).isoformat()}])
+        # Through the schedule tool (the heartbeat's step 3, which added notifications, deleted 2026-12-15).
+        made = self.app.agent.tools.call("schedule_task", {
+            "title": "Check the supplier quote", "description": "Look at whether they replied.",
+            "notify": "silent", "execution_type": "notification",
+            "scheduled_at": (utcnow() + timedelta(hours=3)).isoformat()})
+        return [dict(made, ok="task_id" in made)]
 
     def _state_for(self, task_id: str):
         """Found by the task it names, not by who happened to write it."""
@@ -987,7 +939,6 @@ class ScheduledTaskGetsAStateTests(unittest.TestCase):
         invisible to the half of every context that says what is true now.
         """
         made = {
-            "the heartbeat": self._schedule()[0]["task_id"],
             "the schedule tool": self.app.agent.tools.call("schedule_task", {
                 "title": "From the tool", "description": "d", "notify": "silent",
                 "execution_type": "notification",
@@ -1017,19 +968,6 @@ class ScheduledTaskGetsAStateTests(unittest.TestCase):
             ends_at=utcnow() + timedelta(hours=1)))
         loose = [s for s in self.app.states.covering(limit=100) if not s.task_id]
         self.assertTrue(loose, "a state must be able to stand on its own")
-
-    def test_the_heartbeat_path_sets_what_a_notification_needs(self) -> None:
-        # What the heartbeat schedules is a notification: it interrupts, it
-        # is the kind it was asked to be, and it keeps the reason it gave.
-        done = self.app.heartbeat._add_notifications("heartbeat_test", [{
-            "type": "notice", "title": "Stretch", "message": "A break.",
-            "why": "They have been sitting for hours.",
-            "at": (utcnow() + timedelta(hours=1)).isoformat()}])
-        task = self.app.scheduler_store.get(done[0]["task_id"])
-        self.assertEqual(task.execution_type, "notification")
-        self.assertTrue(task.task_payload["notify_user"])
-        self.assertEqual(task.task_payload["template"], "passive")
-        self.assertIn("sitting for hours", task.reason)
 
 if __name__ == "__main__":
     unittest.main()
@@ -1091,23 +1029,7 @@ class TaskMustSayWhatItIsTests(unittest.TestCase):
         self.assertIn("title", required)
         self.assertIn("description", required)
 
-    def test_the_heartbeat_refuses_a_nameless_task(self) -> None:
-        performed = self.app.heartbeat._add_notifications("task_1", [
-            {"type": "reminder", "at": "2026-10-01T11:00:00Z"}])
-        self.assertFalse(performed[0]["ok"])
-        self.assertIn("title", performed[0]["error"])
-        self.assertEqual(self.app.scheduler.store.list(limit=10), [])
-
-    def test_the_heartbeat_schedules_one_that_says_what_it_is(self) -> None:
-        performed = self.app.heartbeat._add_notifications("task_1", [{
-            "type": "reminder", "title": "Remind about the report",
-            "message": "The quarterly report is due and has not been opened.",
-            "at": (utcnow() + timedelta(hours=1)).isoformat(),
-            "why": "The report is due today and was not opened."}])
-        self.assertTrue(performed[0]["ok"])
-        task = self.app.scheduler.store.get(performed[0]["task_id"])
-        self.assertEqual(task.title, "Remind about the report")
-        self.assertTrue(task.description)
+    # (The heartbeat's step 3 refusing a nameless task - deleted with that step, 2026-12-15.)
 
     def test_nothing_invents_a_placeholder_title(self) -> None:
         # The two strings that used to stand in for a name.

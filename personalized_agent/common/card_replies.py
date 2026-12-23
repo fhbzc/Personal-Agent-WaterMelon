@@ -36,14 +36,10 @@ DECIDE_PATH = "/api/approvals/decide"
 #: The kind held for a work's question (app.ask_from_work).
 WORK_QUESTION = "work_question"
 
-#: The words a call is told, of the replies it writes (decide.py, heartbeat/judgment/look.py).
-REPLIES_RULE = ('"replies": 0 to 4 short replies (a few words each, in the display language) the user would press '
-                'to answer THIS card - a reminder: "Done", "Remind me later"; a recommendation: "Useful", "Not '
-                'interested"; a card about a decision or a choice among options: EVERY one of its options, each '
-                'its own reply, NONE LEFT OUT - the user chooses, not you, however unwise one looks (say why in the '
-                'card instead); one more ("Let me check first") only if there is room; more options than fit - none, '
-                'the box under the card takes the answer; a plain note: none or one. [] for none. "question": when the card is about one of the QUESTIONS WAITING FOR THE USER\'S ANSWER, its id '
-                '(its own answers go on the card then); else empty.')
+#: The words the notification model is told, of the question a card is about (decide.py). Its words-only replies
+#: ("replies") are gone from it (the user, 2026-12-13: "把原来通知模型那个要写快速回复的prompt删掉").
+QUESTION_RULE = ('"question": when the card is about one of the QUESTIONS WAITING FOR THE USER\'S ANSWER, its id '
+                 '(its own answers go on the card then); else empty.')
 
 
 def said_replies(given: Any) -> Optional[List[Dict[str, str]]]:
@@ -158,4 +154,4 @@ def quick_for(db: Any, replies: Any = None, named: Iterable[Any] = (), run: str 
 
 
 __all__ = ["said_replies", "question_quick", "open_questions", "open_question", "question_of", "quick_for",
-           "REPLIES_RULE", "DECIDE_PATH", "MOST_REPLIES"]
+           "QUESTION_RULE", "DECIDE_PATH", "MOST_REPLIES"]

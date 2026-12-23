@@ -41,11 +41,12 @@ MAC = {
                                    "listener_screen_enabled"]},
     "automation": {"switches": ["listener_application_enabled"]},
     "screen": {"switches": ["listener_screenshots_enabled"]},
-    "notifications": {"switches": ["notifications_enabled"],
+    # NOTIFICATIONS ALWAYS ON (the user, 2026-12-20: no master switch): said beside "No notifications", always needed.
+    "notifications": {"switches": ["monitor_no_notifications"],
                       "url": "x-apple.systempreferences:com.apple.preference.notifications"},
 }
 WINDOWS = {
-    "notifications": {"switches": ["notifications_enabled"], "url": "ms-settings:notifications"},
+    "notifications": {"switches": ["monitor_no_notifications"], "url": "ms-settings:notifications"},
 }
 LINUX = {
     "x11_session": {"switches": ["listener_application_enabled", "listener_screen_enabled",
@@ -124,6 +125,10 @@ def status(config: Any) -> Dict[str, Any]:
     for key, said in catalog().items():
         switches = list(said["switches"])
         needed = any(_on(config, one) for one in switches)
+        if key == "notifications":
+            # ALWAYS NEEDED (the user, 2026-12-20): notifications are always on - "No notifications" only keeps them
+            # from popping up.
+            needed = True
         if key == "screen":
             # A picture of the window in front: only while that is watched.
             needed = _on(config, "listener_screenshots_enabled") and _on(

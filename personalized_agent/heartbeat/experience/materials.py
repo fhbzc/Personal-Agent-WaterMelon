@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -63,7 +63,6 @@ HARNESS = ("Another Claude session sent a message", "<agent-message",
 def _from_the_harness(text: Any) -> bool:
     return str(text or "").lstrip().startswith(HARNESS)
 _SESSION = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}")
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def _now() -> str:
@@ -433,6 +432,10 @@ class Materials:
         return "\n".join(lines)
 
     # -- pinning down what a stage names ---------------------------------------------
+    # (transcript, copy_now, commit and backfill - an agent session's conversation, a file copied as it is now, a
+    # commit's diff kept, the past states given materials ONCE - went with what pinned a stage's references down
+    # and the backfill, nothing calling them any more, 2026-12-15: "删掉吧，work 运行也别读这个了". A path cut
+    # short is still found whole: a folder named in a sentence is.)
     #: A path cut short in the middle is looked for this deep below the part
     #: that was kept, through at most this many folders.
     SEARCH_DEPTH, SEARCH_FOLDERS = 6, 5000
@@ -471,131 +474,6 @@ class Materials:
             folders[:] = [f for f in folders if not f.startswith(".")
                           and f not in ("node_modules", "__pycache__")]
         return None
-
-    @staticmethod
-    def transcript(location: str) -> Optional[str]:
-        """An agent session named by its id - the whole conversation, kept by
-        the agent's own client on this computer: Claude Code's, or Codex's."""
-        text = str(location or "").lower()
-        found = _UUID.search(text)
-        if found:
-            session, rest = found.group(0), ""
-        else:
-            # Named by the first eight of its id, as people do -
-            # "session 7d1e5b20".
-            short = re.search(r"session\s+([0-9a-f]{8})\b", text)
-            if not short:
-                return None
-            session, rest = short.group(1), "*"
-        home = Path.home()
-        # Codex names the file by its time and then the id: the id is
-        # looked for anywhere in the name, once ("**" is no pattern here).
-        for pattern in (f".claude/projects/*/{session}{rest}.jsonl",
-                        f".codex/sessions/*/*/*/*{session}*.jsonl"):
-            for path in home.glob(pattern):
-                if path.is_file():
-                    return str(path)
-        return None
-
-    # -- kept when a stage is written ------------------------------------------------
-    def copy_now(self, path: Path) -> Dict[str, str]:
-        """A local file a stage names that no state kept a copy of - kept
-        now, as it is now: the raw file and its text (one file, for a file
-        that is text already). Said to be today's version, not the one the
-        stage was about."""
-        path = Path(path)
-        if self.root is None or not path.is_file():
-            return {}
-        folder = self.root / "materials" / "now" / datetime.now().strftime("%Y-%m-%d")
-        folder.mkdir(parents=True, exist_ok=True)
-        stem = f"{_slug(str(abs(hash(str(path))) % 10**8))}-{_slug(path.name)}"
-        copies: Dict[str, str] = {}
-        if path.stat().st_size <= COPY_AT_MOST:
-            raw = folder / stem
-            shutil.copy2(path, raw)
-            copies["raw"] = str(raw)
-        if path.suffix.lower() in TEXTS and copies.get("raw"):
-            copies["text"] = copies["raw"]
-            return copies
-        text = extract_text(path)
-        if text:
-            out = folder / f"{stem}.txt"
-            out.write_text("\n".join([
-                f"# {path.name}", f"- Original: {path}",
-                f"- As it is now ({datetime.now().strftime('%Y-%m-%d')}), not "
-                f"necessarily as it was then", "", "---", "", text]) + "\n",
-                encoding="utf-8")
-            copies["text"] = str(out)
-        return copies
-
-    def commit(self, repo: Path, sha: str) -> Optional[Dict[str, Any]]:
-        """A commit named in the work, if it is one in this repository: its
-        hash, the files it changed, and its diff kept as text - what a
-        deliverable of code is, and something a model can look up."""
-        from ...common import children
-        repo = Path(repo).resolve()
-        if self.root is None or not (repo / ".git").exists():
-            return None
-        try:
-            done = children.run_short(
-                ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
-                 f"{sha}^{{commit}}"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=20)
-            full = done.stdout.strip()
-            if done.returncode != 0 or not full:
-                return None
-            shown = children.run_short(
-                ["git", "-C", str(repo), "show", "--stat", "--patch",
-                 "--format=%H%n%an %ad%n%n%s%n%n%b", full],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=60)
-            names = children.run_short(
-                ["git", "-C", str(repo), "show", "--name-only", "--format=", full],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=30)
-        except Exception:            # pragma: no cover - no git here
-            log.debug("could not read commit %s", sha, exc_info=True)
-            return None
-        files = [line for line in names.stdout.splitlines() if line.strip()]
-        folder = self.root / "materials" / "commits"
-        folder.mkdir(parents=True, exist_ok=True)
-        out = folder / f"{_slug(repo.name)}-{full[:12]}.txt"
-        if not out.exists():
-            out.write_text(f"# Commit {full[:12]} in {repo}\n\n---\n\n"
-                           + shown.stdout[:TEXT_AT_MOST], encoding="utf-8")
-        subject = (shown.stdout.splitlines()[3:4] or [""])[0]
-        return {"kind": "commit", "location": f"{repo} @ {full[:12]}",
-                "commit": full, "repository": str(repo), "files": files[:60],
-                "title": subject, "copies": {"text": str(out)},
-                "access": "local"}
-
-    # -- the states written before there were materials --------------------------
-    def backfill(self, states: Any, days: int = 14) -> Dict[str, int]:
-        """The states of the last fortnight - the raw activity still there -
-        given materials from what their evidence already cites and the
-        user's messages to the session they are about. By script: the
-        model that wrote them is not asked again."""
-        report = {"states": 0, "materials": 0}
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        rows = self.db.query(
-            "SELECT id FROM states WHERE created_at >= ? AND id NOT IN "
-            "(SELECT DISTINCT state_id FROM state_materials)", (since,))
-        for row in rows:
-            state = states.get(row["id"])
-            if state is None:
-                continue
-            meta = getattr(state, "metadata", None) or {}
-            looked_at = dict(meta.get("looked_at") or {})
-            if not looked_at.get("from"):
-                starts = getattr(state, "starts_at", None)
-                ends = getattr(state, "ends_at", None) or starts
-                if starts is None:
-                    continue
-                looked_at = {"from": starts.isoformat(), "to": ends.isoformat()}
-            made = self.link(state, [], looked_at)
-            report["states"] += 1
-            report["materials"] += len(made)
-        return report
 
     # -- the pictures no state wanted -----------------------------------------------
     def drop_unlinked_pictures(self, looked_at: Dict[str, Any]) -> Dict[str, int]:

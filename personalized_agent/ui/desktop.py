@@ -32,6 +32,7 @@ import time
 import tkinter as tk
 import urllib.parse
 import webbrowser
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..common import chooser, interface_words
@@ -93,7 +94,7 @@ BUBBLE_LOOK = {
 #: How large the picture that went with a side panel message is kept, its longer side in pixels.
 SIDE_PICTURE_SIDE = 1280
 WAITING_INK = {"notifications": "#6aa5ff", "summaries": "#5fd1b3", "recommendations": "#f2d14b",
-               "headsup": "#ff9a5c"}                     # as the side panel's (styles.css)
+               "headsup": "#ff9a5c", "agentchat": "#b89cff"}  # as the side panel's (styles.css)
 SUMMARY_DOT = WAITING_INK["summaries"]
 
 #: WHAT THE MODEL RECOMMENDS LOOKS ITS OWN (the user, 2026-11-04): no notification.
@@ -233,36 +234,6 @@ def window_writes(desk: Any) -> Any:
     return later
 
 
-def screen_beside(box: Optional[tuple], screen_w: int, screen_h: int, ratio: float = 1.0) -> Optional[tuple]:
-    """THE SCREEN BESIDE THE SIDE PANEL, TO DRAW ON (ui/annotate.py), as (x, y, width, height) in the desktop window's
-    units - None: the whole screen. ONE KIND OF UNIT (the user, 2026-11-25, at 175%: the panel's edge, read in the
-    screen's own pixels, was taken for the window's units - the whole screen, and black beyond it, squeezed beside the
-    panel: "这个是啥"): `box`, the panel's (left, top, right, bottom) in either; `ratio`, the screen's pixels to one of the
-    window's."""
-    if box is None:
-        return None
-    left, _top, right, _bottom = box
-    if ratio > 1.01 and max(left, right) > screen_w * 1.02:     # the screen's own pixels: into the window's
-        left, right = int(round(left / ratio)), int(round(right / ratio))
-    if left > screen_w // 2:                                   # docked at the right
-        return (0, 0, max(200, min(left, screen_w)), screen_h)
-    if right < screen_w // 2:                                  # at the left
-        return (max(0, right), 0, screen_w - max(0, right), screen_h)
-    return None
-
-
-def button_height(box: Optional[tuple], screen_w: int, screen_h: int, ratio: float = 1.0,
-                  down: Optional[float] = None) -> Optional[int]:
-    """How far down the screen, in the desktop window's units, a button `down` (0-1) of the way down the side panel
-    `box` (left, top, right, bottom - in the screen's pixels or the window's, as screen_beside) is. None: not known."""
-    if box is None or down is None or not 0 <= down <= 1:
-        return None
-    left, top, right, bottom = box
-    if ratio > 1.01 and max(left, right) > screen_w * 1.02:
-        top, bottom = top / ratio, bottom / ratio
-    return max(0, min(screen_h - 1, int(round(top + (bottom - top) * down))))
-
-
 class DesktopAgent:
     def __init__(self, application: Any) -> None:
         self.app = application
@@ -366,6 +337,8 @@ class DesktopAgent:
         # A chat in a window of its own, a conversation of its own (2026-12-06: "一个新的、分开的对话").
         self.app.chat_pop = lambda show: DesktopAgent.chat_pop(self, show)
         self.app.chat_pop_max = lambda: DesktopAgent.chat_pop_max(self)
+        self.app.chat_pop_toggle = lambda: DesktopAgent.chat_pop_toggle(self)
+        self.app.chat_pop_fold = lambda head=0, view=0: DesktopAgent.chat_pop_fold(self, head, view)
         # Its windows sized by their edges, or moved, following the real pointer (2026-11-26: "这个work panel也要可以鼠标
         # resize" - "包括你刚刚那个project detail panel也要有").
         self.app.window_drag = lambda which, sides: DesktopAgent.window_drag(self, which, sides)
@@ -383,18 +356,17 @@ class DesktopAgent:
         self.app.open_report_window = self.open_report_window
         # A PLACE OF THE PAGE in the app's one window (the side panel's Report, an instruction's place).
         self.app.open_page_at = lambda tab, place="": DesktopAgent.open_page_at(self, tab, place)
+        # A LINK PRESSED IN THE SIDE PANEL, opened by the panel's own process - in front, so the browser comes to the
+        # front too (panel_host.browse_from_here). False: the application opens it, as before.
+        self.app.browse_in_front = lambda url: bool(getattr(self, "panel_host", None) is not None
+                                                    and self.panel_host.browse(url))
         # THE AVATAR IN THE WORLD, NOT ON THE SCREEN, while the Play view is open (api/web/play.js).
-        # The small screen's own screenshot button: the shortcut's cut-out (api/web/side-board.js sideBoardSnip).
-        self.app.snip_into_board = lambda: DesktopAgent._snip_by_shortcut(self)
         # The side panel brought in while the agent has the screen (agent/screen_control.py) - quietly: the keys stay
         # where the agent is typing.
         self.app.side_panel_in = lambda: self.queue.put(("call", lambda: DesktopAgent.open_notifications(self, quietly=True)))
         # ITS KEYS FOR THE AGENT'S QUESTION while it has the screen (agent/screen_control.py ask; 2026-11-29): Enter answers.
         self.app.side_panel_keys = lambda: self._off_this_thread(
             lambda: DesktopAgent._keys_to_the_side_chat(self), "side-panel-keys")
-        # THE SCREEN MARKED UP, AS ON A SLIDE (ui/annotate.py; the user, 2026-11-22).
-        self.app.start_markup = lambda button=None: self.queue.put(
-            ("call", lambda: DesktopAgent.toggle_markup(self, button=button)))
         self.app.side_panel_hold = lambda on: self.queue.put(("call", lambda: DesktopAgent._hold_side_panel(self, on)))
         # Where the side panel is, and whether it is in front - never the agent's to touch.
         self.app.side_panel_box = lambda: DesktopAgent._side_panel_box(self)
@@ -405,6 +377,14 @@ class DesktopAgent:
         self.app.show_achievements = lambda: self.queue.put(("call", lambda: popups.show_pending(self)))
         self.app.show_report_popup = lambda said: self.queue.put(("call", lambda: popups.show_report(self, said)))
         self.root.after(6000, lambda: popups.show_pending(self))
+        # THE SYSTEM'S OWN NOTIFICATIONS WHILE THE SIDE PANEL IS PUT AWAY (platform_layer/system_notice.py; the user,
+        # 2026-12-18): pressed, the panel opened at the card (app.open_note) - a Mac's told here, Windows' by its link.
+        self.app.side_panel_open = lambda: self.queue.put(("call", lambda: DesktopAgent.open_notifications(self)))
+        self.system_notices = None
+        if not os.environ.get("PA_NO_DIALOGS"):
+            from ..platform_layer.system_notice import SystemNotices
+            self.system_notices = SystemNotices(lambda ident: self.app.open_note(ident),
+                                                data_root=str(getattr(self.app, "root", "") or ""))
         self.app.side_panel_front = lambda: DesktopAgent._side_panel_front(self)
         self.app.avatar_in_play = lambda on: self.queue.put(("call", lambda: DesktopAgent.avatar_in_play(self, on)))
         self.app.bus.subscribe("character.changed", self._on_character_changed)
@@ -570,9 +550,7 @@ class DesktopAgent:
         try:
             # (No Delegate work shortcut any more, nor its quick box - the user, 2026-11-23.)
             self.app.shortcuts = Shortcuts(self.app.config,
-                                           {"open_chat": self._chat_by_shortcut,
-                                            "side_panel": self._side_panel_by_shortcut,
-                                            "board_snip": self._snip_by_shortcut,
+                                           {"side_panel": self._side_panel_by_shortcut,
                                             "screenshot": self._screenshot_by_shortcut},
                                            on_main=self._on_the_main_thread)
             self.app.shortcuts.start()
@@ -586,18 +564,6 @@ class DesktopAgent:
             work()
         else:
             self.queue.put(("call", work))
-
-    def _chat_by_shortcut(self) -> None:
-        """The chat's shortcut pressed: THE CHAT IS THE SIDE PANEL (the user, 2026-11-16; the bubble beside the avatar
-        gone, 2026-11-23) - in, or away, as by its own keys; THE SAME KEYS PUT IT AWAY (2026-11-08: "打开chat的快捷键再
-        嗯一下是关掉")."""
-        self.queue.put(("call", self._side_panel_in_or_out))
-
-    def _snip_by_shortcut(self) -> None:
-        """A PART OF THE SCREEN INTO THE SMALL SCREEN (the user, 2026-11-17: "能不能我点一个快捷键，我能把某个矩形框的内容拖到
-        image里面"): the screen frozen and a part of it cut out (ui/snip.py, a process of its own), then the side panel
-        opened with it in its small screen. Off Tk's thread - the cut-out waits for the user."""
-        self._off_this_thread(lambda: DesktopAgent._snip_into_the_board(self), "board-snip")
 
     def _screenshot_by_shortcut(self) -> None:
         """A SCREENSHOT, AS WECHAT TAKES ONE (the user, 2026-11-30: "内置一个截图快捷键，默认是ctrl + alt + A ... 拖动矩形
@@ -614,22 +580,18 @@ class DesktopAgent:
         import subprocess
         import sys as _sys
         from pathlib import Path
-        from ..common.privacy_folders import why_no_picture
         from ..common.events.models import new_id
         from ..platform_layer.clipboard import copy_picture
         from . import snip
-        if why_no_picture(self.config):            # NOTHING OF THE SCREEN while private (privacy_folders.py)
-            log.info("no screenshot while private")
-            return
+        # THE USER'S OWN, PRIVATE OR NOT (the user, 2026-12-21: "私密不应该影响我手动截图的功能" - four presses while a
+        # private page was open had done nothing): what they take is theirs, onto their clipboard; nothing of the
+        # agent's reads the clipboard or this folder. The agent's own pictures of the screen still stop
+        # (privacy_folders.py why_no_picture).
         if getattr(self, "_snipping", False):
             log.info("the screenshot keys pressed while the last one is still open - this press left")
             return
         self._snipping = True
         try:
-            if _sys.platform == "darwin":
-                # the Mac's own: a drag over any screen, straight onto the clipboard
-                subprocess.run(["screencapture", "-i", "-c"], timeout=self.SNIP_SECONDS)
-                return
             # KEPT AS A FILE, the clipboard holding it as one (platform_layer/clipboard.py copy_picture) - the newest
             # SCREENSHOTS_KEPT, the older let go
             import time as _time
@@ -638,8 +600,11 @@ class DesktopAgent:
             out.parent.mkdir(parents=True, exist_ok=True)
             taken = False
             try:
+                # ON A MAC, AS ON WINDOWS (ui/snip_mac.py; the user, 2026-12-21: "把 Windows 那套截图程序移植到 Mac")
+                if _sys.platform == "darwin":
+                    DesktopAgent._snip_on_a_mac(self, out)
                 # THE ONE KEPT READY, else one begun now (the user, 2026-11-30: "弹出来的那个框好像有点卡")
-                if not DesktopAgent._snip_by_ready(self, out, whole=True, pressed=pressed):
+                elif not DesktopAgent._snip_by_ready(self, out, whole=True, pressed=pressed):
                     errors = DesktopAgent._snip_errors(self)
                     try:
                         child = subprocess.Popen(snip.command(out, whole=True), cwd=snip.folder(), stderr=errors,
@@ -675,6 +640,26 @@ class DesktopAgent:
             log.info("the screenshot could not be taken", exc_info=True)
         finally:
             self._snipping = False
+
+    def _snip_on_a_mac(self, out: Any) -> None:
+        """THE SCREENSHOT ON A MAC (ui/snip_mac.py), in a process of its own - Tk wants a process's first thread. Not
+        allowed to see the screen (Screen Recording - the system asked, once, by it): the Mac's own screenshot instead,
+        straight onto the clipboard, and said so."""
+        import subprocess
+        from . import snip, snip_mac
+        errors = DesktopAgent._snip_errors(self)
+        try:
+            code = subprocess.run(snip.command(out, whole=True), cwd=snip.folder(), stderr=errors,
+                                  timeout=self.SNIP_SECONDS).returncode
+        finally:
+            if errors is not None:
+                errors.close()
+        log.info("a Mac screenshot's window ended (exit code %s: 0 taken, 1 not, 2 could not be done, %s may not see "
+                 "the screen)", code, snip_mac.NOT_ALLOWED)
+        if code == snip_mac.NOT_ALLOWED:
+            log.warning("the screen may not be seen by this application: System Settings > Privacy & Security > "
+                        "Screen Recording - the Mac's own screenshot this time")
+            subprocess.run(["screencapture", "-i", "-c"], timeout=self.SNIP_SECONDS)
 
     #: Where the screenshot's own programs write what went wrong, in the logs folder; begun again past SNIP_ERRORS_MOST.
     SNIP_ERRORS, SNIP_ERRORS_MOST = "snip.log", 1_000_000
@@ -757,60 +742,6 @@ class DesktopAgent:
     SCREENSHOTS_KEPT = 20
     #: How long a cut-out is waited for.
     SNIP_SECONDS = 300
-    #: Cut-outs kept for the panel to take, at most.
-    SNIPS_KEPT = 5
-
-    def _snip_into_the_board(self) -> None:
-        import subprocess
-        from pathlib import Path
-        from ..common.privacy_folders import why_no_picture
-        from ..common.events.models import new_id
-        from . import snip
-        side = getattr(self.app, "side_events", None)
-        held = why_no_picture(self.config)
-        if held:                                   # NOTHING OF THE SCREEN while private (privacy_folders.py)
-            if side is not None:
-                side.tell("board", error=f"No picture of the screen now: {held}")
-            return
-        if getattr(self, "_snipping", False):
-            return
-        self._snipping = True
-        out = Path(self.app.paths.data_dir) / "snips" / f"{new_id('snip')}.png"
-        data = b""
-        try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            child = subprocess.Popen(snip.command(out), cwd=snip.folder(),
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            try:                                   # the keys pressed: this process may hand the front to it
-                import ctypes
-                ctypes.windll.user32.AllowSetForegroundWindow(child.pid)
-            except Exception:
-                pass
-            child.wait(timeout=self.SNIP_SECONDS)
-            if out.exists():
-                data = out.read_bytes()
-        except Exception:
-            log.info("the screen could not be cut", exc_info=True)
-        finally:
-            self._snipping = False
-            try:
-                out.unlink()
-            except OSError:
-                pass
-        if not data:
-            return                                 # Esc: nothing
-        inbox = getattr(self.app, "board_inbox", None)
-        if inbox is None:
-            inbox = self.app.board_inbox = {}
-        ident = new_id("cut")
-        inbox[ident] = data
-        while len(inbox) > self.SNIPS_KEPT:
-            inbox.pop(next(iter(inbox)))
-        # The panel in front - opened if it was not - and told to take it into its small screen.
-        if not self._notes_open_now():
-            self.queue.put(("call", self.open_notifications))
-        if side is not None:
-            side.tell("board", cut=ident)
 
     def _side_panel_by_shortcut(self) -> None:
         """THE SIDE PANEL AT A KEY (the user, 2026-11-16): open, it is put away; put away or never opened,
@@ -980,6 +911,8 @@ class DesktopAgent:
             url = self.app.sign_in_url(fragment)
             if app_window.open_the_page(url, self.app.paths.data_dir / app_window.PAGE_PROFILE):
                 app_window.wait_for_the_page()
+                # OPENED MAXIMIZED (the user, 2026-12-15: "我说的就是最大化"), brought back as it was left.
+                app_window.maximize_the_page()
             else:
                 webbrowser.open(url)
         finally:
@@ -1257,6 +1190,7 @@ class DesktopAgent:
             self._show_waiting()
         elif kind == "notification":
             if isinstance(payload, dict):
+                DesktopAgent._pop_by_the_system(self, payload.get("said"))
                 self.notify_bubble(payload["text"],
                                    question_id=payload["question_id"],
                                    notification_id=payload.get(
@@ -1276,11 +1210,8 @@ class DesktopAgent:
             # Section 7.4: the agent may raise something on its own.
             # It may not take the screen to do it - see notify_bubble.
             #
-            # Switched off, the message is not lost: it was recorded as
-            # a notification before it reached here, and is in the list
-            # with the others. What the setting buys is silence now.
-            if bool(self.config.get("proactive_conversation_enabled", True)):
-                self.notify_bubble(payload, emphasis=True)
+            # ALWAYS SHOWN (the user, 2026-12-20, of "Allow proactive messages": "不要这个开关，始终运行").
+            self.notify_bubble(payload, emphasis=True)
 
     # -- bus subscriptions --------------------------------------------------
     def _on_notification(self, _topic: str, payload: Any) -> None:
@@ -1306,7 +1237,30 @@ class DesktopAgent:
             "recommended": bool(metadata.get("recommended")),
             "summary": bool(metadata.get("summary")),
             "report": bool(metadata.get("report")),       # the report (common/notifications.py category_of)
-            "through": bool(metadata.get("through"))}))
+            "through": bool(metadata.get("through")),
+            # as it came - popped by the system while the side panel is put away (`_pop_by_the_system`)
+            "said": payload}))
+
+    def _pop_by_the_system(self, said: Any) -> bool:
+        """THE SYSTEM'S OWN NOTIFICATION, WHILE THE SIDE PANEL IS PUT AWAY (platform_layer/system_notice.py; the user,
+        2026-12-18: "系统消息弹出是在sidebar collapose的时候， 所有notifictaion都是系统消息弹出"): every one, the report's
+        and the summaries too - shown, the panel pops it in the chat as before. None in quiet hours, none while the agent
+        has the screen (held, told in the panel after), none where the panel does not open here. Whether it was."""
+        notices = getattr(self, "system_notices", None)
+        if not isinstance(said, dict) or notices is None or not getattr(notices, "ready", False):
+            return False
+        if said.get("quiet") or not DesktopAgent._side_panel_here(self):
+            return False
+        control = getattr(self.app, "screen_control", None)
+        if control is not None and getattr(control, "on", False) is True:
+            return False
+        try:
+            if DesktopAgent._side_panel_shown(self):
+                return False
+        except Exception:
+            log.debug("whether the side panel is shown could not be read", exc_info=True)
+            return False
+        return bool(notices.show(said))
 
     def _on_proactive(self, _topic: str, payload: Any) -> None:
         self.queue.put(("proactive", str(payload.get("message", ""))))
@@ -1620,9 +1574,39 @@ class DesktopAgent:
             if on_a_mac.docked:
                 on_a_mac.undock()
 
+    def _mac_pinned_note(self, strip: Any) -> None:
+        """WHETHER THE PANEL IS PINNED AND SHOWN, ON A MAC TOO (the user, 2026-12-21: "我点了b站全屏，好像没用"): the note
+        the browser extension's full screen beside the panel reads (native_host "side-docked" - Windows' dock.py writes
+        it), written while it is and taken away when it is not. `strip`: (the panel's strip, the rest of its screen) -
+        the room beside it kept in the note ("room"), so that the browser's window is made that size at once, not
+        maximized first and moved after (the user, 2026-12-21: "全屏没有那么丝滑，要先resize到整个屏幕")."""
+        from pathlib import Path
+        paths = getattr(getattr(self, "app", None), "paths", None)
+        if paths is None:
+            return
+        note = Path(paths.data_dir) / "side_panel_dock.json"
+        try:
+            if strip is not None:
+                said: Dict[str, Any] = {"on": "mac"}
+                if len(strip) == 2 and strip[1][2] > strip[1][0] and strip[1][3] > strip[1][1]:
+                    said["room"] = [int(one) for one in strip[1]]     # mac_panel.side_panel_strip: the rest beside it
+                fresh = json.dumps(said)
+                before = note.read_text(encoding="utf-8") if note.exists() else None
+                if before != fresh:
+                    note.write_text(fresh, encoding="utf-8")
+                    if before is None:
+                        log.info("the side panel pinned and shown: a page's full screen goes beside it")
+            elif note.exists():
+                note.unlink()
+                log.info("the side panel not pinned and shown: a page's full screen is the browser's own")
+        except OSError:
+            log.debug("the pinned panel's note could not be kept", exc_info=True)
+
     def _stop_mac_guard(self) -> None:
         """No window watched for the panel's strip any more (dock_mac.MacDock.unguard) - on the main thread."""
         self._mac_strip = None                           # not pinned and shown: the whole screen in its picture
+        if sys.platform == "darwin":
+            DesktopAgent._mac_pinned_note(self, None)
         on_a_mac = getattr(self, "_mac_dock", None)
         if on_a_mac is None or not hasattr(on_a_mac, "unguard"):
             return
@@ -1753,6 +1737,9 @@ class DesktopAgent:
         if not mac_panel.side_panel(url, DesktopAgent._notes_width(self), self.NOTES_TITLE, activate=not quietly):
             webbrowser.open(url)
             return
+        # ITS DRAWERS' OWN WINDOW, made hidden with it, its page loaded before a drawer is first opened (2026-12-13).
+        if not mac_panel.has_drawer(self.DRAWER_TITLE):
+            mac_panel.make_drawer(self.app.sign_in_url(self.DRAWER_PATH), self.DRAWER_TITLE, self.NOTES_TITLE)
         self._side_tab_on = False                        # opened: its tab away (as on Windows)
         DesktopAgent._hide_side_tab(self)
         DesktopAgent._make_room_on_a_mac(self)
@@ -2099,6 +2086,13 @@ class DesktopAgent:
             try:
                 from . import mac_panel
                 if mac_panel.side_panel_shown(self.NOTES_TITLE) and not getattr(self, "_notes_full", None):
+                    # First, whatever comes of moving the others: pinned and shown, said (_mac_pinned_note) - and
+                    # whatever comes of saying it, the rest done.
+                    try:
+                        placed_now = mac_panel.side_panel_strip(self.NOTES_TITLE)
+                    except Exception:
+                        placed_now = None
+                    DesktopAgent._mac_pinned_note(self, placed_now or ())
                     mac_panel.keep_side_panel_above(self.NOTES_TITLE, True)
                     DesktopAgent._make_room_on_a_mac(self)
                     # AND AT ONCE (dock_mac.MacDock.guard): every program's windows watched, one come over the strip
@@ -2454,6 +2448,11 @@ class DesktopAgent:
             if getattr(self, "_notes_drawer", False):
                 log.info("drawer window: shut asked by the page (was counted %r)", self._notes_drawer)
             self._notes_drawer = False
+            if sys.platform == "darwin" and self._notes_on_a_mac():
+                from . import mac_panel
+                if not mac_panel.has_drawer(self.DRAWER_TITLE):
+                    return False
+                return bool(DesktopAgent._on_main(self, lambda: mac_panel.hide_drawer(self.DRAWER_TITLE)))
             if sys.platform != "win32":
                 return False
             hidden = app_window.drawer_apart_hide_titled({DesktopAgent.DRAWER_TITLE})
@@ -2496,6 +2495,9 @@ class DesktopAgent:
         """THE DRAWER'S WINDOW AS TALL AS ASKED (app_window.DRAWER_SIZES - the instructions panel's collapse and size
         buttons; the user, 2026-11-30): placed at once while it is shown. Whether it was."""
         from ..platform_layer import app_window
+        if sys.platform == "darwin" and self._notes_on_a_mac():
+            return bool(DesktopAgent._on_main(self, lambda: DesktopAgent._mac_drawer_size(self, str(size or "full"),
+                                                                                          which)))
         if sys.platform != "win32":
             return False
         # ANOTHER DRAWER IN THE WINDOW SHOWN (`which`): to that one's own place (_drawer_turned).
@@ -2523,6 +2525,8 @@ class DesktopAgent:
         before this was there): made now, for the next time. False where it cannot be - no panel host (the panel in
         the browser), a Mac, Linux, the panel over the whole screen, no room: the page widens the panel as before."""
         from ..platform_layer import app_window
+        if sys.platform == "darwin" and self._notes_on_a_mac() and not getattr(self, "_notes_full", None):
+            return bool(DesktopAgent._on_main(self, lambda: DesktopAgent._mac_drawer_out(self, width, size, which)))
         if sys.platform != "win32" or self._notes_on_a_mac() or getattr(self, "_notes_full", None):
             return False
         if app_window._windows_page({self.DRAWER_TITLE}, hidden=True) is None:
@@ -2550,7 +2554,10 @@ class DesktopAgent:
 
     def drawer_window_shown(self) -> bool:
         """Whether the drawer's own window is shown on the screen, as Windows says - True where there is no such window
-        to ask of (not Windows): the page's own word then stands."""
+        to ask of (not Windows): the page's own word then stands. On a Mac, as its code last left it."""
+        if sys.platform == "darwin" and self._notes_on_a_mac():
+            from . import mac_panel
+            return mac_panel.drawer_seen(self.DRAWER_TITLE) if mac_panel.has_drawer(self.DRAWER_TITLE) else True
         if sys.platform != "win32":
             return True
         from ..platform_layer import app_window
@@ -2570,7 +2577,8 @@ class DesktopAgent:
         """A TASK'S BUTTON PRESSED WHILE ITS DRAWER STANDS OPEN (the user, 2026-12-12: "为什么很多时候我点了work progress
         panel, 他没有直接弹出来，而是我要再点击一下" - its window was behind another program's, and the press shut it;
         ten of the day's thirteen such presses were followed by another within 4 s): seen - the press shuts it, as
-        before; out of sight - brought to the front, not shut. {"in_sight": True | False | None (cannot be told),
+        before; out of sight - brought to the front, not shut. A drawer's own button on the panel's rail (Work, Calendar)
+        asks the same (the user, 2026-12-16: "他还是直接关了work panel, 而不是移到最前" - "改"). {"in_sight": True | False | None (cannot be told),
         "brought": whether it now is in front, "why": why it was not in sight}."""
         from ..platform_layer import app_window
         titles = {self.DRAWER_TITLE}
@@ -2582,9 +2590,161 @@ class DesktopAgent:
         brought = False
         if why != "not shown" and app_window.bring_back_titled(titles):
             brought = app_window.in_sight_titled(titles) == ""
-        log.info("drawer window: a task's button pressed while it was out of sight (%s) - %s", why,
+        log.info("drawer window: its button pressed while it was out of sight (%s) - %s", why,
                  "brought to the front" if brought else "opened again")
         return {"in_sight": False, "brought": brought, "why": why}
+
+    def _on_main(self, work: Any, wait: float = 3.0) -> Any:
+        """`work()` done on the main thread - where a Mac's windows are touched - and its answer waited for, at most
+        `wait` s (None then). Done at once when this is the main thread."""
+        if threading.current_thread() is threading.main_thread():
+            return work()
+        done, out = threading.Event(), []
+
+        def run() -> None:
+            try:
+                out.append(work())
+            except Exception:
+                log.warning("a window could not be changed on the main thread", exc_info=True)
+            finally:
+                done.set()
+        self.queue.put(("call", run))
+        if not done.wait(wait):
+            log.info("the main thread did not answer within %.1f s", wait)
+            return None
+        return out[0] if out else None
+
+    # -- THE DRAWERS' OWN WINDOW, FLOATING, ON A MAC (the user, 2026-12-13: "在Mac上，好像calender/work panel什么的都不能
+    # 拖动呀" - "可以，给Mac做浮动面板"): as on Windows (drawer_apart_notes_panel, window_drag), its window of Apple's own
+    # (ui/mac_panel.py make_drawer). Places in points from the main screen's top left, kept per drawer as on Windows
+    # (DRAWER_PLACES); all on the main thread. --
+
+    #: While its head or an edge is held, the pointer looked at this often (ms).
+    MAC_DRAG_STEP_MS = 12
+
+    @staticmethod
+    def _mac_on_a_screen(box: Tuple[int, int, int, int], rooms: List[Tuple[int, int, int, int]]) -> bool:
+        """Whether enough of a drawer's head at `box` is on one of the screens' rooms to be taken hold of again."""
+        x, y, w, _h = box
+        for rx, ry, rw, rh in rooms:
+            if min(x + w, rx + rw) - max(x, rx) >= 60 and min(y + 38, ry + rh) - max(y, ry) >= 20:
+                return True
+        return False
+
+    @staticmethod
+    def _mac_whole(high: int, left: int, top: int, rooms: List[Tuple[int, int, int, int]]) -> int:
+        """Its height whole (app_window._drawer_whole): as kept - one too low to be it, down to the foot of the room of
+        the screen it is on."""
+        from ..platform_layer import app_window
+        if high >= app_window.DRAWER_WHOLE_LEAST:
+            return high
+        for rx, ry, rw, rh in rooms:
+            if rx <= left < rx + rw and ry <= top < ry + rh:
+                return max(app_window.DRAWER_WHOLE_LEAST, ry + rh - top)
+        return app_window.DRAWER_WHOLE_LEAST
+
+    def _mac_drawer_out(self, width: int, size: str, which: str, turn: bool = True) -> bool:
+        """The drawer's window shown where `which` was itself left, else against the side panel's left edge, `width`
+        wide (as drawer_apart_notes_panel on Windows), as tall as `size`. `turn` False: its place taken up already.
+        False - the page opens it over the chat - when the panel is not shown, is over the whole screen, or less than
+        app_window.DRAWER_LEAST is left of it."""
+        from . import mac_panel
+        from ..platform_layer import app_window
+        title = self.DRAWER_TITLE
+        if not mac_panel.side_panel_shown(self.NOTES_TITLE):
+            return False
+        if not mac_panel.has_drawer(title) and not mac_panel.make_drawer(
+                self.app.sign_in_url(self.DRAWER_PATH), title, self.NOTES_TITLE):
+            return False
+        self._drawer_opening_at = time.monotonic()
+        config = getattr(self, "config", None)
+        self._drawer_wide = int(width)
+        width = DesktopAgent._drawer_width(self, width)
+        kept = app_window._DRAWER_SIZE
+        kept["mode"] = size if size in app_window.DRAWER_SIZES else "full"
+        high = config.get(DesktopAgent.DRAWER_SMALL_HEIGHT, 0) if config is not None else 0
+        kept["small_h"] = int(high) if isinstance(high, (int, float)) and high > 0 else 0
+        if turn:
+            DesktopAgent._drawer_turned(self, which, mac_panel.drawer_shown(title))
+        rooms = mac_panel.screens()
+        box = kept.get("box")
+        if box and len(box) == 4 and DesktopAgent._mac_on_a_screen(tuple(int(one) for one in box), rooms):
+            left, top, wide, high = (int(one) for one in box)
+            high = DesktopAgent._mac_whole(high, left, top, rooms)
+        else:
+            placed = mac_panel.panel_box(self.NOTES_TITLE)
+            if placed is None:
+                return False
+            (px, py, pw, ph), (sx, _sy, sw, _sh) = placed
+            if px <= sx and px + pw >= sx + sw:
+                return False                               # over the whole screen: no room left of it
+            left = max(sx, px - int(width))
+            if px - left < app_window.DRAWER_LEAST:
+                return False
+            top, wide, high = py, px - left, ph
+        kept["box"] = (left, top, wide, high)
+        upper, lower = app_window._drawer_rows(top, top + high, 96)
+        if not mac_panel.show_drawer(title, (left, upper, wide, lower - upper)):
+            return False
+        self._notes_drawer = "apart"
+        if app_window.drawer_trail_on():
+            log.info("drawer window: shown on a Mac (%s), %s x %s pt at x=%s, y=%s, %s (whole: %s high)",
+                     kept.get("which") or "no one said", wide, lower - upper, left, upper, kept.get("mode"), high)
+        return True
+
+    def _mac_drawer_size(self, size: str, which: str) -> bool:
+        """The drawer's window made `size` tall where it stands - its top and left kept - or, another drawer in it now,
+        taken to that one's own place (as drawer_size_notes_panel on Windows). Whether it was placed."""
+        from . import mac_panel
+        from ..platform_layer import app_window
+        title = self.DRAWER_TITLE
+        if not mac_panel.has_drawer(title):
+            return False
+        shown = mac_panel.drawer_shown(title)
+        if which and DesktopAgent._drawer_turned(self, which, shown) and shown:
+            return DesktopAgent._mac_drawer_out(self, int(getattr(self, "_drawer_wide", 600) or 600), size, which,
+                                                turn=False)
+        if size not in app_window.DRAWER_SIZES:
+            return False
+        app_window._DRAWER_SIZE["mode"] = size
+        now = mac_panel.drawer_box(title)
+        if now is None:
+            return False
+        kept = app_window._DRAWER_SIZE.get("box")
+        whole = DesktopAgent._mac_whole(int(kept[3]) if kept else now[3], now[0], now[1], mac_panel.screens())
+        app_window._DRAWER_SIZE["box"] = (now[0], now[1], now[2], whole)
+        upper, lower = app_window._drawer_rows(now[1], now[1] + whole, 96)
+        return mac_panel.place_drawer(title, (now[0], upper, now[2], lower - upper))
+
+    def _mac_drawer_follow(self, sides: str, least: Tuple[int, int], let_go: Any) -> None:
+        """Its head or edges (`sides`, as app_window.drag_edges_titled) following the pointer while the button that
+        pressed is held, a step each MAC_DRAG_STEP_MS on the main thread; let go, `let_go(box)` - `let_go(None)` when
+        it was only pressed (its head pressed: the page's click makes it the next size)."""
+        from . import mac_panel
+        from ..platform_layer import app_window
+        title = self.DRAWER_TITLE
+        start, at = mac_panel.drawer_box(title), mac_panel.pointer()
+        if start is None or at is None:
+            let_go(None)
+            return
+        left, top, wide, high = start
+        state = {"last": start, "end": time.monotonic() + app_window.EDGE_LONGEST_SECONDS}
+
+        def step() -> None:
+            try:
+                if time.monotonic() < state["end"] and mac_panel.button_held():
+                    now = mac_panel.pointer()
+                    if now is not None:
+                        box = app_window.sized_box((left, top, left + wide, top + high), sides, now[0] - at[0],
+                                                   now[1] - at[1], int(least[0]), int(least[1]))
+                        if box != state["last"] and mac_panel.place_drawer(title, box):
+                            state["last"] = box
+                    self.root.after(self.MAC_DRAG_STEP_MS, step)
+                    return
+            except Exception:
+                log.debug("the drawer's window could not follow the pointer", exc_info=True)
+            let_go(state["last"] if state["last"] != start else None)
+        step()
 
     def window_drag(self, which: str, sides: str) -> bool:
         """A PRESS ON A WINDOW'S EDGE OR HEAD, FOLLOWED WHERE THE POINTER REALLY IS (app_window.drag_edges_titled; the user,
@@ -2595,6 +2755,9 @@ class DesktopAgent:
         sides = str(sides or "")
         if which in ("project", "chat"):
             if sides != "move" and (not sides or set(sides) - set("nsew")):
+                return False
+            # FOLDED TO ITS HEAD (chat_pop_fold): moved only - opened by its head again before it is sized.
+            if which == "chat" and sides != "move" and self.__dict__.get("_chat_pop_folded") is not None:
                 return False
             title, least = ((self.PROJECT_POP_TITLE, self.PROJECT_POP_LEAST) if which == "project"
                             else (self.CHAT_POP_TITLE, self.CHAT_POP_LEAST))
@@ -2636,6 +2799,13 @@ class DesktopAgent:
                 finally:
                     app_window._DRAWER_SIZE["dragging"] = False
             least = (self.DRAWER_LEAST[0], app_window.DRAWER_SMALL_FEWEST if mode == "small" else self.DRAWER_LEAST[1])
+            if sys.platform == "darwin" and self._notes_on_a_mac():                     # where the pointer really is, on the main thread
+                from . import mac_panel
+                if not mac_panel.has_drawer(self.DRAWER_TITLE) or not mac_panel.drawer_seen(self.DRAWER_TITLE):
+                    return False
+                app_window._DRAWER_SIZE["dragging"] = True
+                self.queue.put(("call", lambda: DesktopAgent._mac_drawer_follow(self, sides, least, kept)))
+                return True
             app_window._DRAWER_SIZE["dragging"] = True
             held = app_window.drag_edges_titled(titles, sides, least, kept,
                                                 strips=DesktopAgent._strip_handles(self, which),
@@ -2826,6 +2996,10 @@ class DesktopAgent:
         if not show:
             # As large as the screen: the place it had before is the one kept.
             box = self.__dict__.get("_chat_pop_before") or app_window.rect_titled(titles)
+            # Folded to its head: kept as large as it was before (`chat_pop_fold`), and shown so the next time.
+            folded = self.__dict__.pop("_chat_pop_folded", None)
+            if folded is not None and box is not None and not self.__dict__.get("_chat_pop_before"):
+                box = (box[0], box[1], folded[2], folded[3])
             if box is not None and app_window.on_a_screen(box):
                 try:
                     self.config.set(self.CHAT_POP_AT, list(box), internal=True)
@@ -2857,6 +3031,27 @@ class DesktopAgent:
         threading.Thread(target=when_made, name="chat-pop-make", daemon=True).start()
         return True
 
+    def chat_pop_toggle(self) -> str:
+        """ITS BUTTON PRESSED (the user, 2026-12-15: "这个chat按钮也是和work/calender 按钮一样，已经有在首页的内容再点一下会把chat
+        消失"): seen, in front of what is behind it - put away, as its own button shuts a drawer; else (hidden, minimized,
+        under another window) shown, in front. "hidden" or "shown"."""
+        from ..platform_layer import app_window
+        if sys.platform == "darwin" and self._notes_on_a_mac():
+            from . import mac_panel
+            # Told and done on the main thread, where a Mac's windows are touched.
+            # SEEN, NOT "IN FRONT" (2026-12-19: the side panel's button pressed has the keys - it never was): seen, put
+            # away; hidden, in the Dock or all under others, shown.
+            front = DesktopAgent._on_main(self, lambda: mac_panel.panel_in_sight(self.CHAT_POP_TITLE))
+            log.info("the chat's own window's button pressed on a Mac: %s", "seen - put away" if front else "shown")
+            DesktopAgent._chat_pop_mac(self, not front)
+            return "hidden" if front else "shown"
+        if sys.platform == "win32" and getattr(self, "panel_host", None) is not None \
+                and app_window.in_sight_titled({self.CHAT_POP_TITLE}) == "":
+            DesktopAgent.chat_pop(self, False)
+            return "hidden"
+        DesktopAgent.chat_pop(self, True)
+        return "shown"
+
     def _chat_pop_mac(self, show: bool) -> bool:
         """THE CHAT'S WINDOW ON A MAC: a window of the agent's own with Apple's WebKit in it (mac_panel.open_panel), its
         own title bar - moved, sized and made as large as the screen as every Mac window is, the page's own head left
@@ -2884,6 +3079,10 @@ class DesktopAgent:
         work = app_window.work_area_titled(titles)
         if box is None or work is None:
             return False
+        # Folded to its head: what it was before it was folded, where it is now, is what is made larger or back.
+        folded = self.__dict__.pop("_chat_pop_folded", None)
+        if folded is not None:
+            box = (box[0], box[1], folded[2], folded[3])
         full = (work[0], work[1], work[2] - work[0], work[3] - work[1])
         before = self.__dict__.get("_chat_pop_before")
         if before is not None and all(abs(a - b) <= 2 for a, b in zip(box, full)):
@@ -2893,6 +3092,38 @@ class DesktopAgent:
             return False
         self._chat_pop_before = tuple(box)
         app_window.move_titled(titles, *full)
+        DesktopAgent._strips_now(self)
+        return True
+
+    def chat_pop_fold(self, head: float = 0, view: float = 0) -> bool:
+        """ITS HEAD PRESSED: FOLDED TO IT, OR OPENED AGAIN (the user, 2026-12-15: "点击Header只切换最小化, 最大化有一个专门按钮"):
+        only its head left - `head` its foot and `view` the page's height, both in the screen's own pixels as the page
+        is drawn (its zoom in them: "最小化的时候header 只有一半" when it was the screen's scaling alone), the window's
+        frame kept under it - where it is; pressed again, as large as it was, where it is now (moved while folded, it
+        opens where it was moved to), inside its screen. Whether it is folded now."""
+        from ..platform_layer import app_window
+        titles = {self.CHAT_POP_TITLE}
+        box = app_window.rect_titled(titles)
+        if box is None:
+            return False
+        folded = self.__dict__.pop("_chat_pop_folded", None)
+        if folded is not None:
+            width, height = folded[2], folded[3]
+            x, y = box[0], box[1]
+            work = app_window.work_area_titled(titles)
+            if work is not None:
+                y = max(work[1], min(y, work[3] - height))
+            app_window.move_titled(titles, x, y, width, height)
+            DesktopAgent._strips_now(self)
+            return False
+        scale = app_window.dpi_titled(titles) / 96
+        head, view = float(head or 0), float(view or 0)
+        frame = box[3] - view if 0 < view <= box[3] else 0
+        tall = max(round(24 * scale), round(head + frame) if head > 0 else round(36 * scale))
+        if tall >= box[3]:
+            return False
+        self._chat_pop_folded = tuple(box)
+        app_window.move_titled(titles, box[0], box[1], box[2], tall)
         DesktopAgent._strips_now(self)
         return True
 
@@ -2986,6 +3217,7 @@ class DesktopAgent:
             if not mac_panel.has_side_panel(self.NOTES_TITLE):
                 return False
             self.queue.put(("call", lambda: mac_panel.hide_side_panel(self.NOTES_TITLE)))   # main thread
+            self.queue.put(("call", lambda: mac_panel.hide_drawer(self.DRAWER_TITLE)))       # its drawer with it
             on_a_mac = getattr(self, "_mac_dock", None)
             if on_a_mac is not None:
                 DesktopAgent._stop_mac_guard(self)       # nothing watched for it, the whole screen in pictures
@@ -3019,6 +3251,9 @@ class DesktopAgent:
         """The tab, shown at the middle of the right edge of the screen the panel was on - on Tk's thread."""
         if not getattr(self, "_side_tab_on", False):
             return
+        # FROM WHEN IT IS AWAY (`_side_tab_unread`): the first showing of the tab, kept until the panel is out again.
+        if getattr(self, "_side_away_at", None) is None:
+            self._side_away_at = datetime.now(timezone.utc).isoformat()
         look = self.SIDE_TAB_LOOK
         tab = getattr(self, "_side_tab", None)
         # THE SAME SIZE AS THE PANEL'S OWN TAB (the user, 2026-11-17: "这个button在collapse和expand状态下的size大小要一
@@ -3223,12 +3458,17 @@ class DesktopAgent:
         return self.root.winfo_screenwidth(), 25, self.root.winfo_screenheight()
 
     def _side_tab_unread(self) -> None:
-        """Its dot: something told and not yet seen in the panel."""
+        """ITS DOT: SOMETHING NEW SINCE THE PANEL WAS PUT AWAY (the user, 2026-12-23: "现在这个蓝点，好像没新消息呀" - it
+        was on for every notification not answered in 48 hours, seen or not; "打开一次侧边面板之后蓝点就灭"; "注意
+        notification和chat两个面板都是的"): the agent said something unread, in the Chat or in Notifications, after the tab
+        came out (agent/side_reads.py `said_after`) - opened, the dot is gone, whatever is still unanswered."""
+        from ..agent import side_reads as _side_reads
         canvas, dot = getattr(self, "_side_tab_canvas", None), getattr(self, "_side_tab_dot", None)
         if canvas is None or dot is None:
             return
         try:
-            unread = bool(self.app.notifications.for_the_side(1))
+            unread = _side_reads.said_after(self.app.db, self.app.side_conversation(), self.app.notes_conversation(),
+                                            str(getattr(self, "_side_away_at", None) or ""))
         except Exception:
             unread = False
         try:
@@ -3283,229 +3523,13 @@ class DesktopAgent:
         return None
 
     def _hide_side_tab(self) -> None:
+        self._side_away_at = None                        # the panel out: what it shows is in front of the user
         tab = getattr(self, "_side_tab", None)
         if tab is not None:
             try:
                 tab.withdraw()
             except tk.TclError:
                 pass
-
-    def toggle_markup(self, button: Optional[float] = None) -> None:
-        """THE BUTTON AGAIN, IT CLOSES (the user, 2026-11-22: "点击一次是打开绘图，再点击一次是取消")."""
-        markup = getattr(self, "_markup", None)
-        if markup is not None and markup.open:
-            markup.close()
-            return
-        self.open_markup(button=button)
-
-    def open_markup(self, button: Optional[float] = None) -> None:
-        """THE WHOLE SCREEN TO DRAW ON (the user, 2026-11-22: "点一下之后，整个屏幕可以画图 ... 标注之后直接和模型说"): the side
-        panel put away, the screen taken, laid over it all with the tools; sent, the picture and the words into the side
-        panel's chat (notes.js "annotated"), and kept as the screen the agent sees for a while. Never in private mode or
-        with a privacy folder's file open."""
-        from ..common.privacy_folders import why_no_picture
-        side = getattr(self.app, "side_events", None)
-        held = why_no_picture(self.app.config)
-        # EACH STEP IN THE LOG (the user, 2026-11-25: "点击了没反应"): pressed, held and why, what is covered, any trouble.
-        log.info("drawing on the screen: asked%s", f" - held: {held}" if held else "")
-        if held:
-            if side is not None:
-                side.tell("board", error=f"no picture now: {held}")
-            return
-        # THE SIDE PANEL LEFT AS IT IS (the user, 2026-11-22: "sidebar要保持不变，就改变屏幕这边"): only the screen beside it
-        # covered and taken.
-        was_open = False
-        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        box = None
-        try:
-            if self._notes_open_now() and not getattr(self, "_side_tab_on", False):
-                from ..platform_layer import app_window
-                box = app_window.box_titled(self._notes_titles())
-        except Exception:
-            log.debug("where the side panel is could not be read: the whole screen then", exc_info=True)
-
-        def beside(ratio: float) -> Optional[tuple]:
-            return screen_beside(box, screen_w, screen_h, ratio)
-        area = None
-        # THE SCREEN THE USER'S WINDOW IS ON (the user, 2026-11-29: Mac's second screen - "可以的"; Windows' too - "你也改
-        # 吧"): there, when it is not the main one - till then only the main screen could be drawn on. On Windows its place
-        # as this window system counts it (where the drawing is laid) and in physical pixels (what is pictured).
-        on_screen = None
-        if sys.platform == "win32":
-            try:
-                from ..agent.front_screen import front_now
-                from ..platform_layer import displays
-                from ..platform_layer.ui_elements import _windows_named
-                said_front = front_now(self.app.db, self.app.config) or {}
-                handle = int(said_front.get("handle") or 0) or (
-                    _windows_named(int(said_front.get("pid") or 0), str(said_front.get("title") or ""))
-                    if said_front.get("pid") else 0)
-                found = displays.windows_screen_of(handle)
-                if found and not found.get("primary"):
-                    on_screen = found
-            except Exception:
-                log.debug("the screen of the user's window could not be told: the main one then", exc_info=True)
-        if sys.platform == "darwin":
-            try:
-                from ..agent.front_screen import front_now
-                from ..platform_layer import displays
-                found = displays.mac_screen_of(str((front_now(self.app.db, self.app.config) or {}).get("title") or ""))
-                if found and not found.get("main"):
-                    on_screen = found
-            except Exception:
-                log.debug("the screen of the user's window could not be told: the main one then", exc_info=True)
-
-        def take() -> None:
-            nonlocal area
-            picture_ratio = 1.0
-            try:
-                from PIL import ImageGrab
-                if on_screen is not None and on_screen.get("pixels"):
-                    picture, area, picture_ratio = DesktopAgent._windows_screen_taken(on_screen, box)
-                elif on_screen is not None:
-                    from ..platform_layer import displays
-                    picture = displays.picture_of(on_screen)
-                    if picture is None:
-                        raise RuntimeError("that screen could not be pictured")
-                    left, top, wide, high = on_screen["box"]
-                    picture_ratio = picture.width / float(wide or picture.width)
-                    area = (int(left), int(top), int(wide), int(high))
-                else:
-                    picture = ImageGrab.grab()
-                    ratio = picture.width / float(screen_w or picture.width)
-                    picture_ratio = ratio
-                    area = beside(ratio)
-                    if area is not None:                         # that part of it, in the picture's own pixels
-                        x, y, w, h = area
-                        picture = picture.crop((int(x * ratio), int(y * ratio),
-                                                min(picture.width, int((x + w) * ratio)),
-                                                min(picture.height, int((y + h) * ratio))))
-            except Exception as exc:
-                log.warning("the screen could not be taken to mark up", exc_info=True)
-                if side is not None:
-                    side.tell("board", error=f"the screen could not be taken: {exc}")
-                return
-            from ..agent.front_screen import front_now
-            title = str((front_now(self.app.db, self.app.config) or {}).get("title") or "")
-            from .annotate import ScreenMarkup, marks_said
-            holder: Dict[str, Any] = {}
-
-            def send(png: bytes, words: str) -> None:
-                kept = self.app.chat_files.save("marked-screen.png", png)
-                said = marks_said(holder["markup"].marks)
-                pictures = getattr(self.app, "front_pictures", None)
-                if pictures is not None and hasattr(pictures, "mark_up"):
-                    try:
-                        pictures.mark_up(str(self.app.chat_files._path(kept["id"])), title,
-                                         "; ".join(filter(None, [words, said])))
-                    except Exception:
-                        log.debug("the marked-up screen could not be kept as the screen", exc_info=True)
-                if side is not None:
-                    side.tell("annotated", file=kept, text=words, marks=said)
-
-            # THE MARKS IN EVERY PICTURE TAKEN MEANWHILE (2026-11-22: "我画的东西截屏截不上"): a message asked in the side
-            # panel while drawing goes with the screen as marked now - rendered when it is asked for.
-            from pathlib import Path
-            pictures = getattr(self.app, "front_pictures", None)
-            live_path = Path(self.app.data_dir) / "markup" / "live.png"
-
-            def live() -> Optional[Tuple[str, str]]:
-                markup = holder.get("markup")
-                if markup is None or not markup.marks:
-                    return None
-                live_path.parent.mkdir(parents=True, exist_ok=True)
-                live_path.write_bytes(markup.rendered())      # the screen as it is now, the marks on it
-                return str(live_path), marks_said(markup.marks)
-            if pictures is not None:
-                pictures.marking = live
-
-            def closed() -> None:
-                if pictures is not None and getattr(pictures, "marking", None) is live:
-                    pictures.marking = None
-                    markup = holder.get("markup")
-                    if markup is not None and markup.marks and hasattr(pictures, "mark_up"):
-                        try:                         # its marks kept as the screen for a while, sent or not
-                            kept = live()
-                            if kept:
-                                pictures.mark_up(kept[0], title, kept[1])
-                        except Exception:
-                            log.debug("the marks could not be kept", exc_info=True)
-                if was_open:
-                    self.open_notifications(quietly=True)
-            say = lambda text: interface_words.shown(text, self.app.config)  # noqa: E731
-            def grab_now() -> Any:
-                """That part of the screen, taken again now (the marks drawn on it - annotate.py `rendered`)."""
-                from PIL import ImageGrab
-                if on_screen is not None and on_screen.get("pixels"):
-                    return DesktopAgent._windows_screen_taken(on_screen, box)[0]
-                if on_screen is not None:
-                    from ..platform_layer import displays
-                    return displays.picture_of(on_screen)
-                again = ImageGrab.grab()
-                if area is None:
-                    return again
-                ratio_now = again.width / float(screen_w or again.width)
-                x, y, w, h = area
-                return again.crop((int(x * ratio_now), int(y * ratio_now), min(again.width, int((x + w) * ratio_now)),
-                                   min(again.height, int((y + h) * ratio_now))))
-            # ITS TOOLS WHERE THEY WERE LEFT, ELSE BESIDE THE BUTTON PRESSED (the user, 2026-11-25: "一开始出现就是在那个button
-            # 旁边的 ... 用户移动他保存的位置是会记录的，下次打开还是那里").
-            import json as _json
-            tools_at = Path(self.app.data_dir) / "markup" / "tools_at.json"
-            bar_at = None
-            try:
-                # (Kept where they were left on the main screen: on another, placed afresh.)
-                left = (_json.loads(tools_at.read_text(encoding="utf-8")) if tools_at.exists() and on_screen is None
-                        else None)
-                if isinstance(left, dict) and 0 <= int(left["x"]) < screen_w and 0 <= int(left["y"]) < screen_h:
-                    bar_at = (int(left["x"]), int(left["y"]))
-            except Exception:
-                log.debug("where the drawing tools were left could not be read", exc_info=True)
-            if bar_at is None and on_screen is None:
-                height = button_height(box, screen_w, screen_h, picture_ratio, button)
-                if height is not None:
-                    bar_at = (None, height)
-
-            def moved(x: int, y: int) -> None:
-                try:
-                    tools_at.parent.mkdir(parents=True, exist_ok=True)
-                    tools_at.write_text(_json.dumps({"x": int(x), "y": int(y)}), encoding="utf-8")
-                except Exception:
-                    log.debug("where the drawing tools were left could not be kept", exc_info=True)
-            holder["markup"] = self._markup = ScreenMarkup(self.root, picture, send, words=say, on_close=closed, area=area,
-                                                           grab=grab_now, bar_at=bar_at, on_bar_moved=moved)
-            log.info("drawing on the screen: shown over %s (picture %sx%s)", area or "the whole screen",
-                     picture.width, picture.height)
-
-        def taken() -> None:
-            try:
-                take()
-            except Exception as exc:                     # never lost in silence
-                log.warning("the screen could not be laid out to draw on", exc_info=True)
-                if side is not None:
-                    side.tell("board", error=f"the screen could not be laid out to draw on: {exc}")
-        self.root.after(50, taken)
-
-    @staticmethod
-    def _windows_screen_taken(on_screen: Dict[str, Any], panel: Optional[tuple]) -> tuple:
-        """A WINDOWS SCREEN BUT THE MAIN ONE, TO DRAW ON (2026-11-29: "你也改吧"): (its picture, the area covered - in this
-        window system's units -, the picture's pixels to one of those). The side panel on it: only the screen beside it."""
-        from PIL import ImageGrab
-        left, top, right, bottom = on_screen["pixels"]
-        picture = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
-        hx, hy, hw, hh = on_screen["here"]
-        ratio = picture.width / float(hw or picture.width)
-        area = (int(hx), int(hy), int(hw), int(hh))
-        if panel:
-            l, t, r, b = panel
-            if hx <= (l + r) / 2 < hx + hw and hy <= (t + b) / 2 < hy + hh:
-                local = screen_beside((l - hx, t - hy, r - hx, b - hy), int(hw), int(hh), 1.0)
-                if local is not None:
-                    x, y, w, h = local
-                    area = (int(hx + x), int(hy + y), int(w), int(h))
-                    picture = picture.crop((int(x * ratio), int(y * ratio), min(picture.width, int((x + w) * ratio)),
-                                            min(picture.height, int((y + h) * ratio))))
-        return picture, area, ratio
 
     def toggle_notes_panel(self) -> bool:
         """ITS TAB PRESSED: put away, or back - whether it is put away now."""
@@ -4247,9 +4271,9 @@ class DesktopAgent:
 
     def _answer_question(self, question_id: str, key: str,
                          notification_id: str = "") -> None:
-        """READ FIRST, THEN ANSWERED (the user, 2026-11-10: after "Add to collection" "N
-        recommendation" still took two seconds to go): the notification is read and the line beside
-        the avatar drawn again at once; then the answer, which may keep a page in the collection."""
+        """READ FIRST, THEN ANSWERED (the user, 2026-11-10: after a recommendation's answer it
+        still took two seconds to go): the notification is read and the line beside
+        the avatar drawn again at once; then the answer."""
         try:
             if notification_id:
                 self.app.notifications.mark_read(notification_id)
@@ -4358,6 +4382,7 @@ class DesktopAgent:
                 self._stalls.start(self.root)
             except Exception:        # pragma: no cover - watched or not, the window runs
                 log.debug("the window's thread could not be watched", exc_info=True)
+            DesktopAgent._focus_said(self)
         waker = getattr(self, "_waker", None)
         if waker is not None:
             waker.start()
@@ -4376,6 +4401,7 @@ class DesktopAgent:
             if not os.environ.get("PA_NO_DIALOGS"):
                 self.root.after(self.SIDE_TAB_AT_START_MS + 500, lambda: DesktopAgent._side_edge_follow(self))
         elif sys.platform == "darwin":
+            DesktopAgent._mac_pinned_note(self, None)        # one the application ended without taking away
             # THE TAB ON A MAC TOO (the user, 2026-11-21: "为什么还是跳出来一个西瓜，而不是侧边框" - "肯定要做啊"): at the
             # right edge from the start, pressed to slide the side panel in (ui/mac_panel.py); back when it is put away.
             self.root.after(self.SIDE_TAB_AT_START_MS, lambda: DesktopAgent._side_tab_at_start(self))
@@ -4388,6 +4414,34 @@ class DesktopAgent:
         # the side panel's tab, its shortcuts and the tray reach everything; the watermelon walks in the Play view.
         DesktopAgent._never_shown(self)
         self.root.mainloop()
+
+    def _focus_said(self) -> None:
+        """A WINDOW OF OURS TAKING OR LOSING THE FOCUS, SAID (the user, 2026-12-16: two crashes inside Windows' text
+        input, each seconds after the hidden icons were opened - "可以，你加吧"; common/last_moments.py): in the log
+        and the last moments, once a window - not each of its widgets."""
+        held = {"window": None}
+
+        def said(event: Any, took: bool) -> None:
+            try:
+                window = event.widget.winfo_toplevel() if hasattr(event.widget, "winfo_toplevel") else None
+                if window is None or event.widget is not window:      # a widget within it: not the window's own
+                    return
+                name = str(window)
+                if took == (held["window"] == name):
+                    return
+                held["window"] = name if took else None
+                title = window.title() if window is not None and hasattr(window, "title") else ""
+                line = f"the window {name} ({title}) {'took' if took else 'lost'} the focus"
+                log.info("%s", line)
+                from ..common.last_moments import note
+                note(line)
+            except Exception:
+                log.debug("a focus change could not be said", exc_info=True)
+        try:
+            self.root.bind_all("<FocusIn>", lambda event: said(event, True), add="+")
+            self.root.bind_all("<FocusOut>", lambda event: said(event, False), add="+")
+        except Exception:
+            log.debug("focus changes could not be watched", exc_info=True)
 
     #: How long after the start the side panel's tab is put at the screen's edge.
     SIDE_TAB_AT_START_MS = 1500
@@ -4414,14 +4468,28 @@ class DesktopAgent:
         except Exception:
             log.debug("the side panel's tab could not be shown at the start", exc_info=True)
 
-    def _side_panel_at_start(self) -> None:
+    def _side_panel_at_start(self, waited: bool = False) -> None:
         """OUT FROM THE START (the user, 2026-12-10: "下次打开的时候的sidebar默认是打开的(expanded)"): the side panel brought in
         once the application is up, however it was left - its strip taken if it is pinned, the keys left where the user
         types, not put away again by itself. Not over a film or a game: its tab stays, to be pressed."""
         try:
-            if not DesktopAgent._side_panel_here(self) or self._notes_open_now() or DesktopAgent._film_in_front(self):
+            if not DesktopAgent._side_panel_here(self):
                 return
-            log.info("the side panel brought in at the start")
+            # WHY NOT, SAID (2026-12-22: not out after a restart, and nothing in the log of why).
+            if getattr(self, "_quitting", False):
+                return
+            if self._notes_open_now():
+                if not waited:
+                    log.info("the side panel not brought in at the start: it is out already")
+                return
+            if DesktopAgent._film_in_front(self):
+                # OUT WHEN THE FILM IS OVER (the user, 2026-12-22: "等全屏结束再弹 ... 可以"): looked at again every few
+                # seconds; out of full screen, it comes in - unless the user has brought it in meanwhile.
+                if not waited:
+                    log.info("the side panel waits for the window filling the screen to be over")
+                self.root.after(self.FILM_LOOK_MS, lambda: DesktopAgent._side_panel_at_start(self, waited=True))
+                return
+            log.info("the side panel brought in at the start%s", " - the full screen over" if waited else "")
             self._side_coming_at = time.monotonic()      # its tab not put out meanwhile (`_side_tab_at_start`)
             self.open_notifications(at_start=True)
         except Exception:
@@ -4471,6 +4539,14 @@ class DesktopAgent:
         # frozen: the title bar stopped responding, the mouse became a
         # spinner, and quitting looked like hanging.
         #
+        # ONCE (2026-12-22: Quit pressed twice while a chooser held this thread - both ran when it closed, and
+        # the second found the windows gone: "can't invoke destroy"). And no chooser is opened after it.
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
+        from ..common import chooser
+        chooser.dialogs_off()
+        #
         # Nothing about the work changes. What changes is that the window
         # is withdrawn and the screen repainted BEFORE it starts, so the
         # last thing the user sees is the application going away at the
@@ -4503,8 +4579,10 @@ class DesktopAgent:
         try:
             # Tk only repaints when asked, and this is the one repaint that
             # has to happen before the blocking call rather than after it.
+            # THE REPAINT ONLY, NOT EVERYTHING WAITING (2026-12-22, the user: "Mac的西瓜无法关闭了"): a full
+            # update() ran all that waited - the queue's drain among it, and the second Quit within it - and on a
+            # Mac never came back, at 127% of the processor; the agent was never stopped.
             self.root.update_idletasks()
-            self.root.update()
         except Exception:        # pragma: no cover - a repaint, not the work
             pass
         tray = getattr(self, "tray", None)

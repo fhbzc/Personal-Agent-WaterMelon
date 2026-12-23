@@ -210,6 +210,8 @@ def main(argv: Optional[list] = None) -> int:
 
     run([python, "-c",
          "import importlib.util, onnxruntime, tokenizers, PyInstaller; "
+         "sys_ok = __import__('sys').platform != 'win32' or importlib.util.find_spec('rapidocr_onnxruntime'); "
+         "assert sys_ok, 'RapidOCR is missing: pictures would not be read on Windows'; "
          "print('onnxruntime', onnxruntime.__version__, '| tokenizers', tokenizers.__version__, "
          "'| PyInstaller', PyInstaller.__version__, '| torch here:', "
          "importlib.util.find_spec('torch') is not None)"])

@@ -1,16 +1,15 @@
 ---
 id: side-calendar-collections
-title: Calendar and Collections in the side panel
-summary: Two buttons on the side panel's left edge open quick panels - Calendar shows the calendar the agent keeps for you, month by month, and Collections keeps whatever you saved from what the agent told you. The Main panel button below them opens the main window at its Overview - the one window, brought back if it is open.
+title: Calendar in the side panel
+summary: The Calendar button on the side panel's left edge opens a quick panel with the calendar the agent keeps for you, month by month. The Main panel button below it opens the main window at its Overview - the one window, brought back if it is open.
 places:
   - side|#side-drawer-calendar
-  - side|[data-drawer="collections"]
   - side|[data-main-panel]
 settings: []
 ---
-# Calendar and Collections
+# Calendar
 
-Both open to the left of the side panel from their buttons on its left edge, and close with the button again, their ×, or Esc.
+It opens to the left of the side panel from its button on the panel's left edge, and closes with the button again, its ×, or Esc.
 
 ## Calendar
 
@@ -44,21 +43,7 @@ The calendar the agent keeps - the events and reminders it manages for you. It i
 
 The calendar is read again each time you open it.
 
-## Collections
-
-Under anything the agent says - an answer in the chat, a notification card - there is a small bookmark: **Add to collection**. Press it to keep that item; press again to remove it.
-
-The Collections panel lists what you kept, newest first: when, its words and its link.
-
-- **Search by word** finds an item.
-- **Remove** takes one out.
-- When the collection is grouped, each group folds, and has a pencil to rename it and a bin to delete it (its items go to **Others**). **+ Add group** makes one, and **Move** puts an item in another group. New items show under **Not grouped yet** until they are sorted.
-
 ## Main panel
 
 The last button of the row, **Main panel**, opens the app's main window at its **Overview**. The daily report is the
 main window's **Report** tab, with earlier issues beside it.
-
-## Example
-
-The agent recommends an article about garden design. Press its bookmark. Next week, open **Collections**, search "garden", and the article and its link are there.

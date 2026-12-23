@@ -347,6 +347,9 @@ class QuestionAgent:
         found = next((one for one in self.files() if one.key == key), None)
         if found is None and key.startswith("memory:") and self.memory is not None:
             found = _files.memory_file(self.memory, key.split(":", 1)[1])      # set aside now: to be put back
+        if found is None and key.startswith("chat_note:"):
+            from ...heartbeat.judgment.chat_notes import chat_notes_of
+            found = _files.chat_note_file(chat_notes_of(self.steps_root), key.split(":", 1)[1])
         if found is None and key.startswith("reference:") and self.library is not None:
             found = _files.reference_file(self.library, key.split(":", 1)[1])  # set aside now: to be put back
         return found
@@ -550,7 +553,9 @@ class QuestionAgent:
         original records it came from - not what the first look made of it. {"verdict", "why", "touches"}."""
         the_item: Dict[str, Any] = {"kept_in": {MD: "an md of lasting rules", HISTORY: "the user's history doc of "
                                                 "instructions (their own words, as kept)",
-                                                MEMORY: "a file of the main chat's memory",
+                                                MEMORY: "a file of the main chat's memory" if
+                                                file.key.startswith("memory:") else
+                                                "a note the agent keeps for the chats it starts",
                                                 REFERENCE: "an online reference of the user's reference library - a "
                                                            "page found on the web, kept as a style reference"
                                                 }[file.kind],
@@ -742,6 +747,8 @@ class QuestionAgent:
         step = self.words(file.owner) if file.owner else ""
         if file.key.startswith("memory:"):
             return self.words("the main chat's memory ({0})", f"{file.name}.md")
+        if file.key.startswith("chat_note:"):
+            return self.words("the agent's chat notes ({0})", f"{file.name}.md")
         if file.key.startswith("reference:"):
             return self.words("the reference library: online find “{0}”", file.owner)
         if file.key.startswith("project:"):

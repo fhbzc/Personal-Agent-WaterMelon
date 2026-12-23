@@ -4,6 +4,7 @@ within what the computer has free - ending with a README of what was made."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -78,7 +79,7 @@ class DraftsTests(unittest.TestCase):
         self.assertIn("the work reads the rest", document["cut"])
         asked = self.app.models.asked[-1].messages[0]["content"]
         self.assertIn("Ferns of the valley.", asked, "in what the plan is drafted from")
-        self.assertIn('a\ndocument of theirs open there', delegate.PLAN_PROMPT)
+        self.assertIn('a\ndocument of theirs open there', delegate.PLAN_PROMPT_QUICK)
         # The work: its text, and where the file is - the rest read from it.
         told = instruction_of(said, said["plan"])
         self.assertIn(f"THE DOCUMENT OPEN WHERE THEY RIGHT-CLICKED - the file: {paper.resolve()} "
@@ -101,8 +102,9 @@ class DraftsTests(unittest.TestCase):
         self.assertIn("where it asks for more than they did", unseen)
         self.assertIn("Open questions - never answered by the user:\n  - English or Chinese?",
                       unseen)
-        self.assertIn("by the same rule:", instruction_of(draft, dict(plan, way="full"),
-                                                          unseen=True))
+        # (A thorough run's "the detailed contract is drafted from it, by the same rule" went, 2026-12-16: "thorough
+        # 可以都删掉".)
+        self.assertNotIn("contract", instruction_of(draft, dict(plan, way="full"), unseen=True))
         from personalized_agent.agent.work.runner import ALONE_SYSTEM
         self.assertIn("THE USER DID NOT SEE is only the\nagent's draft", ALONE_SYSTEM)
 
@@ -212,6 +214,10 @@ class DraftsTests(unittest.TestCase):
 
     def test_context_then_a_plan_in_the_users_language(self) -> None:
         self.app.models = _Models(PLAN)
+        # Its words written by the small model, as the application has it (app.py; agent/search/query_words.py).
+        from personalized_agent.agent.search import related, query_words
+        related.use_writer(lambda asked, before: query_words.write(self.app.models, asked, before))
+        self.addCleanup(related.use_writer, None)
         draft = self.app.drafts.create(text="Summarise this", folders=[str(self.folder)],
                                        window={"title": "Meeting - Notes"}, collect=False)
         self.assertEqual(draft["status"], COLLECTING)
@@ -221,12 +227,13 @@ class DraftsTests(unittest.TestCase):
         self.assertIn("notes.md", folder["entries"])
         self.assertIn("team meeting", folder["readme"])
         self.assertEqual(said["plan"]["title"], "Summarise the meeting")
-        self.assertTrue(any("README" in one for one in said["plan"]["deliverables"]),
-                        "always a README of what was made")
-        # Two calls: what was handed over as English search words, then the
-        # plan - in the user's language - from what was found.
+        # (A README added to the deliverables was the thorough way's, as the live quick way never had it - it went
+        # with the thorough way, 2026-12-16: "thorough 可以都删掉".)
+        # Two calls: what was handed over as search words, by the small model
+        # (agent/search/query_words.py, 2026-12-21), then the plan - in the
+        # user's language - from what was found.
         words, asked = self.app.models.asked
-        self.assertEqual(words.language.rules()[0]["rule"], "internal")
+        self.assertEqual(words.task, "search_query")
         self.assertEqual(asked.task, "work_draft")
         self.assertEqual(asked.language.rules()[0]["rule"], "display")
         self.assertIn("folders they gave", asked.messages[0]["content"])
@@ -425,7 +432,7 @@ class DraftsTests(unittest.TestCase):
                         (1.0, 30 * 60.0))
         draft = self.app.drafts.create(text="Summarise this", collect=False)
         self.assertEqual(draft["status"], COLLECTING)
-        said = self.app.drafts.start_apart(draft["id"], plan={"way": "auto"},
+        said = self.app.drafts.start_apart(draft["id"], plan=None,
                                            options={"limits": {"minutes": 7}, "packages": "ask",
                                                     "sound": True})
         self.assertTrue(said["when_ready"])
@@ -438,25 +445,18 @@ class DraftsTests(unittest.TestCase):
             time.sleep(0.05)
         kept = self.app.drafts.get(draft["id"])
         self.assertEqual(kept["status"], STARTED)
-        self.assertEqual((started[0]["way"], started[0]["limits"], started[0]["packages"],
-                          started[0]["sound"]), ("quick", {}, "auto", True),
-                         "the plan's way, no limits, packages by themselves, the user's settings")
+        self.assertEqual((started[0]["limits"], started[0]["packages"], started[0]["sound"]),
+                         ({}, "auto", True), "no limits, packages by themselves, the user's settings")
+        # No way to choose: always the quick way (the thorough way went, 2026-12-16: "thorough 可以都删掉").
+        self.assertNotIn("way", started[0])
         self.assertNotIn("start_when_ready", kept["options"])
-        # A way chosen overrides the plan's; cancelled while waiting, it never starts.
+        # Cancelled while waiting, it never starts.
         draft = self.app.drafts.create(text="Summarise this", collect=False)
-        self.app.drafts.start_apart(draft["id"], plan={"way": "full"})
-        self.app.drafts.collect_and_plan(draft["id"])
-        for _ in range(300):
-            if len(started) > 1:
-                break
-            time.sleep(0.05)
-        self.assertEqual(started[1]["way"], "full")
-        draft = self.app.drafts.create(text="Summarise this", collect=False)
-        self.app.drafts.start_apart(draft["id"], plan={"way": "auto"})
+        self.app.drafts.start_apart(draft["id"], plan=None)
         self.assertTrue(self.app.drafts.cancel(draft["id"]))
         self.app.drafts.collect_and_plan(draft["id"])
         time.sleep(0.5)
-        self.assertEqual(len(started), 2)
+        self.assertEqual(len(started), 1)
 
     def test_a_folder_given_is_where_it_works_and_may_change(self) -> None:
         # Given before the plan, with the settings: the run is told it works
@@ -469,8 +469,7 @@ class DraftsTests(unittest.TestCase):
         self.addCleanup(setattr, self.app.drafts._when_ready.__func__, "__defaults__",
                         (1.0, 30 * 60.0))
         draft = self.app.drafts.create(text="Tidy the notes", collect=False)
-        self.app.drafts.start_apart(draft["id"], plan={"way": "auto"},
-                                    folders=[str(self.folder)])
+        self.app.drafts.start_apart(draft["id"], plan=None, folders=[str(self.folder)])
         self.app.drafts.collect_and_plan(draft["id"])
         for _ in range(300):
             if started:
@@ -503,8 +502,9 @@ class DraftsTests(unittest.TestCase):
         kept = said["draft"]
         self.assertEqual(kept["status"], COLLECTING, "the instruction taken, as Create took it")
         self.assertEqual(collected, [draft["id"]])
-        self.assertEqual((kept["options"]["instruction"], kept["options"]["way"], kept["folders"]),
-                         ("As a table", "quick", [str(self.folder)]))
+        self.assertEqual((kept["options"]["instruction"], kept["folders"]),
+                         ("As a table", [str(self.folder)]))
+        self.assertNotIn("way", kept["options"], "no way to keep: the thorough way went")
         self.assertNotIn("limits", kept["options"])
         self.assertTrue(kept["options"]["saved"])
         self.assertEqual([one["id"] for one in self.app.drafts.saved()], [draft["id"]])
@@ -528,7 +528,7 @@ class DraftsTests(unittest.TestCase):
         self.assertTrue(self.app.drafts.cancel(draft["id"]))
         self.assertEqual(self.app.drafts.get(draft["id"])["status"], "cancelled")
 
-    def test_the_routes(self) -> None:
+    def test_the_avatars_face_routes(self) -> None:
         from personalized_agent.api.routes import build_routes
 
         class _Ask(dict):
@@ -541,20 +541,14 @@ class DraftsTests(unittest.TestCase):
             def int_param(self, key, default=0):
                 return int(self.get(key, default))
 
-        self.app.drafts._collect_apart = lambda draft_id: None
         routes = build_routes(self.app)
-        made = routes[("POST", "/api/work/drafts")](_Ask(text="Do it", folders=[str(self.folder)]))
-        ident = made["draft"]["id"]
-        # From the page: waiting for the instruction, then Create.
-        self.assertEqual(made["draft"]["status"], WRITING)
-        composed = routes[("POST", "/api/work/drafts/compose")](_Ask(id=ident,
-                                                                     instruction="As a table"))
-        self.assertEqual(composed["draft"]["status"], COLLECTING)
-        self.assertEqual(composed["draft"]["options"]["instruction"], "As a table")
-        self.assertEqual(routes[("GET", "/api/work/drafts")](_Ask(id=ident))["draft"]["id"], ident)
-        self.assertTrue(routes[("POST", "/api/work/drafts/cancel")](_Ask(id=ident))["ok"])
         icon = routes[("GET", "/api/avatar/icon")](_Ask())
         self.assertTrue(icon["png"].startswith("data:image/png;base64,"))
+        # the same face as a picture of its own, for a page to show from the start
+        picture = routes[("GET", "/api/avatar/icon.png")](_Ask(size=80))
+        self.assertEqual(picture.content_type, "image/png")
+        self.assertTrue(picture.body.startswith(b"\x89PNG"))
+        self.assertEqual(base64.b64decode(icon["png"].split(",", 1)[1])[:8], picture.body[:8])
 
 
 class APlanTests(unittest.TestCase):
@@ -563,7 +557,7 @@ class APlanTests(unittest.TestCase):
         said = plan_of({"steps": "one\n- two", "title": ""}, fallback="Write the summary now")
         self.assertEqual(said["steps"], ["one", "two"])
         self.assertEqual(said["title"], "Write the summary now")
-        self.assertIn("README.md", said["deliverables"][-1])
+        self.assertFalse(any("README" in one for one in said["deliverables"]), "the thorough way's README went")
 
     def test_the_run_is_told_it_word_for_word(self) -> None:
         told = instruction_of({"text": "Summarise", "window": {"title": "Notes"}},
@@ -726,7 +720,8 @@ class TheReadmeTests(unittest.TestCase):
         self.assertIn("HOW TO USE IT", runner.README_PROMPT)
         written = {}
         run = SimpleNamespace(
-            _going=lambda work=True: True, _stage=lambda *a: None, _brief=lambda: "BRIEF",
+            _going=lambda work=True: True, _stage=lambda *a: None,
+            instruction="summarise it", plan={"last_report": "wrote summary.md", "changed_files": ["summary.md"]},
             _system=lambda: "S", tools=None, id="run_1", final={},
             _ask=lambda *a, **k: {"readme": "# What was made\nsummary.md"},
             runtime=SimpleNamespace(read_text=lambda name: "# The user's own README"),

@@ -63,13 +63,12 @@ a tower, a rocket, a field, a lake, a machine - built of parts in a design of it
 A STAGE'S RESULT AND ANYTHING SPECIAL ARE BEST A GREAT PIECE. For each say what it is ("what": a few sentences - what \
 it looks like, what it means), its kit ({kits}), where it stands ("x", "y", "w", "h": on "." tiles of the grid, \
 {least} at least, kept clear of the other things) and the card (or the great ground's "stage") it stands for. ONE OF \
-THEIR PICTURES MAY BE ONE (the user, 2026-11-19: "对图片的处理是可以直接放，也可以用像素风拼出某个图片（交给大item design之类)"): \
+THEIR PICTURES MAY BE ONE: \
 hung as it is (a frame, a poster), or BUILT AFTER IT as a great piece - "picture": "<its id>" - its shapes and colours \
 rebuilt in the world's pixel style, a monument of it. A ROOM \
 MAY HAVE ONE TOO, AS LARGE AS ITS FLOOR ALLOWS: the size limit of the things above is for things, not for great \
 pieces. A great piece is only ever asked for here, never laid as a thing. None when nothing calls for one.
-GREAT PIECES MADE BEFORE, KEPT TO BE USED AGAIN (the user, 2026-11-20: "画过的大型控件也添加描述，作为一个之后可以复用的东西"; \
-"所有的大型，小型控件，都应该可以build on top of"): {made}. USE ONE AGAIN - "use": "<its name>" (as it was, at its \
+GREAT PIECES MADE BEFORE, KEPT TO BE USED AGAIN: {made}. USE ONE AGAIN - "use": "<its name>" (as it was, at its \
 size) - or BUILD ON ONE - "base": "<its name>", "change": "<what to make different: a storey more, another material, \
 its own colours, boats on its lake>" - the new one kept beside it. Make one new only when none is near what this \
 place needs."""

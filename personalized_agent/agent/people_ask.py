@@ -51,8 +51,8 @@ FIND_SPEC = ToolSpec(
     "(how they stand to the user), org, location, on_society (true: their agent is on the Agents Society, so it can be "
     "asked there). Each comes with their card: what they know and what shows it (what is only inferred, apart), how "
     "they stood over time, the last word with them on the Agents Society (sent, answered or not), what passed with "
-    "them. Ask someone only when your own records, the search and the web cannot answer - whom, how many and how long "
-    "to wait are yours to judge; each asked is a part of your wait (set_waiting). How to ask people here (asking.md) "
+    "them. Someone who knows often helps better and faster than the web - an answer, an introduction, a "
+    "recommendation, their experience, a referral, a favour; whom, how many and how long to wait are yours to judge; each asked is a part of your wait (set_waiting). How to ask people here (asking.md) "
     "comes with your first search; read it any time with read_asking_rules.",
     {"type": "object", "properties": {
         "words": {"type": "string"}, "knows": {"type": "string"}, "tag": {"type": "string"},
@@ -195,12 +195,14 @@ class PeopleAsk:
         found = [one for one in people if kept(one)]
         words = _words(args.get("words")) or knows
         if words:
-            ranked = rank_texts(words, found, lambda one: {
+            # THE SEARCH'S OWN WORDS OF A CONTACT (agent/search/overlay.py): a field written replaces its own.
+            from .search.overlay import searched
+            ranked = rank_texts(words, found, lambda one: searched("person", str(one.get("id") or ""), {
                 "title": " ".join([str(one.get("name") or ""), *[str(x) for x in one.get("aliases") or []]]),
                 "body": " ".join([known(one), " ".join(one.get("tags") or []), str(one.get("summary") or ""),
                                   str(one.get("recent") or ""), str(one.get("profession") or ""),
                                   " ".join(str(x.get("org") or "") for x in one.get("affiliations") or []
-                                           if isinstance(x, dict))])},
+                                           if isinstance(x, dict))])}),
                 {"title": 2.0})
             first = [one for _score, one in ranked]
             # Without words, the order only: one found by a category's other wording is kept, after the rest.

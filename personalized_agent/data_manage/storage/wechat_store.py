@@ -73,6 +73,16 @@ def _avatar_matches(a, b):
         return False
 
 
+def sender_of(payload):
+    """Who said a message in a group, as its reading has it (platform_layer/wechat_names.py): the name read above
+    its bubble, or its avatar's mark ("群成员2") - None when neither."""
+    try:
+        data = json.loads(payload) if isinstance(payload, str) else (payload or {})
+    except ValueError:
+        return None
+    return str(data.get('sender_name') or data.get('sender_mark') or '').strip() or None
+
+
 class WechatStore:
     def __init__(self, db):
         self.db = db
@@ -251,6 +261,19 @@ class WechatStore:
                 conn.execute("UPDATE listener_wechat_conversations SET peer_avatar=?,identity_status='provisional',identity_basis=? WHERE id=?",
                              (avatar,json_dump(['chat_header','avatar']),visit['id']))
         else:
+            # BY THE NAME, WHEN NOTHING ELSE TELLS (the user, 2026-12-23: "如果3个都不能确定，就用名字merge吧" - one chat read
+            # on two days with no avatar, no frame and no message in common was kept as two): the chat of that name, the
+            # last seen of them - never one whose avatar is another's, a different person of the same name.
+            named = [r for r in conn.execute('SELECT * FROM listener_wechat_conversations WHERE account_id=? AND header_key=? '
+                                             'ORDER BY last_seen_at DESC', (account, header)).fetchall()
+                     if not avatar or not r['peer_avatar'] or _avatar_matches(r['peer_avatar'], avatar)] if header else []
+            chosen = named[0] if named else None
+            if chosen is not None:
+                match_basis=['chat_header','name_only']
+                if avatar and not chosen['peer_avatar']:
+                    conn.execute("UPDATE listener_wechat_conversations SET peer_avatar=?,identity_status='provisional',identity_basis=? WHERE id=?",
+                                 (avatar,json_dump(['chat_header','avatar']),chosen['id']))
+        if chosen is None:
             ident = new_id('conv')
             kind = capture.get('conversation_type') if capture.get('conversation_type') in ('direct','group') else 'unknown'
             basis = ['chat_header','avatar'] if name and avatar else ['chat_header'] if name else []
@@ -260,6 +283,9 @@ class WechatStore:
                           avatar, kind, 'anonymous' if name else 'unresolved',json_dump(basis),when,when))
             chosen = conn.execute('SELECT * FROM listener_wechat_conversations WHERE id=?', (ident,)).fetchone()
         conn.execute('UPDATE listener_wechat_conversations SET last_seen_at=? WHERE id=?', (when,chosen['id']))
+        # A GROUP SEEN TO BE ONE (platform_layer/wechat_names.py: several people in it), whatever its name says.
+        if capture.get('conversation_type')=='group' and chosen['kind']!='group':
+            conn.execute("UPDATE listener_wechat_conversations SET kind='group' WHERE id=?",(chosen['id'],))
         return chosen['id'], scope,match_basis
 
     @staticmethod
@@ -432,6 +458,13 @@ class WechatStore:
                     new_messages.append({'message_id':ident,**message,'first_seen_at':when,'revision':1})
                 else:
                     ident=old['id']
+                    if not reason and message.get('sender_name'):
+                        # ITS SENDER NAMED NOW (wechat_names.py): kept with it, no revision of what was said.
+                        data=json.loads(old['payload'] or '{}')
+                        if not data.get('sender_name'):
+                            data.update({k:message[k] for k in ('sender_name','sender_name_basis','sender_avatar','sender_avatar_steady') if message.get(k)})
+                            data.pop('sender_mark',None)
+                            conn.execute('UPDATE listener_wechat_messages SET payload=? WHERE id=?',(json_dump(data),ident))
                     if reason:
                         conn.execute('INSERT INTO listener_wechat_message_revisions(id,message_id,observation_id,revised_at,reason,before_payload,after_payload) VALUES(?,?,?,?,?,?,?)',
                                      (new_id('rev'),ident,observation_id,when,reason,old['payload'],json_dump(message)))
@@ -452,7 +485,14 @@ class WechatStore:
         publish=bool(new_messages or updates or not valid)
         if not publish: return None
         labels={'self':'本人（界面推断）','other':'对方（界面推断）','unknown':'发言者未知'}
-        body='\n'.join(f"[{labels[m['sender_role']]}] {m['text']}" for m in new_messages)
+        # WHO SAID IT IN A GROUP (wechat_names.py): the name read above the bubble, or the avatar's mark.
+        def said_by(m):
+            if m['sender_role']=='other' and m.get('sender_name'):
+                return f"{m['sender_name']}（界面读出的发言人）"
+            if m['sender_role']=='other' and m.get('sender_mark'):
+                return f"{m['sender_mark']}（按头像区分）"
+            return labels[m['sender_role']]
+        body='\n'.join(f"[{said_by(m)}] {m['text']}" for m in new_messages)
         if updates: body+='\n'+ '\n'.join(f"[消息修订 {m['message_id']}] {m['text']}" for m in updates)
         if not valid: body='[界面未完成结构识别，不作本人发言证据]\n'+str(capture.get('unresolved_text') or '')[:16000]
         event.data={k:v for k,v in event.data.items() if k!='wechat_capture'}
@@ -460,7 +500,8 @@ class WechatStore:
         # who is in it - what the heartbeat names them by.
         if valid:
             event.data.update(wechat_chat=str(capture.get('peer_name') or '').strip()[:200],
-                              wechat_chat_kind=capture.get('conversation_type') or 'unknown')
+                              wechat_chat_kind=capture.get('conversation_type') or 'unknown',
+                              wechat_senders=sorted({m['sender_name'] for m in new_messages if m.get('sender_name')}))
         event.data.update(text=body,characters=len(body),schema_version='2.0',wechat_conversation_id=conversation,
                           wechat_segment_id=segment['id'] if segment else None,wechat_observation_id=observation_id,
                           wechat_capture_id=capture_id,wechat_messages=new_messages,wechat_message_updates=updates,
@@ -559,9 +600,12 @@ class WechatStore:
                 'messages':output,'captures':captures,
                 'pagination':{'has_more':more,'next_before':output[0]['message_id'] if more and output else None}}
 
-    #: What the old WeChat rows are cleared from, in this order: what points at a row before the row.
-    PRUNED = ("listener_wechat_observations", "listener_wechat_segments", "listener_wechat_messages",
-              "listener_wechat_captures", "listener_wechat_views")
+    #: What the old WeChat rows are cleared from, in this order: what points at a row before the row. THE MESSAGES AND
+    #: THE CONVERSATIONS ARE KEPT FOR GOOD (the user, 2026-12-15: "另外state 什么的都是永久保存的" - WeChat among them;
+    #: "可以的"): only the readings of the screen they were found in go (and a message's links to a reading gone stay,
+    #: pointing at nothing - nothing reads a link without its reading).
+    PRUNED = ("listener_wechat_observations", "listener_wechat_segments", "listener_wechat_captures",
+              "listener_wechat_views")
     #: Rows deleted in one write.
     PRUNE_BATCH = 200
 
@@ -572,11 +616,8 @@ class WechatStore:
         what is left waits for the next time."""
         batch = int(batch or self.PRUNE_BATCH)
         removed = {}
-        for table in self.PRUNED + ("listener_wechat_conversations",):
-            # A conversation goes only when none of its messages is left.
-            unheld = ("" if table != "listener_wechat_conversations" else
-                      " AND NOT EXISTS(SELECT 1 FROM listener_wechat_messages m"
-                      " WHERE m.conversation_id=listener_wechat_conversations.id)")
+        for table in self.PRUNED:
+            unheld = ""
             count = 0
             while going is None or going():
                 with db.write() as conn:
@@ -590,5 +631,4 @@ class WechatStore:
                 if len(ids) < batch:
                     break
             removed[table] = count
-        return {'wechat_messages': removed.get("listener_wechat_messages", 0),
-                'wechat_captures': removed.get("listener_wechat_captures", 0)}
+        return {'wechat_captures': removed.get("listener_wechat_captures", 0)}

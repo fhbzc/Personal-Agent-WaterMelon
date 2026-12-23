@@ -39,24 +39,6 @@ and anything the message seems to be about. Plain sentences, at most 150 words, 
 addresses and titles as they are written."""
 
 
-#: THE USER'S QUICK REACTIONS TO WHAT THE AGENT SAID, AS SLACK HAS THEM (the user, 2026-11-17: "agent的每个回复，有一个快速
-#: emoji功能" - "emoji 只是用户的expression"): each emoji and the expression it is. Whether the content was bad is apart
-#: (BAD_CONTENT): "good/bad 是用户觉得这个新闻怎么样，要在emoji旁边加一个快速的bad content". Both are learned from.
-#: THE EMOJI ARE FEELINGS, EACH ITS OWN (the user, 2026-11-20: "good 和bad是代表好推送和坏推送。其它表情有不同的
-#: interpretation"): what the user felt on reading it - never whether it was worth telling (that is GOOD_CONTENT or
-#: BAD_CONTENT). A thumbs up given before the thumbs moved to their own buttons is read as good content.
-REACTIONS = {"\U0001F44D": "thumbs up (from before: good content)",
-             "\u2764\ufe0f": "heart - they loved it, it touched them",
-             "\U0001F602": "laughing - they found it funny",
-             "\U0001F62E": "surprised - it was new or unexpected to them",
-             "\U0001F622": "sad - it saddened them",
-             "\U0001F914": "thinking - it made them think, or they are unsure of it",
-             "\U0001F389": "celebrating - they were glad of the news"}
-#: The user's own word that the content was bad - or good (the thumbs down and up under every message).
-BAD_CONTENT = "bad content - the user did not find it worth telling"
-GOOD_CONTENT = "good content - the user found it worth telling"
-
-
 def _safe(message_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "", str(message_id or ""))[:80]
 
@@ -65,15 +47,6 @@ def told(one: Dict[str, Any]) -> str:
     """A stored message's words as a later turn is given them: with the summary of the picture of the screen that went
     with it, and how to see the picture again - when one went."""
     words = str(one.get("content") or "")
-    meta = one.get("metadata") or {}
-    reacted = [one for one in (meta.get("reactions") or []) if one in REACTIONS]
-    if reacted:
-        # What the user made of it, for the turns after and the learning (chat_digest).
-        words += "\n[The user reacted to this with: " + ", ".join(f"{e} ({REACTIONS[e]})" for e in reacted) + "]"
-    if meta.get("bad_content"):
-        words += f"\n[The user marked this: {BAD_CONTENT}]"
-    elif meta.get("good_content"):
-        words += f"\n[The user marked this: {GOOD_CONTENT}]"
     picture = (one.get("metadata") or {}).get("picture") or {}
     if not (picture.get("file") or picture.get("summary")):
         return words
@@ -279,4 +252,4 @@ def add_tools(registry: Any, pictures: ChatPictures, memory: Any = None) -> None
          "required": ["message_id", "name", "description"]}), keep)
 
 
-__all__ = ["ChatPictures", "add_tools", "told", "TASK", "REACTIONS", "BAD_CONTENT"]
+__all__ = ["ChatPictures", "add_tools", "told", "TASK"]

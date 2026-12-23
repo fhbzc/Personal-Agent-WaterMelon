@@ -58,7 +58,7 @@ def _answer_soon(control, after=0.2, **answer):
 QUESTION = {"question": "Make PRIVACY.md in the repository?", "why": "Publish needs a privacy policy link",
             "choices": [{"label": "Make it, public", "means": "I write it and push"},
                         {"label": "Draft first"}, {"label": "Not now"}, {"label": "Four"}, {"label": "Five"}],
-            "recommended": 1}
+            "pick": 1}
 
 
 @mock.patch.object(sc, "SAY_PAUSE", 0)
@@ -90,7 +90,7 @@ class AskedKeepingTheScreenTests(unittest.TestCase):
         self.assertEqual((seen["watching"], seen["still_on"]), (False, True), "their hands are theirs while it waits")
         self.assertEqual(seen["state"]["question"], "Make PRIVACY.md in the repository?")
         self.assertEqual(len(seen["state"]["choices"]), sc.ASK_CHOICES, "four at most")
-        self.assertEqual(seen["state"]["recommended"], 1)
+        self.assertEqual(seen["state"]["pick"], 1)
         self.assertIn("a question is waiting already", seen["agent_refused"]["error"])
         self.assertEqual((said["answer"], said["choice"], said["label"]), ("choice", 2, "Not now"))
         self.assertTrue(said["_pictures"], "the screen after it")
@@ -131,26 +131,7 @@ class AskedKeepingTheScreenTests(unittest.TestCase):
         self.assertTrue(real._seen("mouse"))
         self.assertEqual(sc.ANSWER_GRACE_SECONDS, 1.0)
 
-    def test_a_panel_waiting_for_a_press_is_heard(self) -> None:
-        """The user, 2026-12-05: "你那个screen操作过程中，需要点击按钮的时候，也有一个音效提醒" - a question and a check
-        each sound "needs you" as their panel comes; switched off in Settings (task_sounds), none."""
-        played = []
-        with mock.patch("personalized_agent.common.sound.play_task_sound",
-                        side_effect=lambda kind="done": played.append(kind) or True):
-            control, _told, _shown, _hands = _control()
-            control.start("publish the app")
-            _answer_soon(control, choice=0)
-            control.ask(QUESTION)
-            _answer_soon(control, choice=0)
-            control.review("Filled the form", ["Name: Tide"])
-            self.assertEqual(played, ["needs_you", "needs_you"])
-            quiet = sc.ScreenControl(SimpleNamespace(get=lambda key, default=None: False if key == "task_sounds" else default),
-                                     said=lambda words: None, panel=lambda on: None, hands=_Hands(),
-                                     picture=lambda: Picture(), asked=lambda question: None)
-            quiet.start("publish the app")
-            _answer_soon(quiet, choice=0)
-            quiet.ask(QUESTION)
-            self.assertEqual(len(played), 2, "switched off: none")
+    # (NO SOUND WHILE A PANEL WAITS FOR A PRESS - the task sounds went, 2026-12-20.)
 
     def test_their_own_words_skip_and_stop(self) -> None:
         control, told, shown, hands = _control()

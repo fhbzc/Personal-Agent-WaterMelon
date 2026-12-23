@@ -690,7 +690,7 @@ class TheFeelingOfTheirFieldTests(unittest.TestCase):
                                        "land": {"theme": "water", "scene": "misty_lake", "land_name": "Still Water",
                                                 "why": "w"}}}
         with tempfile.TemporaryDirectory() as folder:
-            keeper = keeper_in(folder, said, feelings=lambda s, u: {"their_words": ["one more bug"] * 5,
+            keeper = keeper_in(folder, said, feelings=lambda s, u: {"their_feelings": ["one more bug"] * 5,
                                                                     "their_rhythm": ["d"] * 4})
             world = keeper.world()
             world["tasks"] = {"t1": {"title": "A made-up model", "day_minutes": {"2026-11-02": 200}}}

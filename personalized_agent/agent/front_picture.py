@@ -304,33 +304,9 @@ class FrontPictures:
             return dict(result)
         return wait
 
-    #: THE SCREEN AS THE USER MARKED IT UP (ui/annotate.py; the user, 2026-11-22: "模型能在读屏幕的时候看到标注的内容"): the
-    #: picture the agent is given for the screen this long after, while the same window is in front.
-    MARKED_KEEP_SECONDS = 600
-
-    def mark_up(self, path: str, title: str, said: str) -> None:
-        import time as _time
-        self.marked = {"path": str(path), "title": str(title or ""), "words": said, "at": _time.time()}
-
     def latest(self, title: str = "", wait: float = WAIT_SECONDS) -> Dict[str, Any]:
         """The picture of the last press: {"path", "words", "title"} - {} when
         there is none, it is not ready, or `title` says the user has moved on."""
-        import time as _time
-        # WHILE THE SCREEN IS BEING MARKED UP: the picture with the marks on it, as they are now (ui/annotate.py).
-        marking = getattr(self, "marking", None)
-        if callable(marking):
-            try:
-                live = marking()
-            except Exception:
-                live = None
-            if live:
-                return {"path": live[0], "title": title,
-                        "words": "[THE USER IS MARKING UP THIS SCREEN for you: " + str(live[1] or "") + "]"}
-        marked = getattr(self, "marked", None) or {}
-        if marked and _time.time() - float(marked.get("at") or 0) < self.MARKED_KEEP_SECONDS \
-                and (not title or not marked.get("title") or marked["title"] == title):
-            return {"path": marked["path"], "title": marked.get("title") or title,
-                    "words": "[THE USER MARKED UP THIS SCREEN for you: " + str(marked.get("words") or "") + "]"}
         if not self._done.wait(wait):
             return {}
         shot = dict(self._shot)

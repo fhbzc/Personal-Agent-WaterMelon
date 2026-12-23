@@ -102,13 +102,15 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len({m['message_id'] for m in data['messages']}),3)
         self.assertEqual(data['messages'][0]['last_seen_at'],(self.now+timedelta(seconds=10)).isoformat())
         self.assertEqual(len(data['messages'][0]['source_capture_ids']),2)
-    def test_cross_visit_needs_avatar_and_context_not_name_alone(self):
+    def test_cross_visit_by_avatar_or_context_else_by_the_name(self):
         self.capture();self.capture(scope='visit2',seconds=5)
         self.assertEqual(len(self.only()['messages']),2)
+        # Another's avatar: another person of the same name.
         self.capture(scope='visit3',avatar='ffffffffffffffff:14,1,1',seconds=10)
         self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),2)
+        # Nothing but the name: the last seen chat of that name (the user, 2026-12-23: "就用名字merge吧").
         self.capture(scope='visit4',avatar=None);self.capture(scope='visit5',avatar=None)
-        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),4)
+        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),2)
     def test_continuous_name_only_visit_can_be_promoted_and_merged(self):
         self.capture(scope='known');self.capture(scope='new',avatar=None,texts=('C',),seconds=5)
         self.capture(scope='new',texts=('C','D'),seconds=10)
@@ -144,7 +146,10 @@ class StoreTests(unittest.TestCase):
         self.db.execute("UPDATE listener_wechat_conversations SET last_seen_at='2000-01-01'")
         self.db.execute("UPDATE listener_wechat_views SET last_seen_at='2000-01-01'")
         self.raw.prune_older_than(1)
-        self.assertEqual(self.raw.wechat.list_conversations()['conversations'],[])
+        # THE MESSAGES AND THE CONVERSATIONS KEPT FOR GOOD (2026-12-15); the readings they were found in gone.
+        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),1)
+        self.assertGreater(self.db.query_one('SELECT COUNT(*) AS n FROM listener_wechat_messages')['n'],0)
+        self.assertEqual(self.db.query_one('SELECT COUNT(*) AS n FROM listener_wechat_captures')['n'],0)
         self.assertEqual(self.raw.count_events(),2)
 
     def test_contact_switch_cuts_segment_and_return_joins_anonymous_conversation(self):
@@ -161,13 +166,15 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(detail['conversation']['peer']['person_id'])
         self.assertEqual(detail['conversation']['identity']['status'],'anonymous')
 
-    def test_same_header_short_context_and_avatar_conflict_stay_separate(self):
+    def test_same_header_joins_by_the_name_and_another_avatar_stays_separate(self):
         self.capture(('好','嗯'),avatar=None)
         self.capture(('好','嗯'),scope='new',avatar=None,seconds=5)
-        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),2)
+        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),1)
+        # Joined by the name, its avatar kept on it - so another avatar of the same name is another person.
         self.capture(('long context text','another long line'),avatar='0123456789abcdef:4,6,9',scope='three',seconds=10)
+        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),1)
         self.capture(('long context text','another long line'),avatar='ffffffffffffffff:14,1,1',scope='four',seconds=15)
-        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),4)
+        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),2)
 
     def test_ocr_and_unknown_sender_revision_preserve_id_and_evidence(self):
         first=[message('stable before'),{**message('I am feeling tird','unknown'),'ocr_confidence':40},message('stable after')]
@@ -210,12 +217,15 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(data['messages']),2)
         self.assertIsNone(next(o for o in self.raw.wechat.observations() if o['layout_status']=='unrecognized')['segment_id'])
 
-    def test_ambiguous_same_header_and_context_does_not_choose_an_arbitrary_person(self):
+    def test_same_header_and_context_of_two_goes_to_the_last_seen_of_them(self):
         texts=('long shared message','second shared message')
         self.capture(texts,scope='one')
         self.capture(texts,scope='two',avatar='ffffffffffffffff:14,1,1',seconds=5)
         self.capture(texts,scope='three',avatar=None,seconds=10)
-        self.assertEqual(len(self.raw.wechat.list_conversations()['conversations']),3)
+        listed=self.raw.wechat.list_conversations()['conversations']
+        self.assertEqual(len(listed),2)
+        last=max(listed,key=lambda c:c['last_seen_at'])
+        self.assertEqual(last['last_seen_at'],(self.now+timedelta(seconds=10)).isoformat())
 
     def test_transaction_failure_leaves_no_observation_or_revision(self):
         first=[message('stable before'),{**message('feeling very tird'),'ocr_confidence':40}]
@@ -312,8 +322,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.db.query_one('SELECT COUNT(*) AS n FROM listener_wechat_message_captures WHERE capture_id=?',(cap,))['n'],1)
 
     def test_promoting_conversations_reconciles_identical_capture_positions(self):
+        # Two of one name kept apart (the first out of the name's reach while the second came - by the name alone they
+        # would be one now), then merged by hand.
         self.capture(('好','嗯'),avatar=None)
+        self.db.execute("UPDATE listener_wechat_conversations SET header_key='apart'")
         self.capture(('好','嗯'),avatar=None,scope='another-visit',seconds=5)
+        self.db.execute("UPDATE listener_wechat_conversations SET header_key=(SELECT header_key FROM "
+                        "listener_wechat_conversations WHERE header_key!='apart') WHERE header_key='apart'")
         conversations=self.db.query('SELECT id FROM listener_wechat_conversations ORDER BY rowid')
         self.assertEqual(len(conversations),2)
         with self.db.write() as conn:

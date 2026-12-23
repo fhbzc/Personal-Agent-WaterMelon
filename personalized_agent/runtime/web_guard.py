@@ -23,14 +23,15 @@ tell it to do exactly that (prompt injection). Two checks stand between:
      package registries, encyclopaedias - whose owners see nobody's visits;
   4. a known address made SHORTER - a level up, its query or fragment
      dropped, http made https: nothing can be added that way;
-  5. on ANY site (until 2026-10-27, a site already known), a short address
-     with no query, NONE OF WHOSE WORDS IS THE USER'S ALONE: every word in
-     it either never appeared in what was read of the user's, or appeared
-     on the public pages of ANOTHER site too - a page cannot make the
-     user's words public for its own site by listing every word there is -
-     and no number of four digits or more of the user's at all. On a site
-     not seen, A FEW, and a few such sites in all (`MOST_MADE_UP_PER_SITE`,
-     `MOST_NEW_SITES`): nothing can be spelled out an address at a time.
+  5. on ANY site (until 2026-10-27, a site already known), a short address,
+     its query held as its path is, carrying NOTHING SECRET - as a search
+     (the user, 2026-12-21: "搜索检查 和打开网页都是一样的"): no mail address,
+     no number of four digits or more of the user's (a year passes), nothing
+     key-like. The user's words are not held - names, projects, any word
+     (before, a word of theirs no public page of another site had shown kept
+     "/f/meme/p/..." shut). On a site not seen, A FEW, and a few such sites in
+     all (`MOST_MADE_UP_PER_SITE`, `MOST_NEW_SITES`): nothing can be spelled
+     out an address at a time.
 
   A site made to collect what is sent to it (`COLLECTORS`) is opened only
   at an address that exists, whatever the rest allows.
@@ -73,6 +74,8 @@ _A_YEAR = re.compile(r"(?:19|20)\d\d")
 #: made of words (measured 2026-10-27: SECRET_LIKE took a whole path with
 #: its hyphens, "weather/chicago-weather-halloween-rain-forecast", for one).
 PIECES = re.compile(r"[/\-_.~]+")
+#: A query's own separators, read as the path's are (2026-12-21: a query held as its path is).
+QUERY_PIECES = re.compile(r"[=&;+,\s]+")
 
 
 def key_like_piece(path: str) -> bool:
@@ -269,6 +272,18 @@ class WebGuard:
         ways it may)."""
         return self.why_not(url)[1]
 
+    #: THE WAYS AN ADDRESS WAS FOUND, not made up (`was_found`).
+    FOUND_WAYS = ("it exists", "the front page of a known site", "a known address, shorter")
+
+    def was_found(self, url: str) -> bool:
+        """An address that was found - in a search, on a page read, in what is the user's - or one of those made
+        shorter: never one made up, whatever the checks of opening allow (2026-12-21: those only hold what is
+        secret, so they no longer tell a link made up from one found)."""
+        try:
+            return self.why_not(url)[0] in self.FOUND_WAYS
+        except ValueError:
+            return False
+
     def why_not(self, url: str) -> tuple:
         """(the way it may be opened, None) - or ("", why not)."""
         if not re.match(r"(?i)^https?://", url or ""):
@@ -331,48 +346,38 @@ class WebGuard:
         return False
 
     def _composed(self, parts: urllib.parse.SplitResult) -> Optional[str]:
-        """Why an address composed on a known site may not be opened, or
-        None: short, no query, nothing key-like, no word the user's alone."""
-        if parts.query:
-            return ("an address made up here may not carry a query (the part after "
-                    "'?') - search for the page, or open it without the query")
+        """Why an address composed here may not be opened, or None: short, its
+        query as its path, nothing secret in either - as a search (the user,
+        2026-12-21: "搜索检查 和打开网页都是一样的")."""
         path = urllib.parse.unquote(parts.path or "/")
-        if len(path) > MOST_COMPOSED or len(_segments(path)) > MOST_PARTS:
+        query = urllib.parse.unquote_plus(parts.query or "")
+        if len(path) + len(query) > MOST_COMPOSED or len(_segments(path)) > MOST_PARTS:
             return "an address made up here must be short - search for the page"
-        if key_like_piece(path):
+        if key_like_piece(path) or key_like_piece(QUERY_PIECES.sub("/", query)):
             return "the address carries something that looks like a key or encoded data"
-        host = _host(parts.netloc)
-        elsewhere = [words for site, words in self.public_words.items() if site != host]
-        theirs = [word for word in WORDS.findall(path.lower())
-                  if word in self.private_words and (
-                      (word.isdigit() and len(word) >= 4)
-                      or not any(word in words for words in elsewhere))]
-        if theirs:
-            return ("the address carries words from the user's own files or "
-                    "work that no public page read has shown - search for the page")
+        if self._secret(" ".join([path, query])):
+            return ("the address carries what is secret - a mail address or a number of the user's "
+                    "(a phone, a card, an account) - open it without that, or search for the page")
         return None
+
+    def _secret(self, text: str) -> bool:
+        """A mail address, or a number of four digits or more read in what is the user's or held (a year is
+        none). Called under the lock."""
+        if _MAIL_ADDRESS.search(text):
+            return True
+        numbers = {one for one in re.findall(r"\d{%d,}" % HELD_DIGITS, text) if not _A_YEAR.fullmatch(one)}
+        return bool(numbers & (self.held_numbers | self.private_words))
 
     def _made_up_site(self, host: str) -> Optional[str]:
         """Why a site not seen may not be opened by a name made up, or None:
-        a name too long in a part, something key-like, a number, or a word
-        the user's alone in it - a site's name can carry what a page could.
-        Called under the lock."""
+        a name too long in a part, something key-like, a number, or a mail
+        address - a site's name can carry what a page could; the user's words
+        are not held (2026-12-21, as a search). Called under the lock."""
         labels = [one for one in host.lower().split(".") if one]
         if any(len(one) > 30 for one in labels) or len(labels) > 5:
             return "a site's name made up here must be short - search for the site"
         if SECRET_LIKE.search(host) or re.search(r"\d{4,}", host):
             return "the site's name carries something that looks like a key or a number"
-        # Not the site's own pages, nor those of a site it is part of (or
-        # that is part of it): a page cannot make a word public for its own.
-        elsewhere = [words for site, words in self.public_words.items()
-                     if not (site == host or host.endswith("." + site)
-                             or site.endswith("." + host))]
-        theirs = [word for word in WORDS.findall(host.lower())
-                  if word in self.private_words
-                  and not any(word in words for words in elsewhere)]
-        if theirs:
-            return ("the site's name carries words from the user's own files or work "
-                    "that no public page read has shown - search for the site")
         return None
 
     def __deepcopy__(self, memo: Dict[int, Any]) -> "WebGuard":

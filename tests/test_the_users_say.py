@@ -1,6 +1,5 @@
 """The user's own say over their work: a task or project named or put away
-(section 34.5), each kept as a lesson the next run is told of; the same for a
-list's groups; the chat bubble's keys; what is in front of them, for the chat;
+(section 34.5), each kept as a lesson the next run is told of; the chat bubble's keys; what is in front of them, for the chat;
 and the latest outcome one press away from a to-do."""
 
 from __future__ import annotations
@@ -18,68 +17,6 @@ from unittest import mock
 from support import ROOT, TemporaryAgent
 
 from personalized_agent.agent.front_screen import front_note, front_now
-from personalized_agent.heartbeat.states import task_projects as tp
-# (The project round and the state heartbeat's renaming and putting away went - the user, 2026-11-28.)
-from personalized_agent.heartbeat.states.tasks import Kept, Task
-
-
-class ListGroupsTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def test_a_change_is_kept_as_evidence_and_a_grouping_is_told_its_own_list_only(self) -> None:
-        """The user, 2026-11-22: the lists' grouping uses no lessons - a change to one list is
-        kept as evidence, and the other list's grouping is not told of it."""
-        from personalized_agent.agent.feedback.list_groups import ListGroups, SYSTEM
-        asked = []
-
-        def invoke(request, role=None):
-            asked.append(request.messages[0]["content"])
-            return SimpleNamespace(text='{"groups": []}')
-        items = [{"id": "a", "text": "Read the tide paper"}, {"id": "b", "text": "Book a room"}]
-        lists = ListGroups(self.app.db, lambda: SimpleNamespace(invoke=invoke),
-                           {"todo": lambda: items, "assigned": lambda: []})
-        lists.lessons = self.app.lessons
-        lists._said("assigned", 'Renamed the group "Reviews" to "Tide reviews"')
-        rows = self.app.db.query("SELECT action, summary FROM lesson_evidence")
-        self.assertEqual(rows[0]["action"], "moved_list_groups")
-        lists.group("todo")
-        handed = json.loads(asked[0])
-        self.assertNotIn("what_the_user_did_elsewhere", handed)
-        self.assertNotIn("Tide reviews", asked[0])
-        self.assertNotIn("what_the_user_did_elsewhere", SYSTEM)
-        # The user's own changes to the list itself are still given, first.
-        lists._said("todo", 'Renamed the group "Errands" to "Bookings"')
-        lists.group("todo")
-        self.assertIn("Bookings", " ".join(json.loads(asked[-1])["the_users_changes_newest_last"]))
-
-
-class ChatKeysTests(unittest.TestCase):
-
-    def test_the_chats_keys_open_or_put_away_the_side_panel(self) -> None:
-        """The chat is the side panel (the bubble beside the avatar gone, 2026-11-23): its keys, as the panel's."""
-        import queue
-
-        from personalized_agent.ui.desktop import DesktopAgent
-        ui = DesktopAgent.__new__(DesktopAgent)
-        ui.queue = queue.Queue()
-        ui._side_panel_in_or_out = mock.Mock()
-        ui._chat_by_shortcut()
-        kind, call = ui.queue.get_nowait()
-        self.assertEqual(kind, "call")
-        call()
-        ui._side_panel_in_or_out.assert_called_once()
-
-    def test_it_is_a_shortcut_of_its_own_in_settings(self) -> None:
-        from personalized_agent.common.config.schema import SCHEMA_BY_KEY
-        from personalized_agent.platform_layer.hotkeys import BY_KEY
-        self.assertEqual(BY_KEY["open_chat"]["default"], "Ctrl+Alt+C")
-        self.assertEqual(SCHEMA_BY_KEY["shortcut_open_chat"].default, "Ctrl+Alt+C")
 
 
 class FrontScreenTests(unittest.TestCase):
@@ -197,99 +134,6 @@ class FrontScreenTests(unittest.TestCase):
         self.assertIn("[Window title: Tides]", said[0])
         kept = self.app.conversations.messages(done["conversation_id"], limit=None)
         self.assertEqual(kept[0]["content"], "What is this?")
-
-
-class TheLatestOutcomeTests(unittest.TestCase):
-
-    def test_the_newest_finished_else_the_newest_try_in_work(self) -> None:
-        from test_panels import _javascript_engine
-        kind, engine = _javascript_engine()
-        if kind != "chrome":
-            self.skipTest("no browser available to render the page")
-        script = (ROOT / "personalized_agent" / "api" / "web" / "app.js").read_text(encoding="utf-8")
-        part = script[script.index("/* THE LATEST OUTCOME"):script.index("/* The rows of a to-do's work")]
-        # Its button, as each outcome's is made (`madeButtons` calls it).
-        start = script.index("function ovTodoOpen(version, thing)")
-        part += "\n" + script[start:script.index("\n}\n", start) + 3]
-        page = """<!doctype html><html><head><meta charset='utf-8'></head><body><script>
-const XP_HANDED_KIND={};const escapeHtml=(s)=>String(s);</script><script>%s</script>
-<script>window.addEventListener('load',()=>{const finished=(run,version)=>({state:'finished',version,
-run,unit:'u',result:'/out/'+run+'.txt'});
-document.title=JSON.stringify({
-both:ovTodoLatest([finished('r1',1),finished('r2',2)]),
-going:ovTodoLatest([finished('r1',1),finished('r2',2),{state:'ongoing',run:'r3',unit:'u'}]),
-none:ovTodoLatest([{state:'stopped',run:'r1',unit:'u1'},{state:'ongoing',run:'r2',unit:'u2'}]),
-stopped:ovTodoLatest([{state:'stopped',run:'r1',unit:'u1',result:'/out/r1',result_kind:'folder'}]),
-plan:ovTodoLatest([{state:'drafting'}])});});</script></body></html>""" % part
-        with tempfile.TemporaryDirectory() as work:
-            path = Path(work) / "latest.html"
-            path.write_text(page, encoding="utf-8")
-            done = subprocess.run(
-                [engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=3000",
-                 "--dump-dom", path.as_uri()],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        said = json.loads(re.search(r"<title>(.*?)</title>", done.stdout, re.S).group(1)
-                          .replace("&quot;", '"').replace("&amp;", "&")
-                          .replace("&lt;", "<").replace("&gt;", ">"))
-        self.assertIn('data-todo-run="r2"', said["both"])
-        self.assertIn('data-todo-result="/out/r2.txt"', said["both"])
-        self.assertIn("Open the latest outcome", said["both"])
-        self.assertEqual(said["going"], "", "the latest not ended: carried on from its row "
-                         "(the user, 2026-11-08), no earlier one's outcome")
-        self.assertEqual(said["none"], "", "there is no Work panel to send them to")
-        self.assertIn('data-todo-result="/out/r1"', said["stopped"], "what a stopped one made opens")
-        self.assertEqual(said["plan"], "")
-
-    def test_opening_says_so_and_opens_once_though_the_list_is_drawn_anew(self) -> None:
-        from test_panels import _javascript_engine
-        kind, engine = _javascript_engine()
-        if kind != "chrome":
-            self.skipTest("no browser available to render the page")
-        script = (ROOT / "personalized_agent" / "api" / "web" / "app.js").read_text(encoding="utf-8")
-        start = script.index('document.addEventListener("click", async (event) => {\n'
-                             '  const going') if "\r\n" not in script else script.index(
-            'document.addEventListener("click", async (event) => {\r\n  const going')
-        part = script[start:script.index("/* DELEGATE WORK - and every start")]
-        page = """<!doctype html><html><head><meta charset='utf-8'></head><body><div id="list"></div><script>
-const $=(s)=>document.querySelector(s),$$=(s)=>[...document.querySelectorAll(s)];
-const ovOpening=new Set(),experienceState={},calls=[];let done;
-const gate=new Promise((go)=>{done=go;});
-const toast=()=>{},openDelegateDraft=()=>{};
-const api={post:async(url)=>{calls.push(url);await gate;return {};}};
-const draw=()=>{$('#list').innerHTML='<button class="ov-todo-result" data-todo-run="r1" '
-+'data-todo-handed="0">Open the latest outcome</button>';ovMarkOpening();};
-</script><script>%s</script><script>
-window.addEventListener('load',async()=>{draw();const said={};
-$('.ov-todo-result').click();$('.ov-todo-result').click();
-said.words=$('.ov-todo-result').textContent;said.frozen=$('.ov-todo-result').disabled;
-draw();said.redrawn=$('.ov-todo-result').textContent;said.stillFrozen=$('.ov-todo-result').disabled;
-$('.ov-todo-result').click();said.opened=calls.length;
-done();await new Promise((go)=>setTimeout(go,50));
-said.after=$('.ov-todo-result').textContent;said.free=!$('.ov-todo-result').disabled;
-$('.ov-todo-result').click();said.again=calls.length;
-document.title=JSON.stringify(said);});</script></body></html>""" % part
-        with tempfile.TemporaryDirectory() as work:
-            path = Path(work) / "opening.html"
-            path.write_text(page, encoding="utf-8")
-            done = subprocess.run(
-                [engine, "--headless=new", "--disable-extensions", "--disable-gpu", "--no-first-run",
-                 f"--user-data-dir={work}/profile", "--virtual-time-budget=3000",
-                 "--dump-dom", path.as_uri()],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        said = json.loads(re.search(r"<title>(.*?)</title>", done.stdout, re.S).group(1)
-                          .replace("&quot;", '"').replace("&amp;", "&")
-                          .replace("&lt;", "<").replace("&gt;", ">"))
-        self.assertEqual((said["words"], said["frozen"]), ("Opening...", True))
-        self.assertEqual((said["redrawn"], said["stillFrozen"]), ("Opening...", True))
-        self.assertEqual(said["opened"], 1, "pressed three times, opened once")
-        self.assertEqual((said["after"], said["free"]), ("Open the latest outcome", True))
-        self.assertEqual(said["again"], 2, "and it can be opened again when it is done")
-
-    def test_it_comes_before_work_status(self) -> None:
-        script = (ROOT / "personalized_agent" / "api" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('${delegate}${ovTodoLatest(versions)}<button type="button" class="small '
-                      'ov-todo-track"', script)
 
 
 class FaceTurnedTests(unittest.TestCase):

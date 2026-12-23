@@ -95,8 +95,6 @@ ACHIEVEMENTS: List[Dict[str, Any]] = [
      "icon": "speech", "category": "talking", "measure": "chat_about", "target": 1, "tier": 1},
     {"id": "first_picture", "name": "Show, don't tell", "description": "Sent it a file or a picture.",
      "icon": "image", "category": "talking", "measure": "pictures", "target": 1, "tier": 1},
-    {"id": "sketch", "name": "Sketch it out", "description": "Sent it a drawing from the small screen.",
-     "icon": "pencil", "category": "talking", "measure": "board", "target": 1, "tier": 1},
     {"id": "first_report", "name": "Morning paper", "description": "Received your first daily report.",
      "icon": "paper", "category": "talking", "measure": "daily_reports", "target": 1, "tier": 1},
     {"id": "messages_10", "name": "Getting to know you", "description": "10 messages to it.",
@@ -111,8 +109,6 @@ ACHIEVEMENTS: List[Dict[str, Any]] = [
      "icon": "speech", "category": "talking", "measure": "chat_about", "target": 10, "tier": 2},
     {"id": "pictures_10", "name": "Picture book", "description": "Sent it 10 files or pictures.",
      "icon": "image", "category": "talking", "measure": "pictures", "target": 10, "tier": 2},
-    {"id": "sketch_5", "name": "Sketchbook", "description": "Sent it 5 drawings from the small screen.",
-     "icon": "pencil", "category": "talking", "measure": "board", "target": 5, "tier": 2},
     {"id": "reports_7", "name": "A week of mornings", "description": "7 daily reports received.",
      "icon": "paper", "category": "talking", "measure": "daily_reports", "target": 7, "tier": 1},
     {"id": "reports_30", "name": "Regular reader", "description": "30 daily reports received.",
@@ -184,8 +180,6 @@ ACHIEVEMENTS: List[Dict[str, Any]] = [
      "icon": "people", "category": "features", "measure": "society_friends", "target": 1, "tier": 1},
     {"id": "society_letter", "name": "Letter sent", "description": "Your agent sent a message in the Society.",
      "icon": "letter", "category": "features", "measure": "society_sent", "target": 1, "tier": 1},
-    {"id": "collection", "name": "Collector", "description": "Saved something to your collection.",
-     "icon": "bookmark", "category": "features", "measure": "collection", "target": 1, "tier": 1},
     {"id": "new_look", "name": "New look", "description": "Chose another avatar.",
      "icon": "palette", "category": "features", "measure": "avatar", "target": 1, "tier": 1},
     {"id": "keepsake_10", "name": "A little shelf", "description": "10 keepsakes in Play.",
@@ -204,9 +198,8 @@ SUMMARY_KIND = "summary"
 DEFAULT_AVATAR = "watermelon"
 #: What a work of the debugger is called (not the user's work: agent/together.py the same).
 DEBUG_UNITS = "dbg%"
-#: A small screen's drawing, as side-board.js names it when it goes with a message.
-BOARD_NAMES = ("whiteboard.png", "screen-drawn-on.png", "picture-drawn-on.png")
-BOARD_WORDS = "from the small screen (small screen picture"
+#: ONE TAKEN OUT (the small screen's "sketch", "sketch_5" and the "collection", 2026-12-21): met before, its row stays
+#: in `achievements` - listed, counted and popped by what is defined here only, so it is simply no longer shown.
 
 _lock = threading.Lock()
 
@@ -383,14 +376,7 @@ def _attachments(row: Any) -> List[Dict[str, Any]]:
 
 
 def _pictures(src: Sources) -> Tuple[int, List[datetime]]:
-    return _dated(row["created_at"] for row in _user_messages(src)
-                  if any(str(one.get("name") or "") not in BOARD_NAMES for one in _attachments(row)))
-
-
-def _board(src: Sources) -> Tuple[int, List[datetime]]:
-    return _dated(row["created_at"] for row in _user_messages(src)
-                  if BOARD_WORDS in str(row["content"] or "")
-                  or any(str(one.get("name") or "") in BOARD_NAMES for one in _attachments(row)))
+    return _dated(row["created_at"] for row in _user_messages(src) if _attachments(row))
 
 
 def _daily_reports(src: Sources) -> Tuple[int, List[datetime]]:
@@ -527,10 +513,6 @@ def _society_sent(src: Sources) -> Tuple[int, List[datetime]]:
                                   "WHERE direction = 'out' AND status = 'sent'"))
 
 
-def _collection(src: Sources) -> Tuple[int, List[datetime]]:
-    return _dated(_column(src.db, "SELECT collected_at FROM rec_collection"))
-
-
 def _avatar(src: Sources) -> Tuple[int, List[datetime]]:
     chosen = str(src.setting("character") or DEFAULT_AVATAR)
     return (1, []) if chosen != DEFAULT_AVATAR else (0, [])
@@ -539,13 +521,13 @@ def _avatar(src: Sources) -> Tuple[int, List[datetime]]:
 MEASURES: Dict[str, Callable[[Sources], Tuple[int, List[datetime]]]] = {
     "days_together": _days_together, "hours_together": _hours_together, "night_messages": _night_messages,
     "early_messages": _early_messages, "great_pieces": _great_pieces,
-    "messages": _messages, "answers": _answers, "chat_about": _chat_about, "pictures": _pictures, "board": _board,
+    "messages": _messages, "answers": _answers, "chat_about": _chat_about, "pictures": _pictures,
     "daily_reports": _daily_reports, "works_done": _works_done, "chat_works": _chat_works,
     "screen_control": _screen_control, "accounts": _accounts, "things_done": _things_done,
     "things_taken": _things_taken, "share_days_60": _share_days_60, "share_streak_30": _share_streak_30,
     "play_world": _play_world, "play_outside": _play_outside, "keepsakes": _keepsakes, "extension": _extension,
     "models": _models, "society_joined": _society_joined, "society_friends": _society_friends,
-    "society_sent": _society_sent, "collection": _collection, "avatar": _avatar,
+    "society_sent": _society_sent, "avatar": _avatar,
 }
 
 

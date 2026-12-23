@@ -147,8 +147,10 @@ class ProviderDebugTests(unittest.TestCase):
 
     def test_manager_reports_explicit_fallback_selection(self) -> None:
         events = []
-        self.app.config.set("model_fallback_enabled", True)
-        self.app.config.set("model_fallback_target", "offline/offline-1")
+        # A first model on the list, refused; the offline one after it (since 2026-12-16 the list is empty until one is
+        # chosen, and the fallback from before the list is never the offline one).
+        self.app.models.set_chain([{"provider": "claude_code", "model": "opus"},
+                                   {"provider": "offline", "model": "offline-1"}])
         self.app.models.check_availability = lambda *args, **kwargs: ModelAvailability(
             False, AvailabilityState.AUTHENTICATION_REQUIRED, reason="sign in required")
         response = self.app.models.invoke(ModelRequest(

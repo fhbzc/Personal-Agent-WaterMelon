@@ -66,9 +66,7 @@ STEPS: List[ChecklistItem] = [
                   "Keep the contacts from the people in the states: who they are "
                   "and how they stand to the user."),
     # Who the user is was step 2 - taken out (the user, 2026-11-10): learned from their lessons.
-    ChecklistItem("step_notify", 2,
-                  "Determine which notifications need to be added and which "
-                  "need to be disabled."),
+    # (The notifications step, "step_notify", deleted - the user, 2026-12-15: every notification is a thing's.)
 ]
 
 #: Kept for the code that reads step text.

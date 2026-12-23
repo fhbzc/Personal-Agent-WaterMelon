@@ -246,12 +246,12 @@ class ExtensionTests(unittest.TestCase):
             self.assertEqual(one["permissions"], ["nativeMessaging", "storage", "alarms"])
             self.assertNotIn("externally_connectable", one)
         # A script in every page: since 0.0.9 every site read and kept (capture.js; the user, 2026-11-23: "Scope:
-        # every") - its host access said, and its icon's popup.
+        # every") - its host access said; its icon has no popup (2026-12-21).
         for one in (chromium, firefox):
             self.assertEqual(one["content_scripts"][0]["js"], ["capture.js", "fill.js", "edit.js", "side.js"],
                              "and the filler (0.0.4), and the side panel's state (0.0.7)")
             self.assertEqual(one["host_permissions"], ["<all_urls>"])
-            self.assertEqual(one["action"]["default_popup"], "popup.html")
+            self.assertNotIn("default_popup", one["action"])
             # 0.0.7: a page's full screen beside the pinned side panel - in the page's own world, from its start.
             self.assertEqual(one["content_scripts"][1], {"matches": ["http://*/*", "https://*/*"],
                                                          "js": ["fullscreen.js"], "run_at": "document_start",
@@ -259,9 +259,9 @@ class ExtensionTests(unittest.TestCase):
             self.assertNotIn("<all_urls>", one["content_scripts"][0]["matches"])
         for flavor in folders.values():
             for name in ("background.js", "capture.js", "fill.js", "icons/128.png", "side.js", "fullscreen.js",
-                         "popup.html", "popup.js", "_locales/en/messages.json", "_locales/zh_CN/messages.json"):
+                         "_locales/en/messages.json", "_locales/zh_CN/messages.json"):
                 self.assertTrue((Path(flavor) / name).exists(), name)
-            for name in ("help.html", "help.js", "opening.html", "opening.js", "visible.js"):
+            for name in ("help.html", "help.js", "opening.html", "opening.js", "visible.js", "popup.html", "popup.js"):
                 self.assertFalse((Path(flavor) / name).exists(), name)
         words = json.loads((Path(folders["chromium"]) / "_locales/zh_CN/messages.json")
                            .read_text("utf-8"))
@@ -400,7 +400,8 @@ class ExtensionTests(unittest.TestCase):
         状态是否安装 ... refresh 按钮，安装了之后能再detect"."""
         import time
         rows = {one["key"]: one for one in extension.browsers(self.data)}
-        self.assertEqual(list(rows), ["chrome", "edge", "firefox"])
+        # Safari on a Mac too (2026-12-21).
+        self.assertEqual(list(rows), ["chrome", "edge", "firefox"] + (["safari"] if sys.platform == "darwin" else []))
         self.assertFalse(rows["chrome"]["installed"])
         self.assertEqual(rows["firefox"]["store"], extension.STORES["firefox"])
         extension.mark_seen(self.data, "Brave")            # Chrome's store serves Brave too
@@ -488,7 +489,8 @@ class ExtensionTests(unittest.TestCase):
                 said = routes[("POST", "/api/extension/install")](_Ask(browser="firefox"))
             opened.assert_called_once_with("firefox")
             self.assertTrue(said["opened"])
-            self.assertEqual([one["key"] for one in said["browsers"]], ["chrome", "edge", "firefox"])
+            self.assertEqual([one["key"] for one in said["browsers"]],
+                             ["chrome", "edge", "firefox"] + (["safari"] if sys.platform == "darwin" else []))
         finally:
             agent.cleanup()
 
@@ -812,20 +814,6 @@ class WorkAssignedTests(unittest.TestCase):
         finally:
             agent.cleanup()
 
-    @unittest.skip("v4-light (the user, 2026-11-25): no grouping, no Overview, embeddings off - kept for the way back to v0.4.1")
-    def test_left_of_to_do_on_the_overview(self) -> None:
-        html = (Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
-                / "index.html").read_text("utf-8")
-        self.assertLess(html.index('id="ov-assigned"'), html.index('id="ov-todo"'))
-
-    def test_a_file_handed_over_is_listed_once_as_a_file(self) -> None:
-        """On the lab's Mac, 2026-11-02: a file from Finder's Quick Actions
-        was listed in the box as a folder and as a file."""
-        js = (WEB / "app.js").read_text("utf-8")
-        compose = js[js.index("function delegateCompose"):]
-        compose = compose[:compose.index("\n}\n")]
-        self.assertIn("(draft.folders || []).filter((one) => !files.includes(one))", compose)
-
     def test_on_a_mac_the_room_for_windows_leaves_the_dock_out(self) -> None:
         """On the lab's Mac, 2026-11-02: what the agent opens stands above the Dock (the avatar's own menu, that
         opened up above it, went with the avatar)."""
@@ -833,40 +821,10 @@ class WorkAssignedTests(unittest.TestCase):
         source = Path(window_parts.__file__).read_text("utf-8")
         self.assertIn("visibleFrame()", source, "a Mac's Dock and menu bar left out")
 
-    def test_an_answer_it_handed_over_opens_from_here(self) -> None:
-        """The user, 2026-11-02: an answer could not be opened from Work
-        assigned - it said "See it in Work"."""
-        js = (WEB / "app.js").read_text("utf-8")
-        made = js[js.index("function ovTodoMade"):js.index("function ovTodoTracked")]
-        self.assertIn('item.kind === "answer" ? "Open the answer"', made)
-        self.assertNotIn('shown: item.kind === "text" || item.kind === "answer"', made)
-
-    def test_delegated_from_another_window_listed_here_too(self) -> None:
-        """The user, 2026-11-02: work delegated from the browser's box (a
-        window of its own) was not under Work assigned - the agent's window
-        had read the list when it opened, and was never told."""
-        js = (WEB / "app.js").read_text("utf-8")
-        solo = js[js.index("if (DELEGATE_SOLO) {\n        // CLOSED AT ONCE"):]
-        self.assertLess(solo.index("ovSayAssigned();"), solo.index("return;"),
-                        "the box says it started a work")
-        self.assertIn("new BroadcastChannel(OV_WORK_CHANNEL).onmessage", js)
-        self.assertIn('if (!document.hidden) ovListsAgain();', js)
-        self.assertNotIn('window.addEventListener("focus", ovListsAgain', js,
-                         "the lists not asked at each focus")
-        # A work going that neither list knows: the lists asked again, once.
-        watch = js[js.index("async function watchWorkGoing"):js.index("setTimeout(watchWorkGoing, 1000)")]
-        self.assertIn("ovTodos.concat(ovAssigned)", watch)
-        self.assertIn("!ovUnitsAskedFor.has(unit)", watch)
-        self.assertIn("if (unknown.length", watch)
-
-
 class TheWordsOnThePageTests(unittest.TestCase):
 
-    def test_the_box_says_what_was_right_clicked(self) -> None:
-        page = (Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
-                / "app.js").read_text("utf-8")
-        self.assertIn("You right-clicked", page)
-        self.assertIn("if (where.picked)", page)
+    # (What the Delegate work box said was right-clicked went with the box - the user, 2026-12-22: "删掉".)
+    def test_the_extension_under_updates(self) -> None:
         html = (Path(__file__).resolve().parents[1] / "personalized_agent" / "api" / "web"
                 / "index.html").read_text("utf-8")
         at = html.index('id="updates-card"')

@@ -36,6 +36,8 @@ OPTIONAL_IMPORTS = [
     ("pystray", "the icon in the notification area"),
     ("keyring", "OS keychain credential storage"),
     ("playwright", "signing in to websites with an account the user kept (drives their Chrome)"),
+    ("sklearn", "the reflection's grouping: the records' words compared (no daily portrait without it)"),
+    ("igraph", "the reflection's grouping: its communities (no daily portrait without it)"),
     ("comtypes", "reading the window in front (Windows only)"),
     ("webview", "the side panel in WebView2 (Windows only; else the browser's app mode)"),
 ]

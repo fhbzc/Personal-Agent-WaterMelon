@@ -39,37 +39,5 @@ class TheRunsOwnSpecTests(unittest.TestCase):
                                              "packages": "ask", "packages_chosen": False,
                                              "sandbox": False, "sound": True})
 
-    def test_the_card_sends_to_the_run_and_works_settings_do_not(self) -> None:
-        source = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('closest("[data-xp-active-spec]")', source)
-        self.assertIn('await api.post("/api/work/settings", { run: runId, limits,', source)
-        # Work's own settings post nowhere while a run goes.
-        self.assertNotIn("XP_SETTINGS_NOW", source)
-        self.assertNotIn("xpGoingSpec", source)
-        self.assertIn("XP_SETTINGS_NEXT", source)
-        # The card is not drawn again under the user's hand.
-        self.assertIn('document.activeElement.closest(".xp-active-spec")', source)
-
-
-class WorksLineIsAsTheRunIsNowTests(unittest.TestCase):
-    """The user, 2026-10-27: resumed from the to-do, and Work still showed
-    Resume - its line was drawn from what the panel last loaded, and the
-    panel stopped asking while another tab was shown."""
-
-    def test_the_line_takes_the_runs_going_now(self) -> None:
-        source = (WEB / "app.js").read_text(encoding="utf-8")
-        line = _function(source, "xpDrawTitleRun")
-        self.assertIn("(workGoing.byUnit || {})[going.unit_id]", line)
-        self.assertIn("now && now.run === going.id", line)
-        watch = source[source.index("async function watchWorkGoing"):]
-        watch = watch[:watch.index("\n}\n")]
-        self.assertIn("xpDrawTitleRun(titled)", watch)
-
-    def test_the_panel_keeps_asking_on_another_tab(self) -> None:
-        source = (WEB / "app.js").read_text(encoding="utf-8")
-        timer = _function(source, "xpRunsTimer")
-        self.assertIn("else xpRunsTimer(true);", timer)
-
-
 if __name__ == "__main__":
     unittest.main()

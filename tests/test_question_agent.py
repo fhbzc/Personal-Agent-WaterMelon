@@ -198,10 +198,10 @@ class PickTests(_Case):
                                               now=self.now - timedelta(hours=1))
         self.notes("notification_model").write_md("- Tell me about https://example.org/status changes.\n",
                                                   "the user's words", now=self.now - 30 * day)
-        self.notes("heads_up").write_md("- Only when sure.\n", "the user's words", now=self.now - 40 * day)
-        recommendation = self.notes("recommendation")
+        self.notes("glance").write_md("- Only when sure.\n", "the user's words", now=self.now - 40 * day)
+        recommendation = self.notes("agent_chat")
         recommendation.write_md("- Tools, not news.\n", "the user's words", now=self.now - 20 * day)
-        rec_file = self.qa.file("step:recommendation:md")
+        rec_file = self.qa.file("step:agent_chat:md")
         self.qa._checked(rec_file, self.now - 10 * day, rec_file.fingerprint())
         order = []
         while True:
@@ -212,7 +212,7 @@ class PickTests(_Case):
             self.qa._checked(picked[0], self.now, picked[0].fingerprint())
         self.assertEqual([key for key, _why in order],
                          ["step:work_scheduler:md", "step:work:md", "step:notification_model:md",
-                          "step:heads_up:md", "step:recommendation:md"])
+                          "step:glance:md", "step:agent_chat:md"])
         self.assertIn("changed since", order[0][1])
         self.assertIn("words from outside", order[2][1])
         self.assertEqual(order[3][1], "the longest unchecked")
@@ -481,10 +481,15 @@ class ProjectAndMemoryTests(_Case):
         notes.write_md("- Tide tables come from the keeper.\n", "the user's words")
         notes.append("This week the survey waits for the boat.")
         self.app.memory_files.write("garden-plot", "The user's garden plot", "user", "Plot 14 by the gate.")
+        # THE AGENT'S OWN CHAT NOTES TOO (2026-12-15): written by a model that reads the screen.
+        from personalized_agent.heartbeat.judgment.chat_notes import chat_notes_of
+        chat_notes_of(self.root).write("tides", "They follow harbour tides", "interest", "Tide gauges.")
         keys = {one.key for one in self.qa.files() if not one.empty()}
-        self.assertTrue({"project:proj_harbour:md", "project:proj_harbour:history", "memory:garden-plot"} <= keys)
+        self.assertTrue({"project:proj_harbour:md", "project:proj_harbour:history", "memory:garden-plot",
+                         "chat_note:tides"} <= keys)
+        self.assertEqual(self.qa.shown_as(self.qa.file("chat_note:tides")), "the agent's chat notes (tides.md)")
         self.assertTrue({f"step:{step}:md" for step in ("work", "work_scheduler", "notification_model",
-                                                        "society_checker", "heads_up", "recommendation", "scam",
+                                                        "society_checker", "glance", "agent_chat",
                                                         "main_chat")}
                         <= {one.key for one in self.qa.files()}, "every step's md and history doc")
 

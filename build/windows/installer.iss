@@ -73,10 +73,6 @@ en.AutoUpdate=Install updates by themselves
 zh.AutoUpdate=自动安装更新
 en.UpdatesGroup=Updates:
 zh.UpdatesGroup=更新：
-en.OcrLanguages=Read Chinese and English in pictures (Windows asks for an administrator's yes, once)
-zh.OcrLanguages=识别图片中的中文和英文（Windows 会请求一次管理员确认）
-en.OcrGroup=Pictures:
-zh.OcrGroup=图片：
 en.StartAtLogin=Start %1 when I sign in
 zh.StartAtLogin=登录时启动 %1
 en.StartAtLoginTaken=Another copy of %1 already starts when you sign in:%n%2%n%nUntick "Start %1 when I sign in" to finish, or turn it off in that copy first.
@@ -110,9 +106,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; it does not start (platform_layer/quiet_update.py). A reinstall remembers
 ; the box as it was left.
 Name: "autoupdate"; Description: "{cm:AutoUpdate}"; GroupDescription: "{cm:UpdatesGroup}"
-; THE LANGUAGES PICTURES ARE READ IN, ticked (the user, 2026-11-05): Windows' own parts, so its
-; administrator's yes, once. The installation itself still needs none; a no costs nothing.
-Name: "ocrlanguages"; Description: "{cm:OcrLanguages}"; GroupDescription: "{cm:OcrGroup}"
 
 [Files]
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -148,7 +141,6 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--display-language {language}"; Flags: runhidden waituntilterminated runasoriginaluser
 ; How updates are taken, as the box on the tasks page was left - not in an
 ; update, which keeps the user's own choice.
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--add-ocr"; Flags: runhidden nowait runasoriginaluser; Tasks: ocrlanguages; Check: (not AnUpdate) and (not WizardSilent)
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--updates install"; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autoupdate; Check: not AnUpdate
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--updates ask"; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: not autoupdate; Check: not AnUpdate
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--autostart on"; Description: "{cm:StartAtLogin,{#MyAppName}}"; Flags: postinstall runhidden waituntilterminated runasoriginaluser; Check: not AnUpdate
@@ -162,6 +154,8 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: AnUpd
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--autostart off"; Flags: runhidden waituntilterminated; RunOnceId: "AutostartOff"
 ; And Explorer's "Delegate work" taken out of its right-click menu.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--explorer-menu off"; Flags: runhidden waituntilterminated; RunOnceId: "ExplorerMenuOff"
+; And the system notifications' identity and link (platform_layer/system_notice.py) out of the registry.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--system-notices off"; Flags: runhidden waituntilterminated; RunOnceId: "SystemNoticesOff"
 
 [Code]
 // WHERE THE DATA IS KEPT, asked after where the program goes: one folder for

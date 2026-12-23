@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import support  # noqa: F401
@@ -19,6 +20,7 @@ class TookTests(unittest.TestCase):
         self.addCleanup(self.agent.cleanup)
         self.core = self.agent.app.agent
 
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_the_first_words_shown_are_its_moment(self) -> None:
         shown = []
         before = time.monotonic()
@@ -33,6 +35,15 @@ class TookTests(unittest.TestCase):
         self.assertNotIn("task_other", self.core.first_words_at, "a tool call written out is no reply")
         source = (ROOT / "agent" / "core" / "agent_core.py").read_text(encoding="utf-8")
         self.assertIn('first = self.first_words_at.pop(str(result.get("task_id") or ""), None)', source)
+
+    def test_shown_whole_nothing_as_it_is_written(self) -> None:
+        """The user, 2026-12-16: "滚动出字幕好像省不了多少时间，要不一次性全出了吧" - nothing of it till it is whole, so its
+        "Took" is till then (no first words kept)."""
+        self.assertFalse(type(self.core).WRITTEN_AS_IT_COMES)
+        shown = []
+        self.core._reply_so_far("task_tides", "The tide turns at noon.", shown.append)
+        self.assertEqual(shown, [])
+        self.assertNotIn("task_tides", self.core.first_words_at)
 
 
 class AQuestionAboutTheScreenLooksTests(unittest.TestCase):

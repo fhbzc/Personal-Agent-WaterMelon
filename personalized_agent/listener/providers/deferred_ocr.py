@@ -15,7 +15,9 @@ The pictures are held in memory only, never written anywhere, and at most
 MOST_WAITING at once: past that the oldest is let go and said to be so - a
 reading of WeChat that could not be recognised in time - rather than lost
 without a word. What is still waiting when the agent closes is let go with
-it. Windows reads WeChat's words from WeChat itself and waits for nothing.
+it. Windows reads WeChat's words from WeChat itself, and waits only for a
+group's senders' names, read from the picture when their avatars were not
+named before (platform_layer/wechat_names.py).
 """
 
 from __future__ import annotations

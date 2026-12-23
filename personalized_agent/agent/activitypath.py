@@ -4,16 +4,14 @@ the last weeks, left to right along time, with the keepsakes Play designed for t
 
   TRUNKS    the lines of their life: work, leisure, routine.
   BRANCHES  the things they went on with - each one of Play's day threads (playdigest.py: "a paper, a friend's
-            application, an evening of games", named by Play as it read each day), or, where Play has read none of
-            the window's days, each project of the state heartbeat (state_run_tasks grouped by project_id, the
-            project a row of state_tasks - heartbeat/states/task_projects.py). Its trunk: the kind it was most.
-  NODES     one a day a branch went on: its size the minutes spent on it that day; its milestones (Play) or its
-            tasks (the heartbeat) that day; the user's activities of that day on it (`states`, source 'agent').
+            application, an evening of games", named by Play as it read each day). Its trunk: the kind it was most.
+  NODES     one a day a branch went on: its size the minutes spent on it that day; its milestones (Play) that day;
+            the user's activities of that day on it (`states`, source 'agent').
   LIT       a node glows where THE AGENT TOOK PART: one of that day's activities on it was taken part in, by the
             Overview's own rule (agent/together.py `_activities`) - a matter seen in it became one of the agent's
             things (state_items.thing_id), or an event of it was linked (event_activity), or the user wrote to the
-            agent or answered it while it went on. The heartbeat's tasks hold their activities (state_run_tasks.states);
-            Play's threads do not, so each activity of a day Play read is hung on the day's thread its words match
+            agent or answered it while it went on. Play's threads do not hold their activities, so each activity of a
+            day Play read is hung on the day's thread its words match
             best (`_assign`: shared words, the rarer among that day's activities weighing more) - or on none.
   KEEPSAKES Play's keepsakes of the world now standing (playkeepsakes.of_world; all of the library with no world),
             each on the node of the branch its moment is of (moment.task) on its day - or that branch's nearest day
@@ -320,60 +318,6 @@ def _play_branches(digest: Dict[str, Any], first: date, last: date, activities: 
     return list(branches.values()), read
 
 
-def _heartbeat_branches(db: Any, first: date, last: date, activities: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """FROM THE STATE HEARTBEAT: a branch a project (state_run_tasks by project_id, its name its state_tasks row's),
-    a node a day it was worked on - its tasks that day, their minutes and the activities they hold."""
-    since = datetime.combine(first - timedelta(days=1), datetime.min.time(), timezone.utc).isoformat()
-    until = datetime.combine(last + timedelta(days=2), datetime.min.time(), timezone.utc).isoformat()
-    rows = _rows(db, "SELECT id, title, summary, title_display, summary_display, kind, states, minutes, starts_at, "
-                     "ends_at, project_id FROM state_run_tasks WHERE scope = 'live' AND put_away = '' "
-                     "AND starts_at >= ? AND starts_at < ? ORDER BY starts_at", (since, until))
-    if not rows:
-        return []
-    projects = {str(r["project_id"] or "") for r in rows if r["project_id"]}
-    named: Dict[str, Dict[str, Any]] = {}
-    if projects:
-        marks = ",".join("?" * len(projects))
-        for row in _rows(db, f"SELECT id, described FROM state_tasks WHERE id IN ({marks})", tuple(sorted(projects))):
-            named[str(row["id"])] = _json(row["described"], {})
-    branches: Dict[str, Dict[str, Any]] = {}
-    kinds: Dict[str, Dict[str, float]] = {}
-    for row in rows:
-        day = _day_of(row["starts_at"])
-        if day is None or not (first <= day <= last):
-            continue
-        kind = str(row["kind"] or "work") if str(row["kind"] or "") in TRUNKS else "work"
-        project = str(row["project_id"] or "")
-        ident = project or MERGED + kind
-        said = named.get(project) or {}
-        branch = branches.setdefault(ident, {
-            "id": ident, "title": _short(said.get("title") or "", 120),
-            "summary": _short(said.get("line_display") or said.get("what_it_is") or said.get("summary") or "", 400),
-            "trunk": kind, "nodes": {}, **({} if project else {"merged": True})})
-        minutes = _minutes(row["minutes"])
-        kinds.setdefault(ident, {}).setdefault(kind, 0.0)
-        kinds[ident][kind] += minutes or 0.01
-        node = branch["nodes"].setdefault(day, _node(ident, day))
-        node["minutes"] += minutes
-        title = str(row["title_display"] or row["title"] or "")
-        if title:
-            node["marks"].append({"title": _short(title, 120),
-                                  "what": _short(row["summary_display"] or row["summary"], MARK_CHARS),
-                                  "minutes": round(minutes, 1), "starts_at": str(row["starts_at"] or ""),
-                                  "ends_at": str(row["ends_at"] or "")})
-        if not branch["title"]:
-            branch["title"] = _short(title, 120)
-        for state in _json(row["states"], []):
-            node.setdefault("_states", set()).add(str(state))
-    for ident, branch in branches.items():
-        if not ident.startswith(MERGED):
-            branch["trunk"] = max(kinds[ident].items(), key=lambda kv: kv[1])[0]
-        for node in branch["nodes"].values():
-            for state in node.pop("_states", set()):
-                _add_activity(node, activities.get(state))
-    return list(branches.values())
-
-
 def _merge(trunk: str, branches: List[Dict[str, Any]], into: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The branches given, of one trunk, as its one "smaller things" branch."""
     merged = into or {"id": MERGED + trunk, "title": "", "summary": "", "trunk": trunk, "nodes": {}, "merged": True}
@@ -495,10 +439,9 @@ def path(db: Any, folder: Optional[Path] = None, weeks: Any = WEEKS, now: Option
     activities = _activities(db, first, last)
     digest = _json(_read_text(folder / "digest.json"), {}) if folder is not None else {}
     branches, read = _play_branches(digest, first, last, activities, _play_words_shown(folder, language)) if digest else ([], [])
+    # (Where Play read none of the days, the state heartbeat's projects were the branches - gone with the old task
+    # grouping, nothing writing them since 2026-11-28: "删掉可以的", 2026-12-15.)
     source = "play" if read else ""
-    if not read:
-        branches = _heartbeat_branches(db, first, last, activities)
-        source = "heartbeat" if branches else ""
     branches, went = _capped(branches)
     for branch in branches:
         for node in branch["nodes"].values():

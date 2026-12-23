@@ -64,13 +64,8 @@ So every request to /api/ now carries a secret the agents cannot read:
   asked for under its own name. And a request that says it comes from some
   other origin is refused, key or no key.
 
-WHAT STAYS OPEN. The protocol by which other applications - an editor
-plugin, say - connect (sections 61-65) is theirs, not the page's: they cannot hold this key, and prove who they are with a key pair of
-their own. Those few routes (``EXTERNAL``) answer without the key, as
-before, and a web page still may not call them. Registering a new
-application there is limited to what such an application needs - pushing
-events - and may not take over one already registered; anything more is
-granted from the page.
+NOTHING STAYS OPEN. The protocol by which other applications connected without the key (sections
+61-65) was removed - the user, 2026-12-16: "删掉吧" - so every /api/ route needs the key.
 """
 
 from __future__ import annotations
@@ -109,20 +104,8 @@ TICKET_SECONDS = 120
 #: And one printed for a run without a window, which the user copies by hand.
 LONG_TICKET_SECONDS = 15 * 60
 
-#: The routes other applications use to connect, which they reach without
-#: the key: they hold a key pair of their own instead (sections 61-65).
-EXTERNAL = frozenset({
-    ("GET", "/api/protocol/identity"),
-    # Not /api/protocol/sign: it signs whatever it is given with the agent's
-    # own key, and nothing that connects uses it - open, it let any program
-    # on this machine have things signed in the agent's name.
-    ("POST", "/api/protocol/challenge"),
-    ("POST", "/api/protocol/authenticate"),
-    ("POST", "/api/protocol/register"),
-    ("POST", "/api/listener/ingest"),
-})
-#: What an application registering itself without the key may ask for.
-EXTERNAL_PERMISSIONS = frozenset({"ingest_events"})
+#: (EXTERNAL, the routes other applications reached without the key, and EXTERNAL_PERMISSIONS
+#: went with the application protocol, the user 2026-12-16: "删掉吧". No route answers without it.)
 
 
 def _b64(raw: bytes) -> str:
@@ -296,8 +279,7 @@ class ApiAccess:
         """Why a request's stated origin is refused, or None when it is not.
 
         No Origin is a program, not a page, and is judged by its key alone.
-        A page may call only from this page, the external routes included:
-        the applications that use those are programs, and send no Origin.
+        A page may call only from this page.
         """
         origin = str(headers.get("Origin") or "").strip().lower()
         if not origin or cls.own_origin(origin, port):
@@ -346,6 +328,6 @@ def key_file_for(credentials_dir: Path) -> Path:
     return Path(credentials_dir) / KEY_FILENAME
 
 
-__all__ = ["ApiAccess", "COOKIE", "EXTERNAL", "EXTERNAL_PERMISSIONS", "HEADER",
+__all__ = ["ApiAccess", "COOKIE", "HEADER",
            "KEY_FILENAME", "SIGN_IN_PATH", "TICKET_PARAM", "key_file_for",
            "scrub_sign_in", "restrict_to_user"]

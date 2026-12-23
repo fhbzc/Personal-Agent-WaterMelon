@@ -6,14 +6,12 @@ from __future__ import annotations
 import json
 import time
 import unittest
-from datetime import timedelta
 from types import SimpleNamespace
 
 import support
 from support import TemporaryAgent
 
 from personalized_agent.agent.decisions import QUESTIONS, said_actions
-from personalized_agent.common.events.models import utcnow
 
 ROOT = support.ROOT
 
@@ -168,19 +166,7 @@ class TheCalendarTests(unittest.TestCase):
                           even_so=True, rationale="The second session, an hour later.")
         self.assertTrue(other.get("task_id"))
 
-    def test_the_notifications_step_puts_one_on_quietly(self) -> None:
-        when = (utcnow() + timedelta(days=3)).strftime("%Y-%m-%d %H:%M")
-        added = self.app.heartbeat._add_notifications("hb_test", [{
-            "type": "explore", "title": "A talk on pear grafting", "message": "Friday, 16:00.",
-            "at_local": when, "zone": "user", "why": "On a page they read; nothing says they go."}])
-        self.assertTrue(added[0]["ok"], added)
-        self.assertEqual(added[0]["type"], "explore")
-        task = self.app.scheduler.store.get(added[0]["task_id"])
-        self.assertFalse(task.task_payload["notify_user"])
-        self.assertEqual(task.metadata["event"], "explore")
-        prompt = __import__("personalized_agent.heartbeat.core.heartbeat",
-                            fromlist=["STEP_PROMPTS"]).STEP_PROMPTS["step_notify"]["instruction"]
-        self.assertIn('"type": "explore"', prompt)
+    # (The heartbeat's notifications step putting one on quietly - deleted with that step, 2026-12-15.)
 
 
 if __name__ == "__main__":

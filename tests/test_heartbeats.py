@@ -8,7 +8,6 @@ import pathlib
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest import mock
 
 from support import ROOT, TemporaryAgent
 
@@ -26,16 +25,8 @@ from personalized_agent.models.base import (
     ModelAvailability,
 )
 
-# THE NOTIFICATIONS STEP IS NOT RUN ANY MORE (the user, 2026-12-03: "你直接切换" - agent/things/notices.py): its code is
-# kept to go back to, and tested here as it would run - the pause lifted while these tests run.
-def setUpModule() -> None:
-    global _PAUSED_BEFORE
-    _PAUSED_BEFORE = _heartbeat_module.PAUSED_STEPS
-    _heartbeat_module.PAUSED_STEPS = tuple(one for one in _heartbeat_module.PAUSED_STEPS if one != "step_notify")
-
-
-def tearDownModule() -> None:
-    _heartbeat_module.PAUSED_STEPS = _PAUSED_BEFORE
+# (THE NOTIFICATIONS STEP and its tests here deleted - the user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是
+# 不用的，可以删了".)
 
 
 def unavailable(state: AvailabilityState, failure: FailureClass) -> ModelAvailability:
@@ -550,6 +541,27 @@ class InferenceTraceTests(unittest.TestCase):
         self.assertIn("11,560", state.metadata["evidence"][0])
         self.assertIn("Sustained work", state.metadata["reasoning"])
 
+    def test_how_the_user_feels_is_asked_and_kept(self) -> None:
+        """HOW THE USER FEELS, IN THE SAME STATE (the user, 2026-12-20: "当前state能不能说每个state的情绪？并且把和情绪相关
+        的evidence也记下来"): asked of the state step itself - no call of its own - and kept as said."""
+        from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
+
+        asked = STEP_PROMPTS["step_state"]["instruction"] + STEP_PROMPTS["step_state"]["returns"]
+        self.assertIn("HOW THE USER FEELS, IN THE SAME STATE", asked)
+        self.assertIn("Only the user's own", asked)
+        self.assertIn('"emotion": {"feeling"', asked)
+        feeling = {"feeling": "worried", "about": "a reply that has not come", "strength": "moderate",
+                   "tone": "meant", "trend": "steady", "evidence": [{"id": "event_1", "quote": "still nothing"}],
+                   "sure": "medium", "why": "said so in their own words"}
+        written = self.app.heartbeat._write_states("task_1", [
+            {"title": "They are waiting for a reply.", "detail": "Rereading the email.", "emotion": feeling},
+            {"title": "They are reading the news.", "detail": "Headlines.", "emotion": "none"},
+            {"title": "They are filing receipts.", "detail": "Expenses."}])
+        states = [self.app.states.get(one["id"]) for one in written]
+        self.assertEqual(states[0].metadata["emotion"], feeling)
+        self.assertNotIn("emotion", states[1].metadata, "only the shape asked for is kept")
+        self.assertNotIn("emotion", states[2].metadata)
+
     def test_the_duration_is_asked_for_and_defined(self) -> None:
         """How long the activity actually went on, in minutes - required,
         and said to be the time at it, not its span."""
@@ -910,9 +922,7 @@ class StatesAreWrittenInEnglishTests(unittest.TestCase):
                        if any("the states" in one["what"]
                               for one in shape["language"].rules())]
         self.assertEqual(with_states, ["step_state"])
-        for name in ("step_notify",):
-            self.assertEqual([one["rule"] for one in STEP_PROMPTS[name]["language"].rules()],
-                             ["display"], name)
+        # (The notifications step's display rule went with that step, 2026-12-15.)
 
 
 class StoppingDoesNotWaitOutTheIntervalTests(unittest.TestCase):
@@ -985,13 +995,10 @@ class TheReviewHasThreeStepsTests(unittest.TestCase):
         # Step 2 is the people now (heartbeat/connections/people.py); who
         # the user is is gone (2026-11-10).
         # The next-steps step is gone with the tasks' next steps (section
-        # 37, as amended 2026-10-18).
+        # 37, as amended 2026-10-18); the notifications step too (2026-12-15).
         self.assertEqual([step.id for step in STEPS],
-                         ["step_state", "step_people", "step_notify"])
+                         ["step_state", "step_people"])
         self.assertEqual(STEPS[0].text, "Analyze the user's current state.")
-        self.assertEqual(STEPS[2].text,
-                         "Determine which notifications need to be added and "
-                         "which need to be disabled.")
 
     def test_and_nothing_is_asked_what_to_do(self) -> None:
         from personalized_agent.heartbeat.core.heartbeat import (
@@ -1022,7 +1029,7 @@ class TheReviewHasThreeStepsTests(unittest.TestCase):
             report = agent.app.heartbeat.run_once(trigger="manual_debug")
             self.assertNotIn("actions", report)
             self.assertNotIn("message_to_user", report)
-            self.assertEqual(len(report.get("steps") or report["checklist"]), 3)
+            self.assertEqual(len(report.get("steps") or report["checklist"]), 2)
         finally:
             agent.cleanup()
 
@@ -1103,7 +1110,7 @@ class OneCallPerStepTests(unittest.TestCase):
 
     def test_every_step_gets_its_own_call(self) -> None:
         _report, steps = self._steps()
-        self.assertEqual(len(steps), 3)
+        self.assertEqual(len(steps), 2)
         for step in steps.values():
             self.assertTrue(step.get("prompt"), step["id"])
             self.assertTrue(step.get("answer") or step.get("blocked"), step["id"])
@@ -1113,8 +1120,7 @@ class OneCallPerStepTests(unittest.TestCase):
     #: of a list - so a prompt is told apart by its subject, which is what a
     #: reader would have used anyway.
     SUBJECTS = {"step_state": "ANALYSE THE USER'S STATE",
-                "step_people": "KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES",
-                "step_notify": "DECIDE WHICH NOTIFICATIONS TO ADD"}
+                "step_people": "KEEP THE USER'S CONTACTS FROM THE PEOPLE IN THE STATES"}
 
     def test_each_prompt_carries_its_own_question(self) -> None:
         _report, steps = self._steps()
@@ -1146,21 +1152,7 @@ class OneCallPerStepTests(unittest.TestCase):
         # is being told it remembers a conversation it was not in.
         self.assertNotIn("ALREADY BEEN WORKED OUT",
                          steps["step_state"]["prompt"])
-        for name in ("step_notify",):
-            self.assertIn("WHAT HAS ALREADY BEEN WORKED OUT FROM THIS "
-                          "ACTIVITY", steps[name]["prompt"], name)
-            self.assertNotIn("the previous step", steps[name]["prompt"], name)
-
-    def test_the_step_after_the_first_is_given_what_it_concluded(self) -> None:
-        """It loops, and a looping step was told nothing.
-
-        The conclusions were passed as an empty list into the loop, so the
-        one step that both follows another and gathers for itself was the
-        only step in the run that did not know what had been decided.
-        """
-        _report, steps = self._steps()
-        self.assertIn("WHAT HAS ALREADY BEEN WORKED OUT FROM THIS ACTIVITY",
-                      steps["step_notify"]["prompt"])
+        # (The notifications step, told it - deleted with it, 2026-12-15.)
 
     def test_the_state_step_is_told_it_is_about_the_user(self) -> None:
         """It is the user's calendar, and it said otherwise.
@@ -1211,7 +1203,7 @@ class OneCallPerStepTests(unittest.TestCase):
         since 2026-11-25, the notifications step since 2026-12-01)."""
         _report, steps = self._steps()
         self.assertIn("WHAT THE USER DID", steps["step_state"]["prompt"])
-        for name in ("step_people", "step_notify"):
+        for name in ("step_people",):
             self.assertNotIn("WHAT THE USER DID", steps[name]["prompt"], name)
         self.assertIn("THE PEOPLE IN THE STATES", steps["step_people"]["prompt"])
 
@@ -1219,9 +1211,8 @@ class OneCallPerStepTests(unittest.TestCase):
         _report, steps = self._steps()
         # NO state_analysis (the user, 2026-12-01: "没啥用"): asked of no step.
         self.assertIn('"states"', steps["step_state"]["prompt"])
-        for name in ("step_state", "step_notify"):
+        for name in ("step_state",):
             self.assertNotIn("state_analysis", steps[name]["prompt"], name)
-        self.assertIn('"notifications"', steps["step_notify"]["prompt"])
         self.assertNotIn('"notifications"', steps["step_state"]["prompt"])
 
     def test_a_model_that_is_away_stops_the_run_rather_than_failing_four_times(self) -> None:
@@ -1255,7 +1246,7 @@ class OneCallPerStepTests(unittest.TestCase):
 
         self.agent.app.models.invoke = refuse
         report = self.heartbeat.run_once(trigger="manual_debug")
-        self.assertEqual(len(report.get("steps", [])), 3)
+        self.assertEqual(len(report.get("steps", [])), 2)
         self.assertTrue(all("trail" in step for step in report["steps"]))
 
     def test_the_polled_status_does_not_carry_the_prompts(self) -> None:
@@ -1379,49 +1370,11 @@ class WhatWasReadLateReachesTheNotificationsTests(unittest.TestCase):
         finally:
             self.beat._window_fixed = None
 
-    def _late_state(self):
-        report = self._round({"states": [{
-            "title": "Sent the tide tables to the harbour office", "detail": "The message went.",
-            "about": "user", "evidence": ["the channel shows it sent at 2:51 PM"]}]}, late=True)
-        return report["states_written"][0]["id"]
-
-    def _notify(self, report):
-        return next(one for one in report["steps"] if one["id"] == "step_notify")
-
     def test_a_late_look_still_writes_states_and_nothing_else(self) -> None:
         report = self._round({"states": [{"title": "T", "detail": "D", "about": "user"}]}, late=True)
         self.assertEqual([one["id"] for one in report["steps"]], ["step_state"])
 
-    def test_the_next_round_is_given_them_with_what_they_rest_on(self) -> None:
-        ident = self._late_state()
-        said = self._notify(self._round({"states": []}))["context"]
-        self.assertIn("READ LATE, 1", said)
-        self.assertIn(ident, said)
-        self.assertIn("Sent the tide tables", said)
-        self.assertIn("sent at 2:51 PM", said)
-
-    def test_only_the_notifications_step_is_given_them(self) -> None:
-        self._late_state()
-        report = self._round({"states": []})
-        for one in report["steps"]:
-            if one["id"] != "step_notify":
-                self.assertNotIn("READ LATE", one.get("context") or "", one["id"])
-
-    def test_given_once(self) -> None:
-        self._late_state()
-        self._round({"states": []})
-        self.assertNotIn("READ LATE", self._notify(self._round({"states": []}))["context"])
-
-    def test_kept_until_the_step_has_answered(self) -> None:
-        ident = self._late_state()
-        with mock.patch.object(_heartbeat_module, "_step_on", lambda _config, step: step != "step_notify"):
-            self._round({"states": []})
-        self.assertEqual(self.config.get(_heartbeat_module.READ_LATE, None), [ident])
-
-    def test_the_most_kept(self) -> None:
-        self.beat._keep_read_late([{"id": f"s{n}"} for n in range(_heartbeat_module.READ_LATE_MOST + 5)])
-        kept = self.config.get(_heartbeat_module.READ_LATE, None)
-        self.assertEqual((len(kept), kept[-1]), (_heartbeat_module.READ_LATE_MOST, f"s{_heartbeat_module.READ_LATE_MOST + 4}"))
+    # (What was read late given to the notifications step the next round - deleted with that step, 2026-12-15.)
 
 
 class TheLastRunSurvivesARefreshTests(unittest.TestCase):
@@ -1444,7 +1397,7 @@ class TheLastRunSurvivesARefreshTests(unittest.TestCase):
         self.heartbeat.run_once(trigger="manual_debug")
         state = self.heartbeat.progress()
         self.assertFalse(state["running"])
-        self.assertEqual(len(state["steps"]), 3)
+        self.assertEqual(len(state["steps"]), 2)
 
     def test_whole_with_what_each_step_was_given(self) -> None:
         self.heartbeat.run_once(trigger="manual_debug")
@@ -1560,7 +1513,7 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         # A step that has enough says so by answering, and that is one call.
         self._model()
         self._step_one()
-        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(len(self.asked), 2)
 
     # -- what it can ask for ----------------------------------------------
     def test_there_is_nothing_to_widen(self) -> None:
@@ -1687,8 +1640,9 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         sent = [row for row in self._step_one()["trail"]
                 if row["did"] == "asked"][0]["sent"]
         # The two options and the answer's shape after them: 2500 since the shape gained the
-        # items and people (2026-11-25) - it was 1700 characters, now 1900.
-        ending = sent[-2500:]
+        # items and people (2026-11-25) - it was 1700 characters, now 1900; 3000 since it gained
+        # the emotion (2026-12-20), about 420 more.
+        ending = sent[-3000:]
         self.assertIn("CALL A TOOL", ending)
         self.assertIn("open_by_id", ending)
         self.assertNotIn("\nReturn ONLY this JSON object:", ending)
@@ -1701,12 +1655,11 @@ class TheStateStepDecidesWhatItNeedsTests(unittest.TestCase):
         self.assertIn("If you have enough, ANSWER", sent)
 
     def test_every_step_may_call_a_tool_or_answer(self) -> None:
-        # Every step can look things up now - step 3 above all, which
-        # should read a screen in full before disabling anything.
+        # Every step can look things up now.
         self._model()
         self.heartbeat.run_once(trigger="manual_debug")
         report = self.heartbeat.progress()
-        self.assertEqual(len(report["steps"]), 3)
+        self.assertEqual(len(report["steps"]), 2)
         for step in report["steps"]:
             self.assertIn("If you have enough, ANSWER", step["prompt"])
             self.assertIn("open_by_id", step["prompt"])
@@ -2062,7 +2015,7 @@ class TheToolsAreWhatAProviderReadsTests(unittest.TestCase):
             # Every step gathers for itself now, so every step is offered
             # them - and offered the same two, rather than something like
             # them assembled per step.
-            self.assertEqual(len(seen), 3)
+            self.assertEqual(len(seen), 2)
             for tools in seen:
                 self.assertEqual(tools, STATE_TOOLS)
         finally:
@@ -2250,6 +2203,32 @@ class TheSameThingFortyTimesIsOneLineTests(unittest.TestCase):
         self._read(["the same paragraph"] * 10)
         floor = self.heartbeat._state_floor("t")
         self.assertEqual(floor.events[0]["data"].get("also_read"), None)
+
+    def test_each_text_of_a_line_says_its_own_record(self) -> None:
+        """EACH TEXT BY ITS OWN RECORD (the user, 2026-12-20: "每条聊天消息的文字旁边直接标上它自己的编号"): a line
+        standing for several said their ids together and their texts apart, so a step citing one counted its way to
+        it - "may be off", it said of its own citation."""
+        made = []
+        for text in ("the first page", "the second page"):
+            event = ListenerEvent(event_type="browser.capture", source="browser", application="firefox.exe",
+                                  data={"url": "https://mail.example.com/", "title": "Inbox", "content": text})
+            self.agent.app.raw_store.add_event(event)
+            made.append(event)
+        text = self.heartbeat._state_floor("t").context_text()
+        said = {line.split("): ", 1)[1]: line for line in text.splitlines()
+                if line.strip().startswith(("text (", "also read ("))}
+        for event in made:
+            self.assertIn(f"({event.id}): ", said[event.data["content"]])
+        # screen readings, each by its own too
+        self._read(["paragraph a", "paragraph b"], title="Another paper", url="https://arxiv.org/abs/2")
+        text = self.heartbeat._state_floor("t").context_text()
+        self.assertRegex(text, r"read at \d\d:\d\d:\d\d \(event_[0-9a-f]+\): paragraph a")
+
+    def test_a_line_of_one_record_is_not_told_it_again(self) -> None:
+        # its one id is on its ids line already
+        self._read(["only this"])
+        text = self.heartbeat._state_floor("t").context_text()
+        self.assertRegex(text, r"read at \d\d:\d\d:\d\d: only this")
 
     def test_the_step_is_told_that_it_was_folded(self) -> None:
         """How busy the window was is part of the answer it is being asked for.
@@ -2514,7 +2493,7 @@ class TheDebuggerRunsTheRealHeartbeatTests(unittest.TestCase):
     def test_and_produce_the_same_shape_of_report(self) -> None:
         # Every step due by the clock too (each has its own pace: test_heartbeat_step_pace.py).
         self.heartbeat.config.set("heartbeat_step_minutes", {
-            "step_notify": 0, "step_people": 0}, internal=True)
+            "step_people": 0}, internal=True)
         # Something in each window: an empty one is not asked by the clock (the user, 2026-11-24:
         # "这个可以做"; test_heartbeat_nothing_new.py) while a run by hand asks every step - the same
         # work is what has the same shape.
@@ -2566,7 +2545,7 @@ class WhatAStepCouldHaveDoneTests(unittest.TestCase):
 
     def test_every_step_lists_what_it_is_able_to_do(self) -> None:
         steps = self._steps()
-        for name in ("step_state", "step_people", "step_notify"):
+        for name in ("step_state", "step_people"):
             self.assertTrue(steps[name]["could_do"], name)
 
     def test_the_state_step_can_only_write_states(self) -> None:
@@ -2578,7 +2557,7 @@ class WhatAStepCouldHaveDoneTests(unittest.TestCase):
         step = self._steps()["step_state"]
         self.assertEqual([row["what"] for row in step["could_do"]],
                          ["write a state on the calendar"])
-        self.assertIn("notifications are step three", step["cannot"])
+        self.assertIn("notifications are the work step's and the notification model's", step["cannot"])
 
     def test_and_says_none_rather_than_leaving_it_out(self) -> None:
         step = self._steps({"states": [], "actions": []})["step_state"]
@@ -2600,7 +2579,6 @@ class WhatAStepCouldHaveDoneTests(unittest.TestCase):
         steps = self._steps({"states": [], "actions": []})
         self.assertIn("No state was written", steps["step_state"]["nothing"])
         self.assertIn("No one appeared", steps["step_people"]["nothing"])
-        self.assertIn("No notification was added", steps["step_notify"]["nothing"])
 
     def test_and_only_the_step_that_interrupts_talks_about_interrupting(self) -> None:
         steps = self._steps({"states": [], "actions": []})
@@ -3363,10 +3341,7 @@ class EveryReadingOfTheWindowTests(unittest.TestCase):
 
 
 class StepThreeAddsNotificationsTests(unittest.TestCase):
-    """What notifications need to be added: read from the same activity as
-    step one and the states it has just written, and each one put on the
-    calendar as a task that pops up at its time - a reminder, or a notice.
-    Every step is also told how often it is asked."""
+    """Every step is told how often it is asked. (Step 3, which added notifications, deleted 2026-12-15.)"""
 
     def setUp(self) -> None:
         self.agent = TemporaryAgent()
@@ -3424,19 +3399,6 @@ class StepThreeAddsNotificationsTests(unittest.TestCase):
         return [task for task in self.app.scheduler.store.list(status="pending")
                 if task.execution_type == "notification"]
 
-    def test_it_is_given_the_states_whole_and_what_is_scheduled_not_the_screen(self) -> None:
-        report = self._run([])
-        steps = {step["id"]: step for step in report["steps"]}
-        prompt = steps["step_notify"]["prompt"]
-        # THE STATES, NOT THE SCREEN (the user, 2026-12-01): what was on it reaches this step only as
-        # the states step one wrote of it.
-        self.assertNotIn("revised manuscript is due Friday", prompt)
-        self.assertNotIn("revised manuscript is due Friday", steps["step_notify"]["system"])
-        self.assertIn("Revising the manuscript", prompt)
-        self.assertIn("NOTIFICATIONS ALREADY SCHEDULED", prompt)
-        self.assertNotIn("NOTIFICATIONS ALREADY SCHEDULED",
-                         steps["step_state"]["prompt"])
-
     def test_every_step_is_told_how_often_it_is_asked(self) -> None:
         every = self.app.heartbeat._window_minutes()
         report = self._run([])
@@ -3444,114 +3406,8 @@ class StepThreeAddsNotificationsTests(unittest.TestCase):
             self.assertIn(f"YOU ARE ASKED THIS EVERY {every:g} MINUTES",
                           step["prompt"], step["id"])
 
-    def test_each_one_goes_on_the_calendar_as_its_own_kind(self) -> None:
-        report = self._run([
-            {"type": "reminder", "title": "Send the revised manuscript",
-             "message": "It is due Friday at 17:00.", "why": "the mail"},
-            {"type": "notice", "title": "Manuscript due tomorrow",
-             "message": "The deadline is tomorrow at 17:00."}])
-        self.assertEqual([row["ok"] for row in
-                          report["notifications_scheduled"]], [True, True])
-        kinds = {task.title: task.task_payload.get("template")
-                 for task in self._waiting()}
-        self.assertEqual(kinds["Send the revised manuscript"], "reminder")
-        self.assertEqual(kinds["Manuscript due tomorrow"], "passive")
-        for task in self._waiting():
-            self.assertTrue(task.task_payload.get("notify_user"))
-            self.assertGreater(task.scheduled_at, utcnow())
-
-    def test_what_it_cannot_schedule_is_refused_and_said(self) -> None:
-        self._run([{"type": "reminder", "title": "Send it",
-                    "message": "Due Friday."}])
-        report = self._run([
-            {"type": "reminder", "title": "Send it", "message": "Due Friday."},
-            {"type": "reminder", "title": "", "message": "No title."},
-            {"type": "notice", "title": "No time", "message": "x", "at": ""}],
-            verdict={"same_as": "it", "create_anyway": False, "why": "same"})
-        errors = [row.get("error") for row in report["notifications_scheduled"]]
-        self.assertIn("already scheduled as", errors[0])
-        self.assertIn("title", errors[1])
-        self.assertIn("time", errors[2])
-        self.assertEqual(len(self._waiting()), 1)
-
-    def test_a_notice_pops_up_as_a_notice(self) -> None:
-        self._run([{"type": "notice", "title": "Manuscript due tomorrow",
-                    "message": "The deadline is tomorrow at 17:00."}])
-        task = self._waiting()[0]
-        self.app.scheduler.run_task(task)
-        rows = self.app.db.query(
-            "SELECT metadata FROM notifications WHERE title = ?",
-            ("Manuscript due tomorrow",))
-        self.assertTrue(rows, "nothing popped up")
-        self.assertEqual(json.loads(rows[-1]["metadata"])["template"], "passive")
-
-    # -- the check against what is already there ---------------------------
-    def _first(self):
-        self._run([{"type": "reminder", "title": "Send the revised manuscript",
-                    "message": "It is due Friday at 17:00."}])
-
-    def test_a_repeat_nearby_is_shown_to_the_model_and_not_created(self) -> None:
-        self._first()
-        report = self._run(
-            [{"type": "reminder", "title": "Send your revised manuscript",
-              "message": "The revised manuscript is due Friday at 17:00."}],
-            verdict={"same_as": "x", "create_anyway": False,
-                     "why": "the same reminder, reworded"})
-        self.assertEqual(len(self.checks_asked), 1)
-        asked = self.checks_asked[0]
-        self.assertIn("NEW:", asked)
-        self.assertIn("Send your revised manuscript", asked)
-        self.assertIn("ALREADY SCHEDULED NEARBY", asked)
-        self.assertIn("Send the revised manuscript", asked)
-        row = report["notifications_scheduled"][0]
-        self.assertFalse(row["ok"])
-        self.assertIn("already scheduled as", row["error"])
-        self.assertEqual(len(self._waiting()), 1)
-        self.assertEqual(len(report["notification_checks"]), 1)
-
-    def test_but_the_model_may_insist_and_says_why(self) -> None:
-        self._first()
-        report = self._run(
-            [{"type": "reminder", "title": "Send the revised manuscript",
-              "message": "It is due Friday at 17:00.", "why": "the mail"}],
-            verdict={"same_as": "x", "create_anyway": True,
-                     "why": "the editor wrote again with a new deadline"})
-        self.assertTrue(report["notifications_scheduled"][0]["ok"])
-        self.assertEqual(len(self._waiting()), 2)
-        made = [task for task in self._waiting() if "created although"
-                in (task.reason or "")]
-        self.assertEqual(len(made), 1)
-        self.assertIn("new deadline", made[0].reason)
-
-    def test_alike_but_far_apart_in_time_is_not_a_repeat(self) -> None:
-        """A reminder three days ahead and one two days ahead are both meant."""
-        self._first()
-        later = (utcnow() + timedelta(days=2)).isoformat()
-        report = self._run(
-            [{"type": "reminder", "title": "Send the revised manuscript",
-              "message": "It is due Friday at 17:00.", "at": later}])
-        self.assertEqual(self.checks_asked, [])
-        self.assertTrue(report["notifications_scheduled"][0]["ok"])
-
-    def test_a_check_that_cannot_be_read_does_not_create(self) -> None:
-        """The doubt was that the user would be interrupted twice for one
-        thing, and an answer nobody can read has not removed it."""
-        self._first()
-        report = self._run(
-            [{"type": "reminder", "title": "Send the revised manuscript",
-              "message": "It is due Friday at 17:00."}],
-            verdict="I think these are probably the same, yes.")
-        row = report["notifications_scheduled"][0]
-        self.assertFalse(row["ok"])
-        self.assertIn("could not be read", row["error"])
-        self.assertEqual(len(self._waiting()), 1)
-
-    def test_the_event_says_which_step_made_it(self) -> None:
-        self._first()
-        task = self._waiting()[0]
-        self.assertIn("agent heartbeat, step 3",
-                      task.metadata.get("created_by_step", ""))
-        self.assertEqual(task.created_by, "heartbeat")
+    # (What step 3 added to the calendar and its check against what was there - deleted with that step, the user,
+    # 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了".)
 
 
 class OneWindowIsOneEntryTests(unittest.TestCase):
@@ -3603,18 +3459,7 @@ class OneWindowIsOneEntryTests(unittest.TestCase):
             self.assertIn(kind, text)
 
 
-class TheNotifyStepIsShownExamplesTests(unittest.TestCase):
-    """What is worth writing is easier to show than to define, and so is
-    what is not - a duplicate reworded."""
-
-    def test_it_carries_examples_of_each_side(self) -> None:
-        from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
-
-        text = STEP_PROMPTS["step_notify"]["instruction"]
-        self.assertIn("EXAMPLES worth adding", text)
-        self.assertIn("NOT worth adding", text)
-        self.assertIn('"type": "notice"', text)
-        self.assertIn('"type": "reminder"', text)
+# (TheNotifyStepIsShownExamplesTests - deleted with that step, 2026-12-15.)
 
 
 class EveryTimeIsTheUsersTests(unittest.TestCase):
@@ -3656,12 +3501,7 @@ class EveryTimeIsTheUsersTests(unittest.TestCase):
         prompt = STEP_PROMPTS["step_state"]["instruction"] + STEP_PROMPTS["step_state"]["returns"]
         self.assertIn("UTC offset", prompt)
         self.assertNotIn("ISO-8601 UTC", prompt)
-        # A notification's time is a clock's and whose clock: the offset for
-        # its date is worked out by code (scheduler/core/zones.py).
-        prompt = STEP_PROMPTS["step_notify"]["instruction"] + STEP_PROMPTS["step_notify"]["returns"]
-        self.assertIn('"at_local"', prompt)
-        self.assertIn("never work out an offset or UTC yourself", " ".join(prompt.split()))
-        self.assertNotIn("ISO-8601 UTC", prompt)
+        # (The notifications step's clock times - deleted with that step, 2026-12-15.)
 
 
 class AnythingCanBeReadByItsIdTests(unittest.TestCase):
@@ -3712,139 +3552,8 @@ class AnythingCanBeReadByItsIdTests(unittest.TestCase):
         self.assertIn("open_by_id", [tool.name for tool in STATE_TOOLS])
 
 
-class StepThreeDisablesWhatIsAlreadyDoneTests(unittest.TestCase):
-
-    def setUp(self) -> None:
-        self.agent = TemporaryAgent()
-        self.app = self.agent.app
-        self.heartbeat = self.app.heartbeat
-
-    def tearDown(self) -> None:
-        self.agent.cleanup()
-
-    def _notification(self, title="Finish your reply to Prof. Moreau"):
-        from personalized_agent.common.events.models import ScheduledTask
-
-        return self.app.scheduler.create_task(ScheduledTask(
-            title=title, description="Finish the reply you started.",
-            scheduled_at=utcnow() + timedelta(hours=3),
-            execution_type="notification", reason="a draft was left unsent",
-            task_payload={"message": "m", "template": "reminder"}))
-
-    def test_it_is_shown_every_waiting_one_with_its_id_and_reason(self) -> None:
-        task = self._notification()
-        lines = "\n".join(self.heartbeat._notifications_ahead(with_checks=True))
-        self.assertIn(task.id, lines)
-        self.assertIn("made because: a draft was left unsent", lines)
-
-    def test_a_done_one_is_closed_with_its_reason_and_never_fires(self) -> None:
-        task = self._notification()
-        self.heartbeat._notifications_ahead(with_checks=True)
-        done = self.heartbeat._close_notifications("heartbeat_test", [
-            {"id": task.id, "why": "The reply was sent at 15:02.",
-             "evidence": ["event_1234abcd5678ef90"]}])
-        self.assertTrue(done[0]["ok"], done)
-        kept = self.app.scheduler.store.get(task.id)
-        self.assertEqual(kept.status, "closed")
-        self.assertEqual(kept.metadata["closed_reason"],
-                         "The reply was sent at 15:02.")
-        self.assertIn("step 3", kept.metadata["closed_by"])
-        # Still on the calendar, and never run.
-        self.assertIn(task.id, [one.id for one in self.app.scheduler.store.list(
-            start=utcnow(), end=utcnow() + timedelta(days=1))])
-        self.assertNotIn(task.id, [one.id for one in self.app.scheduler.store.due(
-            utcnow() + timedelta(days=1))] if hasattr(
-                self.app.scheduler.store, "due") else [])
-
-    def test_it_closes_only_what_it_was_shown_and_still_waiting(self) -> None:
-        shown = self._notification()
-        self.heartbeat._notifications_ahead(with_checks=True)
-        unseen = self._notification("Something listed after")
-        done = self.heartbeat._close_notifications("heartbeat_test", [
-            {"id": unseen.id, "why": "done"},
-            {"id": "task_made_up", "why": "done"},
-            {"id": shown.id, "why": ""}])
-        self.assertFalse(any(row["ok"] for row in done))
-        self.assertEqual(self.app.scheduler.store.get(unseen.id).status, "pending")
-        self.assertEqual(self.app.scheduler.store.get(shown.id).status, "pending")
-
-    def test_new_details_fill_a_notification_in_rather_than_another(self) -> None:
-        """A meeting's notification, and then its link arrives - and it
-        moves to an hour later: the one notification carries both."""
-        task = self._notification("Meeting with Prof. Tan")
-        self.heartbeat._notifications_ahead(with_checks=True)
-        later = (task.scheduled_at + timedelta(hours=1)).isoformat()
-        done = self.heartbeat._update_notifications("heartbeat_test", [
-            {"id": task.id, "why": "The invitation email gives the Zoom link and "
-                                   "moves it an hour later.",
-             "details": {"link": "https://zoom.us/j/123", "place": "Zoom"},
-             "at": later, "evidence": ["event_1234abcd5678ef90"]}])
-        self.assertTrue(done[0]["ok"], done)
-        self.assertEqual(done[0]["changed"], ["description", "details", "scheduled_at"])
-        kept = self.app.scheduler.store.get(task.id)
-        self.assertEqual(kept.status, "pending")
-        # What it said still holds; the link is in what the user sees.
-        self.assertIn("Finish the reply you started.", kept.description)
-        self.assertIn("link: https://zoom.us/j/123", kept.description)
-        self.assertEqual(kept.task_payload["message"], kept.description)
-        self.assertEqual(kept.metadata["details"]["link"], "https://zoom.us/j/123")
-        self.assertEqual(kept.scheduled_at.isoformat(), later)
-        update = kept.metadata["updates"][-1]
-        self.assertEqual(update["before"]["message"], "Finish the reply you started.")
-        self.assertIn("zoom.us", update["after"]["message"])
-        self.assertIn("step 3", update["by"])
-        # Listed to the next look with its details - and nothing new is no update.
-        lines = "\n".join(self.heartbeat._notifications_ahead(with_checks=True))
-        self.assertIn("details: link: https://zoom.us/j/123", lines)
-        again = self.heartbeat._update_notifications("heartbeat_test", [
-            {"id": task.id, "why": "the same link", "details": {"link": "https://zoom.us/j/123"}}])
-        self.assertEqual(again[0]["error"], "nothing new in it")
-
-    def test_it_updates_only_what_it_was_shown_still_waiting_and_with_a_reason(self) -> None:
-        shown = self._notification()
-        self.heartbeat._notifications_ahead(with_checks=True)
-        unseen = self._notification("Something listed after")
-        done = self.heartbeat._update_notifications("heartbeat_test", [
-            {"id": unseen.id, "why": "new", "message": "x"},
-            {"id": "task_made_up", "why": "new", "message": "x"},
-            {"id": shown.id, "why": "", "message": "x"}])
-        self.assertFalse(any(row["ok"] for row in done))
-        self.assertEqual(self.app.scheduler.store.get(shown.id).description,
-                         "Finish the reply you started.")
-        from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
-        self.assertIn("UPDATE WHAT HAS NEW DETAILS",
-                      STEP_PROMPTS["step_notify"]["instruction"])
-        self.assertIn('"updated"', STEP_PROMPTS["step_notify"]["returns"])
-
-    def test_step_3_adds_and_disables_and_does_not_repeat(self) -> None:
-        """One step: what to add and what is done, from the states, the
-        activity and every active notification from now on."""
-        from personalized_agent.heartbeat.core.heartbeat import STEP_PROMPTS
-
-        said = STEP_PROMPTS["step_notify"]["instruction"]
-        returns = STEP_PROMPTS["step_notify"]["returns"]
-        self.assertIn("NEVER ADD WHAT IS ALREADY THERE", said)
-        self.assertIn("DISABLE WHAT IS ALREADY DONE", said)
-        self.assertIn("reading is not replying", said)
-        # And it can read what a state rests on, by id - not given the activity itself.
-        self.assertIn("Not the activity itself", said)
-        self.assertIn("An invitation or post they only read", said)
-        self.assertNotIn("search_memory", said)
-        self.assertIn("open_by_id", said)
-        self.assertIn('"notifications"', returns)
-        self.assertIn('"closed"', returns)
-        self.assertNotIn("step_close", STEP_PROMPTS)
-
-    def test_what_has_already_popped_up_is_not_listed(self) -> None:
-        from personalized_agent.common.events.models import ScheduledTask
-
-        past = self.app.scheduler.create_task(ScheduledTask(
-            title="Earlier", scheduled_at=utcnow() - timedelta(minutes=20),
-            execution_type="notification", task_payload={"message": "m"}))
-        ahead = self._notification()
-        lines = "\n".join(self.heartbeat._notifications_ahead(with_checks=True))
-        self.assertIn(ahead.id, lines)
-        self.assertNotIn(past.id, lines)
+# (StepThreeDisablesWhatIsAlreadyDoneTests - what step 3 closed and updated - deleted with that step, the user,
+# 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了".)
 
 
 class WhatEachStepWritesSaysWhoWroteItTests(unittest.TestCase):
@@ -3896,17 +3605,8 @@ class WhatEachStepWritesSaysWhoWroteItTests(unittest.TestCase):
         self.assertEqual(steps["step_state"]["written_by"]["model"],
                          "claude-test-1")
 
-    def test_a_later_step_sees_the_states_numbered(self) -> None:
-        now = utcnow()
-        report = self._run({"states": [
-            {"title": "Rebuilding the replication package", "detail": "Scripts.",
-             "starts_at": now.isoformat(),
-             "ends_at": (now + timedelta(minutes=10)).isoformat()}]})
-        steps = {step["id"]: step for step in report["steps"]}
-        # Written before the later steps are asked (2026-12-01): by its id, marked as this round's.
-        self.assertRegex(steps["step_notify"]["prompt"],
-                         r"\[state_\w+\] [^\n]*\(written from this window, just now\)  Rebuilding the replication package")
-        self.assertNotIn("not written yet", steps["step_notify"]["prompt"])
+    # (A later step seeing the states numbered - the notifications step's, deleted with it, 2026-12-15; the people
+    # step's states are tested in test_heartbeat_step_pace.py.)
 
 
 
@@ -3925,7 +3625,7 @@ class ThereIsNoNatureStepTests(unittest.TestCase):
         self.assertNotIn("step_nature", _heartbeat_module.STEP_PROMPTS)
         self.assertNotIn("step_nature", _heartbeat_module.PAUSED_STEPS)
         self.assertEqual([step.id for step in STEPS],
-                         ["step_state", "step_people", "step_notify"])
+                         ["step_state", "step_people"])
 
         class Model:
             def invoke(self, request, role=""):

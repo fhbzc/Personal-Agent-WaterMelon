@@ -49,7 +49,6 @@ class ReadOnlyTests(unittest.TestCase):
 @mock.patch("personalized_agent.common.privacy_folders.why_no_picture", lambda config=None: "")
 @mock.patch("personalized_agent.common.privacy_folders.roots", lambda config=None: [])
 @mock.patch("personalized_agent.platform_layer.input_control.supported", lambda: True)
-@mock.patch("personalized_agent.common.sound.play_task_sound", lambda *a, **k: False)
 class InTheBackgroundTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()

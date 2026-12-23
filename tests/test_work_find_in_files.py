@@ -50,12 +50,22 @@ class _Base(unittest.TestCase):
         return self.tools.call("find_in_files", {"root": str(self.folder), **args})
 
 
+def _paths(files):
+    """Each file found, by its path - numbered for the run as it is given (common/used_results.py, 2026-12-14)."""
+    return [one["path"] if isinstance(one, dict) else one for one in files]
+
+
+def _unnumbered(files):
+    return [{key: value for key, value in one.items() if key != "ref"} for one in files]
+
+
 class FindingLinesTests(_Base):
 
     def test_a_function_by_its_name_with_its_line(self) -> None:
         said = self.find(pattern="def estimate_slope", literal=True)
         self.assertEqual(said["lines_found"], 1, said)
-        self.assertEqual(said["files"], [{"path": str(self.folder / "src" / "model.py"),
+        self.assertEqual([one["ref"] for one in said["files"]], ["r1"], "numbered for the run")
+        self.assertEqual(_unnumbered(said["files"]), [{"path": str(self.folder / "src" / "model.py"),
                                           "lines": ["44: def estimate_slope(rows):"],
                                           "blocks": [{"line": 44, "ends_about": 46,
                                                       "by": "Python's parser"}]}])
@@ -129,7 +139,6 @@ class FindingLinesTests(_Base):
     def test_only_reads_and_runs_beside_the_other_reading_tools(self) -> None:
         self.assertIn("find_in_files", READ_ONLY)
         self.assertIn("find_in_files", [one.name for one in self.tools.specs(writing=False)])
-        self.assertIn("find_in_files", R.SLIDES_TOOLS)
         self.assertEqual(R._short_result("find_in_files", self.find(pattern="slope"))[0],
                          "3 lines in 2 files of 2")
 
@@ -267,7 +276,7 @@ class FindingFilesLeavesTheSameOutTests(_Base):
         said = self.tools.call("find_files", {"root": str(root or self.folder),
                                               "pattern": pattern, **more})
         return sorted(Path(one).relative_to(root or self.folder).as_posix()
-                      for one in said["files"])
+                      for one in _paths(said["files"]))
 
     def test_all_the_way_down_but_not_into_what_is_left_out(self) -> None:
         self.assertEqual(self.files("**/*.py"), ["runs/try_one/copy.py", "src/model.py"])
@@ -295,7 +304,7 @@ class FindingFilesLeavesTheSameOutTests(_Base):
         self.assertIn("were not looked into", said["not_searched"])
         said = self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.py",
                                               "containing": "estimate_slope"})
-        self.assertEqual(said["files"], [str(self.folder / "src" / "model.py")])
+        self.assertEqual(_paths(said["files"]), [str(self.folder / "src" / "model.py")])
 
     def test_its_time_up_it_gives_what_it_found_and_says_it_is_not_all(self) -> None:
         """2026-12-10: it had no limit - up to 51 minutes in a great folder, the run's writes waiting behind it."""
@@ -309,7 +318,7 @@ class FindingFilesLeavesTheSameOutTests(_Base):
             return readable(path)
         with mock.patch.object(T, "MOST_FIND_SECONDS", 0.2), mock.patch.object(self.tools, "_readable", slow):
             said = self.tools.call("find_files", {"root": str(self.folder), "pattern": "**/*.py"})
-        self.assertEqual(said["files"], [str(self.folder / "runs" / "try_one" / "copy.py")])
+        self.assertEqual(_paths(said["files"]), [str(self.folder / "runs" / "try_one" / "copy.py")])
         self.assertIn("narrow root", said["cut"])
         # time up with nothing matching: it ends as well
         with mock.patch.object(T, "MOST_FIND_SECONDS", -1):
@@ -325,7 +334,7 @@ class TheHandoverMapsWhatWasReadTests(unittest.TestCase):
         asked = R.HAND_OVER.format(steps=40, minutes=12)
         self.assertIn('"read":', asked)
         self.assertIn("WHERE - the lines of each part", asked)
-        told = R.HANDED_OVER.format(calls=2, note="{}", files="a.py")
+        told = R.ALONE_HANDED_OVER.format(calls=2, note="{}", files="a.py")
         self.assertIn("find_in_files", told)
         self.assertIn("read only the part you need", told)
 

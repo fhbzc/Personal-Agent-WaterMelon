@@ -8,7 +8,6 @@ import queue
 import sys
 import unittest
 from collections import deque
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -16,7 +15,6 @@ import support  # noqa: F401
 from support import TemporaryAgent
 
 from personalized_agent.common.notifications import COLLAPSE, POP, told_from
-from personalized_agent.heartbeat.core.triggers import Rule, notify_now
 from personalized_agent.heartbeat.judgment.chain import chain_line
 from personalized_agent.scheduler.execution import executors as ex
 from personalized_agent.ui.desktop import DesktopAgent
@@ -86,36 +84,12 @@ class WhatSetItOffTests(_Base):
         self.assertEqual(told_from({}), "None: sent by the application")
         self.assertEqual(told_from("not written well"), "None: sent by the application")
 
-    def _scheduled(self, trigger=""):
-        said = self.app.heartbeat._add_notifications("heartbeat_test", [{
-            "type": "notice", "title": "Team meeting", "message": "It starts soon.",
-            "why": "The invitation says so.",
-            "at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}], trigger=trigger)
-        self.assertTrue(said[0]["ok"], said)
-        return self.app.scheduler.store.get(said[0]["task_id"])
-
-    def test_it_goes_from_the_calendar_to_what_is_said(self) -> None:
-        task = self._scheduled("A meeting invitation")
-        self.assertEqual(ex._made_by(task), {"made_by": "heartbeat", "made_in": "heartbeat",
-                                             "trigger": "A meeting invitation"})
-        self.assertEqual(ex._made_by(self._scheduled()), {"made_by": "heartbeat", "made_in": "heartbeat"})
+    # (What the heartbeat's notifications step and the triggers scheduled, and the trigger it named - deleted with
+    # them, the user, 2026-12-15.)
 
     def test_one_from_before_says_a_trigger_made_it(self) -> None:
         task = SimpleNamespace(metadata={"heartbeat_task": "trigger_1"}, created_by="heartbeat")
         self.assertEqual(ex._made_by(task)["trigger"], "A calendar trigger")
-
-    def test_the_monitors_calendar_trigger_gives_its_name(self) -> None:
-        heartbeat = mock.Mock()
-        heartbeat._notifications_ahead.return_value = []
-        heartbeat.models.invoke.return_value = SimpleNamespace(text='{"notifications": []}')
-        heartbeat.pending = None
-        heartbeat._add_notifications.return_value = []
-        heartbeat._close_notifications.return_value = []
-        heartbeat._update_notifications.return_value = []
-        rule = Rule("invitation", "Why", None, None, shown_as="A meeting invitation")
-        notify_now(heartbeat, rule, "Mail", "An invitation")
-        self.assertEqual(heartbeat._add_notifications.call_args.kwargs["trigger"],
-                         "A meeting invitation")
 
     def test_on_the_page(self) -> None:
         from personalized_agent.api.routes import build_routes
@@ -283,7 +257,7 @@ class TheLineOfWhatWaitsTests(unittest.TestCase):
         desktop.app = SimpleNamespace(
             notifications=SimpleNamespace(mark_read=lambda one: order.append("read " + one)),
             feedback=SimpleNamespace(answer=lambda *a, **k: order.append("answered")))
-        desktop._answer_question("ask_1", "add_to_collection", "notif_1")
+        desktop._answer_question("ask_1", "good_to_know", "notif_1")
         self.assertEqual(order, ["read notif_1", "line drawn", "answered"])
 
     def test_got_it_later_todo_and_bad_draw_the_line_before_what_is_slow(self) -> None:
@@ -582,14 +556,16 @@ class TheSidePanelTests(unittest.TestCase):
         calls, held = [], []
         desk = SimpleNamespace(app=SimpleNamespace(sign_in_url=lambda path: "http://here" + path, config=None),
                                NOTES_TITLE=DesktopAgent.NOTES_TITLE, NOTES_WATCH_MS=1,
-                               NOTES_PATH=DesktopAgent.NOTES_PATH,
+                               NOTES_PATH=DesktopAgent.NOTES_PATH, DRAWER_TITLE=DesktopAgent.DRAWER_TITLE,
+                               DRAWER_PATH=DesktopAgent.DRAWER_PATH,
                                queue=SimpleNamespace(put=lambda one: calls.append(one)),
                                _notes_on_a_mac=lambda: True, _waiting_list_open=held.append,
                                root=SimpleNamespace(after=lambda ms, fn: None))
         desk._open_notes_on_a_mac = lambda: DesktopAgent._open_notes_on_a_mac(desk)
         desk._watch_notes = lambda: None
         desk._notes_titles = lambda: DesktopAgent._notes_titles(desk)
-        with mock.patch.dict("os.environ", {"PA_NO_DIALOGS": ""}),                 mock.patch.object(mac_panel, "side_panel", return_value=True) as slid:
+        with mock.patch.dict("os.environ", {"PA_NO_DIALOGS": ""}),                 mock.patch.object(mac_panel, "side_panel", return_value=True) as slid, \
+                mock.patch.object(mac_panel, "has_drawer", return_value=True):
             DesktopAgent.open_notifications(desk)
             self.assertEqual(held, [True], "the line held while it is shown")
             [(kind, made)] = calls
@@ -623,7 +599,7 @@ class TheSidePanelTests(unittest.TestCase):
                       "  post: async (path) => { posted.push(path); return {hidden: true}; }};"
                       "const notesState = {sections: [], open: new Set(), leaving: new Set()};"
                       f"const sideChat = {{used: {'true' if talked else 'false'}}};"
-                      "function renderNotes() {} function sidePrivate() {}"
+                      "function renderNotes() {} function sidePrivate() {} const sidePop = {};"
                       + "".join("async " + _function(source, name) for name in ("loadNotes", "closeNotes"))
                       + "(async () => {"
                       "  await loadNotes(); await loadNotes(); const opened = posted.length;"   # opened empty

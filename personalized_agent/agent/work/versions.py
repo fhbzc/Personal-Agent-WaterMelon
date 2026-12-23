@@ -112,10 +112,8 @@ RESUME_FILE = "resume.json"
 #: - for a version being saved, its slides being drawn - may not be held by
 #: any version yet.
 COLLECT_GRACE_SECONDS = 1800
-#: A resume point saved collects what nothing holds at most this often: a
-#: progress point every ten minutes is a walk of the folder and its changed
-#: files, not a sweep of the store each time (measured 2026-10-27).
-COLLECT_EVERY_SECONDS = 1800
+# (COLLECT_EVERY_SECONDS - how often a progress point collected - went with the thorough way's progress points,
+# 2026-12-16: "thorough 可以都删掉".)
 
 #: The tables the work's tree lives in, each restored whole for its scope.
 TREE_TABLES = ("experience_cards", "experience_stages", "experience_edges")
@@ -342,6 +340,9 @@ class VersionStore:
         return entry
 
     # -- resume points -----------------------------------------------------------
+    # (save_resume - a thorough run's progress point saved - and set_slides - a version's slides added once drawn -
+    # went with the thorough way, 2026-12-16: "thorough 可以都删掉". Those kept are still read: a run continued goes on
+    # from its line's point.)
     def resume_points(self) -> Dict[str, Any]:
         try:
             said = json.loads((self.root / RESUME_FILE).read_text(encoding="utf-8"))
@@ -359,26 +360,6 @@ class VersionStore:
                 and SHA.match(str(point.get("state") or "")):
             return point
         return None
-
-    def save_resume(self, label: str, files: Dict[str, Dict[str, Any]],
-                    granted: Dict[str, Dict[str, Any]], skipped: List[str], state_sha: str,
-                    details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """The line's resume point, in place of the one before it - and what
-        neither a version nor a resume point holds any more, removed."""
-        with self._lock:
-            index = self.index()
-            branch = index["branch"] or MAIN
-            point = {"after": index["head"] or "", "branch": branch, "label": str(label)[:300],
-                     "at": _now(), "files": files, "granted": granted,
-                     "skipped": skipped[:500], "state": state_sha,
-                     **{k: v for k, v in (details or {}).items() if v is not None}}
-            points = self.resume_points()
-            points[branch] = point
-            self._write(self.root / RESUME_FILE,
-                        json.dumps(points, ensure_ascii=False, indent=1).encode("utf-8"))
-            if time.time() - self._collected_at >= COLLECT_EVERY_SECONDS:
-                self.collect()
-            return point
 
     def held(self) -> Optional[set]:
         """Every object a version or a resume point holds - None when one of
@@ -441,29 +422,6 @@ class VersionStore:
                 except OSError:
                     continue
         return removed
-
-    def set_slides(self, version_id: str, slides: Optional[Dict[str, Any]],
-                   summary: Dict[str, Any]) -> None:
-        """A VERSION'S SLIDES, ADDED ONCE THEY ARE DRAWN - after the version
-        was saved, while the work went on: kept in its state as if they had
-        been there from the start, and how they came out in its summary."""
-        with self._lock:
-            manifest = self.manifest(version_id)
-            state = self.get_json(str(manifest.get("state") or "")) or {}
-            if not isinstance(state, dict):
-                raise VersionError(f"version {version_id} is damaged")
-            state["slides"] = slides
-            manifest["state"] = self.put_json(state)
-            manifest["summary"] = {k: v for k, v in dict(manifest.get("summary") or {}).items()
-                                   if k != "slides_why"}
-            manifest["summary"].update(summary)
-            self._write(self.root / "versions" / f"{version_id}.json",
-                        json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"))
-            index = self.index()
-            for one in index["versions"]:
-                if one.get("id") == version_id:
-                    one["summary"] = manifest["summary"]
-            self._save_index(index)
 
     def move_head(self, version_id: str) -> str:
         """Continue from this version. One with versions after it starts a

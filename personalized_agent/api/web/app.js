@@ -78,9 +78,6 @@ const BAD_LABEL = "Bad notification (no more notifications + fewer similar ones 
    said it (/api/notifications). */
 let remindLaterMinutes = 30;
 
-/* What is being opened from the to-dos and Work assigned, by what it is. */
-const ovOpening = new Set();
-
 /* A notification, shown in the page: with a way to say it was a bad one,
    and long enough on screen to say it. */
 function notificationToast(n, inList = null) {
@@ -184,7 +181,6 @@ function notificationToast(n, inList = null) {
   if (meta.content && meta.question_id) {
     if (meta.url) buttons.append(answered("Read detail", "read_detail"));
     buttons.append(answered("Good to know", "good_to_know"));
-    if (meta.recommended) buttons.append(answered("Add to collection", "add_to_collection"));
     buttons.append(bad);
     if (meta.picture) {
       const picture = document.createElement("img");
@@ -310,19 +306,14 @@ function bars(container, rows, { onClick, onExpand, onSelectChild, expanded } = 
 /* All the user's shown work as the stages of its loop, one piece of work at
    a time, how they work as principles and patterns, a way to try the
    retrieval, and the agent working on a piece when the user starts it. */
+/* (Its graph - one project's tree, drawn in a box no page has any more - went, 2026-12-15:
+   "删掉吧，work 运行也别读这个了".) */
 const experienceState = { unit: null, stage: null, card: null, units: [],
-                          graph: null, all: [], tree: null, node: null,
+                          all: [], tree: null, node: null,
                           open: new Set(), scope: "live" };
 
-/* There is one experience: what was learned. */
-function xpScoped(url) {
-  return url;
-}
-
-const XP_KIND_COLOUR = {
-  goal: "#8e6bd8", plan: "#3d6be5", execution: "#2f9e6b",
-  evaluation: "#d08a2c", adjustment: "#cf4b45", delivery: "#1f8a9e",
-};
+// (The agents' tree of a work's cards and stages - its colours, its graph, a card or a stage opened under it - written
+// by the thorough way alone, went with it, 2026-12-16: "thorough 可以都删掉".)
 
 /* A PROJECT'S OR A TASK'S TITLE IS ITS NAME: no "Project:" or "Task:" put
    before it - whoever named it, the list says what kind it is by where it
@@ -334,11 +325,6 @@ function xpName(name) {
   return bare.trim() ? bare : said;
 }
 
-/* Units the user added themselves: a project made of their folders, or one
-   made for the agents. Theirs to describe, and to give folders. */
-function xpUserAdded(unit) {
-  return Boolean(unit) && (unit.kind === "directory" || unit.kind === "new project");
-}
 
 /* TOKENS, SHORT: 1.2M, 85k, 950. */
 function xpTokens(n) {
@@ -361,8 +347,6 @@ function xpTokenSplit(used) {
 /* THE LIMITS a run is started or continued with: minutes, what goes in and
    what comes out - limited apart - and model calls. */
 const XP_LIMITS = ["minutes", "tokens_in", "tokens_out", "calls"];
-const XP_INPUT_TOKENS_ABOUT = "All that the models read - what they read from the "
-  + "provider's prompt cache too, which is most of it";
 
 /* A SOUND WHEN IT ENDS: ticked, the application plays one sound when the run
    reaches its end - finished, failed, stopped or at a limit - and never for a
@@ -411,7 +395,7 @@ function xpContinueChoices(run, versions) {
   } else if (finished) {
     first = head;
     choices.push({ value: "", label: "The finished work (the latest)", needs: true,
-      where: "Goes on from the finished work: what you say to do next amends the contract, then the work goes on" });
+      where: "Goes on from the finished work, with what you say to do next" });
   } else if (back && milestone.resume) {
     choices.push({ value: "", label: `Most recent checkpoint: the progress point, ${milestone.label || ""}`,
       where: `Goes back to its progress point: ${milestone.label || ""}`, unchecked: true,
@@ -509,56 +493,6 @@ function xpContinueUnconfined(run) {
       xpRecordSpec(run).sandbox ? "" : " checked"}`);
 }
 
-/* THE USER'S DESCRIPTION of a project they added - in their own words, never
-   what reading its folders says it is for - with a small control to change
-   it in place. `where` says which of its two places this is: its row in the
-   list, or the top of the opened project. */
-function xpAbout(unit, where) {
-  if (!xpUserAdded(unit)) return "";
-  const id = escapeHtml(unit.id);
-  const editing = experienceState.aboutEditing;
-  if (editing && editing.unit === unit.id && editing.where === where) {
-    return `<div class="xp-about xp-about-editing" data-xp-about-box="${id}">
-      <label class="xp-about-label" for="xp-about-${where}-${id}">Your description</label>
-      <textarea id="xp-about-${where}-${id}" rows="3" maxlength="4000"
-        data-xp-about-text="${id}">${escapeHtml(editing.text ?? unit.description ?? "")}</textarea>
-      <span class="xp-about-buttons"><button type="button" class="small"
-        data-xp-about-save="${id}">Save</button>
-      <button type="button" class="small secondary" data-xp-about-cancel="${id}">Cancel</button></span>
-    </div>`;
-  }
-  const words = String(unit.description || "");
-  return `<div class="xp-about" data-xp-about-box="${id}">
-    <span class="xp-about-label">Your description</span>
-    ${words ? `<span class="xp-about-words">${escapeHtml(words)}</span>`
-      : `<span class="muted">none yet</span>`}
-    <span class="xp-about-edit" role="button" tabindex="0" data-xp-about-edit="${id}"
-      data-xp-about-where="${where}">${words ? "edit" : "add one"}</span>
-  </div>`;
-}
-
-/* A PROJECT'S FOLDERS, as a list: each with × to take it out - asked first,
-   in place - and a way to add one, chosen in the machine's own folder
-   dialog. Changed, the project is read again from the start. The last one
-   stays: a project is its folders. */
-function xpFolderList(unit, paths) {
-  const id = escapeHtml(unit);
-  const asking = experienceState.folderAsk || {};
-  const list = (paths || []).filter((one) => String(one || "").trim());
-  return `<ul class="xp-folder-list" data-xp-folders-of="${id}">${list.map((f) => {
-    const confirming = asking.unit === unit && asking.path === f;
-    return `<li class="xp-folder${confirming ? " xp-folder-asking" : ""}"><code title="${
-      escapeHtml(f)}">${escapeHtml(f)}</code>${confirming
-      ? `<span class="xp-folder-ask">Take this folder out? The project is read again
-          from the start. <button type="button" class="small danger"
-          data-xp-folder-yes="${id}" data-xp-folder-path="${escapeHtml(f)}">Take it out</button>
-          <button type="button" class="small secondary" data-xp-folder-no="${id}">Keep it</button></span>`
-      : list.length > 1 ? `<button type="button" class="xp-folder-x" data-xp-folder-remove="${id}"
-          data-xp-folder-path="${escapeHtml(f)}" title="Take this folder out"
-          aria-label="Take ${escapeHtml(f)} out">×</button>` : ""}</li>`;
-  }).join("")}<li><span class="xp-unit-folder-edit" role="button" tabindex="0"
-      data-xp-folder-add="${id}">Add a folder…</span></li></ul>`;
-}
 
 /* WHILE SOMETHING IS BEING TYPED in a part of the page, that part is not
    drawn again: what is typed, where the caret is and what is selected stay
@@ -568,10 +502,10 @@ const XP_EDITABLE = /^(INPUT|TEXTAREA|SELECT)$/;
 function xpEditing(selector) {
   const at = document.activeElement;
   const scope = $(selector);
-  // Reading a version's slides - the frame has the focus, its keys move
-  // through them - is not interrupted either.
+  // (A version's slides being read - their frame having the focus - went with the thorough way's slides, 2026-12-16:
+  // "thorough 可以都删掉".)
   return Boolean(at && scope && scope.contains(at) && (XP_EDITABLE.test(at.tagName)
-    || at.isContentEditable || at.tagName === "IFRAME"));
+    || at.isContentEditable));
 }
 /* A part of the tab drawn again with what it already shows: left as it is -
    not replaced by the same, which loses where its boxes were scrolled and
@@ -619,126 +553,11 @@ function xpWriter(written) {
 }
 
 
-/* A PROJECT IS NO LONGER LEARNED BY ITS OWN BUTTON (2026-10-21): the
-   learning runs for all of the user's work, by itself (no panel - the user, 2026-11-23). */
-function xpLearning(unit) {
-  return "";
-}
-
-async function loadExperience(full) {
-  let status;
-  try {
-    status = await api.get(xpScoped("/api/experience"));
-  } catch (err) {
-    $("#xp-units").innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  xpLoadDrafts();
-  experienceState.units = status.units || [];
-  if (!experienceState.units.some((u) => u.id === experienceState.unit)) {
-    experienceState.unit = (experienceState.units[0] || {}).id || null;
-  }
-  xpDrawUnits();
-  await xpLoadProjects();
-  await xpOpenUnit();
-}
-
 /* NO LEARNING PANEL (the user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需要用户设置的地方"): its status,
    Update now / Pause / Continue, the switch, the day's limits, what it learns from, what it has learned, what it
    spent and your examples are gone. Learning runs by itself every 12 hours (learning/service.py); what it spends
    is its class row in Settings > Usage. */
 
-/* The list of projects and tasks - not while a description in it is being
-   written: then once that is left. */
-/* CLEAR A PROJECT'S WORK (the user, 2026-10-31): asked in its row, with what
-   would go - each of its work folders, how many files and how much - all of
-   it moved to the Recycle Bin; the project and its records stay. */
-function xpClearAsk(unitId) {
-  const seen = (experienceState.clearSeen || {})[unitId];
-  const kb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
-  const what = !seen ? `<span class="muted">Looking at its work folders…</span>`
-    : seen.error ? `<span class="muted">${escapeHtml(seen.error)}</span>`
-    : !(seen.folders || []).length ? `<span class="muted">Its work folders are empty already.</span>`
-    : `<ul class="xp-clear-list">${seen.folders.map((one) => `<li><code>${escapeHtml(one.path)}</code>
-        <span class="muted">${escapeHtml(`${one.files} files, ${kb(one.bytes)}`)}</span></li>`).join("")}</ul>`;
-  const can = seen && !seen.error && !seen.busy && (seen.folders || []).length;
-  return `<div class="xp-unit-ask" role="alert">
-    <span>Clear this project's work? What its work made is moved to the Recycle Bin;
-    the project and its records stay, but its runs can no longer go back to their
-    versions. Your own folders are not touched.</span>
-    ${what}${seen && seen.busy ? `<span class="muted">${escapeHtml(seen.busy)}</span>` : ""}
-    ${can ? `<button type="button" class="small danger" data-xp-clear-yes="${escapeHtml(unitId)}">Clear</button>` : ""}
-    <button type="button" class="small secondary" data-xp-clear-no="${escapeHtml(unitId)}">Keep it</button>
-  </div>`;
-}
-
-async function xpClearPreview(unitId) {
-  experienceState.clearSeen = experienceState.clearSeen || {};
-  try {
-    experienceState.clearSeen[unitId] = await api.get(`/api/work/clear?unit=${encodeURIComponent(unitId)}`);
-  } catch (err) {
-    experienceState.clearSeen[unitId] = { error: err.message };
-  }
-  if (experienceState.clearing === unitId) xpDrawUnits();
-}
-
-async function xpClear(unitId) {
-  const said = await api.post("/api/work/clear", { unit: unitId });
-  if ((said.failed || []).length) toast(`${said.failed.length} could not be moved to the Recycle Bin`);
-  return said;
-}
-
-function xpDrawUnits() {
-  if (xpEditing("#xp-units")) { xpDefer("#xp-units", xpDrawUnits); return; }
-  // DELEGATED WORK AMONG THE REST, by when it last moved - work just handed
-  // over is at the top (its run counts, `units`) - marked as delegated.
-  const row = (unit) => `
-    <div class="xp-unit${unit.id === experienceState.unit ? " selected" : ""}${
-      unit.active ? " xp-unit-active" : ""}"
-      data-xp-row="${escapeHtml(unit.id)}"
-      title="${unit.active ? "At work now - found from what you are doing"
-        : "Learned from; not at work now"}">
-      ${experienceState.removing === unit.id ? `<div class="xp-unit-ask" role="alert">
-        Remove this project? It leaves this list, and its folders are no longer
-        read for learning. What was already learned from it stays.
-        <label class="xp-unit-also"><input type="checkbox" data-xp-remove-clear> Also clear
-          its work folders - what its work made, moved to the Recycle Bin</label>
-        <button type="button" class="small danger" data-xp-remove-yes="${escapeHtml(unit.id)}">Remove</button>
-        <button type="button" class="small secondary" data-xp-remove-no="${escapeHtml(unit.id)}">Keep it</button>
-      </div>` : experienceState.clearing === unit.id ? xpClearAsk(unit.id)
-      : `<button type="button" class="xp-unit-remove link" data-xp-remove="${
-        escapeHtml(unit.id)}" title="Remove this project from Work">Remove</button>
-        <button type="button" class="xp-unit-remove link" data-xp-clear="${
-        escapeHtml(unit.id)}" title="Move what its work made to the Recycle Bin - the project stays">Clear</button>`}
-      <div class="xp-unit-open" data-xp-unit="${escapeHtml(unit.id)}" role="button"
-        tabindex="0">
-        ${escapeHtml(xpName(unit.name))}
-        ${unit.delegated ? `<span class="muted xp-unit-delegated">delegated</span>` : ""}
-        ${unit.way ? `<span class="xp-way xp-way-${escapeHtml(unit.way)}">${
-          unit.way === "quick" ? "Quick" : "Thorough"}</span>` : ""}
-        ${(unit.names_before || []).length ? `<span class="muted xp-unit-was">earlier called ${
-          escapeHtml(unit.names_before.join("; "))}</span>` : ""}
-        <span class="xp-unit-run" data-xp-unit-run="${escapeHtml(unit.id)}">${xpUnitRunBadge(unit.id)}</span>
-        ${unit.kind === "new project" ? "" : `<span class="muted">${unit.stages} stages${unit.pending
-          ? ` · ${unit.pending} states not yet learned` : ""}</span>`}
-        ${unit.last_active ? `<span class="muted xp-unit-when">last active ${
-          escapeHtml(localStamp(unit.last_active))}</span>` : ""}
-        ${unit.kind === "directory" ? `<span class="xp-unit-folder muted">${unit.processed_until
-          ? `read to ${escapeHtml(localStamp(unit.processed_until))}`
-          : "not read yet"}</span>` : unit.workspace ? `<span class="xp-unit-folder muted" title="${escapeHtml(
-          unit.workspace)}">${escapeHtml(unit.workspace)}${unit.processed_until
-          ? ` · read to ${escapeHtml(localStamp(unit.processed_until))}`
-          : " · not read yet"}${unit.workspace_origin === "detected" ? " (found)" : ""}</span>
-          <span class="xp-unit-folder-edit" data-xp-folder-unit="${escapeHtml(unit.id)}"
-            role="button" tabindex="0">change</span>` : ""}
-      </div>
-      ${xpAbout(unit, "row")}
-      ${unit.kind === "directory" ? xpFolderList(unit.id, unit.paths || [unit.workspace]) : ""}
-      ${xpLearning(unit)}
-    </div>`;
-  xpPut($("#xp-units"), experienceState.units.map(row).join("")
-    || `<p class="muted">Nothing shown in the overview yet.</p>`);
-}
 
 /* THE RUNS GOING NOW, AND HOW - asked every few seconds, whichever tab is
    open: each project in the list says whether its run is going, paused or
@@ -777,7 +596,6 @@ async function watchWorkGoing() {
   try {
     if (!document.hidden) {
       const { going } = await api.get("/api/work/going");
-      const before = workGoing.byUnit;
       workGoing.byUnit = {};
       let mine = 0;
       let debug = 0;
@@ -787,40 +605,6 @@ async function watchWorkGoing() {
           if (one.debug) debug += 1; else mine += 1;
         }
       });
-      // A TO-DO'S WORK, TRACKED: where each version stands, as it moves;
-      // one that ended - asked again, to say how.
-      const tracked = new Set(ovTodos.concat(ovAssigned).flatMap((one) => ovTodoVersions(one)
-        .map((version) => version.unit).filter(Boolean)));
-      // WORK ASSIGNED ELSEWHERE (the user, 2026-11-02: "我刚刚delegate了一个
-      // work, 为什么没有出现在Work assigned里"): a work going that neither list
-      // knows - delegated from the browser's box, Explorer, the selection's
-      // icon - and the lists are asked again, once for each such work.
-      const unknown = DELEGATE_SOLO ? [] : Object.keys(workGoing.byUnit)   // the box lists none
-        .filter((unit) => !tracked.has(unit) && !ovUnitsAskedFor.has(unit));
-      unknown.forEach((unit) => ovUnitsAskedFor.add(unit));
-      if (typeof delegateFolderCheck === "function" && $("#delegate") && $("#delegate").open) {
-        delegateFolderCheck();
-      }
-      // WORK'S LINE OF THE GOING RUN, as it is now - paused, resumed or
-      // stopped from the to-do, say; one that ended, the panel asked again.
-      const titled = experienceState.titleGoing;
-      const unitNow = experienceState.unit && workGoing.byUnit[experienceState.unit.id];
-      const wasStarting = experienceState.unit
-        && ((before || {})[experienceState.unit.id] || {}).state === "starting";
-      if (titled && typeof xpDrawTitleRun === "function") {
-        if (workGoing.byUnit[titled.unit_id]) xpDrawTitleRun(titled);
-        else if (activeTab === "experience") xpLoadRuns();
-      } else if (typeof xpDrawTitleRun === "function") {
-        // Being started: said as it goes; started, the panel asked again.
-        if (unitNow && unitNow.state === "starting") xpDrawTitleRun(null);
-        else if (wasStarting && activeTab === "experience") xpLoadRuns();
-      }
-      if (unknown.length || (!ovAssignedLoaded && !DELEGATE_SOLO)  // not come yet: asked again
-          || Object.keys(before).some((unit) => tracked.has(unit) && !workGoing.byUnit[unit])) {
-        loadTodos();
-      } else if (typeof ovPlaceTodos === "function") {
-        ovPlaceTodos();
-      }
       $$("[data-xp-unit-run]").forEach((span) => {
         const html = xpUnitRunBadge(span.dataset.xpUnitRun);
         if (span._xpHtml !== xpShows(html)) {
@@ -828,11 +612,6 @@ async function watchWorkGoing() {
           span._xpHtml = xpShows(html);
         }
       });
-      // Where it asks now (the user, 2026-11-06): on its row, its item opened.
-      // (The user's own on the Overview tab's badge - that tab gone in v4-light; the new Overview, 2026-12-03, is
-      // the time together, not the works: their own wait on their cards in the side panel.)
-      await ovReadAsks(going || []);
-      if (typeof ovPlaceTodos === "function") ovPlaceTodos();
       setTabWaiting("xdebug", debug);
     }
   } catch (err) {
@@ -842,58 +621,6 @@ async function watchWorkGoing() {
 }
 setTimeout(watchWorkGoing, 1000);
 
-/* THE CHOSEN PIECE OF WORK, drawn: its tree, and the agents' work on it.
-   Choosing another redraws only this - the list is already there. */
-async function xpOpenUnit(force = false) {
-  $$("#xp-units .xp-unit").forEach((row) => row.classList.toggle("selected",
-    (row.querySelector("[data-xp-unit]") || {}).dataset?.xpUnit === experienceState.unit));
-  if (experienceState.unit) await xpLoadGraph(experienceState.unit, force);
-  await xpLoadRuns(force);
-}
-
-/* THE USER'S OWN PROJECTS: folders they choose, processed when they ask -
-   Process the first time, Update after that, which reads only what changed
-   since the last time. */
-async function xpLoadProjects() {
-  let projects = [];
-  try {
-    projects = (await api.get("/api/experience/projects")).projects || [];
-  } catch (err) {
-    $("#xp-projects").innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  const when = (value) => localStamp(value);
-  xpPut($("#xp-projects"), projects.map((p) => {
-    const going = p.progress || {};
-    return `<div class="xp-project" data-xp-project="${escapeHtml(p.id)}">
-      <div class="xp-project-name"><strong>${escapeHtml(xpName(p.name))}</strong>
-        <span class="muted">${p.stages} stages</span></div>
-      ${p.description ? `<div class="xp-about"><span class="xp-about-label">Your
-        description</span> <span class="xp-about-words">${escapeHtml(p.description)}</span></div>`
-        : ""}
-      <div class="xp-project-folders">${xpFolderList(p.id, p.paths)}</div>
-      <div class="muted">${p.processed_until ? `Read up to ${escapeHtml(
-        when(p.processed_until))}` : "Not read yet"} - learned from its row above.</div>
-      <div class="xp-project-actions">
-        <button type="button" class="small secondary" data-xp-project-remove="${escapeHtml(p.id)}">Remove</button>
-      </div>
-    </div>`;
-  }).join("") || `<p class="muted">None yet.</p>`);
-  experienceState.projects = projects;
-}
-
-/* A NEW PROJECT: its title, what it is for, and its folders - one or more,
-   each chosen in the machine's own folder dialog, listed with × to take it
-   out again before it is made. */
-const xpNew = { paths: [] };
-
-function xpNewPaths() {
-  $("#xp-new-paths").innerHTML = xpNew.paths.length ? xpNew.paths.map((f, i) =>
-    `<li class="xp-folder"><code title="${escapeHtml(f)}">${escapeHtml(f)}</code>
-      <button type="button" class="xp-folder-x" data-xp-new-drop="${i}"
-        title="Take this folder out" aria-label="Take ${escapeHtml(f)} out">×</button></li>`).join("")
-    : `<li class="muted">no folder chosen</li>`;
-}
 
 /* A folder, from the machine's own dialog - or typed, where there is none. */
 async function xpChooseFolder(title) {
@@ -909,249 +636,6 @@ async function xpChooseFolder(title) {
   }
 }
 
-document.addEventListener("click", async (event) => {
-  const id = event.target.id;
-  if (id === "xp-plus") {
-    $("#xp-new").hidden = !$("#xp-new").hidden;
-    return;
-  }
-  if (id === "xp-new-cancel") {
-    $("#xp-new").hidden = true;
-    return;
-  }
-  if (id === "xp-new-choose") {
-    const path = await xpChooseFolder("A folder of the project");
-    if (path && !xpNew.paths.includes(path)) xpNew.paths.push(path);
-    xpNewPaths();
-    return;
-  }
-  const dropAt = event.target.closest && event.target.closest("[data-xp-new-drop]");
-  if (dropAt) {
-    xpNew.paths.splice(Number(dropAt.dataset.xpNewDrop), 1);
-    xpNewPaths();
-    return;
-  }
-  if (id !== "xp-new-create") return;
-  const name = ($("#xp-new-title").value || "").trim();
-  const description = ($("#xp-new-description").value || "").trim();
-  if (!name) { toast("Give it a title."); return; }
-  if (!xpNew.paths.length) { toast("Add at least one folder."); return; }
-  try {
-    const said = await api.post("/api/experience/projects",
-      { action: "create", name, description, paths: [...xpNew.paths] });
-    if (said.error) { toast(said.error); return; }
-    $("#xp-new-title").value = "";
-    $("#xp-new-description").value = "";
-    xpNew.paths = [];
-    xpNewPaths();
-    $("#xp-new").hidden = true;
-    experienceState.unit = (said.project || {}).unit_id || experienceState.unit;
-    await loadExperience(false);
-  } catch (err) {
-    toast(err.message);
-  }
-});
-
-/* THE MOST LATELY ACTIVE FIRST - the order is the server's (units()). */
-
-/* A project's folders as they are now - from its row, or the projects. */
-function xpPathsOf(unit) {
-  const row = (experienceState.units || []).find((u) => u.id === unit) || {};
-  const made = (experienceState.projects || []).find((p) => p.id === unit) || {};
-  return [...(row.paths || made.paths || [])];
-}
-
-async function xpSetPaths(unit, paths) {
-  try {
-    const out = await api.post("/api/experience/projects", { action: "set", unit, paths });
-    if (out.error) toast(out.error);
-  } catch (err) {
-    toast(err.message);
-  }
-  await loadExperience(false);
-}
-
-document.addEventListener("click", async (event) => {
-  const addAt = event.target.closest("[data-xp-folder-add]");
-  const xAt = event.target.closest("[data-xp-folder-remove]");
-  const yesAt = event.target.closest("[data-xp-folder-yes]");
-  const noAt = event.target.closest("[data-xp-folder-no]");
-  if (addAt || xAt || yesAt || noAt) {
-    // Inside a row of the list: the row itself is not chosen by it.
-    event.stopPropagation();
-  }
-  if (addAt) {
-    const unit = addAt.dataset.xpFolderAdd;
-    const path = await xpChooseFolder("Another folder of the project");
-    const now = xpPathsOf(unit);
-    if (path && !now.includes(path)) await xpSetPaths(unit, [...now, path]);
-    return;
-  }
-  if (xAt || noAt) {
-    // Asked in place first: the × turns into the question.
-    experienceState.folderAsk = xAt ? { unit: xAt.dataset.xpFolderRemove,
-                                        path: xAt.dataset.xpFolderPath } : null;
-    xpDrawUnits();
-    await xpLoadProjects();
-    return;
-  }
-  if (yesAt) {
-    const unit = yesAt.dataset.xpFolderYes;
-    experienceState.folderAsk = null;
-    await xpSetPaths(unit, xpPathsOf(unit).filter((one) => one !== yesAt.dataset.xpFolderPath));
-    return;
-  }
-  const aboutEditAt = event.target.closest("[data-xp-about-edit]");
-  const aboutSaveAt = event.target.closest("[data-xp-about-save]");
-  const aboutCancelAt = event.target.closest("[data-xp-about-cancel]");
-  if (aboutEditAt || aboutSaveAt || aboutCancelAt) {
-    event.stopPropagation();
-    if (aboutEditAt) {
-      const unit = aboutEditAt.dataset.xpAboutEdit;
-      experienceState.aboutEditing = { unit, where: aboutEditAt.dataset.xpAboutWhere };
-      xpRedrawAbout();
-      const box = $(`[data-xp-about-box="${CSS.escape(unit)}"] textarea`);
-      if (box) {
-        box.focus({ preventScroll: true });
-        box.setSelectionRange(box.value.length, box.value.length);
-      }
-      return;
-    }
-    const unit = (aboutSaveAt || aboutCancelAt).dataset[aboutSaveAt ? "xpAboutSave" : "xpAboutCancel"];
-    const box = $(`[data-xp-about-text="${CSS.escape(unit)}"]`);
-    const description = box ? box.value : "";
-    experienceState.aboutEditing = null;
-    if (aboutSaveAt) {
-      try {
-        const out = await api.post("/api/experience/projects",
-          { action: "update", unit, description });
-        if (out.error) toast(out.error);
-      } catch (err) {
-        toast(err.message);
-      }
-      await loadExperience(false);
-    } else {
-      xpRedrawAbout();
-    }
-    return;
-  }
-  const removeAt = event.target.closest("[data-xp-project-remove]");
-  if (removeAt) {
-    const out = await api.post("/api/experience/projects",
-      { action: "remove", unit: removeAt.dataset.xpProjectRemove });
-    if (out.error) toast(out.error);
-    await xpLoadProjects();
-    await loadExperience(false);
-  }
-});
-
-// What is typed in a description is kept as it is typed: a redraw of the
-// list does not lose it.
-document.addEventListener("input", (event) => {
-  const box = event.target.closest && event.target.closest("[data-xp-about-text]");
-  if (box && experienceState.aboutEditing) experienceState.aboutEditing.text = box.value;
-});
-
-/* Both places a description is shown, drawn again. */
-function xpRedrawAbout() {
-  xpDrawUnits();
-  xpDrawUnitAbout();
-}
-
-/* The opened project's description, at its top - not while it is being
-   written. */
-function xpDrawUnitAbout() {
-  const box = $("#xp-unit-about");
-  if (!box) return;
-  if (xpEditing("#xp-unit-about")) { xpDefer("#xp-unit-about", xpDrawUnitAbout); return; }
-  const unit = (experienceState.units || []).find((u) => u.id === experienceState.unit);
-  xpPut(box, unit ? xpAbout(unit, "top") : "");
-}
-
-
-/* WHERE EACH STAGE SITS: one column right of everything it depends on - the
-   stages its edges point at, and the attempt before it in its card - so the
-   picture shows dependency and nothing else. Not time: placed by when they
-   happened, a week with no work drew a long edge and a busy afternoon a
-   pile of dots on top of each other. Columns are evenly spaced. */
-function xpColumns(stages, edges) {
-  const needs = new Map(stages.map((s) => [s.id, []]));
-  const lastIn = new Map();
-  stages.forEach((s) => {
-    const card = s.card_id || "";
-    if (lastIn.has(card)) needs.get(s.id).push(lastIn.get(card));
-    lastIn.set(card, s.id);
-  });
-  (edges || []).forEach((e) => {
-    if (needs.has(e.source) && needs.has(e.target) && e.source !== e.target) {
-      needs.get(e.source).push(e.target);
-    }
-  });
-  const column = new Map();
-  const placing = new Set();
-  const place = (id) => {
-    if (column.has(id)) return column.get(id);
-    if (placing.has(id)) return 0;          // a loop: never drawn twice
-    placing.add(id);
-    const before = needs.get(id).map(place);
-    placing.delete(id);
-    const at = before.length ? Math.max(...before) + 1 : 0;
-    column.set(id, at);
-    return at;
-  };
-  stages.forEach((s) => place(s.id));
-  return column;
-}
-
-/* THE ROWS ARE THE CARDS: the root, then each card after the one it is a
-   piece of, indented by how deep it sits. A stage - an attempt - is drawn in
-   its card's row; one written before there were cards, in the root's. */
-function xpRows(graph) {
-  const cards = graph.cards || [];
-  if (!cards.length) return { rows: [{ id: "", title: "", depth: 0 }], rowOf: () => 0 };
-  const at = new Map(cards.map((c, i) => [c.id, i]));
-  return { rows: cards, rowOf: (s) => (at.has(s.card_id) ? at.get(s.card_id) : 0) };
-}
-
-const XP_CARD_MARK = { done: "✓ ", set_aside: "⤳ ", open: "○ ", working: "" };
-
-/* WHERE A TREE IS DRAWN: one piece of work, all of them, and the agents' own
-   work on one - each with the box its card opens in and what is chosen. */
-const XP_VIEWS = {
-  unit: { graphs: () => [experienceState.graph || {}], box: "#xp-stage",
-          frame: "#xp-graph", stage: "stage", card: "card" },
-  work: { graphs: () => [experienceState.workTree || {}], box: "#xp-work-stage",
-          frame: "#xp-work-tree", stage: "workStage", card: "workCard", work: true },
-};
-
-function xpCardLabel(card, x, y, where, chars) {
-  if (!card.id) return "";
-  const pad = "  ".repeat(card.depth || 0);
-  const chosen = experienceState[XP_VIEWS[where].card];
-  return `<text x="${x}" y="${y}" xml:space="preserve" class="xp-card-row xp-card-${
-    escapeHtml(card.status || "open")}${card.depth ? "" : " xp-card-root"}${
-    chosen === card.id ? " selected" : ""}" data-xp-card="${escapeHtml(card.id)}"
-    data-xp-where="${where}">${escapeHtml(pad + (XP_CARD_MARK[card.status] || "")
-      // The root is the project or task itself: its name alone.
-      + (card.depth ? card.title || card.statement || ""
-        : xpName(card.title || card.statement || "")).slice(0, chars - pad.length))}<title>${
-    escapeHtml(`${card.level}: ${card.statement || card.title}`)}</title></text>`;
-}
-
-
-function xpDot(stage, cx, cy, r, where) {
-  const verdict = (stage.evaluation || {}).verdict || "";
-  const chosen = experienceState[XP_VIEWS[where].stage];
-  return `<g class="xp-dot${chosen === stage.id ? " selected" : ""}"
-    data-xp-stage="${escapeHtml(stage.id)}" data-xp-where="${where}"
-    tabindex="0" role="button">
-    <circle cx="${cx.toFixed(1)}" cy="${cy}" r="${r}"
-      fill="${XP_KIND_COLOUR[stage.kind] || "#888"}"/>
-    ${verdict && r >= 7 ? `<text x="${cx.toFixed(1)}" y="${cy + 3}"
-      class="xp-verdict">${verdict.startsWith("rej") ? "✗"
-        : verdict.startsWith("acc") || verdict === "pass" ? "✓" : "~"}</text>` : ""}
-    <title>${escapeHtml(`${stage.kind}: ${stage.summary}`)}</title></g>`;
-}
 
 /* AN ARROWHEAD OF ITS OWN for each drawing. One id shared by every drawing
    on the page meant every arrow used the first drawing's head - and where
@@ -1167,167 +651,9 @@ function xpMarkerId(base) {
    new number, so the same picture drawn again never read as the same - and
    every "nothing changed, leave it" check redrew it anyway, taking the
    reader's selection and scroll with it. */
-const XP_MARKER_NUMBER = /\b((?:xp-head|sb-arrow|sb-tt-arrow)-)\d+/g;
+const XP_MARKER_NUMBER = /\b((?:sb-arrow|sb-tt-arrow)-)\d+/g;
 function xpShows(html) {
   return String(html).replace(XP_MARKER_NUMBER, "$1");
-}
-
-/* A DIRECTED EDGE: from the stage depended on to the stage that depends on
-   it - the way the work went - stopping short of the dot so the arrowhead
-   shows. */
-function xpArrow(x1, y1, x2, y2, r, kind, head = "xp-head") {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const length = Math.hypot(dx, dy) || 1;
-  const end = Math.max(0, length - r - 2);
-  return `<line x1="${x1.toFixed(1)}" y1="${y1}" x2="${(x1 + dx * end / length)
-    .toFixed(1)}" y2="${(y1 + dy * end / length).toFixed(1)}"
-    class="xp-edge xp-edge-${escapeHtml(kind || "")}" marker-end="url(#${head})">
-    <title>${escapeHtml(kind || "")}</title></line>`;
-}
-
-function xpHead(id) {
-  return `<defs><marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4"
-  markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z"
-  class="xp-head"/></marker></defs>`;
-}
-
-function xpKey() {
-  return `<p class="sb-key">${Object.entries(XP_KIND_COLOUR).map(([kind, colour]) =>
-    `<span><svg width="11" height="11"><circle cx="5.5" cy="5.5" r="5"
-      fill="${colour}"/></svg> ${kind}</span>`).join("")}</p>`;
-}
-
-/* -- one piece of work ---------------------------------------------------- */
-async function xpLoadGraph(unitId, chosen = false) {
-  // CHOSEN BY THE USER: the panel is switched at once - the project's name,
-  // and a wheel turning while its picture is read - not left on the last
-  // one until it comes. And only the latest asked is drawn: a slow answer
-  // for a project clicked past is dropped.
-  const asked = (experienceState.graphAsked || 0) + 1;
-  experienceState.graphAsked = asked;
-  if (chosen) {
-    const unit = experienceState.units.find((one) => one.id === unitId);
-    if (unit) $("#xp-graph-title").textContent = xpName(unit.name);
-  }
-  let graph;
-  try {
-    graph = await api.get(
-      xpScoped(`/api/experience/graph?unit=${encodeURIComponent(unitId)}`));
-  } catch (err) {
-    return;
-  }
-  if (asked !== experienceState.graphAsked || unitId !== experienceState.unit) return;
-  experienceState.graph = graph;
-  // A project or a task is headed by its name, nothing more.
-  $("#xp-graph-title").textContent = xpName(graph.unit.name);
-  xpDrawUnitAbout();
-  // WHAT WAS LEARNED OF THE USER'S OWN WORK IS NOT DRAWN (2026-10-18): it
-  // is kept, and the agents use it; the panel shows the agent's own Work
-  // on the project (#xp-work). The project's record is still read, for its
-  // name, what it is about and its folders.
-}
-
-/* One row per card, a dot per stage - an attempt at that card - coloured by
-   its kind in the column its dependencies put it in, and a line from each
-   stage to what it depends on. */
-function xpGraphSvg(graph, where = "unit") {
-  const stages = graph.stages || [];
-  if (!stages.length) {
-    return `<p class="muted">Nothing learned of this yet - Start learning
-      it in Projects.</p>`;
-  }
-  const { rows, rowOf } = xpRows(graph);
-  const column = xpColumns(stages, graph.edges);
-  const left = 260;
-  const gap = 44;
-  const width = Math.max(700, left + 40 + Math.max(0, ...column.values()) * gap);
-  const step = 30;
-  const height = rows.length * step + 30;
-  const x = (s) => left + 12 + (column.get(s.id) || 0) * gap;
-  const y = (s) => 20 + rowOf(s) * step;
-  const at = new Map(stages.map((s) => [s.id, s]));
-  const head = xpMarkerId("xp-head");
-  const lines = (graph.edges || []).map((e) => {
-    const a = at.get(e.source); const b = at.get(e.target);
-    if (!a || !b) return "";
-    return xpArrow(x(b), y(b), x(a), y(a), 8, e.kind, head);
-  }).join("");
-  const labels = rows.map((card, i) => xpCardLabel(card, 6, 24 + i * step,
-    where, 38)).join("");
-  const dots = stages.map((s) => xpDot(s, x(s), y(s), 8, where)).join("");
-  return `${xpKey()}<div class="xp-frame"><svg width="${width}" height="${height}">${
-    xpHead(head)}${lines}${labels}${dots}</svg></div>`;
-}
-
-/* WHAT THE STAGE SAYS ABOUT THE WORK: what it was for, what was done, what
-   it was judged by, how it came out - and where everything it made and used
-   is, each with what it is a good reference for. */
-/* A STAGE'S TEXT, ITS REFERENCES POINTED AT: escaped, and each "[r2]" in
-   it a link to that reference in the stage's list. */
-function xpCite(text) {
-  return escapeHtml(String(text || "")).replace(/\[(r\d+)\]/g,
-    (_whole, id) => `<a href="#" class="xp-cite" data-xp-cite="${id}">[${id}]</a>`);
-}
-
-function xpStageWork(work, stage) {
-  const FROM = { user: "you", stage: "an earlier stage", material: "material",
-                 workspace: "the folder" };
-  const decided = work.decision || {};
-  const output = work.output || {};
-  const made = (stage || {}).deliverable || {};
-  const refs = xpRefList(work.references || []);
-  const named = (id) => {
-    const found = [experienceState.graph || {}, experienceState.workTree || {},
-      ...Object.values(experienceState.xdTrees || {})]
-      .flatMap((g) => g.stages || []).find((s) => s.id === id);
-    return found ? found.summary : "";
-  };
-  return [
-    (work.input || []).length ? `<p><strong>Input</strong> - what the decision
-      was based on:</p><ul class="xp-work-list">${work.input.map((one) => `<li>
-        ${one.from ? `<span class="xp-ref-kind">${escapeHtml(FROM[one.from]
-          || one.from)}</span> ` : ""}${xpCite(one.what || "")}${one.ref
-          && !String(one.what || "").includes(`[${one.ref}]`)
-          ? ` <a href="#" class="xp-cite" data-xp-cite="${escapeHtml(one.ref)}">[${
-            escapeHtml(one.ref)}]</a>` : ""}
-        ${one.stage && named(one.stage) ? `<div class="muted">From: ${
-          escapeHtml(named(one.stage).slice(0, 160))}</div>` : ""}
-        ${one.location || one.material || (one.copies && Object.keys(one.copies).length)
-          ? `<ul class="xp-work-list xp-refs xp-input-ref">${xpRefList([{ ...one,
-              what: "", location: one.location || "", event: one.material || "" }])}</ul>`
-          : ""}</li>`).join("")}</ul>` : "",
-    decided.chose ? `<div class="xp-decision"><p><strong>Decision</strong>
-      <span class="xp-by xp-by-${escapeHtml(decided.by || "unknown")}">${
-        decided.by === "user" ? "made by you" : decided.by === "agent"
-          ? "made by the agent" : "who decided is not recorded"}</span></p>
-      <p>${xpCite(decided.about || "")}</p>
-      ${(decided.options || []).length ? `<div class="muted">Options: ${
-        decided.options.map(xpCite).join("; ")}</div>` : ""}
-      <div>Chose: ${xpCite(decided.chose)}</div>
-      ${decided.why ? `<div class="muted">Why: ${xpCite(decided.why)}</div>` : ""}
-      ${decided.rejected ? `<div class="muted">Turned down: ${
-        xpCite(decided.rejected)}</div>` : ""}</div>` : "",
-    output.what || (output.specification || []).length || output.design
-      || (output.rationale || {}).why || made.excerpt || (made.references || []).length
-      ? `<p><strong>Output</strong>${output.what ? `: ${xpCite(output.what)}` : ""}</p>
-      ${(output.specification || []).length ? `<p class="xp-sub">Specification -
-        what it had to satisfy:</p><ul class="xp-work-list">${output.specification
-          .map((one) => `<li>${xpCite(one.requirement || "")}
-            <div class="muted">${xpCite(one.source || "")}</div></li>`).join("")}</ul>`
-        : ""}
-      ${output.design ? `<p class="xp-sub">Design:</p><p>${
-        xpCite(output.design)}</p>` : ""}
-      ${(output.rationale || {}).why ? `<p class="xp-sub">Rationale <span class="xp-by">${
-        output.rationale.from === "user" ? "your words" : "inferred"}</span></p><p>${
-        xpCite(output.rationale.why)}</p>` : ""}
-      ${made.excerpt || (made.references || []).length ? `<p class="xp-sub">Example${
-        made.type ? ` (${escapeHtml(made.type)})` : ""}: ${escapeHtml(made.excerpt || "")}</p>
-        ${(made.references || []).length ? `<ul class="xp-work-list xp-refs">${
-          xpRefList(made.references)}</ul>` : ""}` : ""}` : "",
-    refs ? `<p><strong>References:</strong></p>
-      <ul class="xp-work-list xp-refs">${refs}</ul>` : "",
-  ].join("");
 }
 
 /* References as a list: each with whether it can be opened, and the copies
@@ -1364,38 +690,7 @@ function xpRefList(references) {
     </li>`).join("");
 }
 
-/* WHAT THE STAGE SHOWS ABOUT THE USER: the natures written from it - how
-   they judge a result, what they prefer - each with the pattern it was
-   grouped into. */
-function xpStageNatures(stage) {
-  const natures = stage.natures || [];
-  if (!natures.length) {
-    return `<p class="muted xp-stage-natures">${(stage.notes || {}).natured
-      ? "Read for what it shows about you: nothing new."
-      : "Not yet read for what it shows about you."}</p>`;
-  }
-  // Grouped by what each is about: how you judge, what you want made,
-  // the rest of how you work, who you are.
-  const ASPECTS = [["evaluation", "How you evaluate"], ["output", "What output you want"],
-                   ["", "Written before natures were only these two"]];
-  const known = new Set(ASPECTS.map(([key]) => key));
-  const groups = ASPECTS.map(([key, name]) => [name, natures.filter((n) =>
-    (known.has(n.aspect || "") ? n.aspect || "" : "") === key)]).filter(([, list]) => list.length);
-  return `<div class="xp-stage-natures"><p><strong>What it shows about you
-    (${natures.length}):</strong> <span class="muted">click one for the whole of it</span></p>${
-      groups.map(([name, list]) => `<p class="muted">${
-      escapeHtml(name)}</p><ul class="xp-work-list">${list.map((n) => `<li>
-      <span class="xp-nature-open" data-xp-nature="${escapeHtml(n.id)}" role="button"
-        tabindex="0">${n.kind && n.kind !== "work" ? `<span class="xp-ref-kind">${
-        escapeHtml(n.kind)}</span> ` : ""}${escapeHtml(n.title)}</span>
-      <div class="xp-nature-detail" data-xp-nature-detail="${escapeHtml(n.id)}" hidden></div>
-      ${(n.example || {}).what ? `<div class="xp-nature-example">For example: ${
-        escapeHtml(n.example.what)}${(n.example.references || []).filter((r) => r.location)
-          .map((r) => ` <code>${escapeHtml(r.location)}</code>`).join("")}</div>` : ""}
-      ${n.pattern ? `<div class="muted">In the pattern: ${escapeHtml(n.pattern)}</div>`
-        : `<div class="muted">Not yet grouped into a pattern.</div>`}</li>`).join("")}
-    </ul>`).join("")}</div>`;
-}
+/* (xpStageNatures - what a stage showed of the user, on a card no page opens now - went, 2026-12-16: "删".) */
 
 /* EVERY CASE A NATURE WAS SEEN IN, newest first: what was done, in which
    project and task, when, the user's own words in it, quoted, what came of
@@ -1465,8 +760,8 @@ function xpNatureHistory(n) {
 
 /* A NATURE, OPENED where it is listed: what it says, the case it was seen
    in and where that can be opened, the pattern and principle it is grouped
-   into - each with when it was last active - and every lesson it is
-   attached to, any of them opened from here. */
+   into - each with when it was last active. (The lessons it is attached to, shown only in the Experience tab
+   that is gone, went, 2026-12-16: "删".) */
 async function xpOpenNature(id, at) {
   const box = at.parentElement.querySelector(`[data-xp-nature-detail="${CSS.escape(id)}"]`);
   if (!box) return;
@@ -1483,9 +778,6 @@ async function xpOpenNature(id, at) {
   const ex = n.example || {};
   const when = (value) => (value ? localStamp(value, "date") : "not seen yet");
   const examples = n.examples || [];
-  // The lessons open in the Experience tab's own card; elsewhere - the
-  // overview - the examples already say what each was.
-  const inExperience = Boolean(at.closest("#experience"));
   box.innerHTML = `
     ${n.summary ? `<p>${escapeHtml(n.summary)}</p>` : ""}
     ${examples.length ? xpNatureExamples(n)
@@ -1500,207 +792,14 @@ async function xpOpenNature(id, at) {
     ${(n.principle || {}).id ? `<p><strong>Under the principle:</strong> ${escapeHtml(
       n.principle.statement || "(not yet named)")} <span class="muted">· last active ${
       escapeHtml(when(n.principle.last_active))}</span></p>` : ""}
-    ${inExperience ? `<p><strong>Lessons it is attached to (${(n.lessons || []).length}):</strong></p>
-    <ul class="xp-work-list">${(n.lessons || []).map((s) => `<li><a href="#"
-      data-xp-stage="${escapeHtml(s.id)}" data-xp-where="unit">${escapeHtml(s.kind)}</a>
-      ${escapeHtml(localStamp(s.began, "date"))} - ${escapeHtml(
-        String(s.summary || "").slice(0, 160))}</li>`).join("")}</ul>` : ""}
     <details><summary class="muted">The whole record</summary>
       <pre class="record-body">${escapeHtml(n.body || "")}</pre>
       <p class="muted">${escapeHtml(n.source || "")}${n.written_by
         ? ` · written with ${escapeHtml(n.written_by)}` : ""}</p></details>`;
 }
 
-/* A CARD: what is true when it is done, how it is judged, why the card
-   above needs it - and its attempts, in order, each opening its stage. */
-function xpShowCard(cardId, where) {
-  const view = XP_VIEWS[where];
-  const graphs = view.graphs();
-  let card = null;
-  let graph = null;
-  graphs.forEach((g) => {
-    const found = (g.cards || []).find((c) => c.id === cardId);
-    if (found) { card = found; graph = g; }
-  });
-  const box = $(view.box);
-  if (!card) { box.innerHTML = ""; return; }
-  experienceState[view.card] = cardId;
-  experienceState[view.stage] = null;
-  const cards = graph.cards || [];
-  const parent = cards.find((c) => c.id === card.parent_id);
-  const under = cards.filter((c) => c.parent_id === card.id);
-  const attempts = (graph.stages || []).filter((s) => s.card_id === card.id
-    || (!card.depth && !cards.some((c) => c.id === s.card_id)));
-  const replaced = cards.find((c) => c.id === card.replaced_by);
-  const checked = card.checked_by || {};
-  const STATUS = { open: "not started", working: "under way", done: "done",
-                   set_aside: "set aside" };
-  box.innerHTML = `<div class="xp-stage-card xp-card-card">
-    <h3>${escapeHtml(card.level)}${card.type ? ` · ${escapeHtml(card.type)}` : ""} · ${
-      escapeHtml(STATUS[card.status] || card.status)}${
-      where === "all" ? ` · ${escapeHtml(graph.unit.name)}` : ""}</h3>
-    <p><strong>${escapeHtml(card.title || "")}</strong></p>
-    ${card.statement ? `<p><strong>Done means:</strong> ${xpCite(card.statement)}</p>` : ""}
-    ${parent ? `<p class="muted">A piece of: <a href="#" data-xp-card="${
-      escapeHtml(parent.id)}" data-xp-where="${where}">${escapeHtml(parent.title
-      || parent.statement || "")}</a></p>` : ""}
-    ${(card.why || {}).why ? `<p><strong>Why it is needed${card.why.from === "user"
-      ? " (your words)" : " (inferred)"}:</strong> ${xpCite(card.why.why)}</p>` : ""}
-    ${(card.specification || []).length ? `<p><strong>What you required:</strong></p>
-      <ul class="xp-work-list">${card.specification.map((one) => `<li>${
-        xpCite(one.requirement || "")}<div class="muted">${xpCite(one.source || "")}</div></li>`)
-        .join("")}</ul>` : ""}
-    ${(checked.criteria || []).length ? `<p><strong>What it must meet</strong>
-      <span class="muted">- written by the reviewer, from your work</span></p>
-      <ul class="xp-work-list">${checked.criteria.map((one) => `<li>${escapeHtml(one.text)}
-        <div class="muted">backed by ${escapeHtml(one.backed_by || "own judgement")}${
-        (one.because || []).length ? ` · ${one.because.map(escapeHtml).join(", ")}` : ""}</div></li>`)
-        .join("")}</ul>
-      ${checked.approach ? `<p><strong>How to go about it:</strong> ${
-        escapeHtml(checked.approach)}</p>` : ""}`
-      : checked.by ? `<p><strong>Checked by ${escapeHtml(
-      { test: "a test", user: "you", agent: "an agent" }[checked.by] || checked.by)}:</strong> ${
-      xpCite(checked.what || "")}</p>` : ""}
-    ${card.status_why ? `<p class="muted">${escapeHtml(STATUS[card.status] || card.status)}: ${
-      escapeHtml(card.status_why)}${replaced ? ` - replaced by <a href="#" data-xp-card="${
-      escapeHtml(replaced.id)}" data-xp-where="${where}">${escapeHtml(replaced.title)}</a>`
-      : ""}</p>` : ""}
-    ${under.length ? `<p><strong>Its pieces (${under.length}):</strong></p>
-      <ul class="xp-work-list">${under.map((c) => `<li><a href="#" data-xp-card="${
-        escapeHtml(c.id)}" data-xp-where="${where}">${escapeHtml(c.title || c.statement)}</a>
-        <span class="muted">${escapeHtml(STATUS[c.status] || c.status)}</span></li>`).join("")}</ul>` : ""}
-    <p><strong>Attempts (${attempts.length}):</strong></p>
-    ${attempts.length ? `<ol class="xp-work-list">${attempts.map((s) => `<li>
-      <a href="#" data-xp-stage="${escapeHtml(s.id)}" data-xp-where="${where}"><span
-        style="color:${XP_KIND_COLOUR[s.kind] || "inherit"}">${escapeHtml(s.kind)}</span>${
-        (s.evaluation || {}).verdict ? ` (${escapeHtml(s.evaluation.verdict)})` : ""}</a>
-      - ${escapeHtml(String(s.summary || "").slice(0, 220))}</li>`).join("")}</ol>`
-      : `<p class="muted">None yet.</p>`}
-    ${(card.refs || []).length ? `<p><strong>References</strong></p>
-      <ul class="xp-refs">${xpRefList(card.refs)}</ul>` : ""}
-    ${xpWriter(card.written_by) ? `<p class="muted">written by ${
-      escapeHtml(xpWriter(card.written_by))}</p>` : ""}
-  </div>`;
-  const frame = view.frame;
-  $$(`${frame} [data-xp-card]`).forEach((g) =>
-    g.classList.toggle("selected", g.dataset.xpCard === cardId));
-  $$(`${frame} [data-xp-stage]`).forEach((g) => g.classList.remove("selected"));
-}
-
-/* WHAT A STAGE IS FOUND BY - worked out by code when it was written: its
-   strongest words, and the places it worked. What a reviewer looking for
-   past work like the step in hand matches it on. */
-function xpFoundBy(stage) {
-  const found = stage.found_by || {};
-  const words = found.words || [];
-  const places = found.places || [];
-  if (!words.length && !places.length) return "";
-  return `<p class="muted xp-found-by"><strong>Found by:</strong> ${
-    words.map(escapeHtml).join(", ")}${places.length ? ` · <strong>where:</strong> ${
-    places.map(escapeHtml).join(", ")}` : ""}</p>`;
-}
-
-/* EVERY REVIEW OF A STAGE THE AGENTS DID: of each version proposed, and of
-   the result - the verdict, and each comment with what it rests on. */
-function xpReviews(stage) {
-  const notes = stage.notes || {};
-  const reviews = notes.reviews || [];
-  const proposals = notes.proposals || [];
-  // A round: what it claims, each with its evidence, and the checks it failed.
-  const claims = (notes.claims || []).length ? `<p><strong>What the round claims
-    (${notes.claims.length}):</strong></p><ul class="xp-work-list">${notes.claims.map((c) =>
-    `<li>${escapeHtml(c.claim || "")}<div class="muted">${(c.evidence || []).map((e) =>
-      e.path ? `<code>${escapeHtml(e.path)}</code>` : `ran <code>${escapeHtml(e.command || "")}</code>`)
-      .join(" · ")}</div></li>`).join("")}</ul>` : "";
-  const failed = (notes.checks_failed || []).length ? `<p><strong>Failed the checks</strong>
-    - sent back without a review:</p><ul class="xp-work-list">${notes.checks_failed.map(
-    (one) => `<li>${escapeHtml(one)}</li>`).join("")}</ul>` : "";
-  const cut = notes.interrupted ? `<p class="muted">Cut off by a limit - what it did
-    so far is kept, and the rest is on the run's to-do list.</p>` : "";
-  if (!reviews.length) return notes.instruction ? `<p class="muted">What you asked.</p>`
-    : `${claims}${failed}${cut}`;
-  return `${claims}${failed}${cut}<div class="xp-reviews">
-    ${proposals.length > 1 ? `<p class="muted">Proposed ${proposals.length} times:
-      ${proposals.map((one, i) => `<span>${i + 1}. ${escapeHtml(
-        String(one.summary || "").slice(0, 120))}</span>`).join(" ")}</p>` : ""}
-    ${notes.dropped ? `<p><strong>Dropped by the reviewer</strong> - the approach
-      was set aside.</p>` : ""}
-    <p><strong>The reviewer (${reviews.length}):</strong></p>
-    <ol class="xp-work-list">${reviews.map((r) => `<li>
-      <strong>${escapeHtml(r.verdict || "")}</strong> · on ${escapeHtml(r.on || "")}${
-        r.round ? ` (round ${escapeHtml(String(r.round))})` : ""}
-      ${(r.comments || []).map((c) => `<div>${escapeHtml(c.say || "")}
-        <span class="muted">- ${escapeHtml([].concat(c.because || []).join(", ")
-          || "own judgement")}</span></div>`).join("")}
-      ${r.change ? `<div class="muted">Change: ${escapeHtml(r.change)}</div>` : ""}
-      ${(r.checked || []).length ? `<div class="muted">Looked at: ${
-        r.checked.map(escapeHtml).join("; ")}</div>` : ""}
-    </li>`).join("")}</ol></div>`;
-}
-
-/* WHAT A STAGE SHOWED OF THE USER, and what it is found by: asked for when
-   its card is opened - the pictures carry the stages alone. Drawn again
-   once they come, if it is still the one open. */
-async function xpStageDetail(stage, stageId, where) {
-  if (stage.natures !== undefined || stage.detailAsked) return;
-  stage.detailAsked = true;
-  try {
-    const said = await api.get(`/api/experience/stage_detail?stage=${encodeURIComponent(stageId)}`);
-    stage.natures = said.natures || [];
-    stage.found_by = said.found_by || {};
-  } catch (err) {
-    stage.natures = [];
-  }
-  const view = XP_VIEWS[where];
-  if (view && experienceState[view.stage] === stageId) xpShowStage(stageId, where);
-}
-
-function xpShowStage(stageId, where) {
-  const view = XP_VIEWS[where];
-  const graphs = view.graphs();
-  let stage = null;
-  let graph = null;
-  graphs.forEach((g) => {
-    const found = (g.stages || []).find((s) => s.id === stageId);
-    if (found) { stage = found; graph = g; }
-  });
-  const box = $(view.box);
-  if (!stage) { box.innerHTML = ""; return; }
-  experienceState[view.stage] = stageId;
-  const said = stage.evaluation || {};
-  const task = (graph.tasks || []).find((t) => t.id === stage.task_id);
-  const card = (graph.cards || []).find((c) => c.id === stage.card_id)
-    || (graph.cards || [])[0];
-  experienceState[view.card] = null;
-  box.innerHTML = `<div class="xp-stage-card">
-    <h3><span style="color:${XP_KIND_COLOUR[stage.kind] || "inherit"}">${
-      escapeHtml(stage.kind)}</span> · ${escapeHtml(stage.medium || "")}${
-      where === "all" ? ` · ${escapeHtml(graph.unit.name)}` : ""}</h3>
-    ${card ? `<p class="muted">An attempt at: <a href="#" data-xp-card="${
-      escapeHtml(card.id)}" data-xp-where="${where}">${escapeHtml(card.title
-      || card.statement || "")}</a> (${escapeHtml(card.level || "")})</p>` : ""}
-    <p>${xpCite(stage.summary)}</p>
-    ${xpStageWork(stage.work || {}, stage)}
-    ${said.verdict ? `<p><strong>Verdict:</strong> ${escapeHtml(said.verdict)}</p>` : ""}
-    ${(XP_VIEWS[where] || {}).work ? xpReviews(stage) : stage.natures === undefined
-      ? `<p class="muted xp-stage-natures">Reading what it shows about you…</p>`
-      : xpStageNatures(stage)}
-    ${xpFoundBy(stage)}
-    ${(said.criteria || []).length ? `<p><strong>Checked:</strong> ${
-      said.criteria.map(escapeHtml).join("; ")}</p>` : ""}
-    ${(said.words || []).length && !(XP_VIEWS[where] || {}).work ? `<p><strong>Your words:</strong> ${
-      said.words.map((w) => `“${escapeHtml(w)}”`).join(" ")}</p>` : ""}
-    <p class="muted">${escapeHtml(localStamp(stage.began))}
-      · ${(stage.states || []).length} states${task ? ` · task: ${
-      escapeHtml(task.title)}` : ""}${xpWriter(stage.written_by)
-      ? ` · written by ${escapeHtml(xpWriter(stage.written_by))}` : ""}</p>
-  </div>`;
-  const frame = view.frame;
-  $$(`${frame} [data-xp-stage]`).forEach((g) =>
-    g.classList.toggle("selected", g.dataset.xpStage === stageId));
-  $$(`${frame} [data-xp-card]`).forEach((g) => g.classList.remove("selected"));
-  if (!view.work) xpStageDetail(stage, stageId, where);
-}
+/* (xpStageDetail - a stage's natures asked for when its card opened, every view being Work's now - went,
+   2026-12-16: "删".) */
 
 
 /* A TREE OF NODES, drawn left to right: you, then your principles, then -
@@ -1719,9 +818,9 @@ const XP_KIND_SAID = {
 
 
 /* -- the agent working on it ---------------------------------------------------- */
-/* ONE RUN OF THE AGENTS: its results first - the slides and where each
-   deliverable is - then what is left, the contract, the decisions made for
-   you, the final review, and the rounds. */
+/* ONE RUN OF THE AGENTS: its results first, then what is left and the rounds. (Its contract, its results deck and
+   slides, the decisions made for you, the final review and "Continue thoroughly" went with the thorough way,
+   2026-12-16: "thorough 可以都删掉".) */
 /* A RUN'S LINE SAYS WHAT THE USER ASKED, IN SHORT (the user, 2026-10-31):
    work handed over is told much more - what was handed over, the records
    found, the plan approved - so only the user's own instruction is said
@@ -1754,14 +853,9 @@ function xpRunWords(text) {
    never a way of the Experience debugger. */
 function xpRun(run, idle, first, removable = true) {
   const plan = run.plan || {};
-  const contract = plan.contract || {};
-  const deck = plan.deck || null;
   const todo = plan.todo || null;
   const list = (items, draw) => items.length
     ? `<ul class="xp-work-list">${items.map(draw).join("")}</ul>` : "";
-  const SUPPORT = { strong: "strongly backed by your past work",
-                    some: "partly backed by your past work",
-                    none: "not backed by your past work" };
   // Packages: how this run asks, and every request it made. One waiting for
   // your answer is asked in the live session, below.
   const book = plan.packages || {};
@@ -1774,33 +868,15 @@ function xpRun(run, idle, first, removable = true) {
   const from = kept.from[run.id] || "";
   const id = escapeHtml(run.id);
   // THE VERSION PICKED in its tree, if it is not the head: the run is shown
-  // as it stood then - its contract, its slides, its files - under a line
-  // that says so, with the way back to the latest.
+  // as it stood then - its files - under a line that says so, with the way
+  // back to the latest.
   const seen = xpVersionSeen(run);
-  // THE CONTRACT IN FORCE - the one the line the run is on holds - always
-  // shown, on top: from the server with each deliverable's card as it
-  // stands; else from the plan alone.
-  const inForce = run.contract_in_force || (contract.goal ? {
-    goal: contract.goal, scope: contract.scope || [], out_of_scope: contract.out_of_scope || [],
-    instructions: contract.instructions || [], branch: versions.branch || "",
-    deliverables: (contract.deliverables || []).map((d) => ({ ...d, criteria: [] })),
-  } : null);
-  const shownContract = seen
-    ? ((seen.contract || {}).goal ? xpContractBlock(seen.contract, `<h4 class="xp-contract-title muted">Contract
-        at ${escapeHtml(seen.id || "")} - not in force</h4>`, seen.amended, `${run.id}@${seen.id}`, true)
-      : `<p class="muted">No contract yet at ${escapeHtml(seen.id || "")}.</p>`)
-    : inForce ? xpContractBlock(inForce, `<h4 class="xp-contract-title">Contract in force
-      <span class="xp-contract-where">${escapeHtml(inForce.branch || "main")}${inForce.since
-        ? `, since ${escapeHtml(inForce.since)}` : ""}</span></h4>`, inForce.amended,
-      run.id, false) : "";
-  const deckOpen = Boolean(kept.decks[run.id]);
   // EACH RUN FOLDED (the user, 2026-10-31): opened by the user - or the one
   // a to-do's "See it in Work" asked for - never by itself.
   return `<details class="xp-run" data-xp-run-box="${id}" data-xp-keep="run:${id}"${
       run.id === experienceState.openRun ? " open" : ""}>
     <summary>${run.attempt ? `<span class="xp-try">V${escapeHtml(String(run.attempt))}</span> ` : ""}${
-      plan.way ? `<span class="xp-way xp-way-${escapeHtml(plan.way)}">${
-        plan.way === "quick" ? "Quick" : "Thorough"}</span> ` : ""}<strong>${
+      plan.way === "quick" ? `<span class="xp-way xp-way-quick">Quick</span> ` : ""}<strong>${
         escapeHtml(run.status)}${run.alive && run.paused
         && run.status !== "paused" ? " · paused" : ""}</strong> ·
       ${escapeHtml(localStamp(run.started_at))} ·
@@ -1814,11 +890,6 @@ function xpRun(run, idle, first, removable = true) {
       <button type="button" class="small secondary" data-xp-version-latest="${id}">back to
         latest (head${versions.head ? ` ${escapeHtml(versions.head)}` : ""})</button></p>` : ""}
     ${seen ? "" : xpHanded(run)}
-    ${shownContract ? `<div class="xp-contract-box" data-xp-keep="contract:${id}">${
-      shownContract}</div>` : ""}
-    ${!seen && inForce && (contract.amended || []).length ? `<p class="muted">Added by the reviewer
-      during the work: ${contract.amended.map((a) => `round ${a.round}: ${(a.added || [])
-      .map(escapeHtml).join(", ")}`).join("; ")}</p>` : ""}
     <p class="muted" data-xp-run-totals="${id}">${xpRunTotals(run)}</p>
     ${plan.unconfined && !xpIsDebugRun(run) ? `<p class="xp-warning">This session works
       without the sandbox. ${escapeHtml(XP_UNCONFINED_WARNING)}</p>` : ""}
@@ -1838,13 +909,6 @@ function xpRun(run, idle, first, removable = true) {
     ${xpCallsSection(run)}
     ${xpLiveSection(run)}
     ${xpAnswer(run)}
-    ${plan.way === "quick" && idle && !run.alive
-      && ((experienceState.limits || {}).ways || ["quick", "full"]).includes("full")
-      ? `<p class="xp-continue-row">
-      <button type="button" class="small" data-xp-thorough="${id}">Continue thoroughly</button>
-      <span class="muted">${(run.final || {}).thorough ? `It said: ${escapeHtml(
-        run.final.thorough)} · ` : ""}a builder and a reviewer carry it on from what it
-        made, with the limits above</span></p>` : ""}
     ${(run.continuable || run.extendable || from || Number(versions.count) > 1)
       && idle && !run.alive ? xpResumeCard(run, from, versions, book) : ""}
     ${requests.length ? `<details class="xp-packages"><summary><strong>Packages
@@ -1858,51 +922,13 @@ function xpRun(run, idle, first, removable = true) {
         one.note ? ` <span class="muted">(${escapeHtml(one.note)})</span>` : ""}
         <div class="muted">why: ${escapeHtml(one.why || "")}</div></li>`)}
     </details>` : ""}
-    ${deck && !seen ? `<div class="xp-results" data-xp-keep="results:${id}">
-      <h4>The results${deck.finished === false ? " - not finished" : ""}</h4>
-      <p><button type="button" class="small secondary" data-xp-deck="${id}">${deckOpen
-        ? "Hide the slides" : "Show the slides"}</button>
-        <span class="muted">saved as <code>${escapeHtml(run.folder)}/runs/${
-        id}/presentation.html</code></span></p>
-      <div class="xp-deck" id="xp-deck-${id}"${deckOpen ? "" : " hidden"}>${deckOpen
-        ? `<iframe class="xp-deck-frame" title="The results" src="/api/work/presentation?run=${
-          encodeURIComponent(run.id)}"></iframe>` : ""}</div>
-      <div class="xp-deliverables-box"><table class="xp-deliverables"><thead><tr><th>Deliverable</th><th>Where</th>
-        <th>What it is</th></tr></thead><tbody>${(deck.deliverables || []).map((d) => `<tr>
-        <td><strong>${escapeHtml(d.name || "")}</strong></td>
-        <td><a href="#" data-xp-reveal="${escapeHtml(d.location || "")}"
-          data-xp-run="${id}" title="Show it in its folder"><code>${
-          escapeHtml(d.location || "")}</code></a></td>
-        <td>${escapeHtml(d.what || "")}</td></tr>`).join("")}</tbody></table></div>
-    </div>` : ""}
     ${todo && run.status !== "done" && !seen ? `<div class="xp-todo" data-xp-keep="todo:${id}"><h4>To do</h4>
       ${list(todo.next || [], (one) => `<li>${escapeHtml(one)}</li>`)}
-      ${(todo.open || []).length ? `<p class="muted">Open cards:</p>${list(todo.open,
-        (one) => `<li><strong>${escapeHtml(one.title)}</strong>${one.queued
-          ? ` <span class="muted">(queued by the reviewer)</span>` : ""} - ${
-          escapeHtml(one.done_means || "")}</li>`)}` : ""}
-      ${(todo.blocked || []).length ? `<p class="muted">Blocked:</p>${list(todo.blocked,
-        (one) => `<li>${escapeHtml(one.title)}: needs ${escapeHtml(one.missing)}</li>`)}` : ""}
     </div>` : ""}
-    ${(plan.decisions || []).length ? `<details class="xp-decisions"><summary><strong>Decisions
-      made for you (${plan.decisions.length})</strong></summary>
-      ${list(plan.decisions, (one) => `<li><strong>${escapeHtml(one.about)}</strong>: ${
-        escapeHtml(one.chose)}${one.over ? ` <span class="muted">over ${escapeHtml(one.over)}</span>`
-        : ""} - ${escapeHtml(one.why || "")}<div class="muted">${escapeHtml(
-        SUPPORT[one.support] || one.support || "")}${(one.because || []).length
-        ? ` · ${one.because.map(escapeHtml).join(", ")}` : ""}</div></li>`)}
-    </details>` : ""}
-    ${((plan.final_review || {}).findings || []).length ? `<details class="xp-final-review"><summary><strong>The
-      final review (${plan.final_review.findings.length})</strong></summary>
-      ${list(plan.final_review.findings, (one) => `<li>(${escapeHtml(one.severity || "")}) ${
-        escapeHtml(one.say || "")}${one.file ? ` <code>${escapeHtml(one.file)}</code>` : ""}</li>`)}
-    </details>` : ""}
     ${(plan.rounds || []).length ? `<details class="xp-rounds"><summary><strong>Rounds (${
       plan.rounds.length})</strong></summary>
-      <ol class="xp-work-list">${plan.rounds.map((one) => `<li><a href="#" data-xp-stage="${
-        escapeHtml(one.stage)}" data-xp-where="work">${escapeHtml(one.card)}</a>: ${
-        escapeHtml(one.objective || "")} - <strong>${escapeHtml(one.progress || "")}</strong>${
-        one.full ? " (full review)" : ""}</li>`).join("")}</ol>
+      <ol class="xp-work-list">${plan.rounds.map((one) => `<li>${escapeHtml(one.card)}: ${
+        escapeHtml(one.objective || "")} - <strong>${escapeHtml(one.progress || "")}</strong></li>`).join("")}</ol>
     </details>` : ""}
     <details class="xp-steps"><summary class="muted">What it did, step by step</summary>
       <ol class="xp-log" data-xp-run-log="${id}" data-xp-keep="steps:${id}">${xpRunLog(run)}</ol>
@@ -2255,7 +1281,7 @@ function xpAnswer(run) {
 /* WHAT MAKES A RUN DRAWN AGAIN WHOLE - and nothing else. Its state, the part
    of the run it is in, whether it goes, is stopping or paused, how it
    ended, what it was asked, what can be done with it (Continue, from which
-   version), its requests, its contract, its plan's lists. Not what only
+   version), its requests, its plan's lists. Not what only
    grows while it goes: its tokens and calls, its log, its transcript's
    files, its report's words, its versions - those are changed in place
    (xpRunPatch), and the page around them stays as it is. */
@@ -2271,14 +1297,12 @@ function xpRunSig(run) {
     Boolean(run.continuable), Boolean(run.extendable), Boolean((run.versions || {}).count),
     picked, Boolean(xpVersionSeen(run)), kept.from[run.id] || "",
     book.mode || "", (book.requests || []).map((one) => `${one.id}:${one.status}`),
-    Boolean(plan.deck), (plan.decisions || []).length, (plan.rounds || []).length,
-    ((plan.final_review || {}).findings || []).length, Boolean((run.transcript || []).length),
+    (plan.rounds || []).length, Boolean((run.transcript || []).length),
     run.run_log_dir || "", final.reason || "", Boolean(answer.said),
-    run.contract_in_force || null, (plan.contract || {}).goal || "",
     (run.handed || []).map((one) => [one.kind, one.title, one.subject || "", one.body || "",
                                       one.text || "", one.start || "", one.path || "",
                                       (one.actions || {}).open || ""]),
-    (plan.contract || {}).amended || null, plan.todo || null, (plan.sessions || []).length,
+    plan.todo || null, (plan.sessions || []).length,
     run.milestone || null]);
 }
 
@@ -3041,8 +2065,7 @@ window.addEventListener("resize", () => {
   experienceState.callsResize = setTimeout(() => xpCallsDrawAll(document), 150);
 });
 
-/* THE LIVE SESSION of a run - beside the agents' tree and the slides, a
-   view like a terminal: what the work agent and the reviewer do as they do
+/* THE LIVE SESSION of a run - a view like a terminal: what the work agent and the reviewer do as they do
    it, newest at the bottom, with where the run stands against its limits
    on top. Requests waiting for your answer are asked in it, at the bottom,
    where the run stopped to ask. The run lives in the application, not the
@@ -3192,10 +2215,8 @@ function xpLiveRow(e) {
       ? ` <span class="xp-live-cost">${escapeHtml(xpTokenSplit(detail))}</span>`
       : detail.tokens ? ` <span class="xp-live-cost">${Number(detail.tokens).toLocaleString()} tokens</span>`
       : ""}${detail.full ? `<details class="xp-live-more"><summary>all of it</summary><pre
-      class="xp-live-full">${escapeHtml(detail.full)}</pre></details>` : ""}${
-    e.kind === "contract" && detail.diff ? `<details class="xp-contract-diff
-      xp-live-diff"><summary>what changed</summary>${xpContractDiff(detail.diff)}</details>`
-      : ""}</li>`;
+      class="xp-live-full">${escapeHtml(detail.full)}</pre></details>` : ""}</li>`;
+  // (A contract line's "what changed" went with the thorough way's contract, 2026-12-16: "thorough 可以都删掉".)
 }
 
 /* One limit as a bar: what is used of it - or, with none set, what is used.
@@ -3227,11 +2248,6 @@ function xpPauseButton(run, data) {
           title="Stops at the next safe point - before a model call, before a tool call, between rounds - and waits for you">Pause</button>`;
 }
 
-/* WORK'S SETTINGS ARE FOR THE NEXT START OR CONTINUE (the user, 2026-10-27):
-   never sent to a run that goes. The going run's own are on the card at the
-   top of its live session - changed there, sent to it at once. */
-const XP_SETTINGS_NEXT = "These settings are for the next start or Continue. The run "
-  + "going now is changed on \"Running with now\", at the top of its live session.";
 
 /* THE ACTIVE SPEC CHANGED ON ITS CARD: sent to the run at once - all of the
    card, which shows what the run has. */
@@ -3280,8 +2296,9 @@ function xpRecordSpec(run, progress) {
 /* WHAT IT RUNS WITH NOW (the user, 2026-10-27): beside the live session the
    whole time - its way, its limits, how packages are asked for, the sandbox,
    the sound - as the run says them, changed when a Resume changes them. */
-const XP_WAY_NAMES = { full: "the thorough way", quick: "the quick way",
-  single: "one model alone", noctx: "a builder and a reviewer, without your context" };
+// (The thorough way, and the debugger's builder and reviewer without your context, went, 2026-12-16: "thorough
+// 可以都删掉".)
+const XP_WAY_NAMES = { quick: "the quick way", single: "one model alone" };
 const XP_LIMIT_NAMES = { minutes: "minutes", tokens_in: "input tokens",
   tokens_out: "output tokens", calls: "model calls", tokens: "tokens" };
 
@@ -3328,7 +2345,7 @@ function xpLiveSpec(spec, run) {
 }
 
 /* Where the run stands, like a progress bar: its state, the part of the
-   run it is in, rounds and cards, the limits - and Pause or Resume, unless
+   run it is in, its rounds, the limits - and Pause or Resume, unless
    `pause` is false: in the Experience debugger they are beside the way's
    name, with Stop and Clear. */
 function xpLiveHead(run, data, pause = true) {
@@ -3338,30 +2355,18 @@ function xpLiveHead(run, data, pause = true) {
   const used = p.used || {};
   const limits = p.limits || ((run.plan || {}).limits) || {};
   const button = pause ? xpPauseButton(run, data) : "";
-  const cards = p.cards !== undefined && p.cards !== null
-    ? ` · ${Number(p.cards_done || 0)}/${Number(p.cards || 0)} cards done` : "";
-  // The contract in force, in a line: what the work is held to, its line,
-  // and its deliverables done of all.
-  const c = (data || {}).contract || run.contract_in_force || null;
-  const goal = c ? String(c.goal || "") : "";
-  // THE INSTRUCTION IN FORCE, WHOLE: what the run was asked, and the words
-  // each amendment of this line added - never cut, however long.
-  const words = [String(run.instruction || ""), ...(((run.contract_in_force || {}).instructions)
-    || ((run.plan || {}).contract || {}).instructions || []).map(String)]
-    .filter((one) => one.trim());
+  // THE INSTRUCTION IN FORCE, WHOLE: what the run was asked - never cut,
+  // however long. (Its cards done, the contract in force and the words each
+  // amendment of it added went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
+  const words = [String(run.instruction || "")].filter((one) => one.trim());
   const instruction = words.length ? `<div class="xp-live-instruction"><span
     class="muted">instruction in force:</span>${words.map((one) =>
     `<div class="xp-live-instruction-words">${escapeHtml(one)}</div>`).join("")}</div>` : "";
-  const contractLine = c && goal ? `<div class="xp-live-contract">
-    <span class="muted">contract${c.amended || (c.instructions || []).length
-      ? " (amended)" : ""}:</span> ${escapeHtml(goal)}
-    <span class="muted">· ${escapeHtml(c.branch || "main")} · ${Number(c.done || 0)}/${
-      Number(c.total || 0)} deliverables done</span></div>` : "";
-  return `${instruction}${contractLine}${xpLiveSpec(p.spec || xpRecordSpec(run, p), run)}<div class="xp-live-line"><span class="xp-live-state xp-live-state-${escapeHtml(state)}">${
+  return `${instruction}${xpLiveSpec(p.spec || xpRecordSpec(run, p), run)}<div class="xp-live-line"><span class="xp-live-state xp-live-state-${escapeHtml(state)}">${
       escapeHtml(XP_LIVE_STATE[state] || state)}</span>
     <strong>${escapeHtml(p.stage || p.phase || "")}</strong>
     <span class="muted">${Number(p.rounds_done || 0)} round${Number(p.rounds_done) === 1 ? "" : "s"}
-      done${cards}${Number(p.paused_minutes || 0) > 0 ? ` · ${escapeHtml(String(p.paused_minutes))}
+      done${Number(p.paused_minutes || 0) > 0 ? ` · ${escapeHtml(String(p.paused_minutes))}
       min paused (not counted)` : ""}</span> ${button}</div>
     ${xpLiveBar("minutes", used.minutes, limits.minutes, "min")}
     ${xpLiveTokenBars(used, limits)}
@@ -3441,7 +2446,6 @@ function xpLiveDraw(runId, fresh, force) {
   // No Pause in its line: it is beside the project's name (real work) or
   // the way's (the Experience debugger), with Stop.
   const parts = { head: xpLiveHead(run, data, false), doing: xpLiveDoing(run, data) };
-  if (body.closest("#xp-work") && run.alive) xpDrawTitleRun(run);
   // Before the session is first heard from, a request is asked from the
   // run as the panel has it.
   const pending = data && Array.isArray(data.pending) ? data.pending
@@ -3548,13 +2552,13 @@ async function xpLiveFollow(runId) {
   const live = xpLiveState(runId);
   if (live.following) return;
   live.following = true;
-  const unit = experienceState.unit;
-  // The tab the run is drawn in - the Experience tab, or the Debugger's
-  // Experience debugger - and whether it is the one shown.
+  // The tab the run is drawn in - the Debugger's Experience debugger - and
+  // whether it is the one shown. (The old Experience tab, and following only
+  // the project chosen in it, went with the Work page - 2026-12-15: "我现在没有work
+  // 页面了，删掉"; "你检查一下能不能删".)
   const tabOf = () => ((xpLiveBody(runId) || {}).closest?.(".tab") || {}).id || "";
   try {
-    while (live.open && xpLiveBody(runId)
-           && (tabOf() !== "experience" || experienceState.unit === unit)) {
+    while (live.open && xpLiveBody(runId)) {
       if (!document.hidden && activeTab === tabOf()) {
         try {
           await xpLiveFetch(runId);
@@ -3576,14 +2580,12 @@ async function xpLiveFollow(runId) {
 function xpLiveRedrawPanel() {
   clearTimeout(experienceState.liveRedraw);
   experienceState.liveRedraw = setTimeout(() => {
-    if (activeTab === "experience") xpLoadRuns();
-    else if (activeTab === "xdebug") loadDebuggerExperience();
+    if (activeTab === "xdebug") loadDebuggerExperience();
   }, 250);
 }
 
-/* A RUN'S VERSIONS - saved at each key point: the contract approved, a
-   round that advanced, a full review, the final review, the deck, the end
-   of a session. Kept here as the panel is redrawn: each run's tree once
+/* A RUN'S VERSIONS - saved at each key point: a turn, the end of a session.
+   Kept here as the panel is redrawn: each run's tree once
    loaded, which are open, the version viewed, and the one Continue is set
    to go on from. */
 function xpVersionsState() {
@@ -3592,48 +2594,24 @@ function xpVersionsState() {
   const kept = experienceState.runVersions;
   // Which version each run is shown at (xpVersionPicked); what its tree was
   // loaded for - how many versions, and the head - so it is asked for again
-  // only when a version was saved; and whose results slides are open.
+  // only when a version was saved.
   kept.picked = kept.picked || {};
   kept.treeSig = kept.treeSig || {};
-  kept.decks = kept.decks || {};
-  // What you are writing for Continue - kept as the panel is redrawn - and
-  // which deliverables you opened to read what they must meet.
+  // What you are writing for Continue - kept as the panel is redrawn. (Whose results slides were open and which
+  // deliverables were open went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
   kept.words = kept.words || {};
-  kept.criteria = kept.criteria || {};
   // Whether a sound is to be played when the session Continue starts ends.
   kept.sound = kept.sound || {};
   return kept;
 }
 
-/* WHAT AN AMENDMENT CHANGED in the contract, clause by clause: "+" a clause
-   put in, "-" one taken out, the rest as it was. */
-function xpContractDiff(diff) {
-  const lines = String(diff || "").split("\n").filter((one) => one.trim());
-  if (!lines.length) return `<p class="muted">No clause changed.</p>`;
-  return `<pre class="xp-diff">${lines.map((one) => {
-    const mark = one.slice(0, 2);
-    const kind = mark === "+ " ? "add" : mark === "- " ? "del" : "same";
-    return `<span class="xp-diff-${kind}">${escapeHtml(one)}</span>`;
-  }).join("\n")}</pre>`;
-}
+/* (THE CONTRACT - what an amendment changed in it, a version's amended words, the contract in force with its core
+   promises, what was added that was not your words and Take it out, each deliverable and what it must meet - went
+   with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 
-/* The words a line was continued with, verbatim - and, folded, what they
-   changed in its contract. */
-function xpAmendedNote(amended) {
-  if (!amended) return "";
-  const said = amended.said || (amended.words || []).slice(-1)[0] || "";
-  return `<div class="xp-amended">
-    <span class="xp-badge-instruction">instruction</span>
-    <span class="xp-amended-words">${escapeHtml(said)}</span>
-    ${(amended.reopened || []).length ? `<span class="muted">· opened again: ${
-      amended.reopened.map(escapeHtml).join("; ")}</span>` : ""}
-    <details class="xp-contract-diff"><summary>contract changes</summary>
-      ${xpContractDiff(amended.diff)}</details>
-  </div>`;
-}
-
-/* Where to say what to change from here - optional: said, the contract is
-   amended for the line the run goes on before any more work. */
+/* Where to say what to change from here - optional: said, the words join
+   the task for the line the run goes on. (The contract amended by them first, the reviewer checking it, went with
+   the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 function xpContinueWords(runId, needed = false) {
   const words = xpVersionsState().words[runId] || "";
   // A FINISHED RUN goes on only with words: the next thing to do, building
@@ -3643,135 +2621,15 @@ function xpContinueWords(runId, needed = false) {
       : "What to change from here (optional)"}</span>
     <textarea rows="2" maxlength="4000" data-xp-continue-instruction="${escapeHtml(runId)}"
       placeholder="${needed
-        ? "In your own words - a new task on top of the finished work. The contract is amended by it first (the reviewer checks it follows your words), then the work goes on."
-        : "In your own words. The contract is amended for this branch first - the reviewer checks it follows your words - then the work goes on. Left empty, it goes on as it is."}">${
+        ? "In your own words - a new task on top of the finished work."
+        : "In your own words. Left empty, it goes on as it is."}">${
       escapeHtml(words)}</textarea></label>`;
 }
 
-const XP_DELIVERABLE_STATUS = { done: "done", working: "working", open: "open",
-                                set_aside: "set aside" };
-
-/* A CONTRACT: its goal and scope, the user's words for its line, and each
-   deliverable with where it stands - what it must meet and how to go about
-   it, the standard the work agent is given, one click away. `heading` says
-   which contract it is - the one in force, or a version's, which is not;
-   `amended` is what the line's words changed in it; `key` keeps which
-   deliverables are open as the panel is redrawn. */
-/* THE CORE PROMISES, as the reviewer or the tester last found each - and
-   what only the user can check or do, from every milestone. */
-const XP_PROMISE_STATE = { yes: "holds", no: "does not hold", untried: "not tried yet",
-                           needs_user: "needs you" };
-
-function xpPromisesBlock(c) {
-  const promises = c.promises || [];
-  const yours = c.for_user || [];
-  const list = promises.length ? `<p class="xp-contract-line"><strong>Core promises</strong>
-    <span class="muted">what you asked for, tried as you would use it - the work is not
-    done until each holds</span></p>
-    <ul class="xp-promises">${promises.map((one) => {
-      const state = one.holds || "untried";
-      return `<li><span class="xp-promise-state xp-promise-${escapeHtml(state)}">${escapeHtml(
-        XP_PROMISE_STATE[state] || state)}</span> <strong>${escapeHtml(one.id || "")}</strong>
-        ${escapeHtml(one.promise || "")}
-        ${one.real_condition ? `<div class="muted">tried by: ${escapeHtml(one.real_condition)}</div>` : ""}
-        ${state === "no" && one.failed ? `<div class="xp-promise-failed">last failed: ${
-          escapeHtml(one.failed)}</div>` : ""}
-        ${state === "needs_user" && one.user_does ? `<div>for you: ${escapeHtml(one.user_does)}</div>` : ""}
-      </li>`;
-    }).join("")}</ul>` : "";
-  const mine = yours.length ? `<div class="xp-for-user"><p class="xp-contract-line"><strong>For you
-    to check or do</strong> <span class="muted">only what the work could not do or check
-    itself</span></p><ul>${yours.map((one) => `<li>${escapeHtml(one.do || "")}${one.promise
-      ? ` <span class="muted">(${escapeHtml(one.promise)})</span>` : ""} <span class="muted">- from
-      ${escapeHtml(one.milestone || "")}${one.why ? `: ${escapeHtml(one.why)}` : ""}</span></li>`)
-      .join("")}</ul></div>` : "";
-  return list + mine;
-}
-
-/* WHAT WAS ADDED, NOT YOUR WORDS - what the reviewer or the work agent found
-   you would expect, by whom and on what; each can be taken out (on a run
-   not working now). The added words are the agent's, never translated. */
-const XP_ADDED_KIND = { implied: "part of a core promise", needed: "needed",
-                        nice: "nice to have" };
-const XP_ADDED_BY = { "the reviewer": "added by the reviewer",
-                      "the work agent": "added by the work agent" };
-
-function xpAddedBlock(c) {
-  const added = c.added || [];
-  if (!added.length) return "";
-  return `<div class="xp-added"><p class="xp-contract-line"><strong>Added - not your
-    words</strong> <span class="muted">what the work found you would expect; take out
-    what you do not want</span></p>
-    <ul>${added.map((one) => `<li><span class="xp-added-kind">${escapeHtml(
-      XP_ADDED_KIND[one.kind] || one.kind || "")}</span>
-      <span class="xp-added-words">${escapeHtml(one.need || "")}</span>
-      <span class="muted">${escapeHtml(XP_ADDED_BY[one.by] || one.by || "")}</span>${one.promise
-        ? ` <span class="muted xp-added-words">(${escapeHtml(one.promise)})</span>` : ""}
-      ${(one.because || []).length ? `<div class="muted"><span>rests on:</span> <span
-        class="xp-added-words">${escapeHtml(one.because.join("; "))}</span></div>` : ""}
-      ${c.run ? `<button type="button" class="small" data-xp-take-out="${escapeHtml(
-        one.id || "")}" data-xp-take-out-run="${escapeHtml(c.run)}">Take it out</button>` : ""}
-    </li>`).join("")}</ul></div>`;
-}
-
-function xpContractBlock(c, heading, amended, key, notInForce) {
-  const kept = xpVersionsState();
-  const items = c.deliverables || [];
-  const words = c.instructions || [];
-  const done = items.filter((d) => d.status === "done").length;
-  const anyStatus = items.some((d) => d.status);
-  return `<section class="xp-contract-now${notInForce ? " xp-contract-not-in-force" : ""}">
-    ${heading}
-    <p class="xp-contract-line"><strong>Goal:</strong> ${escapeHtml(c.goal || "")}</p>
-    ${(c.scope || []).length ? `<p class="xp-contract-line"><strong>In scope:</strong> ${
-      c.scope.map(escapeHtml).join("; ")}</p>` : ""}
-    ${(c.out_of_scope || []).length ? `<p class="xp-contract-line"><strong>Out of scope:</strong> ${
-      c.out_of_scope.map(escapeHtml).join("; ")}</p>` : ""}
-    ${(c.already_there || []).length ? `<p class="xp-contract-line"><strong>Already there:</strong> ${
-      c.already_there.map((one) => escapeHtml(one.what || "")
-        + (one.where ? ` <span class="muted">(${escapeHtml(one.where)})</span>` : "")).join("; ")}</p>` : ""}
-    ${words.length ? `<div class="xp-contract-words"><span class="xp-badge-instruction">your
-      words for this branch</span>${words.map((one) => `<blockquote class="xp-amended-words">${
-      escapeHtml(one)}</blockquote>`).join("")}
-      ${amended && amended.diff ? `<details class="xp-contract-diff"><summary>what changed in
-        the contract</summary>${xpContractDiff(amended.diff)}</details>` : ""}</div>` : ""}
-    ${xpPromisesBlock(c)}
-    ${xpAddedBlock(c)}
-    ${items.length ? `<p class="xp-contract-line"><strong>Deliverables</strong> <span
-      class="muted">${anyStatus ? `${done}/${items.length} done · ` : ""}open one for what it
-      must meet</span></p>
-    <ul class="xp-contract-deliverables">${items.map((d) => {
-      const at = `${key}|${d.card || d.title}`;
-      const criteria = d.criteria || [];
-      const status = d.status || "";
-      return `<li><details class="xp-deliverable"${kept.criteria[at] ? " open" : ""}>
-        <summary data-xp-deliverable="${escapeHtml(at)}">${status ? `<span
-          class="xp-status xp-status-${escapeHtml(status)}">${escapeHtml(
-          XP_DELIVERABLE_STATUS[status] || status)}</span> ` : ""}${d.tier ? `<span
-          class="xp-tier xp-tier-${escapeHtml(d.tier)}" title="${escapeHtml(
-          (d.serves || []).length ? `serves ${d.serves.join(", ")}` : d.tier)}">${escapeHtml(
-          d.tier)}</span> ` : ""}<strong>${escapeHtml(
-          d.title || "")}</strong> - ${escapeHtml(d.statement || "")} <span class="muted">·
-          ${criteria.length} criteri${criteria.length === 1 ? "on" : "a"}</span></summary>
-        <div class="xp-deliverable-body">
-          ${criteria.length ? `<p><strong>It must meet:</strong></p><ol class="xp-criteria">${
-            criteria.map((one) => `<li>${escapeHtml(one.text || "")}${one.backed_by
-              ? ` <span class="muted">(${escapeHtml(one.backed_by)})</span>` : ""}</li>`).join("")}</ol>`
-            : `<p class="muted">Its criteria are not written yet: the reviewer writes them
-              before its first round.</p>`}
-          ${d.approach ? `<p><strong>How to go about it:</strong> ${escapeHtml(d.approach)}</p>` : ""}
-          ${d.card && !notInForce ? `<p><a href="#" data-xp-card="${escapeHtml(d.card)}"
-            data-xp-where="work">Its card in the tree</a> <span class="muted">- with what
-            each criterion rests on</span></p>` : ""}
-        </div></details></li>`;
-    }).join("")}</ul>` : ""}
-  </section>`;
-}
-
+// (The thorough way's kinds of version - the contract approved or amended, a round advanced, a full or the final
+// review, a card done, the deck made - went with it, 2026-12-16: "thorough 可以都删掉".)
 const XP_VERSION_KIND = {
-  contract: "contract approved", amended: "contract amended", round: "round advanced",
-  "full review": "full review", card: "card done",
-  "final review": "final review", deck: "deck made", finished: "finished",
+  finished: "finished",
   paused: "paused", stopped: "stopped", "limit reached": "limit reached", ended: "ended",
   turn: "turn",
 };
@@ -3787,8 +2645,7 @@ const XP_VERSION_KIND = {
    scrollbar: a long history scrolls in the box, and the page does not grow.
 
    CLICKING A VERSION SHOWS THE WHOLE RUN AS IT STOOD THEN: what it changed
-   - its message whole, and its files - the contract it held, its slides,
-   where it stood - instead of the latest; a line on top of the run says
+   - its message whole, and its files - and where it stood - instead of the latest; a line on top of the run says
    so, with the way back to the latest. The choice is the run's, kept as the
    panel is redrawn and the page reloaded (in this browser: XP_PICKED_KEY).
    "Continue from here" is offered on the version shown - from the head it
@@ -3946,7 +2803,7 @@ function xpVersionSeen(run) {
   return picked === head ? null : view;
 }
 
-/* Under the tree: the version shown - its slides, where it stood, its
+/* Under the tree: the version shown - where it stood, its
    files - and Continue from it; or, with the latest shown, how to look. */
 function xpVersionPickedHtml(run, idle) {
   const kept = xpVersionsState();
@@ -4043,17 +2900,15 @@ function xpVersionsPut(runId) {
   if (count) count.textContent = String((tree.versions || []).length);
 }
 
-/* What a tree was loaded for: how many versions, the head, and how many
-   still have their slides being drawn - drawn behind the work, each added to
-   its version when it is ready, and the tree asked for again then. */
+/* What a tree was loaded for: how many versions and the head. (How many still had their slides being drawn went
+   with the thorough way's slides, 2026-12-16: "thorough 可以都删掉".) */
 function xpVersionsSigOf(tree) {
   const versions = (tree || {}).versions || [];
-  const drawing = versions.filter((v) => (v.summary || {}).slides === "drawing").length;
-  return `${versions.length}|${(tree || {}).head || ""}|${drawing}`;
+  return `${versions.length}|${(tree || {}).head || ""}`;
 }
 
 function xpRunVersionsSig(versions) {
-  return `${Number(versions.count)}|${versions.head || ""}|${Number(versions.drawing || 0)}`;
+  return `${Number(versions.count)}|${versions.head || ""}`;
 }
 
 /* A version saved while the run goes: its tree asked for again, and drawn
@@ -4097,11 +2952,7 @@ async function xpVersionsReady(runs) {
       return;
     }
     const view = kept.views[run.id];
-    const listed = (tree.versions || []).find((v) => v.id === picked);
     if (picked && !(view && view.picked === picked)) {
-      await xpVersionLoad(run.id, picked);
-    } else if (picked && view && (view.slides || {}).status === "drawing"
-        && listed && (listed.summary || {}).slides !== "drawing") {
       await xpVersionLoad(run.id, picked);
     }
   }));
@@ -4152,35 +3003,28 @@ function xpVersionTree(run, tree, idle) {
       ${escapeHtml(xpVersionMessage(v).title)}
       <span class="muted">· ${escapeHtml(localStamp(v.at))}
         · ${escapeHtml(v.branch || "main")} · ${Number(s.rounds || 0)} round${
-        s.rounds === 1 ? "" : "s"}${s.cards === null ? "" : ` · ${Number(s.cards_done || 0)}/${
-        Number(s.cards || 0)} cards done`}${s.todo ? ` · ${Number(s.todo)} to do` : ""}${s.deck ? " · deck" : ""}
+        s.rounds === 1 ? "" : "s"}${s.todo ? ` · ${Number(s.todo)} to do` : ""}
         · ${Number(v.files || 0)} files${s.tokens_in !== undefined
-          ? ` · ${escapeHtml(xpTokenSplit(s))} so far` : ""}${s.slides === "made" ? " · slides"
-          : s.slides === "drawing" ? " · slides being drawn…"
-          : s.slides === "not made" ? " · slides not made" : ""}</span>
+          ? ` · ${escapeHtml(xpTokenSplit(s))} so far` : ""}</span>
       ${head ? `<span class="xp-version-here">head - Continue goes on from here</span>` : ""}
       <button type="button" class="small secondary" data-xp-version-view="${escapeHtml(v.id)}"
         data-xp-version-run="${escapeHtml(run.id)}">View</button>
-      ${xpAmendedNote(v.amended)}
     </li>`;
+    // (Its cards done, its deck, its slides and the words that amended its contract went with the thorough way,
+    // 2026-12-16: "thorough 可以都删掉".)
   }).join("")}</ol>`;
 }
 
-/* ONE VERSION, opened: ITS SLIDES - where the whole work stood at it, as the
-   work agent showed it when the version was saved - drawn by the run deck's
-   own renderer, with ← and → (or the buttons) to go through them. A version
-   saved before versions had slides, or one whose slides could not be made,
-   says so, and where it stood in a line. Its files, folded; and the run's
-   results deck as it was then, when there was one. */
+/* ONE VERSION, opened: where it stood, in a line, and its files, folded.
+   (Its slides - drawn by the run deck's renderer, each frame as tall as its slide - its contract and the run's
+   results deck as it was then went with the thorough way, 2026-12-16: "thorough 可以都删掉".) */
 function xpVersionView(run, v) {
   const size = (n) => (Number(n) >= 1024 ? `${Math.round(Number(n) / 1024)} KB` : `${Number(n)} B`);
   const s = v.summary || {};
-  const slides = v.slides || {};
   const brief = [`${Number(s.rounds || (v.rounds || []).length || 0)} round${
-    Number(s.rounds) === 1 ? "" : "s"}`, `${Number(s.cards_done || 0)}/${Number(s.cards || 0)} cards done`,
+    Number(s.rounds) === 1 ? "" : "s"}`,
     s.todo ? `${Number(s.todo)} to do` : "", `${(v.files || []).length} files`,
     s.tokens_in !== undefined ? `${xpTokenSplit(s)} so far` : "",
-    v.goal ? `goal: ${v.goal}` : "",
     ((v.todo || {}).next || []).length ? `to do then: ${v.todo.next.join("; ")}` : ""]
     .filter(Boolean).join(" · ");
   return `<div class="xp-version-view">
@@ -4189,133 +3033,14 @@ function xpVersionView(run, v) {
     <p class="muted">${escapeHtml(XP_VERSION_KIND[v.kind] || v.kind || "")} · ${
       escapeHtml(localStamp(v.at))} · ${
       escapeHtml(v.branch || "main")}${v.parent ? ` · after ${escapeHtml(v.parent)}` : ""}</p>
-    ${slides.status === "made" && slides.page ? `<p class="muted xp-version-slides-note">${
-      Number(slides.count || 0)} slides - where the whole work stood at ${escapeHtml(v.id || "")}${
-      slides.fallback ? " (in words: the figures could not be made)" : ""};
-      click into them, then ← and → to go through them, F or ⛶ for full screen</p>
-      <iframe class="xp-deck-frame xp-version-slides${String(slides.page).includes('class="deck with-notes"')
-        ? " xp-slides-with-notes" : ""}" allow="fullscreen" allowfullscreen
-        title="The slides of version ${escapeHtml(v.id || "")}" data-xp-version-slides="${
-        escapeHtml(v.id || "")}"></iframe>`
-      : slides.status === "drawing" ? `<p class="xp-version-noslides"><strong>The slides of
-        this version are being drawn</strong> <span class="muted">- behind the work, which
-        went on without waiting for them; they appear here when they are ready</span></p>
-      <p class="muted">${escapeHtml(brief)}</p>`
-      : `<p class="xp-version-noslides"><strong>${slides.status === "not made"
-        ? "The slides of this version were not made"
-        : slides.status === "skipped" ? "No slides for the contract's version"
-        : "No update slides for this version"}</strong>
-        <span class="muted">${slides.status === "not made"
-          ? `- ${escapeHtml(slides.why || "the model could not be asked when it was saved")}`
-          : slides.status === "skipped" ? "- there is no work to show yet"
-          : "- it was saved before versions had them"}</span></p>
-      <p class="muted">${escapeHtml(brief)}</p>`}
-    ${v.contract ? `<details class="xp-version-contract"><summary class="muted">Its contract
-      - ${v.head ? "in force" : "not in force"}</summary>${xpContractBlock(v.contract,
-      `<h4 class="xp-contract-title${v.head ? "" : " muted"}">Contract at ${escapeHtml(v.id || "")
-      } - ${v.head ? "in force" : "not in force"}</h4>`, v.amended, `${run.id}@${v.id}`, !v.head)}
-    </details>` : ""}
+    <p class="muted">${escapeHtml(brief)}</p>
     <details class="xp-version-files-box"><summary class="muted">Files it holds (${
       (v.files || []).length + (v.granted || []).length})</summary>
     <ul class="xp-work-list xp-version-files">${(v.files || []).map((f) => `<li><code>${
       escapeHtml(f.path)}</code> <span class="muted">${size(f.size)}</span></li>`).join("")}${
       (v.granted || []).map((f) => `<li><code>${escapeHtml(f.path)}</code> <span
       class="muted">written by the agent in your folders</span></li>`).join("")}</ul></details>
-    ${v.deck ? `<p><button type="button" class="small secondary" data-xp-version-deck="${
-      escapeHtml(run.id)}" data-xp-version-id="${escapeHtml(v.id)}">Show the results deck
-      as it was then</button></p>
-      <div class="xp-deck" id="xp-version-deck-${escapeHtml(run.id)}" hidden></div>` : ""}
   </div>`;
-}
-
-/* MAKING THE USER'S FILES READABLE TO THE AGENTS' CODE - a one-time grant,
-   in the background: while it goes, a line under the folders says how far
-   it has got; one that failed says why, briefly; when all are done, nothing.
-   Asked again every few seconds only while the Experience tab is seen and
-   it is going; the line is changed in place - nothing else is drawn. */
-const XP_READING_EVERY = 2000;
-function xpReadingText() {
-  const roots = experienceState.reading || [];
-  const going = roots.filter((one) => one.state === "running");
-  const failed = roots.filter((one) => one.state === "failed");
-  if (going.length) {
-    const now = going[0];
-    return `Making your files readable to the agents' code: ${Number(now.done || 0)}/${
-      Number(now.total || 0)} - now: ${now.root || ""} (one-time, in the background; until it
-      finishes, the code can read only the work's own folders - the agents still read anything
-      with read_file)`.replace(/\s+/g, " ");
-  }
-  if (failed.length) {
-    return `Making your files readable to the agents' code failed for ${failed.map((one) =>
-      `${one.root || ""}: ${String(one.error || "unknown error").slice(0, 160)}`).join("; ")}`;
-  }
-  return "";
-}
-
-function xpReadingDraw() {
-  const line = $("#xp-reading");
-  if (!line) return;
-  const text = xpReadingText();
-  if (line.textContent !== text) line.textContent = text;
-  line.hidden = !text;
-}
-
-async function xpReadingFollow() {
-  if (experienceState.readingFollowing) return;
-  experienceState.readingFollowing = true;
-  try {
-    for (;;) {
-      if (!document.hidden && activeTab === "experience") {
-        try {
-          experienceState.reading = (await api.get("/api/work/reading")).roots || [];
-        } catch (err) { /* asked again next time */ }
-        xpReadingDraw();
-        if (!(experienceState.reading || []).some((one) => one.state === "running")) break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, XP_READING_EVERY));
-    }
-  } finally {
-    experienceState.readingFollowing = false;
-  }
-}
-
-/* A version's slides, put in their frame: the page the deck's renderer made,
-   as it is - its own look, its own buttons and keys. */
-/* SLIDES AS TALL AS THE SLIDE: each deck in a frame says how tall it must be
-   for its slide to fill the frame's width, and the frame is made exactly
-   that tall - nothing above or below the slide to scroll past - but never
-   taller than the window, so the whole slide is always in view. A deck with
-   notes has them under the slide, whole: as tall as slide and notes, the
-   page scrolling past them as a page does - never the frame. */
-window.addEventListener("message", (event) => {
-  const wanted = Number((event.data || {}).deckHeight);
-  if (!wanted || !(wanted > 0)) return;
-  const frame = [...document.querySelectorAll("iframe.xp-deck-frame")]
-    .find((one) => one.contentWindow === event.source);
-  if (!frame) return;
-  frame.dataset.deckHeight = String(wanted);
-  frame.dataset.notesBelow = (event.data || {}).notesBelow ? "1" : "";
-  xpDeckFrameFit(frame);
-});
-window.addEventListener("resize", () => {
-  document.querySelectorAll("iframe.xp-deck-frame[data-deck-height]").forEach(xpDeckFrameFit);
-});
-
-function xpDeckFrameFit(frame) {
-  const wanted = Number(frame.dataset.deckHeight);
-  if (!wanted) return;
-  const border = frame.offsetHeight - frame.clientHeight;
-  const most = frame.dataset.notesBelow ? Infinity : window.innerHeight - 16;
-  const height = Math.max(160, Math.min(wanted + border, most));
-  frame.style.maxHeight = "none";
-  frame.style.minHeight = "0";
-  frame.style.aspectRatio = "auto";
-  frame.style.height = `${Math.round(height)}px`;
-}
-
-function xpVersionSlides(scope, v) {
-  const frame = scope && scope.querySelector("[data-xp-version-slides]");
-  if (frame && v && v.slides && v.slides.page) frame.srcdoc = v.slides.page;
 }
 
 async function xpLoadVersions(runId) {
@@ -4334,7 +3059,7 @@ async function xpLoadVersions(runId) {
    ended, a version picked, a button pressed - is put back exactly as it was
    seen: the window where it was scrolled, with what was at the top of the
    window still there; every box that scrolls - the live session, a line's
-   "all of it", the report, the contract, the versions, the table of calls -
+   "all of it", the report, the versions, the table of calls -
    where it was scrolled, a live session at its bottom kept at its bottom;
    every fold open or closed as it was; the text selected still selected.
 
@@ -4345,12 +3070,11 @@ async function xpLoadVersions(runId) {
    Only two alike at one place are told apart by their order.
 
    The panels' parts that fold by themselves - a run's live session, its
-   chart and table, its versions' list, a deliverable - keep their own state
+   chart and table, its versions' list - keep their own state
    (xpLiveState, xpCallsState, xpVersionsState); every other fold is put
-   back as it was. */
+   back as it was. (A deliverable of the thorough way's contract went with it, 2026-12-16: "thorough 可以都删掉".) */
 const XP_STICKY = ".xp-live-scroll, .xp-log";
-const XP_OWN_FOLD = "[data-xp-live], [data-xp-calls], [data-xp-calls-table], .xp-versions, "
-  + ".xp-deliverable";
+const XP_OWN_FOLD = "[data-xp-live], [data-xp-calls], [data-xp-calls-table], .xp-versions";
 
 function xpNamedAttr(el) {
   for (const a of el.attributes) {
@@ -4553,322 +3277,6 @@ function xpPanelSame(scope, sig) {
   return Boolean(scope && scope._xpSig === sig && scope.childElementCount);
 }
 
-/* THE WORK PANEL, asked for again: changed in place when only what is live
-   changed; drawn whole only when something changed in kind - and NEVER
-   UNDER THE USER'S TYPING: while a field in it has the focus - the words
-   for Continue, the instruction, a limit, a choice - it is not replaced
-   (the live parts still follow the run), and it is drawn once the field is
-   left, with what was typed kept (kept.words, the drafts). `force`: drawn
-   whole now, whatever has the focus - the focus, the caret and the
-   selection put back where they were. Drawn whole, the view is put back as
-   it was (xpViewKeep / xpViewPut). */
-/* THE RUN GOING ON THIS PROJECT, BESIDE ITS NAME: where it stands (with
-   the spinner while it works), Pause or Resume, and Stop - or, wrapping
-   up, Stop now. Changed in place, as the runs are asked for again and as
-   its live session moves; nothing when no run is going. */
-function xpDrawTitleRun(going) {
-  const box = $("#xp-title-run");
-  if (!box) return;
-  experienceState.titleGoing = going || null;
-  let html = "";
-  // BEING STARTED (the user, 2026-10-27: resumed, and Work showed nothing for
-  // the two minutes it was rolled back): what its process says it is doing.
-  const coming = !going && experienceState.unit
-    ? (workGoing.byUnit || {})[experienceState.unit.id] : null;
-  if (coming && coming.state === "starting") {
-    html = `<span class="xp-live-state xp-live-state-going">${escapeHtml(
-        XP_LIVE_STATE.starting)}</span><span class="xp-live-spin xd-way-spin"
-        aria-hidden="true"></span> <span class="muted">${escapeHtml(coming.activity || "")}</span>`;
-  }
-  if (going) {
-    const live = xpLiveState(going.id);
-    // AS IT IS THIS MOMENT (the user, 2026-10-27: resumed from the to-do, and
-    // Work still showed Resume): the runs going, asked every few seconds
-    // whichever tab is shown (watchWorkGoing), before what this panel last
-    // loaded.
-    const now = (workGoing.byUnit || {})[going.unit_id];
-    const fresh = now && now.run === going.id ? now : null;
-    const data = fresh ? { state: fresh.state, progress: { pause_asked: fresh.pause_asked,
-                                                          stopping: fresh.stopping } }
-      : live.open ? live.data : null;
-    const p = (data || {}).progress || {};
-    let state = data && data.state ? data.state
-      : going.status === "waiting for you" ? "waiting_for_you"
-        : going.paused ? "paused" : "going";
-    if (p.pause_asked && state === "going") state = "pausing";
-    const id = escapeHtml(going.id);
-    const stopping = fresh ? Boolean(fresh.stopping) : going.stopping || p.stopping;
-    html = `<span class="xp-live-state xp-live-state-${escapeHtml(state)}">${
-        escapeHtml(XP_LIVE_STATE[state] || state)}</span>${state === "going"
-        ? `<span class="xp-live-spin xd-way-spin" aria-hidden="true"></span>` : ""}
-      ${xpPauseButton(fresh ? Object.assign({}, going, { paused: state === "paused" })
-        : going, data)}
-      ${stopping
-        ? `<span class="muted">wrapping up…</span> <button type="button"
-            class="small secondary danger" data-xp-stop-now="${id}"
-            title="Stop at once - no slides, no to-do list">Stop now</button>`
-        : `<button type="button" class="small secondary" data-xp-stop="${id}"
-            title="It wraps up: slides of what exists, and a to-do list">Stop</button>`}`;
-  }
-  if (box._xpHtml !== xpShows(html)) {
-    box.innerHTML = html;
-    box._xpHtml = xpShows(html);
-  }
-}
-
-/* The tree of another try chosen (the user, 2026-10-31): drawn in its place. */
-document.addEventListener("change", (event) => {
-  if (!event.target || event.target.id !== "xp-tree-try") return;
-  experienceState.workTreeKey = event.target.value;
-  experienceState.workStage = null;
-  experienceState.workCard = null;
-  xpLoadRuns(true);
-});
-
-async function xpLoadRuns(force = false) {
-  const unit = experienceState.unit;
-  const panel = $("#xp-work");
-  if (!unit) { panel.innerHTML = ""; panel._xpSig = ""; xpDrawTitleRun(null); return; }
-  let runs = [];
-  let folders = { folders: [], warning: "" };
-  let limits = { defaults: {} };
-  try {
-    [runs, folders, limits] = await Promise.all([
-      api.get(`/api/work/runs?unit=${encodeURIComponent(unit)}`).then((r) => r.runs),
-      api.get(`/api/work/folders?unit=${encodeURIComponent(unit)}`),
-      experienceState.limits ? Promise.resolve(experienceState.limits)
-        : api.get("/api/work/limits")]);
-    experienceState.limits = limits;
-  } catch (err) { /* the panel goes on without them */ }
-  runs = runs || [];
-  // A TRY'S OWN TREE (the user, 2026-10-31): each try of a to-do handed over
-  // again has its own - the newest try's shown, or the one chosen.
-  const trees = [...new Set(runs.map((run) => run.tree || ""))];
-  if (!trees.includes(experienceState.workTreeKey)) experienceState.workTreeKey = trees[0] || "";
-  try {
-    experienceState.workTree = await api.get(`/api/work/tree?unit=${encodeURIComponent(unit)}${
-      experienceState.workTreeKey ? `&tree=${encodeURIComponent(experienceState.workTreeKey)}` : ""}`);
-  } catch (err) { experienceState.workTree = null; }
-  // Another piece of work chosen while this one was asked for: its own
-  // drawing wins.
-  if (unit !== experienceState.unit) return;
-  const going = runs.find((run) => run.alive);
-  xpDrawTitleRun(going);
-  const kept = xpVersionsState();
-  kept.going = Boolean(going);
-  kept.idle = kept.idle || {};
-  runs.forEach((run) => { kept.runs[run.id] = run; kept.idle[run.id] = !going; });
-  const unitRow = (experienceState.units || []).find((u) => u.id === unit) || {};
-  const fresh = !unitRow.stages && !((experienceState.workTree || {}).stages || []).length;
-  const tree = experienceState.workTree || {};
-  const sigOf = () => JSON.stringify([unit, fresh, Boolean((tree.cards || []).length),
-    folders.folders || [], folders.warning || "", folders.isolation || "",
-    experienceState.revokeAsk || "", (limits || {}).defaults || {}, runs.map(xpRunSig)]);
-  if (!force && xpPanelSame(panel, sigOf())) {
-    // Only what is live: each run in place, and the agents' tree.
-    runs.forEach(xpRunPatch);
-    const treeBox = $("#xp-work-tree");
-    if (treeBox && (tree.cards || []).length) {
-      const html = xpGraphSvg(tree, "work");
-      if (treeBox._xpHtml !== xpShows(html)) {
-        const frame = treeBox.querySelector(".xp-frame");
-        const at = frame ? [frame.scrollLeft, frame.scrollTop] : [0, 0];
-        treeBox.innerHTML = html;
-        treeBox._xpHtml = xpShows(html);
-        const again = treeBox.querySelector(".xp-frame");
-        if (again) [again.scrollLeft, again.scrollTop] = at;
-      }
-    }
-    xpRunsTimer(going);
-    return;
-  }
-  if (!force && xpEditing("#xp-work")) {
-    xpDefer("#xp-work", () => xpLoadRuns());
-    xpRunsTimer(going);
-    return;
-  }
-  await xpVersionsReady(runs);
-  if (unit !== experienceState.unit) return;
-  const draft = ($("#xp-instruction") || {}).value || "";
-  // THE WORK'S SETTINGS ARE KEPT (the user, 2026-10-27): for the next start,
-  // what its latest run last ran with - else Auto and the defaults - unless
-  // changed here, kept as it is redrawn.
-  const last = runs.length ? xpRecordSpec(runs[0]) : null;
-  // What is typed in the form is kept only while it is this work's form.
-  const mine = panel.dataset.formUnit === String(unit);
-  const inForm = (selector) => (mine ? $(selector) : null);
-  const packagesMode = (inForm('input[name="xp-packages"]:checked') || {}).value
-    || (last && last.packages_chosen ? last.packages : "auto");
-  // A sound when the run ends: as ticked, kept as it is redrawn - at first,
-  // as the latest run last ran.
-  const soundBox = inForm("#xp-sound");
-  if (soundBox) experienceState.startSound = soundBox.checked;
-  else experienceState.startSound = last ? last.sound : false;
-  const asked = (name) => {
-    const typed = (inForm(`#xp-limit-${name}`) || {}).value;
-    if (typed !== undefined && typed !== "") return typed;
-    if (last && (last.limits || {})[name] !== undefined) return last.limits[name];
-    return (limits.defaults || {})[name] ?? "";
-  };
-  // What was being typed in, if it is drawn anyway: found again after, by
-  // what it is, and given back its caret and selection.
-  const was = document.activeElement;
-  const typed = was && panel.contains(was) && XP_EDITABLE.test(was.tagName) ? {
-    key: was.id ? `#${CSS.escape(was.id)}` : Array.from(was.attributes)
-      .filter((a) => a.name.startsWith("data-xp-")).map((a) =>
-        `[${a.name}="${CSS.escape(a.value)}"]`).join(""),
-    start: was.selectionStart, end: was.selectionEnd, top: was.scrollTop } : null;
-  if (!force && xpEditing("#xp-work")) {
-    // Something was focused while the panel was being asked for.
-    xpDefer("#xp-work", () => xpLoadRuns());
-    return;
-  }
-  const view = xpViewKeep(panel);
-  const lives = xpLiveKeep(panel);
-  panel.innerHTML = `<h3>Let the agents work on this</h3>
-    <p class="muted">A work agent drafts a contract - the goal, the scope, the
-      deliverables - and a reviewer writes what each deliverable must meet, from
-      how you have judged work like it, and approves it. Then the work agent works
-      in rounds, each claim with its evidence, and the reviewer checks every round,
-      reviews the whole at the end, and the results are shown as slides. At a
-      limit the run pauses with what it has and a to-do list, to continue later.
-      They write only in this work's own folder under agent_work in your
-      workspace, and in the folders you add below. Python packages they need come
-      from PyPI into the run's own folder - pip runs under the same guard, able to
-      reach PyPI and nothing else. Everything they do is recorded as theirs.</p>
-    <div class="xp-folders"><strong>Folders they may change:</strong>
-      ${(folders.folders || []).length ? `<ul class="xp-folder-list">${folders.folders.map((f) =>
-        experienceState.revokeAsk === f ? `<li class="xp-folder xp-folder-asking"><code title="${
-          escapeHtml(f)}">${escapeHtml(f)}</code><span class="xp-folder-ask">The agents may no
-          longer change it? <button type="button" class="small danger" data-xp-revoke-yes="${
-          escapeHtml(f)}">Take it out</button> <button type="button" class="small secondary"
-          data-xp-revoke-no="1">Keep it</button></span></li>`
-        : `<li class="xp-folder"><code title="${escapeHtml(f)}">${escapeHtml(f)}</code>
-          <button type="button" class="xp-folder-x" data-xp-revoke="${escapeHtml(f)}"
-          title="Take this folder out" aria-label="Take ${escapeHtml(f)} out">×</button></li>`)
-        .join("")}</ul>`
-        : ` <span class="muted">none besides its own</span>`}
-      <button type="button" class="small secondary" id="xp-grant">Add a folder…</button>
-      <p class="muted xp-warning">${escapeHtml(folders.warning || "")}</p>
-      <p class="muted xp-reading" id="xp-reading"${xpReadingText() ? "" : " hidden"}>${
-        escapeHtml(xpReadingText())}</p></div>
-    <div class="xp-limits"><strong>Limits:</strong>
-      <label>minutes <input type="number" id="xp-limit-minutes"
-        value="${escapeHtml(String(asked("minutes")))}"></label>
-      <label title="${escapeHtml(XP_INPUT_TOKENS_ABOUT)}">input tokens
-        <input type="number" id="xp-limit-tokens_in" step="100000"
-        value="${escapeHtml(String(asked("tokens_in")))}"></label>
-      <label title="What the models wrote">output tokens
-        <input type="number" id="xp-limit-tokens_out" step="10000"
-        value="${escapeHtml(String(asked("tokens_out")))}"></label>
-      <label>model calls <input type="number" id="xp-limit-calls"
-        value="${escapeHtml(String(asked("calls")))}"></label>
-      <span class="muted">0 or less: no limit</span></div>
-    <div class="xp-packages-mode"><strong>Python packages:</strong>
-      <label><input type="radio" name="xp-packages" value="ask"${
-        packagesMode !== "auto" ? " checked" : ""}> Ask me before installing packages</label>
-      <label><input type="radio" name="xp-packages" value="auto"${
-        packagesMode === "auto" ? " checked" : ""}> Auto</label>
-      <span class="muted">from PyPI only, wheels only, into the run's own folder</span>
-      ${String(folders.isolation || "").startsWith("not OS-isolated")
-        ? `<p class="xp-warning">${escapeHtml(folders.isolation)} - Auto is not
-          available: every install is asked</p>` : ""}</div>
-    <div class="xp-unconfined-mode">${xpUnconfinedBox(`id="xp-unconfined"${
-      (inForm("#xp-unconfined") ? inForm("#xp-unconfined").checked : last && !last.sandbox)
-        ? " checked" : ""}`)}</div>
-    ${going ? `<p class="muted xp-settings-later">${escapeHtml(XP_SETTINGS_NEXT)}</p>` : ""}
-    <textarea id="xp-instruction" rows="2"
-      placeholder="${fresh ? "what you want done - needed: this is new work"
-        : "what you want done this time (optional)"}">${escapeHtml(draft)}</textarea>
-    ${going
-      ? `<span class="muted">A run is going - Pause and Stop are beside the project's
-          name, above.</span>`
-      : `<button type="button" class="small" id="xp-start">Start working on this</button>
-        ${xpSoundBox('id="xp-sound"', experienceState.startSound)}`}
-    ${(tree.cards || []).length || trees.length > 1 ? `<h3>The agents' work on it</h3>
-      ${trees.length > 1 ? `<p class="xp-tree-try"><label>The tree of
-        <select id="xp-tree-try">${trees.map((key) => {
-          const one = runs.find((run) => (run.tree || "") === key) || {};
-          return `<option value="${escapeHtml(key)}"${key === experienceState.workTreeKey
-            ? " selected" : ""}>V${escapeHtml(String(one.attempt || 1))}</option>`;
-        }).join("")}</select></label></p>` : ""}
-      <div id="xp-work-tree">${xpGraphSvg(tree, "work")}</div>
-      <div id="xp-work-stage"></div>` : ""}
-    ${runs.map((run, i) => xpRun(run, !going, i === 0)).join("")}`;
-  // What it was drawn for - with each run's versions as they are now loaded.
-  panel._xpSig = sigOf();
-  panel.dataset.formUnit = String(unit);
-  const treeBox = $("#xp-work-tree");
-  if (treeBox) treeBox._xpHtml = xpShows(xpGraphSvg(tree, "work"));
-  // How far making the files readable has got: looked at, and followed
-  // while it goes.
-  xpReadingFollow();
-  // A version shown has its slides put back in their frame.
-  runs.forEach((run) => {
-    if (kept.views[run.id]) {
-      xpVersionSlides($(`#xp-version-view-${CSS.escape(run.id)}`), kept.views[run.id]);
-    }
-  });
-  // Each open live session: its kept element put back, drawn against the
-  // run as it now is, and followed while it can change.
-  xpLivePut(panel, lives);
-  runs.forEach((run) => {
-    if (!xpLiveState(run.id).open) return;
-    xpLiveDraw(run.id, null, true);
-    xpLiveFollow(run.id);
-  });
-  // Each run's chart of its tokens, as wide as its place.
-  xpCallsDrawAll(panel);
-  // What was open in the agents' tree stays open as it is redrawn.
-  if (experienceState.workStage) xpShowStage(experienceState.workStage, "work");
-  else if (experienceState.workCard) xpShowCard(experienceState.workCard, "work");
-  // And the view as it was: the window, every box, every fold, the text
-  // selected.
-  xpViewPut(panel, view);
-  if (experienceState.openRun) {
-    const asked = panel.querySelector(`[data-xp-run-box="${CSS.escape(experienceState.openRun)}"]`);
-    if (asked) {
-      asked.open = true;
-      asked.scrollIntoView({ block: "start" });
-    }
-    experienceState.openRun = "";
-  }
-  xpRunsTimer(going);
-  if (typed && typed.key) {
-    const again = $(`#xp-work ${typed.key}`);
-    if (again) {
-      again.focus({ preventScroll: true });
-      try {
-        if (typed.start !== null && typed.start !== undefined) {
-          again.setSelectionRange(typed.start, typed.end);
-        }
-      } catch (err) { /* a field with no caret */ }
-      again.scrollTop = typed.top;
-    }
-  }
-  // What came a moment later - a frame's page, a box filled - put back too.
-  requestAnimationFrame(() => xpViewPut(panel, view, true));
-}
-
-/* While a run is going it is looked at again every few seconds - changed in
-   place, and drawn whole only when something about it changed in kind. Not
-   while another tab is shown: opening this one asks at once. */
-function xpRunsTimer(going) {
-  clearTimeout(experienceState.runsTimer);
-  if (!going) return;
-  experienceState.runsTimer = setTimeout(() => {
-    if (activeTab === "experience" && !document.hidden) xpLoadRuns();
-    // Another tab shown: kept asking, so Work is as it is when it comes back.
-    else xpRunsTimer(true);
-  }, 5000);
-}
-
-// What you write for Continue is kept as you type, so a redraw of the panel
-// does not lose it.
-$("#experience")?.addEventListener("input", (event) => {
-  const box = event.target.closest && event.target.closest("[data-xp-continue-instruction]");
-  if (box) xpVersionsState().words[box.dataset.xpContinueInstruction] = box.value;
-});
 
 // Whether a sound is played when a run ends - ticked or not, for Start or
 // for a run's Continue, wherever the run is drawn - kept as the panel is
@@ -4884,8 +3292,9 @@ document.addEventListener("change", (event) => {
     const kept = xpVersionsState();
     if (at.value) kept.from[runId] = at.value;
     else delete kept.from[runId];
-    const host = at.closest("#dbg-xd") ? XD_HOST : XP_HOST;
-    Promise.resolve(host.redraw(true)).then(() => {
+    // (Drawn anywhere else - the old Work page's, gone 2026-12-15 - nothing is drawn again.)
+    const host = at.closest("#dbg-xd") ? XD_HOST : null;
+    if (host) Promise.resolve(host.redraw(true)).then(() => {
       const again = $(`[data-xp-continue-from="${CSS.escape(runId)}"]`);
       if (again) again.focus({ preventScroll: true });
     });
@@ -4893,227 +3302,12 @@ document.addEventListener("change", (event) => {
     xpVersionsState().sound[at.dataset.xpContinueSound] = at.checked;
     $$(`[data-xp-continue-sound="${CSS.escape(at.dataset.xpContinueSound)}"]`)
       .forEach((other) => { other.checked = at.checked; });
-  } else if (at.matches("#xp-sound")) {
-    experienceState.startSound = at.checked;
   }
 });
 
-$("#experience")?.addEventListener("click", async (event) => {
-  const folderAt = event.target.closest("[data-xp-folder-unit]");
-  if (folderAt) {
-    // A project's folder, corrected: it is read again from the beginning.
-    event.stopPropagation();
-    const unit = folderAt.dataset.xpFolderUnit;
-    const now = (experienceState.units.find((u) => u.id === unit) || {}).workspace || "";
-    const path = window.prompt("This project's folder (it is read again from the start):", now);
-    if (path && path !== now) {
-      const said = await api.post("/api/experience/workspaces", { unit, path });
-      if (said.error) toast(said.error);
-      await loadExperience(false);
-    }
-    return;
-  }
-  // CLEAR A PROJECT'S WORK: asked first, in its row, with what would go.
-  const clearAt = event.target.closest("[data-xp-clear], [data-xp-clear-yes], [data-xp-clear-no]");
-  if (clearAt) {
-    event.stopPropagation();
-    if (clearAt.dataset.xpClear) {
-      experienceState.clearing = clearAt.dataset.xpClear;
-      experienceState.removing = null;
-      (experienceState.clearSeen || {})[clearAt.dataset.xpClear] = undefined;
-      xpClearPreview(clearAt.dataset.xpClear);
-    } else if (clearAt.dataset.xpClearNo) {
-      experienceState.clearing = null;
-    } else {
-      const unit = clearAt.dataset.xpClearYes;
-      experienceState.clearing = null;
-      try {
-        await xpClear(unit);
-        toast("Cleared - in the Recycle Bin");
-      } catch (err) {
-        toast(err.message);
-      }
-      await loadExperience(false);
-      return;
-    }
-    xpDrawUnits();
-    return;
-  }
-  // REMOVE A TRY: asked first, in its own panel.
-  const runRemoveAt = event.target.closest("[data-xp-run-remove], [data-xp-run-remove-yes], [data-xp-run-remove-no]");
-  if (runRemoveAt) {
-    event.stopPropagation();
-    if (runRemoveAt.dataset.xpRunRemove) {
-      experienceState.removingRun = runRemoveAt.dataset.xpRunRemove;
-    } else if (runRemoveAt.dataset.xpRunRemoveNo) {
-      experienceState.removingRun = null;
-    } else {
-      const run = runRemoveAt.dataset.xpRunRemoveYes;
-      experienceState.removingRun = null;
-      try {
-        await api.post("/api/work/runs/remove", { run });
-        toast("Removed");
-      } catch (err) {
-        toast(err.message);
-      }
-    }
-    await xpLoadRuns(true);
-    return;
-  }
-  // REMOVE A PROJECT: asked first, in its row.
-  const removeAt = event.target.closest("[data-xp-remove], [data-xp-remove-yes], [data-xp-remove-no]");
-  if (removeAt) {
-    event.stopPropagation();
-    if (removeAt.dataset.xpRemove) {
-      experienceState.removing = removeAt.dataset.xpRemove;
-    } else if (removeAt.dataset.xpRemoveNo) {
-      experienceState.removing = null;
-    } else {
-      const unit = removeAt.dataset.xpRemoveYes;
-      // Cleared too, when the user ticked it - first, while it is still listed.
-      const alsoClear = Boolean((removeAt.closest(".xp-unit-ask")
-        .querySelector("[data-xp-remove-clear]") || {}).checked);
-      experienceState.removing = null;
-      try {
-        if (alsoClear) await xpClear(unit);
-        const said = await api.post("/api/experience/remove", { unit });
-        if (said.error) toast(said.error);
-        else {
-          toast("Removed");
-          if (experienceState.unit === unit) experienceState.unit = null;
-        }
-      } catch (err) {
-        toast(err.message);
-      }
-      await loadExperience(false);
-      return;
-    }
-    xpDrawUnits();
-    return;
-  }
-  const openAt = event.target.closest("[data-xp-open-unit]");
-  // THE WHOLE ROW CHOOSES IT - its name, and the rest too: a click on the
-  // long description under the name chose nothing, which read as the
-  // project refusing to open. Not a control in it, and not text being
-  // selected - a drag across the words to copy them is not a choice.
-  const rowAt = event.target.closest("#xp-units [data-xp-row]");
-  const plainInRow = rowAt
-    && !event.target.closest("button, a, input, textarea, select, label, [role=button]")
-    && !String(window.getSelection ? window.getSelection() : "").trim();
-  const unitAt = event.target.closest("[data-xp-unit]") || (plainInRow ? rowAt : null);
-  if (openAt || unitAt) {
-    experienceState.unit = openAt ? openAt.dataset.xpOpenUnit
-      : (unitAt.dataset.xpUnit || unitAt.dataset.xpRow);
-    experienceState.stage = null;
-    experienceState.card = null;
-    $("#xp-stage").innerHTML = "";
-    // Chosen by the user: drawn now - another unit's panel is not deferred.
-    await xpOpenUnit(true);
-    if (openAt) $("#xp-graph-title").scrollIntoView({ behavior: "smooth" });
-    return;
-  }
-  const stageAt = event.target.closest("[data-xp-stage]");
-  if (stageAt) {
-    event.preventDefault();
-    xpShowStage(stageAt.dataset.xpStage, stageAt.dataset.xpWhere);
-    return;
-  }
-  const natureAt = event.target.closest("[data-xp-nature]");
-  if (natureAt) {
-    event.preventDefault();
-    await xpOpenNature(natureAt.dataset.xpNature, natureAt);
-    return;
-  }
-  const cardAt = event.target.closest("[data-xp-card]");
-  if (cardAt) {
-    event.preventDefault();
-    xpShowCard(cardAt.dataset.xpCard, cardAt.dataset.xpWhere);
-    return;
-  }
-  const citeAt = event.target.closest("[data-xp-cite]");
-  if (citeAt) {
-    event.preventDefault();
-    const card = citeAt.closest(".xp-stage-card") || document;
-    const found = card.querySelector(`[data-xp-ref-id="${citeAt.dataset.xpCite}"]`);
-    if (found) {
-      found.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      found.classList.remove("xp-ref-flash");
-      void found.offsetWidth;
-      found.classList.add("xp-ref-flash");
-    }
-    return;
-  }
-  if (event.target.id === "xp-start") {
-    // Empty is the default; 0 or less is no limit.
-    const limit = (name) => {
-      const typed = ($(`#xp-limit-${name}`) || {}).value;
-      return typed === undefined || typed === "" ? undefined : Number(typed);
-    };
-    // EVERY START OF WORK: context collected and a plan to check first - the
-    // run goes when the user presses Start on it (openDelegate).
-    openDelegate({ unit: experienceState.unit, source: "add",
-      instruction: ($("#xp-instruction") || {}).value || "",
-      limits: Object.fromEntries(XP_LIMITS.map((name) => [name, limit(name)])),
-      packages: (document.querySelector('input[name="xp-packages"]:checked')
-        || {}).value || "ask",
-      sound: Boolean(($("#xp-sound") || {}).checked),
-      ...(($("#xp-unconfined") || {}).checked ? { unconfined: true } : {}) });
-    return;
-  }
-  if (event.target.id === "xp-grant") {
-    // A folder the agents may change: chosen in the machine's own folder
-    // dialog, which says plainly what granting it means - typed only where
-    // there is no dialog.
-    const warning = ($(".xp-warning") || {}).textContent || "";
-    let path = "";
-    try {
-      const chosen = await api.post("/api/settings/choose-directory", {
-        title: "A folder the agents may change - they can edit and delete "
-          + "anything in it. Keep a backup elsewhere." });
-      if (chosen.available === false) {
-        path = window.prompt(`A folder the agents may change.\n\n${warning}`, "") || "";
-      } else {
-        path = chosen.selected || "";
-      }
-    } catch (err) {
-      toast(err.message);
-    }
-    if (path) {
-      try {
-        const said = await api.post("/api/work/folders", { unit: experienceState.unit, path });
-        toast(said.warning || warning);
-      } catch (err) {
-        toast(err.message);
-      }
-      await xpLoadRuns(true);
-    }
-    return;
-  }
-  const revokeAt = event.target.closest("[data-xp-revoke]");
-  const revokeNoAt = event.target.closest("[data-xp-revoke-no]");
-  if (revokeAt || revokeNoAt) {
-    // Asked in place first: the × turns into the question.
-    experienceState.revokeAsk = revokeAt ? revokeAt.dataset.xpRevoke : null;
-    await xpLoadRuns(true);
-    return;
-  }
-  const revokeYesAt = event.target.closest("[data-xp-revoke-yes]");
-  if (revokeYesAt) {
-    experienceState.revokeAsk = null;
-    try {
-      await api.post("/api/work/folders/remove", { unit: experienceState.unit,
-        path: revokeYesAt.dataset.xpRevokeYes });
-    } catch (err) {
-      toast(err.message);
-    }
-    await xpLoadRuns(true);
-    return;
-  }
-  await xpRunClick(event, XP_HOST);
-});
 
 /* WHAT A RUN'S CONTROLS DO - Stop, Continue, its versions, its live
-   session, Pause and Resume, an answer to a request, its slides, its log
+   session, Pause and Resume, an answer to a request, its log
    folder - wherever the run is drawn: in the Experience tab, or in the
    Experience debugger's panel, each with its own `host`:
      redraw(force)  draws the panel the run is in again;
@@ -5123,37 +3317,13 @@ $("#experience")?.addEventListener("click", async (event) => {
      extra(runId)   what else Continue says.
    True when the click was one of these. */
 async function xpRunClick(event, host) {
-  const takeOutAt = event.target.closest("[data-xp-take-out]");
-  if (takeOutAt) {
-    try {
-      await api.post("/api/work/contract/take_out", { run: takeOutAt.dataset.xpTakeOutRun,
-        added: takeOutAt.dataset.xpTakeOut });
-      toast("Taken out");
-    } catch (err) {
-      toast(err.message);
-    }
-    await host.redraw(true);
-    return true;
-  }
+  // (Take it out - what was added to the contract - Continue thoroughly, a deliverable opened, and the results deck
+  // and its slides, now or as at a version, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
   const stopAt = event.target.closest("[data-xp-stop]");
   const stopNowAt = event.target.closest("[data-xp-stop-now]");
   if (stopAt || stopNowAt) {
     await api.post("/api/work/stop", stopAt ? { run: stopAt.dataset.xpStop }
       : { run: stopNowAt.dataset.xpStopNow, now: true });
-    await host.redraw(true);
-    return true;
-  }
-  const thoroughAt = event.target.closest("[data-xp-thorough]");
-  if (thoroughAt) {
-    // A quick run's work carried on the thorough way, from what it made.
-    thoroughAt.disabled = true;
-    thoroughAt.textContent = "Starting\u2026";
-    try {
-      await api.post("/api/work/thorough", { run: thoroughAt.dataset.xpThorough,
-        limits: host.limits(thoroughAt) });
-    } catch (err) {
-      toast(err.message);
-    }
     await host.redraw(true);
     return true;
   }
@@ -5165,8 +3335,8 @@ async function xpRunClick(event, host) {
     // an older version rolls back first.
     const fromBox = $(`[data-xp-continue-from="${CSS.escape(runId)}"]`);
     const from = fromBox ? fromBox.value : (kept.from[runId] || "");
-    // What to change from here, if you said: the contract is amended for
-    // the line it goes on, before any more work.
+    // What to change from here, if you said: the words join the task for
+    // the line it goes on.
     const box = $(`[data-xp-continue-instruction="${CSS.escape(runId)}"]`);
     const words = String((box ? box.value : kept.words[runId]) || "").trim();
     // A finished run, from where it finished: only with the next thing to do.
@@ -5242,14 +3412,6 @@ async function xpRunClick(event, host) {
     await host.redraw(true);
     return true;
   }
-  const deliverableAt = event.target.closest("[data-xp-deliverable]");
-  if (deliverableAt) {
-    // A deliverable opened for what it must meet stays open as the panel
-    // is redrawn. (The click comes before the details toggles.)
-    xpVersionsState().criteria[deliverableAt.dataset.xpDeliverable] =
-      !deliverableAt.parentElement.open;
-    return true;
-  }
   const latestAt = event.target.closest("[data-xp-version-latest]");
   if (latestAt) {
     // Back to the latest: shown as it is now, and continued from there.
@@ -5257,24 +3419,6 @@ async function xpRunClick(event, host) {
     delete xpVersionsState().from[runId];
     xpVersionPick(runId, "");
     await host.redraw(true);
-    return true;
-  }
-  const versionDeckAt = event.target.closest("[data-xp-version-deck]");
-  if (versionDeckAt) {
-    // The slides as they were at that version.
-    const runId = versionDeckAt.dataset.xpVersionDeck;
-    const box = $(`#xp-version-deck-${CSS.escape(runId)}`);
-    if (!box) return true;
-    if (box.hidden) {
-      box.innerHTML = `<iframe class="xp-deck-frame" title="The results then" src="/api/work/presentation?run=${
-        encodeURIComponent(runId)}&version=${encodeURIComponent(versionDeckAt.dataset.xpVersionId)}"></iframe>`;
-      box.hidden = false;
-      versionDeckAt.textContent = "Hide the results deck";
-    } else {
-      box.hidden = true;
-      box.innerHTML = "";
-      versionDeckAt.textContent = "Show the results deck as it was then";
-    }
     return true;
   }
   const liveToggleAt = event.target.closest("[data-xp-live-toggle]");
@@ -5345,26 +3489,6 @@ async function xpRunClick(event, host) {
     await openModelSettings(modelFixAt.dataset.xpModelFix);
     return true;
   }
-  const deckAt = event.target.closest("[data-xp-deck]");
-  if (deckAt) {
-    // The slides, drawn from the run's own record: arrow keys move through
-    // them once they have the focus.
-    const box = $(`#xp-deck-${deckAt.dataset.xpDeck}`);
-    if (!box) return true;
-    // Open or not, kept: the panel drawn again keeps them as they are.
-    xpVersionsState().decks[deckAt.dataset.xpDeck] = box.hidden;
-    if (box.hidden) {
-      box.innerHTML = `<iframe class="xp-deck-frame" title="The results" src="/api/work/presentation?run=${
-        encodeURIComponent(deckAt.dataset.xpDeck)}"></iframe>`;
-      box.hidden = false;
-      deckAt.textContent = "Hide the slides";
-    } else {
-      box.hidden = true;
-      box.innerHTML = "";
-      deckAt.textContent = "Show the slides";
-    }
-    return true;
-  }
   // OPEN LOG FOLDER: the project's run logs, in the machine's own file
   // manager - made first if no run has written there yet.
   const logsAt = event.target.closest("[data-xp-open-logs]");
@@ -5377,60 +3501,13 @@ async function xpRunClick(event, host) {
     }
     return true;
   }
-  const revealAt = event.target.closest("[data-xp-reveal]");
-  if (revealAt) {
-    event.preventDefault();
-    try {
-      await api.post("/api/work/reveal", { run: revealAt.dataset.xpRun,
-                                           path: revealAt.dataset.xpReveal });
-    } catch (err) {
-      toast(err.message);
-    }
-  }
+  // (A deliverable of the results deck shown in its folder went with the deck, 2026-12-16: "thorough 可以都删掉".)
   return false;
 }
 
-/* The Experience tab's runs: the limits are those of its one form. */
-const XP_HOST = {
-  redraw: (force) => xpLoadRuns(force),
-  limits: () => {
-    const limit = (name) => {
-      const typed = ($(`#xp-limit-${name}`) || {}).value;
-      return typed === undefined || typed === "" ? undefined : Number(typed);
-    };
-    return Object.fromEntries(XP_LIMITS.map((name) => [name, limit(name)]));
-  },
-};
 
-$("#xp-search-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const q = $("#xp-search-q").value.trim();
-  if (!q) return;
-  const kinds = $("#xp-search-kind").value;
-  $("#xp-search-out").innerHTML = `<p class="muted">searching…</p>`;
-  let said;
-  try {
-    said = await api.get(`/api/experience/retrieve?q=${encodeURIComponent(q)}${
-      kinds ? `&kinds=${encodeURIComponent(kinds)}` : ""}`);
-  } catch (err) {
-    $("#xp-search-out").innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  // EACH EXAMPLE IN ORDER: the steps before the match, the match, the steps
-  // after it - as the work went, and as the agent is given it.
-  $("#xp-search-out").innerHTML = `<h3>Examples (${(said.chains || []).length})</h3>
-    ${(said.chains || []).map((chain) => `<ol class="xp-chain">${
-      (chain.stages || []).map((s) => `<li class="${s.position === 0
-        ? "xp-chain-match" : ""}"><span class="muted">${s.position === 0 ? "▶ match"
-        : s.position > 0 ? `+${s.position}` : s.position}</span>
-        <strong style="color:${XP_KIND_COLOUR[s.kind] || "inherit"}">${
-        escapeHtml(s.kind)}</strong> ${escapeHtml(s.summary)}</li>`).join("")}
-      </ol>`).join("")}
-    <h3>Rules (${(said.rules || []).length})</h3>
-    <ul>${(said.rules || []).map((r) => `<li><span class="xp-unit-kind">${
-      escapeHtml(r.kind)}</span> ${escapeHtml(r.statement)} <span class="muted">${
-      r.score}</span></li>`).join("")}</ul>`;
-});
+// (The debugger's "Try the retrieval" - the experience retriever's search, given to no run since 2026-10-21 - went
+// with it, 2026-12-16: "都删掉".)
 
 /* ------------------------------------------------------------------ tabs */
 // THE FIRST TAB: the Calendar (v4-light, the user, 2026-11-25 - the Overview went).
@@ -5482,12 +3559,10 @@ $$("#tabs button").forEach((button) => {
     // at - not the one the page was first opened on, which the address
     // went on naming (the page opens the tab after the #). Replaced, not
     // added: switching tabs is not a trail to walk back through.
-    if (typeof DELEGATE_SOLO === "undefined" || !DELEGATE_SOLO) {
-      const keep = activeTab === "chat" ? location.search : "";
-      try {
-        history.replaceState(null, "", `${location.pathname}${keep}#${activeTab}`);
-      } catch (_err) { /* an address it may not change: left as it was */ }
-    }
+    const keep = activeTab === "chat" ? location.search : "";
+    try {
+      history.replaceState(null, "", `${location.pathname}${keep}#${activeTab}`);
+    } catch (_err) { /* an address it may not change: left as it was */ }
     if (activeTab === "chat") {
       // The conversations again, and the follow-ups put back in their
       // margin: it was measured while the tab had no width.
@@ -5500,7 +3575,6 @@ $$("#tabs button").forEach((button) => {
     // Read when opened and after each change, not every fifteen seconds:
     // a list that redraws itself would take the person being edited out
     // from under the user.
-    if (activeTab === "experience") loadExperience(true);
     if (activeTab === "society") loadSociety();
     // CONNECTIONS IN THE SOCIETY PAGE (the user, 2026-11-22): read when its view is opened (societyView) - and when
     // the tab is, on that view. (No Learning view - the user, 2026-11-23.)
@@ -5626,9 +3700,6 @@ const OVERVIEW_ASKS = {
   // round and the wrong one for the tab this page is.
   picture: async () => null,              // the state heartbeat went (2026-11-28)
   principles: () => api.get("/api/experience/patterns").catch(() => null),
-  lessonsPackage: () => api.get("/api/lessons/package").catch(() => null),
-  // To do, beside the Summary task's progress bars.
-  todos: async () => null,                 // the to-do list went (2026-11-28)
 };
 
 /* WHAT THE COMPUTER WAS USED FOR - in the Debugger tab, asked for while it
@@ -5639,173 +3710,6 @@ const USAGE_PARTS = ["overview", "history", "hourly", "pages", "files", "assista
 const NATURE_PARTS = ["principles"];
 const OVERVIEW_PARTS = Object.keys(OVERVIEW_ASKS).filter((part) => !USAGE_PARTS.includes(part)
   && !NATURE_PARTS.includes(part));
-
-/* ------------------------------------------------- the lessons package
-
-   PACKAGE ALL LESSONS and LOAD LESSONS. Either runs in the background, one
-   at a time; while one does, the card asks again every second and a half
-   and says what it is doing, and the buttons that would start another are
-   off. What the last packaging did - how long it took, what the model calls
-   cost, what was new and what was reused - stays on the card with the ones
-   before it, and the last load says what it added, updated and skipped. */
-const lessonsPackageState = { timer: null, held: null };
-
-function lpBytes(value) {
-  let size = Number(value || 0);
-  for (const unit of ["B", "KB", "MB", "GB"]) {
-    if (size < 1024 || unit === "GB") {
-      return unit === "B" ? `${size.toFixed(0)} B` : `${size.toFixed(1)} ${unit}`;
-    }
-    size /= 1024;
-  }
-  return `${size.toFixed(1)} GB`;
-}
-
-function lpNumber(value) {
-  return Number(value || 0).toLocaleString();
-}
-
-function lpWhen(iso) {
-  if (!iso) return "?";
-  const when = new Date(iso);
-  return Number.isNaN(when.getTime()) ? String(iso) : when.toLocaleString();
-}
-
-function lpTokens(stats) {
-  const cached = Number(stats.tokens_in_cached || 0);
-  return `${lpNumber(stats.calls)} model call${Number(stats.calls) === 1 ? "" : "s"} · ` +
-    `tokens in ${lpNumber(stats.tokens_in)}` +
-    (cached ? ` (${lpNumber(cached)} from cache)` : "") +
-    ` · out ${lpNumber(stats.tokens_out)}`;
-}
-
-/* What one packaging did, in lines: when and how long, what it cost,
-   each kind of lesson, the references, and the sizes. */
-function lpStatsHtml(stats) {
-  const items = Object.entries(stats.items || {}).map(([kind, n]) =>
-    `<li><b>${escapeHtml(kind)}</b> ${lpNumber(n.total)}` +
-    ` <span class="muted">(${lpNumber(n.new)} new, ${lpNumber(n.updated)} updated, ` +
-    `${lpNumber(n.unchanged)} unchanged)</span></li>`).join("");
-  const r = stats.references || {};
-  const refs = `${lpNumber(r.references)} references, ${lpNumber(r.files)} files: ` +
-    `${lpNumber(r.copied)} copied, ${lpNumber(r.compressed)} compressed, ` +
-    `${lpNumber(r.summarised)} summarised, ${lpNumber(r.reused)} reused, ` +
-    `${lpNumber(r.missing)} missing, ${lpNumber(r.excluded)} excluded` +
-    (r.unsummarised ? `, ${lpNumber(r.unsummarised)} too large and not summarised` : "") +
-    (r.urls ? ` · ${lpNumber(r.urls)} web addresses kept as addresses` : "");
-  return `<div class="ov-lp-stats">` +
-    `<div>Packaged ${escapeHtml(lpWhen(stats.finished_at))} in ` +
-    `${escapeHtml(String(stats.seconds_total ?? stats.seconds ?? "?"))} s ` +
-    `<span class="muted">(zip ${escapeHtml(String(stats.zip_seconds ?? "?"))} s)</span></div>` +
-    `<div>${escapeHtml(lpTokens(stats))}</div>` +
-    `<div>${escapeHtml(refs)}</div>` +
-    `<div>Added ${escapeHtml(lpBytes(stats.bytes_added))} · package ` +
-    `${escapeHtml(lpBytes(stats.package_bytes))} · zip ` +
-    `<span class="ov-lp-zip">${escapeHtml(stats.zip || "-")}</span> ` +
-    `${escapeHtml(lpBytes(stats.zip_bytes))}</div>` +
-    `<ul class="ov-lp-items">${items}</ul></div>`;
-}
-
-function lpReportHtml(report) {
-  if (!report) return "";
-  const t = report.totals || {};
-  const r = report.references || {};
-  const c = report.calendar || {};
-  const kinds = Object.entries(report.kinds || {}).map(([kind, n]) =>
-    `<li><b>${escapeHtml(kind)}</b> ${lpNumber(n.added)} added, ` +
-    `${lpNumber(n.updated)} updated, ${lpNumber(n.skipped)} skipped</li>`).join("");
-  const conflicts = (report.conflicts || []).slice(0, 20).map((one) =>
-    `<li>${escapeHtml(one)}</li>`).join("");
-  return `<div class="ov-lp-load"><div><b>Last load</b> ` +
-    `${escapeHtml(lpWhen(report.finished_at))}: ${escapeHtml(report.path || "")}` +
-    ` <span class="muted">(package ${escapeHtml(report.package_id || "?")}` +
-    `${report.machine ? ` from ${escapeHtml(report.machine)}` : ""})</span></div>` +
-    `<div class="ov-lp-load-totals">${lpNumber(t.added)} added, ` +
-    `${lpNumber(t.updated)} updated, ${lpNumber(t.skipped)} skipped · ` +
-    `${lpNumber(r.files_copied)} files and ${lpNumber(r.summaries)} summaries copied here · ` +
-    `${lpNumber(c.lessons_added)} notification lessons added` +
-    `${c.summarised_again ? " (summarised again)" : ""}</div>` +
-    `<ul class="ov-lp-items">${kinds}</ul>` +
-    (conflicts ? `<div class="muted">Left as they were:</div><ul>${conflicts}</ul>` : "") +
-    `</div>`;
-}
-
-function renderLessonsPackage(state) {
-  lessonsPackageState.held = state;
-  const running = Boolean(state && state.running);
-  $("#ov-lp-package").disabled = running;
-  $("#ov-lp-load").disabled = running;
-  $("#ov-lp-load-folder").disabled = running;
-  $("#ov-lp-cancel").hidden = !running;
-  if (!state) {
-    $("#ov-lp-progress").textContent = "The learning package could not be read.";
-    return;
-  }
-  const p = state.progress || {};
-  $("#ov-lp-progress").textContent = running
-    ? `${p.kind === "loading" ? "Loading" : "Packaging"}: ${p.phase || "starting"}` +
-      (p.total ? ` (${lpNumber(p.done)} of ${lpNumber(p.total)})` : "") + "…"
-    : (state.last_error || "");
-  $("#ov-lp-last").innerHTML = state.last
-    ? lpStatsHtml(state.last)
-    : `<p class="muted">Not packaged yet. The package will be kept in ` +
-      `${escapeHtml(state.folder || "the workspace")}.</p>`;
-  $("#ov-lp-report").innerHTML = lpReportHtml(state.last_load);
-  const history = (state.history || []).slice(0, 10).map((one) =>
-    `<li><span>${escapeHtml(lpWhen(one.finished_at))}</span> · ` +
-    `${escapeHtml(String(one.seconds_total ?? one.seconds ?? "?"))} s · ` +
-    `${escapeHtml(lpTokens(one))} · added ${escapeHtml(lpBytes(one.bytes_added))} · ` +
-    `zip ${escapeHtml(lpBytes(one.zip_bytes))}</li>`).join("");
-  $("#ov-lp-history").innerHTML = history
-    ? `<details class="ov-lp-history"><summary>Packagings so far ` +
-      `(${(state.history || []).length})</summary><ul>${history}</ul></details>`
-    : "";
-  clearTimeout(lessonsPackageState.timer);
-  if (running) {
-    lessonsPackageState.timer = setTimeout(refreshLessonsPackage, 1500);
-  }
-}
-
-async function refreshLessonsPackage() {
-  try {
-    renderLessonsPackage(await api.get("/api/lessons/package"));
-  } catch (err) {
-    console.warn("lessons package", err);
-  }
-}
-
-async function packageAllLessons() {
-  try {
-    renderLessonsPackage(await api.post("/api/lessons/package", {}));
-  } catch (err) { toast(err.message, "error"); refreshLessonsPackage(); }
-}
-
-/* LOAD LESSONS: the package is chosen with the machine's own chooser - its
-   zip, or its folder; where no chooser can be shown, its path is typed. */
-async function loadLessonsPackage(pick) {
-  try {
-    let answer = await api.post("/api/lessons/load", { pick });
-    if (!answer.started && answer.chooser && answer.chooser.available === false) {
-      const typed = window.prompt("The learning package to load - the path of its zip or folder:");
-      if (!typed) return;
-      answer = await api.post("/api/lessons/load", { path: typed });
-    }
-    if (!answer.started) return;
-    toast("Loading the learning package from " + answer.path);
-    renderLessonsPackage(answer);
-  } catch (err) { toast(err.message, "error"); }
-}
-
-$("#ov-lp-package").addEventListener("click", packageAllLessons);
-$("#ov-lp-cancel").addEventListener("click", async () => {
-  try { await api.post("/api/lessons/package/cancel", {}); } catch (err) { toast(err.message, "error"); }
-  refreshLessonsPackage();
-});
-$("#ov-lp-load").addEventListener("click", () => loadLessonsPackage("zip"));
-$("#ov-lp-load-folder").addEventListener("click", () => loadLessonsPackage("folder"));
-$("#ov-lp-open").addEventListener("click", async () => {
-  try { await api.post("/api/lessons/package/open", {}); } catch (err) { toast(err.message, "error"); }
-});
 
 async function loadOverview(parts = Object.keys(OVERVIEW_ASKS)) {
   // What was drawn last stays up until its own answer is replaced, so a
@@ -5864,12 +3768,6 @@ function drawOverviewPart(part, held) {
   const answer = held[part];
   if (part === "picture") { drawWhatIsRunning(answer); return; }
   if (part === "principles") { renderPrinciples(answer); return; }
-  if (part === "lessonsPackage") { renderLessonsPackage(answer); return; }
-  if (part === "todos") {
-    if (answer) { ovTodos = answer.todos || []; ovGroups.todo = answer.groups || null; }
-    ovPlaceTodos();
-    return;
-  }
   if (!answer) return;
   if (part === "overview") {
     const overview = answer;
@@ -7088,40 +4986,8 @@ function openDebuggerState(state, anchor) {
 
 
 /* ---------------------------------------------------------------- lessons
-   Each kind of lesson, with every lesson in it: what was done and when, the
-   reading of why, and the complete record it was read from. The first kind
-   is the notification lessons - what adding, disabling and deleting events,
-   and marking notifications bad, say about the notifications wanted. */
-const LESSON_ABOUT = {
-  notifications: `Each event you add, edit, disable or delete on the calendar, and
-    each notification you mark as a bad notification, is kept whole as your
-    past activity. An edit is kept as what you wanted instead: the event
-    before it beside the event after it.`,
-  connections: `Each change you make to your contacts - adding, editing,
-    deleting, merging, moving an account - with when, and your reason if you
-    gave one. Kept as you made them, not rewritten: the latest hundred word for
-    word, the older ones summarised. They are what the agent is given whenever
-    it adds or updates a contact; someone you deleted is added back only with
-    strong evidence newer than the deletion.`,
-};
-
-/* What an edit changed, from what to what - kept with the lesson after the
-   rest of the record has been let go of. */
-const LESSON_FIELDS = { title: "Title", message: "Message", time: "Time",
-                        repeat: "Repeats" };
-function lessonChanges(one) {
-  const changes = ((one.event || {}).changes || []).filter(Boolean);
-  if (!changes.length) return "";
-  return `<ul class="lesson-changes">${changes.map((change) => `
-      <li><span class="lesson-field">${escapeHtml(
-        LESSON_FIELDS[change.field] || change.field || "")}</span>
-        <span class="lesson-before">${escapeHtml(change.before || "(none)")}</span>
-        <span class="muted">&rarr;</span>
-        <span class="lesson-after">${escapeHtml(change.after || "(none)")}</span></li>`)
-    .join("")}</ul>`;
-}
-
-let lessonsTag = null;
+   (The kinds of past activity and the lessons the engine learned from them went with the lessons engine,
+   2026-12-21: what is left in the Past activity debugger is the activity cards.) */
 // THE LESSON CARDS (GET /api/lessons/cards): each answered question, its
 // answer, what it rests on, and how often it was used.
 const LESSON_EVIDENCE = {
@@ -7159,179 +5025,6 @@ async function loadLessonCards() {
       ${(card.topics || []).length ? `<div class="muted"><span>Topics</span>
         <span class="lesson-card-words">${escapeHtml(card.topics.join(", "))}</span></div>` : ""}
     </details>`).join("");
-}
-
-async function loadLessons() {
-  loadLessonCards();
-  let said;
-  try {
-    // Drawn again only when a lesson has changed: redrawing on every
-    // refresh closed whatever record was open and moved the page under
-    // the reader.
-    const got = await api.getIfChanged("/api/lessons", lessonsTag);
-    if (!got.changed && $("#lessons-kinds").children.length) return;
-    lessonsTag = got.tag;
-    said = got.data || await api.get("/api/lessons");
-  } catch (err) {
-    $("#lessons-kinds").innerHTML =
-      `<div class="card"><p class="muted">${escapeHtml(err.message)}</p></div>`;
-    return;
-  }
-  const open = new Set($$("#lessons-kinds details[open]").map((d) => d.dataset.id));
-  $("#lessons-kinds").innerHTML = (said.kinds || []).map((kind) => {
-    // Counted as the lessons in force.
-    const count = kind.engine ? (kind.engine.lessons || []).length
-      : kind.kind === "notifications" && kind.list ? kind.list.length
-      : kind.actions || 0;
-    // An ACTION of the user's - what they did, a status, not a button:
-    // its badge is named apart from the Delete button's class, which it
-    // once shared ("lesson-delete" for a deletion) - a click on the badge
-    // asked to delete, and the badge was pushed right with the button.
-    // Learned from by the engine, the action is FORGOTTEN, not deleted.
-    const forget = Boolean(kind.engine);
-    const lessons = (kind.lessons || []).map((one) => `
-      <li class="lesson lesson-did" data-lesson="${escapeHtml(one.id)}"
-          data-kind="${escapeHtml(kind.kind)}">
-        <div class="lesson-head lesson-did-head"><span class="muted lesson-did-when">${
-          escapeHtml(new Date(one.acted_at).toLocaleString())}</span>
-          <span class="badge lesson-act lesson-act-${escapeHtml(one.action)}">${
-            escapeHtml(one.did)}</span>
-          <strong class="lesson-did-title">${escapeHtml(one.title)}</strong>
-          <button type="button" class="small secondary danger lesson-delete"
-            title="${forget ? "Forget this action: no longer kept in your past activity"
-              : "Delete this record"}">${
-              forget ? "Forget" : "Delete"}</button></div>
-        <div class="lesson-sure" hidden>
-          <span>${forget ? "Forget this action? It will no longer be kept in your past activity."
-            : "Delete this record?"}</span>
-          <button type="button" class="small danger lesson-yes">${forget
-            ? "Yes, forget it" : "Yes, delete it"}</button>
-          <button type="button" class="small secondary lesson-no">No, keep it</button>
-        </div>
-        ${lessonChanges(one)}
-        ${(one.event || {}).user_said ? `<div class="lesson-said">You said: ${
-          escapeHtml(one.event.user_said)}</div>` : ""}
-        ${kind.engine ? lessonRead(one.read || []) : ""}
-        ${kind.kind === "connections" ? (one.deleted_now ? `<div class="lesson-restore">
-            <button type="button" class="small secondary lesson-restore-ask">Add back</button>
-            <span class="lesson-restore-sure" hidden>
-              <input placeholder="Reason (optional)" aria-label="Reason">
-              <button type="button" class="small lesson-restore-yes" data-person="${
-                escapeHtml(one.person_id || "")}">Yes, add back</button>
-              <button type="button" class="small secondary lesson-restore-no">No</button>
-            </span></div>` : "")
-        : kind.engine ? ""
-        : one.reasoned_at
-          ? `<div class="lesson-text">${one.lesson ? (kind.kind === "notifications"
-              // What this action changed in the lessons, a line each.
-              ? one.lesson.split("\n").map((line) => `<div>${escapeHtml(line)}</div>`).join("")
-              : escapeHtml(one.lesson))
-              : `<span class="muted">Nothing new - already in your past activity.</span>`}</div>
-             ${one.why ? `<div class="lesson-why muted">Why: ${
-               escapeHtml(one.why)}</div>` : ""}`
-          : `<div class="lesson-why muted">Not yet thought about.</div>`}
-      </li>`).join("");
-    // LEARNED FROM EVIDENCE: the lessons in force and those forming, each
-    // with how sure, its cases and its history - above the actions, each
-    // saying how it was read.
-    const learned = kind.engine ? lessonsLearned(kind) : "";
-    const inForce = !kind.engine && kind.kind === "notifications" && (kind.list || []).length
-      ? `<h4 class="lesson-subhead">In force</h4><ul class="lessons lessons-in-force">${
-        kind.list.map((one) => `<li class="lesson" data-lesson="${escapeHtml(one.id)}"
-          data-kind="notifications">
-          <div class="lesson-head"><span class="lesson-text">${escapeHtml(one.text)}</span>
-            <button type="button" class="small secondary danger lesson-delete"
-              title="Delete this record">Delete</button></div>
-          <div class="lesson-sure" hidden>
-            <span>Delete this record?</span>
-            <button type="button" class="small danger lesson-yes">Yes, delete it</button>
-            <button type="button" class="small secondary lesson-no">No, keep it</button>
-          </div></li>`).join("")}</ul>
-        <h4 class="lesson-subhead">What each of your actions changed</h4>` : "";
-    // The connection lessons past a hundred, summarised, above the rest.
-    const summary = kind.kind === "connections" && kind.summary && kind.summary.text
-      ? `<details class="lesson-summary" open><summary>${Number(kind.summary.covers || 0)}
-          older changes, summarised</summary><p>${escapeHtml(kind.summary.text)}</p></details>`
-      : "";
-    return `<div class="card lesson-kind">
-      <h3>${escapeHtml(kind.title)} <span class="muted">${count
-        ? `· ${count} lesson${count === 1 ? "" : "s"}${kind.waiting
-          ? `, ${kind.waiting} still being thought about` : ""}` : ""}</span></h3>
-      <p class="muted">${LESSON_ABOUT[kind.kind] || ""}</p>
-      ${summary}
-      ${learned}
-      ${inForce}
-      ${lessons ? `<ul class="lessons">${lessons}</ul>`
-        : `<p class="muted">Nothing yet.</p>`}
-    </div>`;
-  }).join("");
-}
-
-/* THE LESSONS LEARNED, from the engine: in force, then forming - each
-   with how sure, how many cases back it and against it, and its history;
-   the user's say: pin, confirm, reject, reword. */
-function lessonsLearned(kind) {
-  const engine = kind.engine || {};
-  const rule = (one, forming) => `<li class="lesson lesson-rule" data-rule="${
-      escapeHtml(one.id)}">
-    <div class="lesson-head"><span class="lesson-text">${escapeHtml(one.statement)}</span>
-      <span class="badge${one.pinned ? " ok" : ""}">${one.pinned ? "pinned"
-        : `${Math.round((one.confidence || 0) * 100)}% sure`}</span>
-      <span class="muted">${Number(one.cases || 0)} case${one.cases === 1 ? "" : "s"}${
-        one.against ? `, ${Number(one.against)} against` : ""}${forming && one.to_promote
-        ? `, about ${Math.ceil(one.to_promote)} more to be kept` : ""}</span></div>
-    <div class="lesson-rule-tools">
-      ${forming ? `<button type="button" class="small" data-rule-op="confirm">Keep it</button>`
-        : `<button type="button" class="small secondary" data-rule-op="${one.pinned
-          ? "unpin" : "pin"}">${one.pinned ? "Unpin" : "Pin"}</button>`}
-      <button type="button" class="small secondary" data-rule-op="edit">Reword</button>
-      <button type="button" class="small secondary danger" data-rule-op="reject">${forming
-        ? "Do not keep it" : "Delete"}</button>
-    </div>
-    <details class="lesson-rule-why"><summary>What it rests on</summary>
-      <ul>${(one.evidence || []).map((e) => `<li><span class="badge lesson-rel lesson-rel-${
-        e.relation === "supports" ? "for" : "against"}">${escapeHtml(e.relation)}</span> ${
-        escapeHtml(String(e.summary || "").split("\n")[0])}${e.why ? ` <span class="muted">- ${
-        escapeHtml(e.why)}</span>` : ""}</li>`).join("")}</ul>
-      ${(one.history || []).length ? `<p class="muted">${(one.history || []).map((h) =>
-        `${escapeHtml(localStamp(h.at))}: ${escapeHtml(h.why || h.what || "")}`).join("<br>")}</p>` : ""}
-    </details></li>`;
-  const lessons = engine.lessons || [];
-  const forming = engine.forming || [];
-  // ABOVE THEM, AS ABOVE THE NATURES: principles, then patterns.
-  const groups = engine.groups || {};
-  const grouped = (groups.principles || []).length || (groups.patterns || []).length
-    ? `<div class="lesson-groups">${(groups.principles || []).map((one) => `<div
-        class="lesson-principle"><strong>${escapeHtml(one.statement)}</strong>${one.patterns
-        && one.patterns.length ? `<div class="muted">${one.patterns.map(escapeHtml)
-        .join(" · ")}</div>` : ""}</div>`).join("")}
-      ${(groups.patterns || []).length ? `<details class="lesson-patterns"><summary>${
-        groups.patterns.length} pattern${groups.patterns.length === 1 ? "" : "s"}</summary>
-        <ul>${groups.patterns.map((one) => `<li><strong>${escapeHtml(one.statement)}</strong>${
-          one.lessons && one.lessons.length ? `<div class="muted">${one.lessons.map(escapeHtml)
-          .join("<br>")}</div>` : ""}</li>`).join("")}</ul></details>` : ""}</div>` : "";
-  return `${grouped}<h4 class="lesson-subhead">Kept from your past activity</h4>
-    ${lessons.length ? `<ul class="lessons lessons-in-force">${lessons.map((one) =>
-      rule(one, false)).join("")}</ul>` : `<p class="muted">None yet: one is kept once
-      several of your edits point the same way.</p>`}
-    ${forming.length ? `<h4 class="lesson-subhead">Forming <span class="muted">not given to
-      the agent yet</span></h4><ul class="lessons">${forming.map((one) =>
-      rule(one, true)).join("")}</ul>` : ""}
-    ${engine.waiting && engine.learned !== false ? `<p class="muted">${Number(engine.waiting)} of
-      your edits not learned from yet - with the next learning update, or
-      <button type="button" class="small secondary" data-lessons-learn>Learn now</button></p>`
-      : ""}
-    <h4 class="lesson-subhead">What you did</h4>`;
-}
-
-/* How one action was read: the lessons it backs or goes against. */
-function lessonRead(read) {
-  if (!read.length) return "";
-  if (read.some((one) => one.waiting)) {
-    return `<div class="lesson-why muted">Still being read.</div>`;
-  }
-  return `<div class="lesson-why">${read.map((one) => `${one.relation === "supports"
-    ? "Backs" : "Goes against"}: ${escapeHtml(one.statement || "")}`).join("<br>")}</div>`;
 }
 
 /* THE LANGUAGE DEBUGGER, read off the source each time: every place a model
@@ -7488,121 +5181,13 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-/* Learn now: what is due, without waiting for the next round. */
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest?.("[data-lessons-learn]");
-  if (!button) return;
-  button.disabled = true;
-  try {
-    await api.post("/api/lessons/learn", {});
-    toast("Learning from your edits now");
-    setTimeout(() => { lessonsTag = null; loadLessons(); }, 4000);
-  } catch (err) {
-    toast(err.message, "error");
-    button.disabled = false;
-  }
-});
-
-/* Pin, confirm, reject or reword a learned lesson. */
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest?.("[data-rule-op]");
-  if (!button) return;
-  const rule = button.closest("[data-rule]");
-  const op = button.dataset.ruleOp;
-  let statement = "";
-  if (op === "edit") {
-    const now = (rule.querySelector(".lesson-text") || {}).textContent || "";
-    const box = rule.querySelector(".lesson-reword");
-    if (!box) {
-      rule.querySelector(".lesson-rule-tools").insertAdjacentHTML("afterend",
-        `<div class="lesson-reword"><input class="wide" value="${escapeHtml(now)}"
-          aria-label="The record"><button type="button" class="small"
-          data-rule-op="save">Save</button></div>`);
-      return;
-    }
-  }
-  if (op === "save") {
-    statement = (rule.querySelector(".lesson-reword input") || {}).value || "";
-  }
-  button.disabled = true;
-  try {
-    await api.post("/api/lessons/rule", { id: rule.dataset.rule,
-      op: op === "save" ? "edit" : op, statement });
-    toast({ confirm: "Kept", reject: "Deleted - not learned again",
-            pin: "Pinned", unpin: "Unpinned", save: "Reworded" }[op] || "Done");
-    lessonsTag = null;
-    loadLessons();
-  } catch (err) {
-    toast(err.message, "error");
-    button.disabled = false;
-  }
-});
-
-/* Deleting a lesson asks first, in the lesson itself. */
-document.addEventListener("click", async (event) => {
-  const lesson = event.target.closest?.(".lesson[data-lesson]");
-  if (!lesson) return;
-  const sure = lesson.querySelector(".lesson-sure");
-  if (event.target.closest("button.lesson-delete")) {
-    sure.hidden = false;
-    return;
-  }
-  if (event.target.closest(".lesson-no")) {
-    sure.hidden = true;
-    return;
-  }
-  const restoreSure = lesson.querySelector(".lesson-restore-sure");
-  if (event.target.closest(".lesson-restore-ask") && restoreSure) {
-    restoreSure.hidden = false;
-    return;
-  }
-  if (event.target.closest(".lesson-restore-no") && restoreSure) {
-    restoreSure.hidden = true;
-    return;
-  }
-  const restoreYes = event.target.closest(".lesson-restore-yes");
-  if (restoreYes) {
-    restoreYes.disabled = true;
-    try {
-      await api.post("/api/connections/person", { action: "restore",
-        id: restoreYes.dataset.person,
-        reason: (restoreSure.querySelector("input") || {}).value || "" });
-      toast("Added back to your connections");
-      lessonsTag = null;
-      loadLessons();
-    } catch (err) {
-      toast(err.message, "error");
-      restoreYes.disabled = false;
-    }
-    return;
-  }
-  if (event.target.closest(".lesson-yes")) {
-    event.target.disabled = true;
-    try {
-      await api.post("/api/lessons/delete",
-                     { kind: lesson.dataset.kind, id: lesson.dataset.lesson });
-      const forgot = lesson.classList.contains("lesson-did")
-        && Boolean(lesson.closest(".lesson-kind")?.querySelector(".lesson-rule, .lesson-subhead"));
-      lesson.remove();
-      toast(forgot ? "Forgotten - no longer kept in your past activity"
-        : "Record deleted");
-      lessonsTag = null;
-      loadLessons();
-    } catch (err) {
-      toast(err.message, "error");
-      event.target.disabled = false;
-    }
-  }
-});
-
 /* A notification can be called a bad one: it is dismissed, and it becomes a
    lesson. */
 async function markBadNotification(id, item) {
   try {
     await api.post("/api/notifications/bad", { id });
     if (item) item.remove();
-    toast("Kept as a bad notification - see Past activity");
-    if (activeTab === "lessons") loadLessons();
+    toast("Kept as a bad notification");
   } catch (err) {
     toast(err.message, "error");
   }
@@ -7627,13 +5212,6 @@ function statusClass(status) {
    listing with each record's summary answers that, and clicking one shows the
    text exactly as the agent wrote it.
 */
-/* A duration in words, which is the form these are read in. */
-function inWords(seconds) {
-  const value = Math.max(0, Math.round(Number(seconds) || 0));
-  if (value < 60) return `${value}s`;
-  if (value < 3600) return `${Math.round(value / 60)} min`;
-  return `${(value / 3600).toFixed(1)} h`;
-}
 
 /* ------------------------------------------------------------------ chat */
 
@@ -7949,9 +5527,13 @@ function renderModels(models, choices) {
   modelsNow = models;
   // Every part of the agent uses the list: one model, the first that works.
   renderModelChain(models);
+  renderModelClients(models);
 
   // -- every provider and its credential, by kind ----------------------------------
-  const byKind = (kind) => models.providers.filter((p) => (p.kind || "api") === kind);
+  // NO LOCAL MODEL SHOWN OR OFFERED (the user, 2026-12-16: "默认的local model 取消"): the offline stand-in answers,
+  // unseen, only while no model is on the list (models/manager.py `invoke`).
+  const listed = models.providers.filter((p) => p.provider !== "offline");
+  const byKind = (kind) => listed.filter((p) => (p.kind || "api") === kind);
   const providerRow = (p) => `<tr><td>${escapeHtml(p.display_name)}</td>
         <td>${p.authentication_methods.join(", ")}</td>
         <td><span class="badge ${authClass(p.auth_status.state)}">${p.auth_status.state}</span></td>
@@ -7966,7 +5548,7 @@ function renderModels(models, choices) {
   $("#model-register-panel").innerHTML = `
     <table><thead><tr><th>Provider</th><th>Methods</th><th>Credential</th><th></th>
       <th>Usage</th></tr></thead>
-      <tbody>${["client", "api", "offline"].map(group).join("")}</tbody></table>
+      <tbody>${["client", "api"].map(group).join("")}</tbody></table>
     <div class="muted">Credential storage: ${models.credential_backend.backend}.</div>`;
 
   // -- adding one: what it is, which one, its key or sign-in, its model -------------
@@ -7977,7 +5559,7 @@ function renderModels(models, choices) {
     ($('#auth-form input[name="kind"]:checked') || {}).value || "api";
   const fillProviders = () => {
     const kind = chosenKind();
-    providerSelect.innerHTML = models.providers.filter((p) => modelKindOf(p) === kind)
+    providerSelect.innerHTML = listed.filter((p) => modelKindOf(p) === kind)
       .map((p) => `<option value="${escapeHtml(p.provider)}">${escapeHtml(p.display_name)}</option>`)
       .join("");
   };
@@ -8158,6 +5740,54 @@ const MODEL_STATE_WORDS = {
   network_unavailable: "unreachable", permission_denied: "refused", unknown_error: "failed",
 };
 
+/* SIGNED IN, SEEN BY ITSELF (the user, 2026-12-21: "我刚刚sign in了好像没用" - "可以"): after Sign in, asked every 5 s for
+   3 minutes whether the client is signed in now (POST /api/models/claude/signed_in); when it is, everything kept of it is
+   asked again as Check again does, and Settings drawn anew. One watch at a time. */
+async function claudeSignInWatch(provider) {
+  if (claudeSignInWatch.on) return;
+  claudeSignInWatch.on = true;
+  claudeSignInWatch.stop = false;
+  const until = Date.now() + 3 * 60 * 1000;
+  try {
+    while (Date.now() < until && !claudeSignInWatch.stop) {
+      await new Promise((done) => setTimeout(done, 5000));
+      let said = null;
+      try { said = await api.post("/api/models/claude/signed_in", { provider }); } catch (_err) { said = null; }
+      if (!said || !said.signed_in || claudeSignInWatch.stop) continue;
+      try { await api.post("/api/models/claude/recheck", { provider }); } catch (_err) { /* drawn as it stands */ }
+      toast("Claude Code is signed in");
+      await loadSettings();
+      return;
+    }
+  } finally {
+    claudeSignInWatch.on = false;
+  }
+}
+
+/* THE COMMAND-LINE CLIENTS, ON THE LIST OR NOT (the user, 2026-12-21, a new Mac with none: "我现在没装CLI, 你要默认给我CLI
+   的安装地址让我去装" - "不止claude, 起码google, gpt, claude的链接都要有"): answers on a subscription come only through
+   these, so each says whether it is here - and, where it is not, its official install address (and its install
+   command, to copy: this application never runs an installer). */
+const MODEL_CLIENTS = [["claude_code", "Claude Code", "Anthropic", "claude_client"], ["codex", "Codex", "OpenAI", "cli_client"],
+  ["antigravity", "Antigravity (agy)", "Google", "antigravity"]];
+function renderModelClients(models) {
+  const host = $("#model-clients");
+  if (!host) return;
+  const rows = MODEL_CLIENTS.map(([id, name, maker, key]) => {
+    const p = (models.providers || []).find((x) => x.provider === id);
+    if (!p) return "";
+    const s = p[key] || {};
+    const what = `<strong>${escapeHtml(name)}</strong> <span class="muted">(${escapeHtml(maker)})</span>`;
+    if (s.installed) return `<div class="model-client">${what}: ${escapeHtml("installed")}</div>`;
+    const command = s.install_command ? ` <span class="agy-install"><code>${escapeHtml(s.install_command)}</code>
+      <button type="button" class="small secondary" data-agy-copy="${escapeHtml(s.install_command)}">Copy</button></span>` : "";
+    return `<div class="model-client">${what}: ${escapeHtml("not installed")} - <a href="${escapeHtml(s.install_url || "")}"
+      target="_blank" rel="noopener noreferrer">${escapeHtml("Install guide")}</a>${command}</div>`;
+  }).filter(Boolean);
+  host.innerHTML = rows.length ? `<h4>${escapeHtml("Command-line clients")}</h4>${rows.join("")}
+    <p class="muted">${escapeHtml("Installed one? Press Check again (Claude Code) or Refresh models, or reopen Settings.")}</p>` : "";
+}
+
 function renderModelChain(models) {
   const host = $("#model-chain");
   if (!host) return;
@@ -8219,7 +5849,12 @@ function renderModelChain(models) {
       ${CLI_CLIENTS.includes(one.provider) ? cliClientChainButtons(p, ready) : ""}
       ${p.balance_read && ready ? `<button type="button" class="small secondary" data-cli-refresh="${escapeHtml(one.provider)}"
         title="Read its account's balance now: a low balance is counted as a limit">Read its balance</button>` : ""}
-      ${one.provider === "claude_code" && !ready ? `<button type="button" class="small"
+      ${one.provider === "claude_code" && !ready && p.claude_client && p.claude_client.installed === false
+        // NONE HERE: THE COMMAND-LINE CLIENT'S INSTALL LINK, NOT A SIGN-IN (the user, 2026-12-21: "我现在没装CLI, 你要默认给我
+        // CLI的安装地址让我去装") - installed, Check again brings Sign in back.
+        ? `<a class="small" href="${escapeHtml(p.claude_client.install_url || "")}" target="_blank" rel="noopener noreferrer"
+            title="Claude Code, its command-line client: install it, then press Check again">Install Claude Code (CLI)</a>`
+        : one.provider === "claude_code" && !ready ? `<button type="button" class="small"
         data-chain-signin="${escapeHtml(one.provider)}"
         title="Opens a terminal running claude auth login: sign in in the browser page it opens, then press Check again">Sign in</button>` : ""}
       ${one.provider === "claude_code" || one.provider === "claude_desktop" ? `<button
@@ -8241,7 +5876,7 @@ function renderModelChain(models) {
   // EVERY ONE REMOVED: said, so an empty list does not look like a fault.
   if (!chain.length) {
     host.innerHTML = `<li class="muted model-chain-empty">No model on the list.
-      Nothing that needs one - states, summaries, work, chat - runs until you add one.</li>`;
+      Until you add one, the agent answers only that it has no model.</li>`;
   }
   // WHAT THE ORDER COSTS: an API billed by the token below a service on a
   // subscription answers whenever the service cannot - its usage limit
@@ -8538,8 +6173,9 @@ document.addEventListener("click", async (event) => {
   if (signIn) {
     try {
       const said = await api.post("/api/models/claude/sign_in", { provider: signIn.dataset.chainSignin });
-      toast(said.opened ? "A terminal opened: sign in in the browser page it opens, then press Check again."
+      toast(said.opened ? "A terminal opened: sign in in the browser page it opens - this page sees it by itself."
         : "No terminal could be opened: run claude auth login yourself, then press Check again.");
+      if (said.opened) claudeSignInWatch(signIn.dataset.chainSignin);
     } catch (err) {
       toast(err.message, "error");
     }
@@ -8547,6 +6183,7 @@ document.addEventListener("click", async (event) => {
   }
   const recheck = at("data-chain-recheck");
   if (recheck) {
+    claudeSignInWatch.stop = true;                   // pressed by hand: the watch after Sign in has no more to do
     recheck.disabled = true;
     recheck.textContent = "Checking…";
     try {
@@ -8945,19 +6582,31 @@ const CHOOSERS = {
     valueOf: (result) => result.selected,
     check: async (value) => api.post("/api/settings/check-directory", { path: value }),
   },
-  // A FOLDER OR A FILE (the privacy folders, the user 2026-11-12: "可以add folder或者file"): a
-  // button for each.
+  // A FOLDER OR A FILE (the privacy folders): ONE BUTTON, AS THE WATCHED FOLDERS HAVE - what is picked is what it is
+  // (the user, 2026-12-22: "用户给的是folder就是folder, 给的是file就是file"; "和watched directory一样"). Where the
+  // system's chooser takes only one of the two (a Mac), it is asked which first. Web addresses are on Websites.
   place: {
-    endpoint: "/api/settings/choose-directory",
-    addLabel: "Add folder…",
-    oneLabel: "Choose folder…",
-    more: [{ endpoint: "/api/settings/choose-file", label: "Add file…" }],
-    // A WEB ADDRESS, typed (the user, 2026-11-12: "也可以允许我加url"): every page under it private.
-    address: { label: "Add web address…", placeholder: "https://example.org/private/ - press Enter" },
-    empty: "No folder, file or web address added.",
+    endpoint: "/api/settings/choose-place",
+    addLabel: "Add…",
+    oneLabel: "Choose…",
+    which: [{ endpoint: "/api/settings/choose-directory", label: "Add folder…" },
+            { endpoint: "/api/settings/choose-file", label: "Add file…" }],
+    empty: "No folder or file added.",
     typed: "no chooser on this machine - type a path and press Enter",
     valueOf: (result) => result.selected,
     check: async (value) => api.post("/api/settings/check-place", { path: value }),
+  },
+  // A WEBSITE, ONE AT A TIME (the user, 2026-12-22: "Website denylist 是一个个加的"): typed - there is nothing to browse
+  // to - and kept as its domain alone, as the list is matched.
+  site: {
+    endpoint: null,
+    address: { label: "Add website…", placeholder: "example.com - press Enter", type: "text",
+               clean: (said) => said.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/^www\./, "")
+                 .split(/[/?#]/)[0] },
+    empty: "No website added.",
+    typed: "type a website and press Enter",
+    check: async (value) => (/^[^\s/]+\.[^\s/]+$/.test(value) ? { usable: true, problem: "" }
+      : { usable: false, problem: "not a website - type it as example.com" }),
   },
   application: {
     endpoint: "/api/settings/choose-application",
@@ -9159,6 +6808,8 @@ function chosenValueControl(field, value) {
     .map((line) => line.trim())
     .filter(Boolean);
 
+  // Asked which of the two to add, where no chooser takes a folder or a file at once (CHOOSERS.place).
+  let asked = false;
   // Held until the card's Save, as every setting is.
   const save = async () => {
     const next = single ? (entries[0] || "") : entries.join("\n");
@@ -9172,6 +6823,7 @@ function chosenValueControl(field, value) {
       toast(`${path}: ${checked.problem}`, "error");
       return;
     }
+    asked = false;
     if (single) entries = [path];
     else if (!entries.includes(path)) entries.push(path);
     await save();
@@ -9231,6 +6883,9 @@ function chosenValueControl(field, value) {
         const chosen = result.selected ? kind.valueOf(result) : null;
         if (chosen) {
           await add(chosen);
+        } else if (result.two && kind.which) {
+          // No chooser here takes both at once: which of the two, then that one's.
+          asked = true;
         } else if (!result.available) {
           // No chooser on this machine, so typing is the only way left.
           typed.hidden = false;
@@ -9245,19 +6900,18 @@ function chosenValueControl(field, value) {
     });
     actions.appendChild(choose);
     };
-    chooseWith(kind.endpoint, single ? kind.oneLabel : kind.addLabel);
-    // Another kind of thing to add beside it - a file beside the folder (CHOOSERS.place).
-    if (!single) (kind.more || []).forEach((one) => chooseWith(one.endpoint, one.label));
+    if (asked && kind.which) kind.which.forEach((one) => chooseWith(one.endpoint, one.label));
+    else if (kind.endpoint) chooseWith(kind.endpoint, single ? kind.oneLabel : kind.addLabel);
     if (!single && kind.address) {
       const box = document.createElement("input");
-      box.type = "url";
+      box.type = kind.address.type || "url";
       box.className = "dir-typed";
       box.placeholder = kind.address.placeholder;
       box.hidden = true;
       box.addEventListener("keydown", async (event) => {
         if (event.key !== "Enter") return;
         event.preventDefault();
-        const said = box.value.trim();
+        const said = kind.address.clean ? kind.address.clean(box.value) : box.value.trim();
         if (said) await add(said);
       });
       const open = document.createElement("button");
@@ -9293,58 +6947,8 @@ function chosenValueControl(field, value) {
   return wrap;
 }
 
-/* BROWSER TESTING (Settings): install Google's Chrome for Testing headless
-   shell for the work runs; its download's progress while it goes. */
-const browserCard = { timer: null };
-
-function mbOf(bytes) {
-  return (Number(bytes || 0) / 1048576).toFixed(0) + " MB";
-}
-
-function renderBrowserCard(state) {
-  if (!state) return;
-  const job = state.job || {};
-  const going = ["starting", "downloading"].includes(job.state);
-  let line;
-  if (going) {
-    line = job.total
-      ? `Downloading ${job.version || ""}… ${mbOf(job.done)} of ${mbOf(job.total)} ` +
-        `(${Math.floor((100 * job.done) / job.total)}%)`
-      : "Looking up the current version…";
-  } else if (state.installed) {
-    line = `Installed: Chrome for Testing ${state.version} (${mbOf(state.bytes)}).` +
-      (state.usable ? " Work runs can use it." : ` Not given to runs: ${state.why_not}.`);
-  } else {
-    line = "Not installed: work runs test with their framework's test client only.";
-  }
-  if (job.state === "failed") line += ` The last install failed: ${job.error}`;
-  if (job.state === "cancelled") line += " The last install was cancelled.";
-  $("#browser-status").textContent = line;
-  $("#browser-install").textContent = state.installed ? "Update" : "Install";
-  $("#browser-install").hidden = going;
-  $("#browser-cancel").hidden = !going;
-  $("#browser-remove").hidden = going || !state.installed;
-  clearTimeout(browserCard.timer);
-  if (going) browserCard.timer = setTimeout(refreshBrowserCard, 1000);
-}
-
-async function refreshBrowserCard() {
-  try { renderBrowserCard(await api.get("/api/browser")); }
-  catch (err) { console.warn("browser", err); }
-}
-
-$("#browser-install").addEventListener("click", async () => {
-  try { renderBrowserCard(await api.post("/api/browser/install", {})); }
-  catch (err) { toast(err.message, "error"); }
-});
-$("#browser-cancel").addEventListener("click", async () => {
-  try { renderBrowserCard(await api.post("/api/browser/cancel", {})); }
-  catch (err) { toast(err.message, "error"); }
-});
-$("#browser-remove").addEventListener("click", async () => {
-  try { renderBrowserCard(await api.post("/api/browser/remove", {})); }
-  catch (err) { toast(err.message, "error"); }
-});
+/* (NO BROWSER TESTING CARD - the user, 2026-12-20: "一直会给": Chrome for Testing is installed by the program itself,
+   in the background, and kept current - runtime/browser.py `Installer.keep`.) */
 
 /* RUN NOW (Overview > Summary task): the state heartbeat's round begun at
    once, and the next regular one counted from when it finishes. */
@@ -9848,6 +7452,11 @@ function renderExtension(said) {
             escapeHtml(`last heard from ${when(one)}`)}</span>`
         // PAUSED OR REMOVED (the user, 2026-11-02): heard from once, not since -
         // an update asking for more is held until it is turned on again.
+        // SAFARI'S (a Mac's; the user, 2026-12-21): no store - it came with the agent, turned on in Safari's settings.
+        : one.key === "safari"
+        ? `<span class="${one.state === "quiet" ? "extension-quiet" : "muted"}">${escapeHtml(one.state === "quiet"
+            ? `Not heard from since ${when(one)} - it may be turned off in Safari.` : "Not turned on")}</span>
+           <button type="button" class="small" data-extension-get="safari">${escapeHtml("Open Safari's settings")}</button>`
         : one.state === "quiet"
         ? `<span class="extension-quiet">${escapeHtml(`Not heard from since ${when(one)} - if you use this browser, it may be paused (after an update) or removed.`)}</span>
            <button type="button" class="small" data-extension-page="${escapeHtml(one.key)}">${
@@ -9894,6 +7503,12 @@ document.addEventListener("click", async (event) => {
     // extensions from other stores.
     const fromChrome = get.dataset.extensionGet === "edge" && /chromewebstore/.test(
       ((said.browsers || []).find((one) => one.key === "edge") || {}).store || "");
+    if (get.dataset.extensionGet === "safari") {
+      toast(said.opened ? "Safari's settings are open - tick Personal Agent WaterMelon there, then press Refresh"
+        : "The Safari extension is not on this Mac - it comes with the agent's Mac download");
+      get.disabled = false;
+      return;
+    }
     toast(said.opened ? (fromChrome
         ? "The Chrome Web Store is open in Edge - allow extensions from other stores if it asks, add it, then press Refresh"
         : "Its store page is open in that browser - add it there, then press Refresh")
@@ -9902,104 +7517,6 @@ document.addEventListener("click", async (event) => {
     toast(err.message, "error");
     get.disabled = false;
   }
-});
-
-/* WHAT THE BROWSER EXTENSION HAS KEPT - Settings > Privacy (the user, 2026-11-24: "a list from GET /api/web/records:
-   each record's site, title, kind, when, and a short look at what is kept ..., a search box, a delete per row ... and
-   'delete all from this site'; pages by 50"). What is kept is the user's own: shown in a <pre>, which the interface's
-   tables leave as it is (i18n.js). */
-const WEB_KEPT_PAGE = 50;
-const WEB_KEPT_KINDS = { mail: "Mail", ai_chat: "AI chat", doc: "Document", discussion: "Discussion", page: "Page" };
-const webKept = { words: "", offset: 0, total: 0, asked: 0, timer: 0 };
-
-function webKeptLook(one) {
-  const lines = Object.entries(one.fields || {})
-    .filter(([, value]) => (Array.isArray(value) ? value.length : String(value || "").trim()))
-    .map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(" | ") : value}`);
-  const text = String(one.look || "").trim();
-  if (text) lines.push(text + ((one.size || 0) > text.length ? " …" : ""));
-  return lines.join("\n");
-}
-
-async function renderWebKept() {
-  const list = $("#web-kept-list");
-  if (!list) return;
-  const asked = ++webKept.asked;
-  let said;
-  try {
-    said = await api.get(`/api/web/records?most=${WEB_KEPT_PAGE}&offset=${webKept.offset}&q=${
-      encodeURIComponent(webKept.words)}`);
-  } catch (err) {
-    if (asked === webKept.asked) list.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  if (asked !== webKept.asked) return;                       // a newer search or page is on its way
-  const records = said.records || [];
-  webKept.total = Number(said.total) || 0;
-  if (!records.length && webKept.offset > 0) {                // the last of a page deleted: the page before
-    webKept.offset = Math.max(0, webKept.offset - WEB_KEPT_PAGE);
-    renderWebKept();
-    return;
-  }
-  list.innerHTML = records.length ? records.map((one) => {
-    const look = webKeptLook(one);
-    return `<div class="accounts-row web-kept-row" data-web-record="${escapeHtml(one.id)}">
-      <div class="accounts-what">
-        <strong>${escapeHtml(one.title || one.url || one.site)}</strong>
-        <span class="muted">${escapeHtml(one.site)} · ${escapeHtml(WEB_KEPT_KINDS[one.kind] || one.kind)} · ${
-          escapeHtml(clock(one.last_at))}${one.summarised ? ` · ${escapeHtml("summary only")}` : ""}</span>
-        ${look ? `<pre class="web-kept-look" style="white-space:pre-wrap;max-height:9em;overflow:auto;margin:4px 0 0">${
-          escapeHtml(look)}</pre>` : `<span class="muted">${escapeHtml("Its title and address only.")}</span>`}
-      </div>
-      <div class="accounts-set">
-        <button type="button" class="small secondary" data-web-forget="${escapeHtml(one.id)}">${escapeHtml("Delete")}</button>
-        <button type="button" class="small secondary" data-web-forget-site="${escapeHtml(one.site)}">${
-          escapeHtml(`Delete all from ${one.site}`)}</button>
-      </div>
-    </div>`;
-  }).join("") : `<p class="muted">${escapeHtml(webKept.words ? "Nothing kept holds these words."
-    : "Nothing kept from your browser yet.")}</p>`;
-  const pages = $("#web-kept-pages");
-  if (pages) {
-    pages.hidden = webKept.total <= WEB_KEPT_PAGE;
-    $("#web-kept-newer").disabled = webKept.offset <= 0;
-    $("#web-kept-older").disabled = webKept.offset + WEB_KEPT_PAGE >= webKept.total;
-    $("#web-kept-where").textContent = `Showing ${webKept.offset + 1}-${webKept.offset + records.length} of ${
-      webKept.total}`;
-  }
-}
-
-document.addEventListener("input", (event) => {
-  if (!event.target.closest || !event.target.closest("#web-kept-search")) return;
-  clearTimeout(webKept.timer);
-  webKept.timer = setTimeout(() => {
-    webKept.words = event.target.value.trim();
-    webKept.offset = 0;
-    renderWebKept();
-  }, 250);
-});
-document.addEventListener("click", async (event) => {
-  if (!event.target.closest) return;
-  const turn = event.target.closest("#web-kept-newer, #web-kept-older");
-  if (turn) {
-    webKept.offset = Math.max(0, webKept.offset + (turn.id === "web-kept-older" ? WEB_KEPT_PAGE : -WEB_KEPT_PAGE));
-    renderWebKept();
-    return;
-  }
-  const one = event.target.closest("[data-web-forget]");
-  const site = event.target.closest("[data-web-forget-site]");
-  if (!one && !site) return;
-  if (site) {
-    const ask = `Delete everything kept from ${site.dataset.webForgetSite}?`;
-    if (!confirm((window.interfaceLanguage && window.interfaceLanguage.lookUp(ask)) || ask)) return;
-  }
-  (one || site).disabled = true;
-  try {
-    const said = await api.post("/api/web/forget", one ? { id: one.dataset.webForget }
-      : { site: site.dataset.webForgetSite });
-    toast(`Deleted: ${said.gone || 0}`);
-  } catch (err) { toast(err.message, "error"); }
-  renderWebKept();
 });
 
 /* Asked for, a version is made ready in the background: Settings says how
@@ -10302,15 +7819,6 @@ $("#macperm-dismiss")?.addEventListener("click", () => {
 });
 refreshMacPermissions();
 
-/* THE HEARTBEATS' INTERVALS, set in minutes: the agent heartbeat's kept
-   in seconds, the state heartbeat's in hours. */
-const HEARTBEAT_MINUTES = {
-  heartbeat_interval_seconds: { label: "Agent heartbeat, every (minutes)",
-    shown: (stored) => stored / 60, kept: (minutes) => Math.round(minutes * 60) },
-  state_heartbeat_every_hours: { label: "State heartbeat, every (minutes)",
-    shown: (stored) => stored * 60, kept: (minutes) => minutes / 60 },
-};
-
 /* MODULES: each with what it does, what turning it off means and what it
    spent lately - ticked where it stands, as every settings card is; Save
    appears once one is changed, and sends what was. */
@@ -10352,6 +7860,11 @@ function moduleSpent(spent, hours, manual = false) {
       Number(one.of_automatic || 0)}% of the functions · ${all}% of everything${by}`;
 }
 
+/* EACH FUNCTION'S "?" BESIDE ITS NAME (the user, 2026-12-21: "functions旁边有这么多问号，不是应该每个function旁边有吗"):
+   the manual's section of it (resources/manual); the Functions view's own stays at its heading. */
+const MODULE_HELP = { module_growth_enabled: "growth", module_play_world_enabled: "play-world",
+  module_work_sessions_enabled: "work-step-sessions", module_judgment_enabled: "heads-up-recommendations" };
+
 function renderModules() {
   const host = $("#modules-list");
   const data = modulesEdit.data;
@@ -10378,10 +7891,12 @@ function renderModules() {
         const held = Boolean(parent && !parent.enabled);
         return `<li class="module-row${one.enabled ? "" : " module-off"}${parent ? " module-sub" : ""}"
         style="--heat:${heat(shares[at])}%">
-        <label><input type="checkbox" data-module="${escapeHtml(one.setting)}"${
+        <div class="module-head"><label><input type="checkbox" data-module="${escapeHtml(one.setting)}"${
           (one.on ?? one.enabled) ? " checked" : ""}${held ? " disabled" : ""}>
           <strong>${escapeHtml(one.name)}</strong>${one.enabled ? ""
-            : ' <span class="badge warn">off</span>'}</label>
+            : ' <span class="badge warn">off</span>'}</label>${
+          // OUTSIDE THE LABEL (the user, 2026-12-21: "那个打勾的地方不需要闪烁"): pressed, the tick is not.
+          MODULE_HELP[one.setting] && typeof instrHelpHtml === "function" ? instrHelpHtml(MODULE_HELP[one.setting]) : ""}</div>
         ${parent ? `<div class="module-part-of muted">${escapeHtml(held
           ? `Off while ${parent.name} is off.` : `Part of ${parent.name}.`)}</div>` : ""}
         <div class="module-what">${escapeHtml(one.what)}</div>
@@ -10440,8 +7955,7 @@ document.addEventListener("click", async (event) => {
 });
 
 
-/* OCR: which of the five languages are read here; the missing ones, added
-   with a button - Windows asks for an administrator's yes. */
+/* OCR: which languages pictures are read in here; the missing ones, added with a button (Linux). */
 async function loadOcr() {
   const host = $("#ocr-languages");
   if (!host) return;
@@ -10459,6 +7973,10 @@ function renderOcr(said) {
   const host = $("#ocr-languages");
   if (!host) return;
   const languages = said.languages || [];
+  // NOTHING TO DO HERE, NOT SHOWN (the user, 2026-12-22: Windows reads with RapidOCR, Chinese and English in it): the
+  // card only where there is no OCR yet or a language can still be added (Linux).
+  const card = host.closest("#ocr-card");
+  if (card) card.hidden = Boolean(said.available) && languages.every((one) => one.installed);
   const going = (said.downloading || {}).running;
   // EACH ONE ON ITS OWN, AND ALL OF THEM WHEN THERE ARE SEVERAL (the user, 2026-11-05): however
   // many languages the list comes to hold.
@@ -10549,47 +8067,9 @@ function recommendTimesControl(value, noneSaid) {
   return box;
 }
 
-/* WHAT IS LISTENED TO (Settings > Privacy): each switch's group, what is
-   left without it, and what it costs the computer. */
-const PRIVACY_LISTENING = {
-  listener_hide_credentials: { group: "Protection",
-    off: "Passwords, one-time codes and keys are recorded as they read - and what is "
-      + "recorded can be given to a model; a screenshot showing one is kept. (Accounts "
-      + "are kept either way, so it can be told whose they were; the agent's own sign-in "
-      + "links are cut out either way.)",
-    cost: "Light: a few searches of the text, on this computer; a screenshot is read once "
-      + "more before it is kept." },
-  listener_application_enabled: { group: "What is in front",
-    off: "Not even which program or window you use: states, tasks and triggers "
-      + "lose their footing - the most the agent can lose.",
-    cost: "Light: a look at the window in front every second or two." },
-  listener_screen_enabled: { group: "What is in front",
-    off: "Only window titles are left - a page's text is not read, so states and "
-      + "the triggers go by titles alone.",
-    cost: "The heaviest: the window in front is read every few seconds, about a third "
-      + "of a second each time." },
-  listener_screenshots_enabled: { group: "What is in front",
-    off: "The words in slides, figures and pictures are not read.",
-    cost: "Heavy at times: a window is measured, pictured and read on this computer "
-      + "when it holds more than text." },
-  listener_browser_enabled: { group: "Browser",
-    off: "Pages visited are not known from the browser's history - only from titles.",
-    cost: "Light: the history is read once a minute." },
-  listener_filesystem_enabled: { group: "Files and tools",
-    off: "Files created and changed are not known: the agent learns less of your work.",
-    cost: "Moderate: the watched folders are followed; many busy folders cost more." },
-  listener_integrations_enabled: { group: "Files and tools",
-    off: "Applications' own integrations (such as an editor's) report nothing.",
-    cost: "Light." },
-  listener_assistant_enabled: { group: "Files and tools",
-    off: "Work done through coding assistants is not known - which project, when, for how "
-      + "long. (What was said is the next switch.)",
-    cost: "Light: their session files are read when they change." },
-  listener_assistant_content_tools: { group: "Files and tools",
-    off: "An assistant not ticked: what you and it said is not recorded - only that a "
-      + "session happened, if Assistant activity is on.",
-    cost: "Moderate: conversations are read as they grow." },
-};
+/* (SETTINGS > PRIVACY HAS ONLY WHAT IS NEVER READ - the user, 2026-12-22: "只留下web, application和本地文件的deny list
+   (其它都和默认一样，不能设置)", the watched folders put back - "把监视文件夹放回隐私": the listening switches and the windows
+   never read are as built in.) */
 
 /* EACH SETTINGS CARD: changed where it stands - no Edit. A change is held
    until Save, which appears once something is changed and sends what was;
@@ -10653,8 +8133,8 @@ function settingsEditBar(host) {
 /* A setting changed in `row`: held, and its card's Save shown. */
 function settingsChanged(row, key, value, label) {
   // The avatar's card too: its name, typed, had no Save to show.
-  const host = row.closest?.("#settings-form, #settings-form-display, #settings-form-avatar, "
-    + "#settings-form-heartbeats, #settings-form-privacy, #settings-form-startup");
+  const host = row.closest?.("#settings-form-general, #settings-form-display, #settings-form-avatar, "
+    + "#settings-form-privacy, #settings-form-startup");
   settingsEdit.pending[key] = value;
   settingsEdit.labels[key] = label;
   if (!host) return;
@@ -10681,7 +8161,7 @@ document.addEventListener("click", async (event) => {
     if (keys.length) {
       await api.post("/api/settings", { values });
       toast(`Saved: ${keys.map((key) =>
-        (HEARTBEAT_MINUTES[key] || {}).label || settingsEdit.labels[key] || key).join(", ")}`);
+        settingsEdit.labels[key] || key).join(", ")}`);
     }
     keys.forEach((key) => { delete settingsEdit.pending[key]; });
     // The screens in the other language: drawn again, whole.
@@ -10703,8 +8183,9 @@ function renderSettings(data) {
   settingsEdit.startHeldBy = String((data || {}).start_at_login_held_by || "");
   settingsEdit.startOn = Boolean(((data || {}).values || {}).start_at_login);
   // DISPLAY: the language the agent writes and speaks in, its avatar and
-  // the size of its text - each under its own heading. Every other setting
-  // is in Others; the models have General.
+  // the size of its text - each under its own heading. The models have General.
+  // (NO OTHERS - the user, 2026-12-20: "others里大部分都删掉": every setting still shown has a pane; one given none
+  // later is drawn on General, under its own section.)
   const DISPLAY_SETTINGS = { display_language: "Language",
                              font_size: "Text size", popup_font_size: "Text size",
                              extension_fullscreen: "Full screen" };
@@ -10713,13 +8194,15 @@ function renderSettings(data) {
   const avatarHost = $("#settings-form-avatar");
   // PRIVACY: what is listened to - each with what is left without it, and
   // what it costs the computer.
-  const PRIVACY_SETTINGS = PRIVACY_LISTENING;
-  refreshBrowserCard();
-  const container = $("#settings-form");
+  // ON PRIVACY: what is never read - web, programs, local files - and the folders watched (the user, 2026-12-22).
+  const PRIVACY_MORE = { listener_website_denylist: "Never read", listener_application_denylist: "Never read",
+                         listener_privacy_paths: "Never read", listener_watch_paths: "Watched folders" };
+  // (NOTHING OF NOTIFICATIONS ON GENERAL - not the user's to set, 2026-12-21: "不开放设置". The mail and calendar a
+  // draft opens in are found from what the user uses, never set: "那就都auto好了，直接删掉".)
+  const container = $("#settings-form-general");
   // Display's own settings; where there is no Display, with the rest.
   const display = $("#settings-form-display") || container;
-  // The heartbeats, on General, in minutes.
-  const beats = $("#settings-form-heartbeats") || container;
+  // (NO HEARTBEATS' CARD - the user, 2026-12-20: "这个setting里不需要这个，没东西要改": their settings are hidden.)
   // What is listened to, on Privacy.
   const privacy = $("#settings-form-privacy") || container;
   if (privacy !== container) privacy.innerHTML = "";
@@ -10731,19 +8214,11 @@ function renderSettings(data) {
   if (updatesHost !== container) updatesHost.innerHTML = "";
   if (typeof refreshUpdates === "function") refreshUpdates();
   if (typeof refreshExtension === "function") refreshExtension();
-  container.innerHTML = "";
+  if (container) container.innerHTML = "";
   if (display !== container) display.innerHTML = "";
   if (avatarHost) avatarHost.innerHTML = "";
-  if (beats !== container) beats.innerHTML = "";
   // Section 12.1: what the user chose is theirs, and undoing it is possible.
   const chosen = data.user_defaults || {};
-  const chosenCount = Object.keys(chosen).length;
-  const note = $("#settings-defaults-note");
-  if (note) {
-    note.textContent = chosenCount
-      ? `${chosenCount} of these are your own defaults, and travel with the agent root`
-      : "";
-  }
   const sections = {};
   const hostOf = {};
   data.schema.forEach((field) => {
@@ -10753,17 +8228,17 @@ function renderSettings(data) {
     if (!avatarHost && field.key in AVATAR_SETTINGS) return;
     const looks = Boolean(avatarHost) && field.key in AVATAR_SETTINGS;
     const mine = field.key in DISPLAY_SETTINGS;
-    const beat = field.key in HEARTBEAT_MINUTES;
-    const heard = field.key in PRIVACY_SETTINGS;
+    const heard = field.key in PRIVACY_MORE;
     const starts = field.key === "start_at_login";
     const updating = field.key === "updates";
     const section = looks ? AVATAR_SETTINGS[field.key] : mine ? DISPLAY_SETTINGS[field.key]
-      : beat ? "Heartbeats" : heard ? PRIVACY_SETTINGS[field.key].group
+      : heard ? PRIVACY_MORE[field.key]
       : starts ? "Startup" : updating ? "Updates" : field.section;
-    const key = `${looks ? "a" : mine ? "d" : beat ? "h" : heard ? "p" : starts ? "s"
-      : updating ? "u" : "o"}|${section}`;
-    hostOf[key] = looks ? avatarHost : mine ? display : beat ? beats : heard ? privacy
+    const key = `${looks ? "a" : mine ? "d" : heard ? "p" : starts ? "s"
+      : updating ? "u" : "g"}|${section}`;
+    hostOf[key] = looks ? avatarHost : mine ? display : heard ? privacy
       : starts ? startup : updating ? updatesHost : container;
+    if (!hostOf[key]) return;
     (sections[key] = sections[key] || []).push(field);
   });
   Object.entries(sections).forEach(([key, fields]) => {
@@ -10828,13 +8303,6 @@ function renderSettings(data) {
         // taken off - kept as "08:00, 18:30" (the contacts looked up on the web).
         control = recommendTimesControl(value,
           "No daily time: looked up only when you ask in Connections.");
-      } else if (field.key in HEARTBEAT_MINUTES) {
-        // In minutes, whatever it is kept in.
-        control = document.createElement("input");
-        control.type = "number";
-        control.min = "1";
-        control.step = "1";
-        control.value = String(Math.round(HEARTBEAT_MINUTES[field.key].shown(Number(value) || 0)));
       } else if (field.chooser && !field.readonly) {
         control = chosenValueControl(field, value);
       } else if (field.type === "int" && field.key.endsWith("_seconds")) {
@@ -10881,8 +8349,7 @@ function renderSettings(data) {
             }
             return;
           }
-          settingsChanged(row, field.key, field.key in HEARTBEAT_MINUTES
-            ? HEARTBEAT_MINUTES[field.key].kept(Number(raw) || 1) : raw, field.label);
+          settingsChanged(row, field.key, raw, field.label);
           if (settingsEdit.pending) return;
           const newValue = raw;
           try {
@@ -10935,8 +8402,7 @@ function renderSettings(data) {
       // "your default" used to be tagged here as well as offered as an undo
       // button beneath the description. Two notices for one fact, and the tag
       // was the one that could not be acted on.
-      label.innerHTML = `${escapeHtml((HEARTBEAT_MINUTES[field.key] || {}).label
-        || field.label)}${
+      label.innerHTML = `${escapeHtml(field.label)}${
         tags.length ? ` <span class="muted">(${tags.join(", ")})</span>` : ""}`;
       row.appendChild(label);
       if (field.key === "primary_model") {
@@ -11000,24 +8466,12 @@ function renderSettings(data) {
         }
         row.appendChild(desc);
       }
-      // A listening switch: what is left without it, and what it costs.
-      const heard = PRIVACY_LISTENING[field.key];
-      if (heard) {
-        const said = document.createElement("div");
-        said.className = "privacy-says";
-        said.innerHTML = `<div><strong>If turned off:</strong> ${escapeHtml(heard.off)}</div>
-          <div class="privacy-cost"><strong>Performance influence:</strong> ${
-            escapeHtml(heard.cost)}</div>`;
-        row.appendChild(said);
-      }
       // What the operating system must allow for it, filled in once looked at
-      // (sysPermissionsDraw).
-      if (heard || field.key === "notifications_enabled") {
-        const allowed = document.createElement("div");
-        allowed.className = "sys-permission";
-        allowed.dataset.sysPermissionFor = field.key;
-        row.appendChild(allowed);
-      }
+      // (sysPermissionsDraw) - empty, and not shown, for a setting that needs nothing of it.
+      const allowed = document.createElement("div");
+      allowed.className = "sys-permission";
+      allowed.dataset.sysPermissionFor = field.key;
+      row.appendChild(allowed);
       const note = ((data.choice_notes || {})[field.key] || {})[value];
       if (note) {
         const line = document.createElement("div");
@@ -11031,9 +8485,12 @@ function renderSettings(data) {
       host.appendChild(row);
     });
   });
+  // GENERAL'S OWN CARD ONLY WHEN SOMETHING IS IN IT (nothing of the user's since 2026-12-21: "不开放设置").
+  const generalCard = $("#general-settings-card");
+  if (generalCard && container) generalCard.hidden = !container.querySelector(".setting-row");
   // Each card shown, until Edit.
   if (typeof avatarFormDrawn === "function") avatarFormDrawn(data);
-  [...new Set([beats, display, avatarHost, privacy, startup, updatesHost, container])].forEach((host) => {
+  [...new Set([display, avatarHost, privacy, startup, updatesHost, container])].forEach((host) => {
     if (host && host.id) settingsEditBar(host);
   });
   startupHeld();
@@ -11086,132 +8543,7 @@ function badgeClass(status) {
   return "warn";
 }
 
-/* ------------------------------------------------------------- avatar */
-function wireAvatarEditor() {
-  const canvas = $("#pixel-painter");
-  if (!canvas) return;
-  const context = canvas.getContext("2d");
-  let colour = $("#painter-colour").value;
-  let brushSize = Number($("#painter-brush-size").value);
-  let erasing = false;
-  let pendingImage = "";
-  let undoImage = null;
-  let strokeBefore = null;
-  let backgroundBase = null;
-  context.clearRect(0, 0, 16, 16);
-  const undo = $("#painter-undo");
-  const recentHost = $("#painter-recent-colours");
-  let recentColours = [];
-  try { recentColours = JSON.parse(localStorage.getItem("pa-avatar-recent-colours") || "[]"); }
-  catch (_err) { recentColours = []; }
-  recentColours = recentColours.filter((item) => /^#[0-9a-f]{6}$/i.test(item)).slice(0, 5);
-
-  const renderRecentColours = () => {
-    recentHost.innerHTML = "";
-    recentColours.forEach((recent) => {
-      const swatch = document.createElement("button");
-      swatch.type = "button";
-      swatch.className = "recent-colour";
-      swatch.style.backgroundColor = recent;
-      swatch.title = `Use ${recent}`;
-      swatch.setAttribute("aria-label", `Use recent colour ${recent}`);
-      swatch.addEventListener("click", () => {
-        colour = recent;
-        $("#painter-colour").value = recent;
-        erasing = false;
-        $("#painter-erase").classList.remove("active");
-      });
-      recentHost.appendChild(swatch);
-    });
-  };
-  const recordColour = () => {
-    recentColours = [colour, ...recentColours.filter((item) => item !== colour)].slice(0, 5);
-    try { localStorage.setItem("pa-avatar-recent-colours", JSON.stringify(recentColours)); }
-    catch (_err) { /* recent colours still work for this page session */ }
-    renderRecentColours();
-  };
-  renderRecentColours();
-
-  const draw = (event) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.max(0, Math.min(15, Math.floor((event.clientX - rect.left) * 16 / rect.width)));
-    const y = Math.max(0, Math.min(15, Math.floor((event.clientY - rect.top) * 16 / rect.height)));
-    const startX = Math.max(0, x - Math.floor(brushSize / 2));
-    const startY = Math.max(0, y - Math.floor(brushSize / 2));
-    const width = Math.min(brushSize, 16 - startX);
-    const height = Math.min(brushSize, 16 - startY);
-    if (erasing) context.clearRect(startX, startY, width, height);
-    else { context.fillStyle = colour; context.fillRect(startX, startY, width, height); }
-  };
-  let painting = false;
-  canvas.addEventListener("pointerdown", (event) => {
-    // A later paint stroke becomes part of the artwork. Its background may be
-    // chosen again after saving or clearing it, rather than silently using a
-    // stale snapshot.
-    backgroundBase = null;
-    strokeBefore = context.getImageData(0, 0, 16, 16);
-    if (!erasing) recordColour();
-    painting = true; canvas.setPointerCapture(event.pointerId); draw(event);
-  });
-  canvas.addEventListener("pointermove", (event) => { if (painting) draw(event); });
-  canvas.addEventListener("pointerup", () => {
-    painting = false;
-    undoImage = strokeBefore;
-    undo.disabled = !undoImage;
-    strokeBefore = null;
-  });
-  canvas.addEventListener("pointercancel", () => { painting = false; strokeBefore = null; });
-  $("#painter-colour").addEventListener("input", (event) => { colour = event.target.value; erasing = false; });
-  $("#painter-brush-size").addEventListener("change", (event) => {
-    brushSize = Number(event.target.value);
-  });
-  $("#painter-erase").addEventListener("click", () => { erasing = !erasing; $("#painter-erase").classList.toggle("active", erasing); });
-  undo.addEventListener("click", () => {
-    if (!undoImage) return;
-    context.putImageData(undoImage, 0, 0);
-    undoImage = null;
-    undo.disabled = true;
-  });
-  $("#painter-clear").addEventListener("click", () => {
-    undoImage = context.getImageData(0, 0, 16, 16);
-    backgroundBase = null;
-    context.clearRect(0, 0, 16, 16);
-    undo.disabled = false;
-  });
-  $("#painter-apply-background").addEventListener("click", () => {
-    // destination-over changes only transparent pixels, so this can be used
-    // after painting without covering any of the pixel art. Keep the original
-    // artwork separately so clicking this again replaces the prior background
-    // rather than finding no transparency left to fill.
-    undoImage = context.getImageData(0, 0, 16, 16);
-    if (!backgroundBase) backgroundBase = context.getImageData(0, 0, 16, 16);
-    context.putImageData(backgroundBase, 0, 0);
-    context.save();
-    context.globalCompositeOperation = "destination-over";
-    context.fillStyle = $("#painter-background-colour").value;
-    context.fillRect(0, 0, 16, 16);
-    context.restore();
-    undo.disabled = false;
-  });
-
-  async function save(image, pixelArt = false) {
-    try {
-      const result = await api.post("/api/characters/avatar", { image, pixel_art: pixelArt });
-      $("#avatar-preview").src = result.preview;
-      toast("Custom avatar saved and selected");
-      await loadSettings();
-    } catch (err) { toast(err.message, "error"); }
-  }
-  $("#avatar-file").addEventListener("change", (event) => {
-    const file = event.target.files && event.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => { pendingImage = reader.result; $("#avatar-preview").src = pendingImage; $("#avatar-upload-save").disabled = false; };
-    reader.readAsDataURL(file);
-  });
-  $("#avatar-upload-save").addEventListener("click", () => { if (pendingImage) save(pendingImage); });
-  $("#painter-save").addEventListener("click", () => save(canvas.toDataURL("image/png"), true));
-}
+/* (NO AVATAR EDITOR - it stood hidden in Others, opened by nothing; Others went 2026-12-20.) */
 
 /* THE AVATAR PANEL: the avatar alive, as on the desktop - drawn over its
    body and leaves from its rig (agent/character/watermelon.py, the same
@@ -11595,13 +8927,6 @@ document.addEventListener("click", (event) => {
   avatarStage.mood = mood.dataset.avatarMood;
   $$("[data-avatar-mood]").forEach((one) => one.classList.toggle("active", one === mood));
 });
-
-async function loadAvatarPreview() {
-  try {
-    const avatar = await api.get("/api/characters");
-    if (avatar.preview) $("#avatar-preview").src = avatar.preview;
-  } catch (_err) { /* the settings panel remains useful while the preview is unavailable */ }
-}
 
 /* ---------------------------------------------------------- connections
 
@@ -12778,7 +10103,6 @@ async function refresh() {
   try {
     const status = await api.get("/api/status");
     speaksInBubble = Boolean(status.speaks_in_bubble);
-    settingsForInstalled(Boolean(status.paths?.frozen));
     if (status.updating) followUpdate(status.updating);
     const app = status.application || {};
     // WHAT IT IS DOING, IF IT IS DOING ANYTHING. A grouping round is one
@@ -12815,13 +10139,12 @@ async function refresh() {
     if (activeTab === "naturedebug") await loadOverview(NATURE_PARTS);
     if (activeTab === "connectiondebug") await loadConnectionsDebugger();
     if (activeTab === "languagedebug") await loadLanguages();
-    if (activeTab === "lessons") await loadLessons();
+    if (activeTab === "lessons") await loadLessonCards();
     // Not redrawn while something is changed and not saved, or being typed
     // into: what is typed would go.
     if (activeTab === "settings" && !Object.keys(settingsEdit.pending).length
         && !document.activeElement?.closest?.("[data-settings-pane]")) {
       await loadSettings();
-      await loadAvatarPreview();
       await loadOcr();
       await loadModules();
     }
@@ -12840,7 +10163,6 @@ async function refresh() {
       // taken when the panel first opened goes stale.
       await loadDebugger();
     }
-    if (activeTab === "experience") await loadExperience(false);
     if (activeTab === "xdebug") await loadDebuggerExperience();
     if (activeTab === "chatdebug" && window.chatDebuggerPanel) {
       await window.chatDebuggerPanel.activate();
@@ -12882,28 +10204,18 @@ $("#reauth-dismiss")?.addEventListener("click", async () => {
 
 $("#reauth-go")?.addEventListener("click", () => openModelSettings(reauthState.provider));
 
-/* OTHERS IS NOT SHOWN IN THE INSTALLED PROGRAM (the user, 2026-11-04), only run from
-   the source. */
-function settingsForInstalled(installed) {
-  const others = $('[data-settings-view="others"]');
-  if (!others) return;
-  others.hidden = installed;
-  if (installed && others.classList.contains("active")) settingsView("general");
-}
-
-/* SETTINGS IN TWO VIEWS: General - the model the agent thinks with, how
-   it is reached, the languages - and Others, every other setting. The one
-   last open is opened again. */
+/* SETTINGS IN VIEWS: General - the model the agent thinks with, how it is reached - Display, Functions, Privacy,
+   Shortcuts and Accounts (no Others since 2026-12-20; Functions called Usage, its own Usage view gone, 2026-12-22). The one last open is opened again. */
 function settingsView(view) {
   // Every view there is - one not listed here opened General instead: Learning's, remembered from before, too (no
   // Learning view - the user, 2026-11-23: "现在不需要有个explicit的学习面板了").
   // (No Avatar view: on the Overview since 2026-12-03.)
-  const chosen = ["others", "display", "modules", "privacy", "shortcuts", "accounts", "usage"]
+  // NO USAGE VIEW (the user, 2026-12-22: "setting -> usage 整个删掉，然后把functions 的名字改成usage"): Functions is
+  // called Usage; one remembered from before opens General.
+  const chosen = ["display", "modules", "privacy", "shortcuts", "accounts"]
     .includes(view) ? view : "general";
-  if (chosen === "usage") renderUsage();
   if (chosen === "shortcuts" && typeof refreshShortcuts === "function") refreshShortcuts();
   if (chosen === "accounts") renderAccounts();
-  if (chosen === "privacy") renderWebKept();            // what the browser extension has kept (2026-11-24)
   $$("[data-settings-pane]").forEach((pane) => {
     pane.hidden = pane.dataset.settingsPane !== chosen;
   });
@@ -18234,31 +15546,6 @@ function workStageHtml(said) {
   return parts.join("");
 }
 
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest && event.target.closest(".ov-results");
-  if (!button) return;
-  event.preventDefault();
-  // SAID WHILE IT OPENS, AS EVERY OPEN BUTTON IS (the user, 2026-11-08: "open the results 点击之后
-  // 也要opening什么的"): no second press - at least a second, for its panel to come up.
-  const opening = ovOpeningKey(button);
-  if (ovOpening.has(opening)) return;
-  ovOpening.add(opening);
-  ovMarkOpening();
-  const since = Date.now();
-  try {
-    const all = button.dataset.noteAll === "1";
-    await api.post("/api/work/handed/note", { run: button.dataset.noteRun,
-                                              n: Number(button.dataset.noteN || 0),
-                                              all, folder: all });
-    await new Promise((done) => setTimeout(done, Math.max(0, 1000 - (Date.now() - since))));
-  } catch (error) {
-    toast(String((error && error.message) || error), "error");
-  } finally {
-    ovOpening.delete(opening);
-    ovMarkOpening();
-  }
-});
-
 /* A PROJECT AT WORK (the user, 2026-11-08: "有任何一个task或者task的to do在work, 这个overview panel要把这个
    task框起来，黄框闪烁"): its whole, or any step of it, handed over and at work. */
 function pjBusy(id) {
@@ -18616,1849 +15903,16 @@ function drawWhatIsRunning(whole) {
   const out = drawWhatIsRunningNow(whole);
   sbMarkSelected();
   if (host) sbScrollsBack(host, held);
-  ovPlaceTodos();
   return out;
 }
 
-/* TO DO, on the Overview: what the user took off a notification to do later
-   ("Add to to-do"), right of the Summary task's progress bars. Only the
-   user takes one off - x, then "Remove it? Yes / No"; the agent never marks
-   one done (its to-do step ticks a task's next steps, not these). Only the
-   open ones are shown. */
-let ovTodos = [];
-let ovTodoDrawn = "";                     // what the box was last written with
-/* EACH LIST IN ITS GROUPS (agent/feedback/list_groups.py; the user,
-   2026-11-03): {groups, loose, new, grouping} as the server has them - null,
-   the list as it is. The user renames a group, drags an item to another, out
-   of every one, or into a new one; each change is told to the next grouping
-   first. */
-const ovGroups = { todo: null, assigned: null, collection: null };
-const ovGroupEdit = { renaming: "", moving: "", adding: "" };
-let ovGroupsAgain = null;
-/* EACH GROUP FOLDED AND OPENED (the user, 2026-11-03: "分类之后要能够by group
-   collapse, 展开"): its heading clicked; which are folded is this browser's
-   own, kept over a reload, a group renamed keeping it. */
-const OV_GROUP_FOLDED_KEY = "ov-groups-folded";
-const ovGroupFolded = (() => {
-  try { return new Set(JSON.parse(localStorage.getItem(OV_GROUP_FOLDED_KEY) || "[]")); }
-  catch (_err) { return new Set(); }
-})();
-function ovGroupFoldSave() {
-  try { localStorage.setItem(OV_GROUP_FOLDED_KEY, JSON.stringify([...ovGroupFolded])); }
-  catch (_err) { /* folded for now only */ }
-}
-/* WORK ASSIGNED (the user, 2026-11-02: "overview在to do左边加个panel, 是works
-   assigned, 形式和to do差不多，但是delegate work (不是通过to do的) 都会放在这里"):
-   each piece of work delegated not from a to-do, with where it stands - its
-   work status opened out, as a to-do's is. */
-let ovAssigned = [];
-let ovAssignedDrawn = "";
-/* What came of each project's steps handed over, and of its whole: by project. */
+/* What came of each project's steps handed over, and of its whole: by project (pjBusy). (The to-dos, Work
+   assigned, the Delegate work box and its drafts went - nothing opened them any more: the user, 2026-12-22, "删掉".) */
 let pjWork = {};
-let pjWorkDrawn = "";
-let ovAssignedLoaded = false;             // the list has come at least once
-
-async function loadTodos() {
-  try {
-    // (No to-do list: /api/todos went with it - the user, 2026-11-28.)
-    const todos = { todos: [], groups: null };
-    const [assigned, projects] = await Promise.all([
-      api.get("/api/work/assigned").catch(() => null),
-      api.get("/api/work/of_projects").catch(() => null)]);
-    // WHAT CAME OF A PROJECT'S STEPS HANDED OVER (the user, 2026-11-08): the card drawn again
-    // when it changed, for its Open buttons.
-    if (projects) {
-      const came = JSON.stringify(projects.projects || {});
-      if (came !== pjWorkDrawn) {
-        pjWorkDrawn = came;
-        pjWork = projects.projects || {};
-        if (stateBeat.whole && typeof drawProjects === "function") drawProjects(stateBeat.whole);
-      }
-    }
-    ovTodos = todos.todos || [];
-    ovGroups.todo = todos.groups || null;
-    if (assigned) {
-      ovAssigned = assigned.assigned || [];
-      ovGroups.assigned = assigned.groups || null;
-      ovAssignedLoaded = true;
-      // Opened out from the start - its work status is what it is listed for.
-      for (const one of ovAssigned) {
-        if (!delegateState.collapsed.has(one.id)) delegateState.tracking.add(one.id);
-      }
-    }
-  } catch (_err) {
-    return;                               // the lists stay as they were
-  }
-  ovPlaceTodos();
-  // A GROUPING ON ITS WAY - after something was added or changed: asked
-  // again in a moment, and drawn in its groups when it is done.
-  clearTimeout(ovGroupsAgain);
-  if ((ovGroups.todo && ovGroups.todo.grouping) || (ovGroups.assigned && ovGroups.assigned.grouping)) {
-    ovGroupsAgain = setTimeout(loadTodos, 3000);
-  }
-}
-
-/* A list's items in its groups: a heading for each - its name, renamed in
-   place, the group deleted - then its items; "Others" last, for what fits
-   no group well (the user, 2026-11-03), never renamed or deleted; the new
-   ones, not grouped yet. A group emptied stays, until it is deleted or the
-   next grouping drops it. An item is dragged to a heading, or moved with
-   Move; "+ Add group" makes one with nothing in it. `drawn` is each item's
-   own row. */
-function ovGroupedItems(list, items, drawn) {
-  const grouped = ovGroups[list];
-  if (!grouped || !items.length) return items.map(drawn).join("");
-  const byId = new Map(items.map((one) => [String(one.id), one]));
-  const others = grouped.others || "Others";
-  const names = (grouped.groups || []).filter((one) => !one.others).map((one) => one.name);
-  const row = (one) => {
-    const id = String(one.id);
-    const moving = ovGroupEdit.moving === `${list}:${id}`;
-    return drawn(one).replace(/^<li /, `<li draggable="true" data-group-item="${escapeHtml(id)}" data-group-list="${list}" `)
-      .replace(/<\/li>$/, `${moving ? ovGroupMover(list, id, names, others) : ""}</li>`);
-  };
-  const foldOf = (name, kind) => `${list}:${kind}:${name}`;
-  const head = (name, kind, count) => {
-    const key = `${list}:${name}`;
-    if (kind === "group" && ovGroupEdit.renaming === key) {
-      return `<li class="ov-group-head" data-group-drop="${escapeHtml(name)}" data-group-list="${list}">
-        <input type="text" class="ov-group-name" data-group-rename-text maxlength="60" value="${escapeHtml(name)}">
-        <button type="button" class="small" data-group-rename-save="${escapeHtml(name)}" data-group-list="${list}">Save</button>
-        <button type="button" class="small secondary" data-group-rename-cancel>Cancel</button></li>`;
-    }
-    const words = kind === "new" ? (grouped.grouping ? "New - being grouped…" : "Not grouped yet")
-      : kind === "others" ? "Others" : name;
-    const folded = ovGroupFolded.has(foldOf(name, kind));
-    const says = folded ? "Show this group" : "Hide this group";
-    const tools = kind === "group"
-      ? ` <button type="button" class="ov-group-rename" data-group-rename="${escapeHtml(name)}" data-group-list="${list}"
-          title="Rename this group" aria-label="Rename this group">&#9998;</button>
-        <button type="button" class="ov-group-rename ov-group-delete" data-group-delete="${escapeHtml(name)}"
-          data-group-list="${list}" title="${escapeHtml(count ? "Delete this group - its items go to Others"
-            : "Delete this group")}" aria-label="Delete this group">&#128465;</button>` : "";
-    return `<li class="ov-group-head${kind === "group" ? "" : " ov-group-other"}${folded ? " ov-group-folded" : ""}"${
-      kind === "new" ? "" : ` data-group-drop="${escapeHtml(kind === "others" ? others : name)}" data-group-list="${list}"`}>
-      <button type="button" class="ov-group-fold" data-group-fold="${escapeHtml(foldOf(name, kind))}"
-        aria-expanded="${folded ? "false" : "true"}" title="${escapeHtml(says)}"><span class="ov-group-caret"
-        aria-hidden="true">${folded ? "&#9656;" : "&#9662;"}</span><span class="ov-group-title">${escapeHtml(words)}</span>
-        <span class="ov-group-count">${count}</span></button>${tools}</li>`;
-  };
-  const out = [];
-  const section = (name, kind, here) => {
-    out.push(head(name, kind, here.length));
-    if (ovGroupFolded.has(foldOf(name, kind))) return;
-    if (here.length) out.push(...here.map(row));
-    else if (kind === "group") {
-      out.push(`<li class="ov-group-empty muted" data-group-drop="${escapeHtml(name)}" data-group-list="${list}">${
-        escapeHtml("Nothing in it yet - drag an item here, or use Move.")}</li>`);
-    }
-  };
-  let rest = [];
-  for (const group of grouped.groups || []) {
-    const here = (group.items || []).map((id) => byId.get(id)).filter(Boolean);
-    if (group.others) rest = here;
-    else section(group.name, "group", here);
-  }
-  const fresh = (grouped.new || []).map((id) => byId.get(id)).filter(Boolean);
-  if (fresh.length) section("", "new", fresh);
-  // Others, always last.
-  if (rest.length || names.length) section("", "others", rest);
-  const add = ovGroupAdder(list);
-  if (!names.length && !grouped.grouping) return items.map(drawn).join("") + add;
-  out.push(add);
-  return out.join("");
-}
-
-/* "+ Add group" (the user, 2026-11-03: "不加to do, 就单纯add group"). */
-function ovGroupAdder(list) {
-  if (ovGroupEdit.adding === list) {
-    return `<li class="ov-group-add" data-group-list="${list}"><span class="ov-group-new-name">
-      <input type="text" data-group-add-text maxlength="60" placeholder="${escapeHtml("The new group's name")}">
-      <button type="button" class="small" data-group-add-save data-group-list="${list}">Add</button>
-      <button type="button" class="small secondary" data-group-add-cancel>Cancel</button></span></li>`;
-  }
-  return `<li class="ov-group-add" data-group-list="${list}"><button type="button" class="small secondary"
-    data-group-add data-group-list="${list}">+ Add group</button></li>`;
-}
-
-function ovGroupMover(list, id, names, others = "Others") {
-  return `<span class="ov-group-mover" data-group-mover="${escapeHtml(id)}" data-group-list="${list}">
-    <select data-group-mover-to aria-label="${escapeHtml("Move it to")}">
-      ${names.map((name) => `<option value="g:${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}
-      <option value="g:${escapeHtml(others)}">${escapeHtml("Others")}</option>
-      <option value="new">${escapeHtml("A new group…")}</option></select>
-    <input type="text" data-group-mover-new maxlength="60" placeholder="${escapeHtml("The new group's name")}" hidden>
-    <button type="button" class="small" data-group-mover-go>Move</button>
-    <button type="button" class="small secondary" data-group-mover-cancel>Cancel</button></span>`;
-}
-
-async function ovGroupMove(list, item, to) {
-  try {
-    const said = await api.post("/api/lists/groups/move", { list, item, to });
-    ovGroups[list] = said.groups;
-  } catch (err) { toast(err.message, "error"); }
-  ovGroupEdit.moving = "";
-  ovPlaceTodos();
-}
-
-document.addEventListener("click", async (event) => {
-  const at = event.target.closest && event.target.closest(
-    "[data-group-fold],[data-group-rename],[data-group-rename-save],[data-group-rename-cancel],[data-group-move],"
-    + "[data-group-mover-go],[data-group-mover-cancel],[data-group-add],[data-group-add-save],"
-    + "[data-group-add-cancel],[data-group-delete]");
-  if (!at) return;
-  event.preventDefault();
-  const list = at.dataset.groupList || (at.closest("[data-group-list]") || {}).dataset?.groupList || "";
-  if (at.dataset.groupFold !== undefined) {
-    const fold = at.dataset.groupFold;
-    if (ovGroupFolded.has(fold)) ovGroupFolded.delete(fold); else ovGroupFolded.add(fold);
-    ovGroupFoldSave();
-    ovPlaceTodos();
-  } else if (at.dataset.groupRename !== undefined) {
-    ovGroupEdit.renaming = `${list}:${at.dataset.groupRename}`;
-    ovPlaceTodos();
-    const box = document.querySelector("[data-group-rename-text]");
-    if (box) { box.focus(); box.select(); }
-  } else if (at.dataset.groupRenameSave !== undefined) {
-    const to = (document.querySelector("[data-group-rename-text]") || {}).value || "";
-    try {
-      const said = await api.post("/api/lists/groups/rename",
-        { list, from: at.dataset.groupRenameSave, to });
-      ovGroups[list] = said.groups;
-      // Folded under its old name, folded under its new one.
-      const was = `${list}:group:${at.dataset.groupRenameSave}`;
-      if (ovGroupFolded.delete(was)) {
-        ovGroupFolded.add(`${list}:group:${to.split(/\s+/).filter(Boolean).join(" ").slice(0, 60)}`);
-        ovGroupFoldSave();
-      }
-    } catch (err) { toast(err.message, "error"); }
-    ovGroupEdit.renaming = "";
-    ovPlaceTodos();
-  } else if (at.dataset.groupRenameCancel !== undefined) {
-    ovGroupEdit.renaming = "";
-    ovPlaceTodos();
-  } else if (at.dataset.groupDelete !== undefined) {
-    try {
-      const said = await api.post("/api/lists/groups/delete", { list, name: at.dataset.groupDelete });
-      ovGroups[list] = said.groups;
-      if (ovGroupFolded.delete(`${list}:group:${at.dataset.groupDelete}`)) ovGroupFoldSave();
-    } catch (err) { toast(err.message, "error"); }
-    ovPlaceTodos();
-  } else if (at.dataset.groupAdd !== undefined) {
-    ovGroupEdit.adding = list;
-    ovPlaceTodos();
-    document.querySelector("[data-group-add-text]")?.focus();
-  } else if (at.dataset.groupAddSave !== undefined) {
-    const box = document.querySelector("[data-group-add-text]");
-    const name = ((box || {}).value || "").trim();
-    if (!name) { box?.focus(); return; }
-    try {
-      const said = await api.post("/api/lists/groups/add", { list, name });
-      ovGroups[list] = said.groups;
-      ovGroupEdit.adding = "";
-    } catch (err) { toast(err.message, "error"); }
-    ovPlaceTodos();
-  } else if (at.dataset.groupAddCancel !== undefined) {
-    ovGroupEdit.adding = "";
-    ovPlaceTodos();
-  } else if (at.dataset.groupMove !== undefined) {
-    ovGroupEdit.moving = ovGroupEdit.moving === `${list}:${at.dataset.groupMove}` ? "" : `${list}:${at.dataset.groupMove}`;
-    ovPlaceTodos();
-  } else if (at.dataset.groupMoverGo !== undefined) {
-    const mover = at.closest("[data-group-mover]");
-    const chosen = mover.querySelector("[data-group-mover-to]").value;
-    const name = mover.querySelector("[data-group-mover-new]").value.trim();
-    if (chosen === "new" && !name) { mover.querySelector("[data-group-mover-new]").focus(); return; }
-    await ovGroupMove(mover.dataset.groupList, mover.dataset.groupMover,
-      chosen === "new" ? name : chosen.slice(2));
-  } else if (at.dataset.groupMoverCancel !== undefined) {
-    ovGroupEdit.moving = "";
-    ovPlaceTodos();
-  }
-});
-
-document.addEventListener("change", (event) => {
-  const chosen = event.target.closest && event.target.closest("[data-group-mover-to]");
-  if (!chosen) return;
-  const name = chosen.closest("[data-group-mover]").querySelector("[data-group-mover-new]");
-  name.hidden = chosen.value !== "new";
-  if (!name.hidden) name.focus();
-});
-
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
-  const box = event.target.closest && event.target.closest(
-    "[data-group-rename-text],[data-group-add-text],[data-group-mover-new]");
-  if (!box) return;
-  event.preventDefault();
-  const button = box.parentElement.querySelector(
-    "[data-group-rename-save],[data-group-add-save],[data-group-mover-go]");
-  if (button) button.click();
-});
-
-/* DRAGGED: an item onto a group's heading (Others' too), or onto an empty
-   group - in its own list. */
-let ovDragged = null;
-document.addEventListener("dragstart", (event) => {
-  const item = event.target.closest && event.target.closest("[data-group-item]");
-  if (!item) return;
-  ovDragged = { list: item.dataset.groupList, item: item.dataset.groupItem };
-  event.dataTransfer.effectAllowed = "move";
-  try { event.dataTransfer.setData("text/plain", item.dataset.groupItem); } catch (_err) { /* fine */ }
-  item.classList.add("ov-dragging");
-});
-document.addEventListener("dragend", (event) => {
-  const item = event.target.closest && event.target.closest("[data-group-item]");
-  if (item) item.classList.remove("ov-dragging");
-  $$(".ov-drop-on").forEach((one) => one.classList.remove("ov-drop-on"));
-});
-function ovDropOf(event) {
-  const target = event.target.closest && event.target.closest("[data-group-drop]");
-  return target && ovDragged && target.dataset.groupList === ovDragged.list ? target : null;
-}
-document.addEventListener("dragover", (event) => {
-  const target = ovDropOf(event);
-  if (!target) return;
-  event.preventDefault();
-  $$(".ov-drop-on").forEach((one) => one !== target && one.classList.remove("ov-drop-on"));
-  target.classList.add("ov-drop-on");
-});
-document.addEventListener("drop", (event) => {
-  const target = ovDropOf(event);
-  if (!target) return;
-  event.preventDefault();
-  const { list, item } = ovDragged;
-  ovDragged = null;
-  ovGroupMove(list, item, target.dataset.groupDrop);
-});
-
-/* WORK ASSIGNED FROM ANOTHER WINDOW, LISTED HERE TOO (the user, 2026-11-02:
-   "我刚刚delegate了一个work, 为什么没有出现在Work assigned里"): the box the
-   browser opens is a window of its own, and so are Explorer's and the
-   selection icon's. The lists are asked again when such a box says it
-   started a work (the same browser), when this window is shown again, and
-   when a work going is one neither list knows (watchWorkGoing). */
-const ovUnitsAskedFor = new Set();
-const OV_WORK_CHANNEL = "personal-agent-work-assigned";
-let ovListsAskedAt = 0;
-function ovListsAgain() {
-  if (typeof DELEGATE_SOLO !== "undefined" && DELEGATE_SOLO) return;
-  const now = Date.now();
-  if (now - ovListsAskedAt < 1500) return;
-  ovListsAskedAt = now;
-  loadTodos();
-}
-function ovSayAssigned() {
-  try {
-    const channel = new BroadcastChannel(OV_WORK_CHANNEL);
-    channel.postMessage({ type: "assigned" });
-    channel.close();
-  } catch (_err) { /* an older browser: this window's coming back says it */ }
-}
-try {
-  new BroadcastChannel(OV_WORK_CHANNEL).onmessage = () => {
-    ovListsAskedAt = 0;                       // said by the box: asked at once
-    ovListsAgain();
-  };
-} catch (_err) { /* no channel: the window's focus and the going work say it */ }
-// Not on the window's focus: nothing is asked each time it comes to the
-// front (tests/test_system_permissions.py) - shown again after being hidden.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) ovListsAgain(); });
-
-/* WHAT IT IS PART OF (the user, 2026-11-04): the tasks and projects the state
-   heartbeat linked it to, one or several. */
-function ovPartOf(one) {
-  const names = (one.associated || []).map((link) => link.title).filter(Boolean);
-  return names.length ? `<span class="muted ov-todo-detail">Part of: ${
-    escapeHtml(names.join(", "))}</span>` : "";
-}
-
-/* WHEN IT WAS MADE, IN THE USER'S TIME ZONE (the user, 2026-11-08: "assigned work 和to do 都要写创建时间
-   （用户时区)"): kept in UTC, shown in this computer's zone. */
-function ovMadeAt(at) {
-  const said = at ? localStamp(at) : "";
-  return said ? `<span class="muted ov-todo-made">${escapeHtml(`Created ${said}`)}</span>` : "";
-}
-
-function ovAssignedBox() {
-  // WHAT THE CHAT'S AGENT HANDED OVER, IN ONE CATEGORY OF ITS OWN, FOLDED (the user, 2026-11-08: "work
-  // assigned 把所有agent加的工作都collapose在一个category里，用户可以expand看"; "基于chat agent加的工作").
-  const fromChat = ovAssigned.filter((one) => one.source === "chat");
-  const yours = ovAssigned.filter((one) => one.source !== "chat");
-  const drawn = (one) => {
-    const open = delegateState.tracking.has(one.id);
-    return `<li class="ov-todo-item" data-todo="${escapeHtml(one.id)}">
-      <span class="ov-todo-text">${escapeHtml(one.text)}</span>${
-        one.detail ? `<span class="muted ov-todo-detail">${escapeHtml(one.detail)}</span>` : ""}${
-        ovMadeAt(one.at)}${ovPartOf(one)}
-      <span class="ov-todo-actions"><button type="button" class="small ov-todo-track"
-        aria-expanded="${open}" title="Where it stands now">${open ? "&#9662;" : "&#9656;"}
-        Work status</button>${ovGroups.assigned ? ` <button type="button" class="small secondary"
-        data-group-move="${escapeHtml(one.id)}" data-group-list="assigned">Move</button>` : ""}</span>${ovTodoTracked(one)}</li>`;
-  };
-  const items = ovGroupedItems("assigned", yours, drawn) + ovChatCategory(fromChat, drawn);
-  return `<div class="ov-todo-headrow"><div class="ov-todo-heading"><h3 class="ov-head">Work assigned${
-    ovAssigned.length ? ` <span class="ov-head-count">(${ovAssigned.length})</span>` : ""}</h3></div></div>${
-    ovAssigned.length ? `<ul class="ov-todo-list">${items}</ul>`
-      // LOADING, NOT "NOTHING YET" (the user, 2026-11-02: "一开始还在load的时候
-      // 要显示loading, 而不是没有task"): until the list has come once.
-      : !ovAssignedLoaded ? `<p class="muted">Loading…</p>`
-      : `<p class="muted">Nothing yet. Work you give the agent - in the chat or by Add work - is listed here, with where it stands.</p>`}`;
-}
-
-/* The chat's agent's work, one heading for it all, folded until opened - opened or not kept in this
-   browser. */
-let ovChatOpened = false;
-try { ovChatOpened = localStorage.getItem("ov-chat-work-opened") === "1"; } catch (_err) { /* folded */ }
-
-function ovChatCategory(items, drawn) {
-  if (!items.length) return "";
-  const says = ovChatOpened ? "Hide the work handed over from the chat" : "Show the work handed over from the chat";
-  return `<li class="ov-group-head ov-group-other ov-chat-head${ovChatOpened ? "" : " ov-group-folded"}">
-    <button type="button" class="ov-group-fold" data-chat-fold="1" aria-expanded="${ovChatOpened}"
-      title="${escapeHtml(says)}"><span class="ov-group-caret" aria-hidden="true">${
-      ovChatOpened ? "&#9662;" : "&#9656;"}</span><span class="ov-group-title">${
-      escapeHtml("Handed over from the chat")}</span><span class="ov-group-count">${items.length}</span></button></li>${
-    ovChatOpened ? items.map(drawn).join("") : ""}`;
-}
-
-document.addEventListener("click", (event) => {
-  const fold = event.target.closest && event.target.closest("[data-chat-fold]");
-  if (!fold) return;
-  event.preventDefault();
-  ovChatOpened = !ovChatOpened;
-  try { localStorage.setItem("ov-chat-work-opened", ovChatOpened ? "1" : "0"); } catch (_err) { /* this page only */ }
-  ovAssignedDrawn = "";
-  ovPlaceAssigned();
-});
-
-function ovPlaceAssigned() {
-  const box = $("#ov-assigned");
-  if (!box) return;
-  const html = ovAssignedBox();
-  if (ovAssignedDrawn === html && box.firstChild) return;
-  const list = box.querySelector(".ov-todo-list");
-  const scrolled = list ? list.scrollTop : 0;
-  box.innerHTML = html;
-  ovMarkOpening();
-  ovAssignedDrawn = html;
-  const again = box.querySelector(".ov-todo-list");
-  if (again) again.scrollTop = scrolled;
-}
-
-/* WHAT CAME OF A TO-DO HANDED OVER - EVERY TIME IT WAS (/api/todos, `work`,
-   the user 2026-10-26). Delegate work stays, however often it was handed
-   over: each time is a version of its own, V1, V2... And beside it ITS
-   WORK, TRACKED: every version with where it stands this moment - its plan
-   being written, starting, going and what it is doing now (the runs going,
-   asked every few seconds: watchWorkGoing), paused, waiting for you,
-   finished, stopped - each opened from there: the plan, the work in Work,
-   or the result. A line of them, opened out into one row each. */
-const OV_TODO_STATE = { going: "going", paused: "paused", waiting_for_you: "waiting for you" , starting: "starting"};
-
-function ovTodoVersions(one) {
-  return ((one.work || {}).versions || []).slice();
-}
-
-/* AN ONGOING VERSION RUN FROM ITS ROW (the user, 2026-10-26): Pause or
-   Resume, and Stop - then Stop now while it wraps up - as in Work. */
-/* What is going of a version's work - its own run's, not another try's of
-   the same work (the user, 2026-10-31). */
-function ovTodoGoing(version) {
-  const going = version.unit ? workGoing.byUnit[version.unit] : null;
-  if (going && version.run && going.run && going.run !== version.run) return null;
-  return going;
-}
-
-function ovTodoControls(version) {
-  const going = ovTodoGoing(version);
-  // Being started, it has nothing to pause or stop yet.
-  if (!going || !going.run || going.state === "starting") return "";
-  const id = escapeHtml(going.run);
-  const paused = going.pause_asked || going.state === "paused";
-  const pause = going.stopping ? "" : paused
-    ? `<button type="button" class="small" data-todo-run-resume="${id}">Resume</button>`
-    : `<button type="button" class="small secondary" data-todo-run-pause="${id}"
-        title="Stops at the next safe point and waits for you">Pause</button>`;
-  const stop = going.stopping
-    ? `<button type="button" class="small secondary danger" data-todo-run-stop-now="${id}"
-        title="Stop at once - no slides, no to-do list; it goes back to its last save point when resumed">Stop now</button>`
-    : `<button type="button" class="small secondary" data-todo-run-stop="${id}"
-        title="It wraps up: slides of what exists, and a to-do list">Stop</button>`;
-  return `<span class="ov-todo-controls">${pause}${stop}</span>`;
-}
-
-/* Where one version stands, in a few words - live while it goes. */
-function ovTodoWhere(version) {
-  // A START THAT FAILED, said (the user, 2026-11-02): never silently.
-  if (version.failed) return `did not start - ${version.failed}`;
-  if (version.state === "drafting") return "its plan, for you to check";
-  if (version.state === "finished") {
-    return `finished${version.ended ? ` ${localStamp(version.ended)}` : ""}`;
-  }
-  if (version.state === "stopped") {
-    // Said as Work says it: one that did not stop cleanly, and why.
-    return version.goes_back && XP_GOES_BACK[version.status]
-      ? `did not stop cleanly - ${XP_GOES_BACK[version.status]}`
-      : `stopped: ${version.status || ""}`;
-  }
-  const going = ovTodoGoing(version);
-  // HANDED OVER, NOT YET BEGUN: its context being collected and its plan drafted (2026-11-08).
-  if (!going) return version.held || (version.run ? "starting" : "collecting its context…");
-  const state = OV_TODO_STATE[going.state] || going.state;
-  return going.activity ? `${state} - ${going.activity}` : state;
-}
-
-function ovTodoWork(one) {
-  const versions = ovTodoVersions(one);
-  // The server's: removed versions counted, so the next is never one taken.
-  const next = (one.work || {}).next || versions.length + 1;
-  const busy = delegateBusy(versions);
-  const delegate = `${delegateSplit(busy)}<button type="button" class="small secondary ov-todo-delegate"${
-    busy ? " disabled" : ""}
-    title="${versions.length ? "Hand it over again: a new version, beside the others"
-      : "Hand this to the agent: it collects the context and drafts a plan for you to check"}">
-    ${delegateLabel()}${next > 1 ? ` <span class="muted">V${next}</span>` : ""}</button>${
-    delegateQuickButton("ov-todo-quick", busy)}</span>`;
-  if (!versions.length) return delegate;
-  // WORK STATUS: where each version stands is in it, opened out.
-  const open = delegateState.tracking.has(one.id);
-  return `${delegate}${ovTodoLatest(versions)}<button type="button" class="small ov-todo-track" aria-expanded="${open}"
-    title="Every version handed over, and where each stands now">${open ? "&#9662;" : "&#9656;"}
-    Work status (${versions.length})</button>`;
-}
-
-/* THE LATEST OUTCOME, ONE PRESS AWAY (the user, 2026-11-04): what the newest
-   version that ended made, opened as Work status opens it. */
-function ovTodoLatest(versions) {
-  // The latest version's, once it has ended (the user, 2026-11-08: "最新一个工作是没结束，就是continue按钮，
-  // 结束了才是open XX"): one not ended is carried on from its row instead.
-  const last = versions.length ? versions[versions.length - 1] : null;
-  const ended = last && last.state !== "ongoing" && !(last.state === "stopped" && last.continuable)
-    && ovTodoMade(last).length ? last : null;
-  return ended ? madeButtons(ended, "Open the latest outcome") : "";
-}
-
-/* EVERYTHING IT MADE (the user, 2026-11-08: "有多个deliverable的，还是要显示多个"): one thing, its
-   own button; SEVERAL, ONE PRESS OPENS THEM ALL (the user, 2026-11-08: "没有what it made这种东西（一次性
-   都是打开全部的，如果有多个deliverable, 用folder打开，写清楚instruction)"): Open the results - their
-   folder opened, and their panel: how to use them all, each of them, the one chosen. */
-function madeButtons(version, one = "") {
-  const made = ovTodoMade(version);
-  if (!made.length) return "";
-  // ONE TO ACT ON, OPENED AT ONCE (the user, 2026-11-08: "follow up with brian 这个to do 为什么不是直接
-  // 打开email呢"): an email, a message, a form or an event among what it made is the thing itself -
-  // opened, with its own instructions; the words beside it (a text to paste) are not another.
-  const main = ovMainMade(version, made);
-  if (made.length === 1 || main) {
-    const thing = main || made[0];
-    return ovTodoOpen(version, one ? Object.assign({}, thing, { words: one }) : thing);
-  }
-  return resultsButton(version);
-}
-
-/* What one version made that is to be acted on - its email, message, form or event - else null. */
-const OV_MAIN_KINDS = ["email", "message", "form", "event"];
-function ovMainMade(version, made) {
-  const items = version.items || [];
-  const at = items.findIndex((item) => OV_MAIN_KINDS.includes(item.kind));
-  return at >= 0 && made[at] ? made[at] : null;
-}
-
-/* Several things one version made, opened at once: their folder, and their panel. */
-function resultsButton(version) {
-  const first = (version.items || [])[0];
-  if (!first || !version.run) return "";
-  return `<button type="button" class="small ov-results" data-note-run="${
-    escapeHtml(version.run)}" data-note-n="${escapeHtml(String(first.n))}" data-note-all="1"
-    title="Their folder opened, and how to use each of them - in the panel on the desktop">${
-    // "Open what it handed you": only a whole project's says "Open the results" (the user, 2026-11-08:
-    // "只有project的才是open results, 其它都是open item instruction").
-    escapeHtml("Open what it handed you")}</button>`;
-}
-
-/* What a version made, before it is opened: each thing it handed over -
-   an email, an event, a file or folder by its name - else the file or
-   folder its result is in. */
-function ovTodoMade(version) {
-  if ((version.items || []).length) {
-    return version.items.map((item) => ({
-      what: `${XP_HANDED_KIND[item.kind] || item.kind} · ${item.name || item.title || ""}`,
-      // OPENED FROM HERE, AN ANSWER AND A TEXT TOO (the user, 2026-11-02:
-      // "deliverable为什么不能从Work assigned直接打开" - they said "See it in
-      // Work"): in the note on the desktop, whole, to read, save and copy.
-      open: ` data-todo-handed="${escapeHtml(String(item.n))}"`,
-      words: item.kind === "folder" ? "Open the folder" : item.kind === "email"
-        ? "Open the email" : item.kind === "event" ? "Open the event"
-        : item.kind === "answer" ? "Open the answer" : item.kind === "text"
-        ? "Open the text" : "Open the file",
-    }));
-  }
-  if (version.result) {
-    const folder = version.result_kind === "folder";
-    return [{ what: `${folder ? "Folder" : "File"} · ${version.result_name || version.result}`,
-              open: ` data-todo-result="${escapeHtml(version.result)}"`,
-              words: folder ? "Open the folder" : "Open the file" }];
-  }
-  return [];
-}
-
-/* The rows of a to-do's work, opened out: the newest first. Three columns -
-   the version, where it stands, what opens it - so the buttons line up;
-   a finished one has a row for each thing it made, saying what it is. */
-function ovTodoTracked(one) {
-  const versions = ovTodoVersions(one);
-  if (!versions.length || !delegateState.tracking.has(one.id)) return "";
-  // REMOVE, asked first (the user, 2026-10-26): not shown again, its files
-  // kept; not while it goes.
-  const remove = (version) => version.state === "ongoing" ? ""
-    : delegateState.removingVersion === version.draft
-      ? `<span class="ov-todo-confirm">Remove V${version.version}?
-        <button type="button" class="small danger" data-todo-remove-yes="${
-          escapeHtml(version.draft)}">Yes</button>
-        <button type="button" class="small secondary" data-todo-remove-no="1">No</button></span>`
-      : `<button type="button" class="small secondary" data-todo-remove="${
-          escapeHtml(version.draft)}" title="Not shown again - its files are kept">Remove</button>`;
-  // EVERY VERSION, ITS FOLDER (the user, 2026-11-08: "所有的work status的细节都会有open folder的选项"):
-  // everything its work made and wrote, whatever it handed over.
-  const folder = (version) => version && version.run
-    ? `<button type="button" class="small secondary ov-todo-folder" data-todo-folder="${
-      escapeHtml(version.run)}" title="Everything this version made and wrote">Open folder</button>` : "";
-  // ITS BUTTONS ON ONE LINE UNDER WHAT IT SAYS, IN ONE ROW (the user, 2026-11-08: "open folder, remove,
-  // open the email 看起来太不整齐了"): what it does first, then its folder and Remove.
-  const row = (state, v, where, button, version) => `<li class="ov-todo-version ov-todo-version-${
-    escapeHtml(state)}"><span class="ov-todo-v">${v}</span><span class="ov-todo-where">${
-    escapeHtml(where)}</span><span class="ov-todo-buttons"><span class="ov-todo-open">${button}</span><span
-    class="ov-todo-drop">${folder(version)}${version ? remove(version) : ""}</span></span></li>`;
-  return `<ol class="ov-todo-versions">${versions.slice().reverse().map((version) => {
-    const v = `V${version.version}`;
-    if (version.state === "drafting") {
-      return row(version.failed ? "failed" : "drafting", v, ovTodoWhere(version), `<button type="button"
-        class="small secondary ov-todo-ongoing" data-todo-draft="${escapeHtml(version.draft)}">Open the plan</button>`,
-        version);
-    }
-    const made = version.state === "finished" ? ovTodoMade(version) : [];
-    if (made.length) {
-      const when = `finished${version.ended ? ` ${localStamp(version.ended)}` : ""}`;
-      // Several: one row, one press opens them all (the user, 2026-11-08).
-      if (made.length > 1) {
-        const main = ovMainMade(version, made);
-        return row("finished", v, main ? `${when} - ${main.what}` : `${when} - ${made.length} results`,
-                   madeButtons(version), version);
-      }
-      return row("finished", v, `${when} - ${made[0].what}`, ovTodoOpen(version, made[0]), version);
-    }
-    // Stopped and able to go on: Resume - back to its last save point - or
-    // Continue, from where it stopped cleanly; as in Work.
-    // ONLY THE LATEST GOES ON (the user, 2026-11-08: a new one handed over, the one before is not
-    // carried on from here).
-    const goOn = version.state === "stopped" && version.continuable && version.run
-      && version === versions[versions.length - 1]
-      ? `<span class="ov-todo-controls"><button type="button" class="small"
-          data-todo-run-continue="${escapeHtml(version.run)}" title="${escapeHtml(
-          version.goes_back
-            ? `It goes back to its last save point${version.back_to ? `, ${version.back_to}` : ""}, and goes on from there; what came after is given up`
-            : "It goes on from where it stopped")}">${
-          "Continue"}</button></span>` : "";
-    // WHAT THERE IS OF ONE THAT STOPPED, opened like any outcome; one that goes, how it stands
-    // and, asking, what it asks.
-    const madeSoFar = version.state === "stopped" ? madeButtons(version) : "";
-    return row(version.state, v, ovTodoWhere(version), version.state === "ongoing"
-      ? ovTodoControls(version) : `${goOn}${madeSoFar}`, version) + ovTodoAsks(version);
-  }).join("")}</ol>`;
-}
-
-function ovTodoOpen(version, thing) {
-  return `<button type="button" class="small ov-todo-result" data-todo-run="${
-    escapeHtml(version.run)}"${thing.open}>${escapeHtml(thing.words)}</button>`;
-}
-
-/* WHAT A RUN ASKS OF THE USER, on its row (the user, 2026-11-06: no Work panel to ask it in): to
-   approve a command or an install, or what to do about its model. It waits until it is answered,
-   so the item it is under is opened, and the Overview's tab says so. */
-const ovAsks = {};
-
-function ovTodoAsks(version) {
-  const going = ovTodoGoing(version);
-  const asks = going ? ovAsks[going.run] || [] : [];
-  return asks.length ? `<li class="ov-todo-asks">${asks.map((ask) =>
-    xpLiveAsk(going.run, ask)).join("")}</li>` : "";
-}
-
-async function ovReadAsks(going) {
-  const waiting = going.filter((one) => !one.debug && one.state === "waiting_for_you");
-  const seen = new Set(waiting.map((one) => one.run));
-  Object.keys(ovAsks).forEach((run) => { if (!seen.has(run)) delete ovAsks[run]; });
-  await Promise.all(waiting.map(async (one) => {
-    try {
-      const said = await api.get(`/api/work/live?run=${encodeURIComponent(one.run)}&since=${
-        Number.MAX_SAFE_INTEGER}&calls=${Number.MAX_SAFE_INTEGER}`);
-      ovAsks[one.run] = (said || {}).pending || [];
-    } catch (err) { /* the next look catches up */ }
-  }));
-  ovTodos.concat(ovAssigned).forEach((item) => {
-    if (ovTodoVersions(item).some((version) => (ovAsks[(ovTodoGoing(version) || {}).run] || []).length)) {
-      delegateState.tracking.add(item.id);
-    }
-  });
-}
-
-document.addEventListener("click", async (event) => {
-  const fix = event.target.closest?.("#overview [data-xp-model-fix]");
-  if (fix) {
-    await openModelSettings(fix.dataset.xpModelFix);
-    return;
-  }
-  const answer = event.target.closest?.("#overview [data-xp-approve]");
-  if (!answer) return;
-  answer.closest(".xp-package-ask")?.querySelectorAll("button")
-    .forEach((one) => { one.disabled = true; });
-  try {
-    await api.post("/api/work/approve", { run: answer.dataset.xpApprove,
-      request: answer.dataset.xpRequest, allow: answer.dataset.xpAllow === "1" });
-    delete ovAsks[answer.dataset.xpApprove];
-  } catch (err) {
-    toast(err.message, "error");
-  }
-  ovPlaceTodos();
-});
-
-/* WHAT THE AGENT SUGGESTS (the user, 2026-11-09: "suggest之后，那个to do会出现一个mark as done按钮，
-   让用户关闭更快"): done, or no longer wanted, with why - one press to close it, one to say no. Said
-   "not done", it is suggested again only on clear progress since (heartbeat/core/todo_check.py). */
-function ovTodoSuggested(one) {
-  if (!one.suggested_at) return "";
-  const removing = one.suggested_kind === "remove";
-  return `<span class="ov-todo-suggest">${escapeHtml(removing
-      ? "The agent suggests taking it off:" : "The agent suggests it is done:")} ${
-    escapeHtml(one.suggested_why || "")}
-    <span class="ov-todo-suggest-buttons">${removing
-      ? `<button type="button" class="small ov-todo-yes">Remove</button>
-         <button type="button" class="small secondary ov-todo-decline">Keep</button>`
-      : `<button type="button" class="small ov-todo-done">Mark as done</button>
-         <button type="button" class="small secondary ov-todo-decline">Not done</button>`}</span></span>`;
-}
-
-function ovTodoBox() {
-  // WHAT IS LEFT TO DO, and only that: one done, or not wanted, is removed -
-  // with a Yes first - not ticked and kept.
-  const open = ovTodos.filter((one) => !one.done_at);
-  const asking = delegateState.removing;
-  const items = ovGroupedItems("todo", open, (one) => delegateState.editing === one.id
-    ? `<li class="ov-todo-item" data-todo="${escapeHtml(one.id)}">
-    <form class="ov-todo-add-form" data-todo-edit-form>
-      <input type="text" data-todo-edit-text maxlength="300" placeholder="What to do" value="${
-        escapeHtml(one.text)}">
-      <input type="text" data-todo-edit-detail maxlength="1000" placeholder="Details (optional)" value="${
-        escapeHtml(one.detail || "")}">
-      <span class="ov-todo-add-buttons"><button type="submit" class="small">Save</button>
-        <button type="button" class="small secondary" data-todo-edit-cancel>Cancel</button></span>
-    </form></li>`
-    : `<li class="ov-todo-item" data-todo="${escapeHtml(one.id)}">
-    <span class="ov-todo-text">${escapeHtml(one.text)}</span>${
-      one.detail ? `<span class="muted ov-todo-detail">${escapeHtml(one.detail)}</span>` : ""}${
-      ovMadeAt(one.created_at)}${ovPartOf(one)}${ovTodoSuggested(one)}
-    <span class="ov-todo-actions">${ovTodoWork(one)}${
-      delegateState.opened && delegateState.opened.has(one.id)
-        ? ` <button type="button" class="small ov-todo-done">Mark as done</button>` : ""}
-    ${asking === one.id ? `<span class="ov-todo-confirm">Remove it?
-        <button type="button" class="small danger ov-todo-yes">Yes</button>
-        <button type="button" class="small secondary ov-todo-no">No</button></span>`
-      : `<button type="button" class="small secondary ov-todo-edit">Edit</button>
-        <button type="button" class="small secondary ov-todo-delete">Remove</button>`}${
-      ovGroups.todo ? ` <button type="button" class="small secondary" data-group-move="${
-        escapeHtml(one.id)}" data-group-list="todo">Move</button>` : ""}
-    </span>${ovTodoTracked(one)}</li>`);
-  return `<h3 class="ov-head">To do${open.length ? ` <span class="ov-head-count">(${
-    open.length})</span>` : ""}</h3>${
-    open.length ? `<ul class="ov-todo-list">${items}</ul>`
-      : `<p class="muted">Nothing yet. Add one below, or press "Add to to-do" on a notification.</p>`}`;
-}
-
-/* To do, level with Summary task at the top of the card; the round's bars
-   under Summary task. The bars are drawn inside the picture and redrawn
-   with it, so each time they are moved up under the heading - the bars
-   only: the line under them, with its buttons, stays with the drawing. */
-function ovPlaceTodos() {
-  const card = $("#ov-tasks-card");
-  if (!card) return;
-  const slot = card.querySelector(".ov-strip-slot");
-  const bars = $("#ov-tasks") && $("#ov-tasks").querySelector(".sb-progress .sb-progress-bars");
-  if (slot && bars) {
-    slot.replaceChildren(bars);
-  }
-  // REWRITTEN ONLY WHEN IT CHANGED, and scrolled where it was. The picture
-  // is redrawn whenever a round moves - every fifteen seconds while work
-  // runs - and each time the list was made anew, back at its top: what was
-  // below its first few could not be scrolled to.
-  // Work assigned beside it, drawn with it (where it is on the page).
-  if (typeof ovPlaceAssigned === "function") ovPlaceAssigned();
-  const box = card.querySelector("#ov-todo");
-  if (!box) return;
-  // A TO-DO OF THE USER'S OWN (the user, 2026-11-01): "+ Add a to-do" on the
-  // line of the heading, at its right, and the box to add one under it - both
-  // written once and left as they are while the heading and the list are
-  // written anew: what is being typed stays.
-  let main = box.querySelector(".ov-todo-main");
-  if (!main) {
-    box.innerHTML = `<div class="ov-todo-headrow"><div class="ov-todo-heading"></div>
-      <button type="button" class="small secondary ov-todo-add-open" data-todo-add-open>+ Add a to-do</button></div>
-      <div class="ov-todo-add">
-      <form class="ov-todo-add-form" data-todo-add-form hidden>
-        <input type="text" data-todo-add-text maxlength="300" placeholder="What to do">
-        <input type="text" data-todo-add-detail maxlength="1000" placeholder="Details (optional)">
-        <span class="ov-todo-add-buttons"><button type="submit" class="small">Add</button>
-          <button type="button" class="small secondary" data-todo-add-cancel>Cancel</button></span>
-      </form></div><div class="ov-todo-main"></div>`;
-    main = box.querySelector(".ov-todo-main");
-  }
-  const html = ovTodoBox();
-  if (ovTodoDrawn === html && main.firstChild) return;
-  // Being edited, it is left as it is: what is being written stays.
-  if (delegateState.editing && main.querySelector("[data-todo-edit-form]")) return;
-  const list = main.querySelector(".ov-todo-list");
-  const scrolled = list ? list.scrollTop : 0;
-  // The heading on its line, beside the button; the rest under the box.
-  const cut = html.indexOf("</h3>") + 5;
-  box.querySelector(".ov-todo-heading").innerHTML = cut > 4 ? html.slice(0, cut) : "";
-  main.innerHTML = cut > 4 ? html.slice(cut) : html;
-  ovTodoDrawn = html;
-  const again = main.querySelector(".ov-todo-list");
-  if (again) again.scrollTop = scrolled;
-  ovMarkOpening();
-}
-
-document.addEventListener("click", async (event) => {
-  const at = event.target.closest && event.target.closest(
-    "[data-todo-run-pause],[data-todo-run-resume],[data-todo-run-stop],[data-todo-run-stop-now],"
-    + "[data-todo-run-continue]");
-  if (!at) return;
-  // The same as Work's own: paused at its next safe point, resumed exactly
-  // there; stopped, it wraps up - stopped now, it ends at once. A run that
-  // ended goes on with the usual limits - set others in Work.
-  const d = at.dataset;
-  at.disabled = true;
-  try {
-    if (d.todoRunContinue) {
-      at.textContent = "Starting…";
-      await api.post("/api/work/continue", { run: d.todoRunContinue });
-      await loadTodos();
-    } else if (d.todoRunPause || d.todoRunResume) {
-      await api.post(d.todoRunPause ? "/api/work/pause" : "/api/work/resume",
-        { run: d.todoRunPause || d.todoRunResume });
-    } else {
-      await api.post("/api/work/stop", d.todoRunStop ? { run: d.todoRunStop }
-        : { run: d.todoRunStopNow, now: true });
-    }
-  } catch (err) {
-    toast(err.message);
-  }
-  await watchWorkGoing();
-});
-
-/* + ADD A TO-DO: the box opened, closed - and what was written in it added,
-   a to-do of the user's own. */
-document.addEventListener("click", (event) => {
-  if (!event.target.closest) return;
-  const open = event.target.closest("[data-todo-add-open]");
-  const cancel = event.target.closest("[data-todo-add-cancel]");
-  if (!open && !cancel) return;
-  const area = (open || cancel).closest("#ov-todo") || document;
-  const form = area.querySelector("[data-todo-add-form]");
-  form.hidden = !open;
-  area.querySelector("[data-todo-add-open]").hidden = Boolean(open);
-  if (open) form.querySelector("[data-todo-add-text]").focus();
-  else form.reset();
-});
-
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest && event.target.closest("[data-todo-add-form]");
-  if (!form) return;
-  event.preventDefault();
-  const text = form.querySelector("[data-todo-add-text]").value.trim();
-  if (!text) {
-    form.querySelector("[data-todo-add-text]").focus();
-    return;
-  }
-  const button = form.querySelector('button[type="submit"]');
-  button.disabled = true;
-  try {
-    await api.post("/api/todos/add", {
-      text, detail: form.querySelector("[data-todo-add-detail]").value.trim() });
-    form.reset();
-    form.hidden = true;
-    (form.closest("#ov-todo") || document).querySelector("[data-todo-add-open]").hidden = false;
-    await loadTodos();
-  } catch (err) { toast(err.message, "error"); }
-  button.disabled = false;
-});
-
-/* A TO-DO'S WORDS CHANGED: saved; the server groups the list again, and the page follows. */
-document.addEventListener("submit", async (event) => {
-  const form = event.target.closest && event.target.closest("[data-todo-edit-form]");
-  if (!form) return;
-  event.preventDefault();
-  const text = form.querySelector("[data-todo-edit-text]").value.trim();
-  if (!text) {
-    form.querySelector("[data-todo-edit-text]").focus();
-    return;
-  }
-  const button = form.querySelector('button[type="submit"]');
-  button.disabled = true;
-  try {
-    await api.post("/api/todos/edit", { id: form.closest("[data-todo]").dataset.todo, text,
-      detail: form.querySelector("[data-todo-edit-detail]").value.trim() });
-    delegateState.editing = null;
-    await loadTodos();
-  } catch (err) {
-    toast(err.message, "error");
-    button.disabled = false;
-  }
-});
-
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !event.target.closest
-      || !event.target.closest("[data-todo-edit-form]")) return;
-  delegateState.editing = null;
-  ovPlaceTodos();
-});
-
-document.addEventListener("click", (event) => {
-  const quick = event.target.closest && event.target.closest(".ov-todo-quick");
-  if (!quick) return;
-  const one = ovTodos.find((todo) => todo.id === quick.closest("[data-todo]").dataset.todo);
-  if (one) delegateQuick({ text: [one.text, one.detail].filter(Boolean).join("\n"),
-                           source: "todo", todo: one.id }, quick);
-});
-
-document.addEventListener("click", (event) => {
-  const handed = event.target.closest && event.target.closest(".ov-todo-delegate");
-  if (!handed) return;
-  const one = ovTodos.find((todo) => todo.id === handed.closest("[data-todo]").dataset.todo);
-  if (!one) return;
-  delegateSweep(handed);
-  openDelegate({ text: [one.text, one.detail].filter(Boolean).join("\n"), source: "todo", todo: one.id });
-});
-
-document.addEventListener("click", async (event) => {
-  if (!event.target.closest) return;
-  const ask = event.target.closest("[data-todo-remove]");
-  const yes = event.target.closest("[data-todo-remove-yes]");
-  const no = event.target.closest("[data-todo-remove-no]");
-  if (!(ask || yes || no)) return;
-  delegateState.removingVersion = ask ? ask.dataset.todoRemove : "";
-  if (yes) {
-    try {
-      await api.post("/api/work/drafts/remove", { id: yes.dataset.todoRemoveYes });
-      toast("Removed - its files are kept");
-    } catch (err) { toast(err.message, "error"); }
-    loadTodos();
-    return;
-  }
-  ovPlaceTodos();
-});
-
-document.addEventListener("click", (event) => {
-  const track = event.target.closest && event.target.closest(".ov-todo-track");
-  if (!track) return;
-  const id = track.closest("[data-todo]").dataset.todo;
-  if (delegateState.tracking.has(id)) {
-    delegateState.tracking.delete(id);
-    delegateState.collapsed.add(id);          // closed by the user: kept closed
-  } else {
-    delegateState.tracking.add(id);
-    delegateState.collapsed.delete(id);
-  }
-  ovPlaceTodos();
-});
-
-document.addEventListener("click", async (event) => {
-  const going = event.target.closest && event.target.closest(".ov-todo-ongoing");
-  if (going && going.dataset.todoDraft) {
-    openDelegateDraft(going.dataset.todoDraft);
-  }
-  const result = event.target.closest && event.target.closest(".ov-todo-result");
-  if (result) {
-    // OPENING TAKES A MOMENT (the user, 2026-11-04): the button says so and
-    // takes no second press, though the list be drawn anew meanwhile.
-    const opening = ovOpeningKey(result);
-    if (ovOpening.has(opening)) return;
-    ovOpening.add(opening);
-    ovMarkOpening();
-    try {
-      if (result.dataset.todoHanded !== undefined) {
-        const said = await api.post("/api/work/handed/open", { run: result.dataset.todoRun,
-                                                               n: Number(result.dataset.todoHanded) });
-        // A reply: opened in its thread, its words put on the clipboard by
-        // the application before it opened - this page, behind the browser,
-        // may not write it.
-        if (said && said.opened === "reply" && said.copy) {
-          if (said.copied) {
-            toast("The reply is copied: press Reply, then paste it");
-          } else {
-            try {
-              await navigator.clipboard.writeText(said.copy);
-              toast("The reply is copied: press Reply, then paste it");
-            } catch (_err) {
-              toast("Opened - copy the reply with Copy the text, then paste it", "error");
-            }
-          }
-        }
-      } else {
-        await api.post("/api/work/reveal", { run: result.dataset.todoRun,
-                                             path: result.dataset.todoResult, open: true });
-      }
-      const row = result.closest("[data-todo]");
-      if (row) {
-        delegateState.opened.add(row.dataset.todo);
-        ovTodoOpenedKeep();
-        ovTodoDrawn = "";
-        ovPlaceTodos();
-      }
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      ovOpening.delete(opening);
-      ovMarkOpening();
-    }
-  }
-});
-
-document.addEventListener("click", async (event) => {
-  const button = event.target.closest && event.target.closest(".ov-todo-folder");
-  if (!button) return;
-  event.preventDefault();
-  try {
-    await api.post("/api/work/folder", { run: button.dataset.todoFolder });
-  } catch (error) {
-    toast(String((error && error.message) || error), "error");
-  }
-});
-
-function ovOpeningKey(button) {
-  const { todoRun, todoHanded, todoResult, noteRun } = button.dataset;
-  // A whole project's panel, by its run; anything else by what it opens.
-  if (noteRun) return ["note", noteRun].join("|");
-  return [todoRun, todoHanded, todoResult].join("|");
-}
-
-function ovMarkOpening() {
-  $$(".ov-todo-result, .ov-results").forEach((button) => {
-    const opening = ovOpening.has(ovOpeningKey(button));
-    if (opening && button.dataset.todoWords === undefined) {
-      button.dataset.todoWords = button.textContent;
-      button.textContent = "Opening...";
-    } else if (!opening && button.dataset.todoWords !== undefined) {
-      button.textContent = button.dataset.todoWords;
-      delete button.dataset.todoWords;
-    }
-    button.disabled = opening;
-  });
-}
-
-/* DELEGATE WORK - and every start of work. What was handed over goes to the
-   agent; it collects the context (in a process of its own) and drafts a
-   high-level plan, which the user reads, changes as they like, and starts -
-   or cancels. Nothing runs before Start. */
-/* THE TO-DOS WHOSE OUTCOME WAS OPENED (the user, 2026-11-05): each then has Mark as done. Remembered
-   here only: it says what to offer, and the list is the same without it. */
-function ovTodoOpenedKept() {
-  try { return new Set(JSON.parse(localStorage.getItem("ovTodoOpened") || "[]")); }
-  catch (_err) { return new Set(); }
-}
-function ovTodoOpenedKeep() {
-  try { localStorage.setItem("ovTodoOpened", JSON.stringify([...delegateState.opened])); }
-  catch (_err) { /* offered until the page is opened again */ }
-}
-const delegateState = { draft: null, timer: null, icon: "", folders: [], opened: ovTodoOpenedKept(),
-                        tracking: new Set(), collapsed: new Set() };     // the to-dos whose work is opened out
-
-/* SOLO: the box alone, in a window of its own (platform_layer/app_window.py) -
-   opened from Explorer, the selection button or the avatar. Nothing else of
-   the page is drawn or asked for, and the window closes with the box. */
-const DELEGATE_SOLO = new URLSearchParams(location.search).get("solo") === "delegate";
-if (DELEGATE_SOLO) {
-  document.body.classList.add("delegate-solo");
-  // The agent's name in it: the listener knows the agent's own windows by
-  // it (listener/providers/screen.py), and must not read this one as the
-  // user's activity.
-  document.title = "Delegate work - Personal Agent WaterMelon";
-  $("#delegate").addEventListener("close", () => setTimeout(() => window.close(), 60));
-  // Sized and put in the middle of the screen from here: only the page knows
-  // the screen as the window is measured - in its own units, at whatever
-  // scaling the display has.
-  try {
-    const w = Math.min(780, screen.availWidth), h = Math.min(900, screen.availHeight);
-    window.resizeTo(w, h);
-    window.moveTo((screen.availLeft || 0) + Math.round((screen.availWidth - w) / 2),
-                  (screen.availTop || 0) + Math.round((screen.availHeight - h) / 2));
-  } catch (_err) { /* a browser that does not let it: left as it opened */ }
-}
-
-/* "Delegate work", then the avatar's face - the words line up with others. */
-function delegateLabel(words = "Delegate work") {
-  return `<span class="delegate-label">${escapeHtml(words)}</span>${delegateState.icon
-    ? `<img class="delegate-icon" src="${delegateState.icon}" alt="" aria-hidden="true">` : ""}`;
-}
-
-async function loadDelegateIcon() {
-  try {
-    delegateState.icon = (await api.get("/api/avatar/icon?size=32")).png || "";
-  } catch (_err) { delegateState.icon = ""; }
-}
-
-/* EVERY DELEGATE WORK, in three steps: the instruction first (what was
-   handed over shown above it), then Create - the context collected and a
-   plan drafted - then the plan approved with Start. */
-async function openDelegate(handed) {
-  const dialog = $("#delegate");
-  if (!dialog) return;
-  delegateState.draft = null;
-  delegateStep("start");
-  delegateClear();
-  $("#delegate-body").innerHTML = `<p class="muted">Opening&hellip;</p>`;
-  $("#delegate-start").disabled = true;
-  delegateShow(dialog);
-  try {
-    const said = await api.post("/api/work/drafts", Object.assign({ write_first: true }, handed));
-    delegateFollow(said.draft.id);
-    if (handed.todo) loadTodos();         // handed over: the to-do says Ongoing
-  } catch (err) {
-    $("#delegate-body").innerHTML = `<p class="delegate-error">${escapeHtml(err.message)}</p>`;
-  }
-}
-
-/* QUICK ASSIGN (the user, 2026-11-08: "如果我直接点加速箭头，就不用弹出work delegate panel, 直接按照
-   default delegate (相当于弹出后直接点确定)"): what the box does when Start is pressed at once - the
-   work made from what was handed over, its instruction as it came, started with the box's own
-   defaults once its context is collected and its plan drafted. Nothing opens; where it stands is
-   on the Overview. */
-/* AT WORK, IT WAITS (the user, 2026-11-08: "at work的时候，delegate work那个窗口要用黄色框起来并且进行闪烁
-   ... 正在work的时候是不能继续点delegate work的"): while a version of it is at work, the whole
-   button is framed in yellow, blinking, and neither part can be pressed. */
+/* A version at work. */
 function delegateBusy(versions) {
   return (versions || []).some((version) => version.state === "ongoing");
 }
-
-function delegateSplit(busy) {
-  return busy ? `<span class="delegate-split delegate-busy" title="Working - it can be handed over again once it ends">`
-    : `<span class="delegate-split">`;
-}
-
-function delegateQuickButton(cls, busy = false) {
-  return `<button type="button" class="small secondary delegate-quick ${cls}"${busy ? " disabled" : ""}
-    title="Assign at once - as Delegate work does when Start is pressed without changing anything"
-    aria-label="Assign at once"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
-    focusable="false"><path d="M3.5 3.5 8 8l-4.5 4.5M8.5 3.5 13 8l-4.5 4.5" fill="none" stroke="currentColor"
-    stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
-}
-
-/* A PRESS SWEEPS, LEFT TO RIGHT (the user, 2026-11-08: "箭头点击时，有从左往右高亮闪烁"; 2026-11-09:
-   "delegate work (包括整个project或者是to do item的) 也要有从左向右的闪光"): the button lit across once,
-   whichever part was pressed - its arrow, or Delegate work itself - so the press is seen. */
-function delegateSweep(button) {
-  const whole = button && button.closest && button.closest(".delegate-split");
-  if (!whole) return;
-  whole.classList.remove("delegate-sweep");
-  void whole.offsetWidth;                           // started again on a second press
-  whole.classList.add("delegate-sweep");
-  whole.addEventListener("animationend", () => whole.classList.remove("delegate-sweep"),
-                         { once: true });
-}
-
-async function delegateQuick(handed, button) {
-  delegateSweep(button);
-  if (button) button.disabled = true;
-  try {
-    const said = await api.post("/api/work/drafts", Object.assign({ write_first: true }, handed));
-    const id = said.draft.id;
-    await api.post("/api/work/drafts/compose", { id, instruction: "" });
-    // The box's defaults: the way as it opens (Thorough only where it is open), no sound, inside
-    // the folders it was given, earlier tries seen.
-    const thorough = ((experienceState.limits || {}).ways || ["quick", "full"]).includes("full");
-    await api.post("/api/work/drafts/start", { id, plan: { way: thorough ? "auto" : "quick" },
-      options: { sound: false, unconfined: false, see_tries: true } });
-    toast("Assigned - it starts once its plan is drafted; follow it on the Overview");
-    ovSayAssigned();
-    if (handed.todo) loadTodos();
-    ovListsAskedAt = 0;
-    ovListsAgain();
-  } catch (err) {
-    toast(err.message, "error");
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-
-/* The box with nothing handed over yet (the avatar's menu): the instruction,
-   then Create, as from anywhere else. */
-function openDelegateNew() {
-  openDelegate({ source: "menu" });
-}
-
-/* Which button ends the box's step: Create while the instruction is being
-   written, Start once there is a plan - never both. */
-function delegateStep(which) {
-  const start = $("#delegate-start"), save = $("#delegate-save");
-  if (save) save.disabled = false;
-  // START AT ANY STEP (the user, 2026-10-26): before the plan is drafted it
-  // starts the work once it is, with the settings as they are - no review.
-  if (start) {
-    start.hidden = false;
-    start.disabled = Boolean(delegateState.folderHeld);
-    start.title = which === "ready" ? "Start it with this plan and these settings"
-      : "Start it once its context is collected and its plan drafted - with these "
-        + "settings, and nothing more to approve";
-  }
-}
-
-/* The box emptied for another piece of work. */
-function delegateClear() {
-  $("#delegate-head").innerHTML = "";
-  const settings = $("#delegate-settings");
-  settings.innerHTML = "";
-  settings.dataset.draft = "";
-  delegateState.settings = null;
-  delegateState.folderHeld = "";
-}
-
-/* Step one: what was handed over, and the instruction - changed, or written. */
-function delegateCompose(draft) {
-  const asked = (draft.options || {}).instruction || "";
-  // A file handed over is also where the work works (drafts keep it among
-  // the folders): said once, as a file (on the lab's Mac, 2026-11-02: a
-  // file from Finder's Quick Actions was listed as a folder and a file).
-  const files = draft.files || [];
-  const items = [...(draft.folders || []).filter((one) => !files.includes(one)).map((one) => `<li><span class="delegate-kind">folder</span> <code>${
-      escapeHtml(one)}</code></li>`), ...files.map((one) => `<li><span
-      class="delegate-kind">file</span> <code>${escapeHtml(one)}</code></li>`)].join("");
-  $("#delegate-head").innerHTML = `${delegateHanded(draft)}
-    ${items ? `<ul class="delegate-items">${items}</ul>` : ""}
-    <label><span>${draft.text || items || draft.unit_id
-      ? `Your instruction <span class="muted">(anything to add or change - optional)</span>`
-      : "What should the agent do?"}</span><textarea id="delegate-instruction" rows="5"
-      placeholder="Say what you want done, as you would to a colleague">${escapeHtml(asked)}</textarea></label>`;
-  $("#delegate-body").innerHTML = `<p class="muted">Start collects the context, drafts a plan and
-    starts the work with these settings - nothing more to approve. Save as draft keeps it all, to
-    open again from Work and start later.</p>`;
-  delegateSettings(draft);
-  delegateStep("write");
-  const box = $("#delegate-instruction");
-  if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
-}
-
-/* SAVE AS DRAFT (the user, 2026-10-26) - in place of Create: the box kept
-   as it is - the instruction, where it works, the settings and the way, the
-   plan as changed - closed, and listed in Work's drafts to open again and
-   start. Saved before the instruction was taken, it is taken now, and the
-   context collected and the plan drafted meanwhile. */
-document.addEventListener("click", async (event) => {
-  if (!(event.target.closest && event.target.closest("#delegate-save"))) return;
-  const draft = delegateState.draft;
-  if (!draft) return;
-  $("#delegate-save").disabled = true;
-  const settings = delegateReadSettings() || {};
-  const ready = ["ready", "failed"].includes(draft.status);
-  try {
-    await api.post("/api/work/drafts/save", { id: draft.id,
-      instruction: draft.status === "writing" ? ($("#delegate-instruction") || {}).value || "" : null,
-      plan: ready ? delegatePlan() : null, folders: delegateState.folders,
-      options: { way: settings.way,
-                 sound: Boolean(settings.sound), unconfined: Boolean(settings.unconfined),
-                 see_tries: settings.seeTries !== false } });
-    clearTimeout(delegateState.timer);
-    $("#delegate").close();
-    toast("Saved - open it again from Work, under Drafts");
-    if (draft.source === "todo") loadTodos();
-    xpLoadDrafts();
-  } catch (err) {
-    toast(err.message, "error");
-    $("#delegate-save").disabled = false;
-  }
-});
-
-/* THE BOX FLOATS (the user, 2026-10-26): shown over the page, not in front
-   of all of it - the page behind it is read, scrolled and copied from as it
-   is open - and dragged by its title out of the way. */
-function delegateShow(dialog) {
-  if (dialog.open) return;
-  if (DELEGATE_SOLO) { dialog.showModal(); return; }
-  dialog.show();
-}
-
-document.addEventListener("pointerdown", (event) => {
-  const title = event.target.closest && event.target.closest("#delegate-title");
-  const dialog = $("#delegate");
-  if (!title || !dialog || DELEGATE_SOLO || event.button !== 0) return;
-  const box = dialog.getBoundingClientRect();
-  const dx = event.clientX - box.left, dy = event.clientY - box.top;
-  dialog.classList.add("delegate-moved");
-  const from = { x: event.clientX, y: event.clientY };
-  const move = (at) => {
-    // The cross only once it moves, a hand till then (the user, 2026-12-09: "header只有在拖动的时候才会是十字，不然是手形").
-    if (Math.abs(at.clientX - from.x) > 4 || Math.abs(at.clientY - from.y) > 4) title.classList.add("moving");
-    const left = Math.max(0, Math.min(window.innerWidth - 80, at.clientX - dx));
-    const top = Math.max(0, Math.min(window.innerHeight - 40, at.clientY - dy));
-    dialog.style.left = `${left}px`;
-    dialog.style.top = `${top}px`;
-  };
-  move(event);
-  const stop = () => {
-    title.classList.remove("moving");
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", stop);
-  };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", stop);
-  event.preventDefault();
-});
-
-/* WORK'S DRAFTS: each saved one, to open again - and start - or throw away. */
-async function xpLoadDrafts() {
-  const box = $("#xp-drafts");
-  if (!box) return;
-  let drafts = [];
-  try {
-    drafts = (await api.get("/api/work/drafts/saved")).drafts || [];
-  } catch (_err) {
-    return;
-  }
-  const asking = experienceState.draftRemoving || "";
-  const name = (one) => ((one.plan || {}).title || (one.options || {}).instruction
-    || one.text || "Untitled").split("\n")[0].slice(0, 120);
-  const where = { writing: "its instruction to finish", collecting: "collecting its context",
-                  drafting: "drafting its plan", ready: "its plan, for you to check",
-                  failed: "its plan, to write" };
-  xpPut(box, drafts.length ? `<h4 class="xp-group">Drafts</h4><ul class="xp-drafts">${
-    drafts.map((one) => `<li class="xp-draft"><span class="xp-draft-name">${escapeHtml(name(one))}</span>
-      <span class="muted">${escapeHtml(where[one.status] || one.status)}${one.updated_at
-        ? ` · ${escapeHtml(localStamp(one.updated_at))}` : ""}</span>
-      <span class="xp-draft-buttons">${asking === one.id ? `Remove it? <span class="muted">its files are kept</span>
-        <button type="button" class="small danger" data-xp-draft-yes="${escapeHtml(one.id)}">Yes</button>
-        <button type="button" class="small secondary" data-xp-draft-no="1">No</button>`
-        : `<button type="button" class="small" data-xp-draft-open="${escapeHtml(one.id)}">Open</button>
-        <button type="button" class="small secondary" data-xp-draft-drop="${escapeHtml(one.id)}">Remove</button>`}
-      </span></li>`).join("")}</ul>` : "");
-}
-
-document.addEventListener("click", async (event) => {
-  if (!event.target.closest) return;
-  const open = event.target.closest("[data-xp-draft-open]");
-  const drop = event.target.closest("[data-xp-draft-drop]");
-  const yes = event.target.closest("[data-xp-draft-yes]");
-  const no = event.target.closest("[data-xp-draft-no]");
-  if (!(open || drop || yes || no)) return;
-  if (open) {
-    openDelegateDraft(open.dataset.xpDraftOpen);
-    return;
-  }
-  experienceState.draftRemoving = drop ? drop.dataset.xpDraftDrop : "";
-  if (yes) {
-    try {
-      await api.post("/api/work/drafts/remove", { id: yes.dataset.xpDraftYes });
-    } catch (err) { toast(err.message, "error"); }
-    loadTodos();
-  }
-  xpLoadDrafts();
-});
-
-/* A draft made elsewhere - Explorer's menu, the button beside selected text -
-   opened here by its id. */
-function openDelegateDraft(id) {
-  const dialog = $("#delegate");
-  if (!dialog) return;
-  delegateClear();
-  $("#delegate-body").innerHTML = `<p class="muted">Collecting the context&hellip;</p>`;
-  delegateShow(dialog);
-  delegateFollow(id);
-}
-
-async function delegateFollow(id) {
-  clearTimeout(delegateState.timer);
-  let draft;
-  try {
-    draft = (await api.get(`/api/work/drafts?id=${encodeURIComponent(id)}`)).draft;
-  } catch (err) {
-    $("#delegate-body").innerHTML = `<p class="delegate-error">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  const first = !delegateState.draft || delegateState.draft.id !== draft.id
-    || delegateState.draft.status !== draft.status;
-  delegateState.draft = draft;
-  if (draft.status === "writing") {
-    if (first) delegateCompose(draft);
-    return;
-  }
-  delegateStep(draft.status === "ready" || draft.status === "failed" ? "ready" : "start");
-  delegateSettings(draft);
-  if (draft.status === "collecting" || draft.status === "drafting") {
-    if (first) $("#delegate-head").innerHTML = delegateHanded(draft);
-    $("#delegate-body").innerHTML = `<p class="muted delegate-wait">
-      <span class="sb-spin" aria-hidden="true"></span>${draft.status === "collecting"
-        ? "Collecting the context - what you handed over, the folders, and what of your own records bears on it&hellip;"
-        : "Drafting a high-level plan for you to check&hellip;"}</p>`;
-    delegateState.timer = setTimeout(() => delegateFollow(id), 1000);
-    return;
-  }
-  if (first) delegateDraw(draft);
-}
-
-/* WHAT YOU RIGHT-CLICKED (the user, 2026-11-01: "跳出来的delegate panel要显示
-   当前点击的context"): the sentence, the page, the link, the picture or the
-   file - as it was clicked, and where. */
-const PICKED_KIND = { page: "The page", selection: "Selected text", link: "A link",
-                      image: "A picture", file: "The file", folder: "The folder" };
-
-/* A PAGE'S ADDRESS, SHORT (the user, 2026-11-02: "text才是核心" - a search's
-   address took three lines under the selected text): its site and the start
-   of its path; the whole of it on hover. */
-function delegateShortUrl(url) {
-  const whole = String(url || "");
-  let shown = whole;
-  try {
-    const at = new URL(whole);
-    const rest = (at.pathname === "/" ? "" : at.pathname) + at.search;
-    shown = at.hostname.replace(/^www\./, "") + (rest.length > 40 ? `${rest.slice(0, 40)}…` : rest);
-  } catch (_err) {
-    shown = whole.length > 70 ? `${whole.slice(0, 70)}…` : whole;
-  }
-  return `<span class="delegate-url" title="${escapeHtml(whole)}">${escapeHtml(shown)}</span>`;
-}
-
-function delegatePicked(one) {
-  if (!one || !one.kind) return "";
-  const rows = [];
-  if (one.text) {
-    rows.push(`<blockquote class="delegate-picked-text">${escapeHtml(one.text.slice(0, 1200))}${
-      one.text.length > 1200 ? "&hellip;" : ""}</blockquote>`);
-  }
-  if (one.link) rows.push(`<p><span class="muted">${escapeHtml("Link:")}</span> <span class="delegate-url">${
-    escapeHtml(one.link)}</span>${one.link_text ? ` <span class="muted">(${escapeHtml(one.link_text)})</span>` : ""}</p>`);
-  if (one.src) rows.push(`<p><span class="muted">${escapeHtml("Picture:")}</span> <span class="delegate-url">${
-    escapeHtml(one.src)}</span></p>`);
-  if (one.file) rows.push(`<p><span class="muted">${escapeHtml("File:")}</span> <code>${escapeHtml(one.file)}</code>${
-    one.line ? ` <span class="muted">${escapeHtml("line")} ${Number(one.line)}</span>` : ""}</p>`);
-  if (one.title || one.url) rows.push(`<p class="${one.text ? "delegate-picked-on" : ""}"><span class="muted">${
-    escapeHtml(one.text ? "On:" : "Page:")}</span> ${
-    escapeHtml(one.title || "")}${one.url ? ` ${delegateShortUrl(one.url)}` : ""}</p>`);
-  return `<div class="delegate-picked"><p class="delegate-picked-head"><strong>${
-    escapeHtml("You right-clicked")}</strong> <span class="delegate-kind">${
-    escapeHtml(PICKED_KIND[one.kind] || one.kind)}</span>${one.app ? ` <span class="muted">${
-    escapeHtml("in")} ${escapeHtml(one.app)}</span>` : ""}</p>${rows.join("")}</div>`;
-}
-
-function delegateHanded(draft) {
-  const where = draft.window || {};
-  const asked = draft.status !== "writing" ? (draft.options || {}).instruction || "" : "";
-  if (where.picked) {
-    return `<div class="delegate-handed">${asked ? `<p class="delegate-asked"><strong>Your instruction:</strong> ${
-      escapeHtml(asked.slice(0, 600))}${asked.length > 600 ? "&hellip;" : ""}</p>` : ""}${
-      delegatePicked(where.picked)}</div>`;
-  }
-  return `<div class="delegate-handed">${asked ? `<p class="delegate-asked"><strong>Your instruction:</strong> ${
-      escapeHtml(asked.slice(0, 600))}${asked.length > 600 ? "&hellip;" : ""}</p>` : ""}${
-    draft.text ? `<blockquote>${escapeHtml(
-      draft.text.slice(0, 600))}${draft.text.length > 600 ? "&hellip;" : ""}</blockquote>` : ""}${
-    where.title || where.url ? `<p class="muted">From: ${escapeHtml(where.title || "")}${
-      where.url ? ` <span class="delegate-url">${escapeHtml(where.url)}</span>` : ""}</p>` : ""}</div>`;
-}
-
-function delegateDraw(draft) {
-  const plan = draft.plan || {};
-  const lines = (list) => (list || []).join("\n");
-  const context = draft.context || {};
-  const said = [];
-  if ((context.window || {}).title) said.push(`the window "${context.window.title}"`);
-  if ((context.page || {}).url) said.push(`its page${context.page.error ? " (could not be read)" : ""}`);
-  if ((context.folders || []).length) said.push(`${context.folders.length} folder${
-    context.folders.length === 1 ? "" : "s"}`);
-  if ((context.found || []).length) said.push(`${context.found.length} of your own records`);
-  if (context.work) said.push(`the work "${context.work.name}"`);
-  // WHAT WAS FOUND OF YOUR OWN RECORDS, each whole: what, when, how relevant.
-  const kinds = { state: "activity", task: "task", stage: "past work" };
-  const found = (context.found || []).map((one) => `<li><span class="delegate-kind">${
-      escapeHtml(kinds[one.kind] || one.kind)}</span> <strong>${escapeHtml(one.title || "")}</strong>${
-      one.detail && one.detail !== one.title ? `<div class="muted">${escapeHtml(one.detail)}</div>` : ""}
-      <div class="muted delegate-why">${one.at ? escapeHtml(localStamp(one.at)) + " · " : ""}relevance ${
-      Math.round(Number(one.relevance || 0) * 100)}%</div></li>`).join("");
-  const searched = (context.query || {}).keywords || [];
-  $("#delegate-head").innerHTML = delegateHanded(draft);
-  $("#delegate-body").innerHTML = `
-    ${draft.status === "failed" ? `<p class="delegate-error">${escapeHtml(draft.error
-      || "The plan could not be drafted.")} You can write it yourself below.</p>` : ""}
-    <p class="muted">Context collected: ${escapeHtml(said.join(", ") || "only what you handed over")}.
-      Check the plan - change anything - then Start. Nothing runs before that.</p>
-    ${found ? `<details class="delegate-found"><summary>Found in your own records${
-      searched.length ? ` <span class="muted">- searched for: ${escapeHtml(searched.join(", "))}</span>`
-        : ""}</summary><ul>${found}</ul></details>` : ""}
-    <label>Title<input type="text" data-plan="title" value="${escapeHtml(plan.title || "")}"></label>
-    <label>What you want<textarea data-plan="understanding" rows="2">${escapeHtml(
-      plan.understanding || "")}</textarea></label>
-    <label>Goal<textarea data-plan="goal" rows="2">${escapeHtml(plan.goal || "")}</textarea></label>
-    <label><span>Main steps <span class="muted">(one a line)</span></span><textarea data-plan="steps"
-      rows="4">${escapeHtml(lines(plan.steps))}</textarea></label>
-    <label><span>What you get <span class="muted">(one a line)</span></span><textarea data-plan="deliverables"
-      rows="3">${escapeHtml(lines(plan.deliverables))}</textarea></label>
-    <label><span>Not part of it <span class="muted">(one a line)</span></span><textarea data-plan="out_of_scope"
-      rows="2">${escapeHtml(lines(plan.out_of_scope))}</textarea></label>
-    ${(plan.questions || []).length ? `<label><span>Open questions <span class="muted">(answer them
-      here, or leave them for the work to settle)</span></span><textarea data-plan="questions"
-      rows="2">${escapeHtml(lines(plan.questions))}</textarea></label>` : ""}
-`;
-  delegateSettings(draft);
-  // EACH FIELD WHOLE: as tall as what is in it - the box grows, the fields
-  // do not scroll - and growing as it is typed into.
-  $$("#delegate-body textarea").forEach((box) => {
-    const fit = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; };
-    box.addEventListener("input", fit);
-    requestAnimationFrame(fit);
-  });
-  $("#delegate-start").disabled = false;
-}
-
-function delegatePlan() {
-  const plan = {};
-  $$("#delegate-body [data-plan]").forEach((field) => {
-    const name = field.dataset.plan;
-    plan[name] = ["title", "understanding", "goal"].includes(name) ? field.value.trim()
-      : field.value.split("\n").map((one) => one.trim()).filter(Boolean);
-  });
-  // The way as chosen - with the planner's why while it is the one it
-  // suggested.
-  const settings = delegateReadSettings();
-  if (settings) {
-    const suggested = ((delegateState.draft || {}).plan || {});
-    plan.way = settings.way === "auto" ? suggested.way || "full" : settings.way;
-    plan.way_why = plan.way === suggested.way ? suggested.way_why || "" : "";
-  }
-  return plan;
-}
-
-/* HOW IT IS DONE, AND ITS SETTINGS - in every box that starts work, the
-   same as Work's own and with the same defaults (the user, 2026-10-26):
-   Quick or Thorough, as the plan suggests it and why; the limits; how
-   packages are asked for; a sound when it ends; without the sandbox.
-   What the box was opened with (Work's own settings) first; what the user
-   changes in it kept while it is redrawn. */
-const DELEGATE_WAYS = {
-  auto: "As the plan suggests",
-  quick: "Quick - one agent on its own judgement, with what was learned of your work",
-  full: "Thorough - a builder and a reviewer, with a contract each deliverable must meet",
-};
-
-async function delegateSettings(draft) {
-  if (!experienceState.limits) {
-    try {
-      experienceState.limits = await api.get("/api/work/limits");
-    } catch (_err) {
-      experienceState.limits = { defaults: {} };
-    }
-  }
-  const box = $("#delegate-settings");
-  if (!box || (delegateState.draft || {}).id !== draft.id) return;
-  const plan = draft.plan || {};
-  // DRAWN ONCE FOR A DRAFT: what is chosen in it is not drawn over while the
-  // context is collected; only the plan's suggestion is put in when it comes.
-  if (box.dataset.draft === draft.id) {
-    const said = $("#delegate-way-suggested");
-    const text = plan.way ? `now: ${plan.way === "quick" ? "Quick" : "Thorough"}${
-      plan.way_why ? ` - ${plan.way_why}` : ""}` : "not drafted yet";
-    if (said && said.textContent !== text) said.textContent = text;
-    return;
-  }
-  box.dataset.draft = draft.id;
-  delegateState.folders = [...(draft.folders || [])];
-  delegateState.kinds = Object.assign({}, draft.kinds || {});
-  const options = draft.options || {};
-  const held = (delegateState.settings || {}).draft === draft.id ? delegateState.settings : null;
-  const settings = held || {
-    way: ["auto", "quick", "full"].includes(options.way) ? options.way : "auto",
-    sound: Boolean(options.sound), unconfined: Boolean(options.unconfined),
-    // THE TRIES BEFORE, told it - unless the user says not (2026-10-31).
-    seeTries: options.see_tries !== false,
-  };
-  // THE THOROUGH WAY SWITCHED OFF (the user, 2026-10-31): nothing to choose.
-  const thoroughOpen = ((experienceState.limits || {}).ways || ["quick", "full"]).includes("full");
-  if (!thoroughOpen) settings.way = "quick";
-  box.innerHTML = `${thoroughOpen ? `<div class="delegate-way"><strong>How it is done</strong>
-      ${WAYS_SHOWN.map((way) => `<label><input type="radio" name="delegate-way" value="${way}"${
-        settings.way === way ? " checked" : ""}> ${escapeHtml(DELEGATE_WAYS[way])}${
-        way === "auto" ? ` <span class="muted" id="delegate-way-suggested">${plan.way
-          ? escapeHtml(`now: ${plan.way === "quick" ? "Quick" : "Thorough"}${
-            plan.way_why ? ` - ${plan.way_why}` : ""}`) : "not drafted yet"}</span>` : ""}</label>`)
-        .join("")}
-    </div>` : ""}
-    <div class="xp-unconfined-mode">${xpUnconfinedBox(
-      `data-delegate-unconfined${settings.unconfined ? " checked" : ""}`)}</div>
-    ${xpSoundBox("data-delegate-sound", settings.sound)}
-    ${options.context_from ? `<label class="delegate-see-tries"><input type="checkbox"
-      data-delegate-see-tries${settings.seeTries ? " checked" : ""}>
-      Tell it what the tries before found and made</label>` : ""}
-    ${draft.unit_id && draft.source !== "delegate" ? ""
-      : `<div class="delegate-folders" id="delegate-folders"></div>`}`;
-  delegateState.settings = Object.assign({ draft: draft.id }, settings);
-  delegateState.folderHeld = "";
-  delegateFoldersDraw();
-  if (!$("#delegate-folders")) delegateFolderCheck();
-}
-
-const WAYS_SHOWN = ["auto", "quick", "full"];
-
-/* WHERE IT WORKS (the user, 2026-10-26), with the settings - before any
-   plan: a folder given is where it works, changing what is in it; a file,
-   that file alone, changed in place; none, it makes what it makes in a
-   folder of its own. What was handed over is listed already, each to take
-   off. */
-function delegateFoldersDraw() {
-  const box = $("#delegate-folders");
-  if (!box) return;
-  const kinds = delegateState.kinds || (delegateState.kinds = {});
-  box.innerHTML = `<strong>Where it works</strong>
-    <ul>${delegateState.folders.map((one, i) => `<li>${kinds[one] ? `<span
-      class="delegate-kind">${escapeHtml(kinds[one])}</span> ` : ""}<code>${escapeHtml(one)}</code>
-      <button type="button" class="link x-remove" data-delegate-drop="${i}" title="Take off">&times;</button></li>`).join("")
-      || `<li class="muted">Nothing given: it makes what it makes in a folder of its own.</li>`}</ul>
-    <button type="button" class="small secondary" id="delegate-add-folder"
-      title="A folder or a file - whichever you select last">Add work directory</button>
-    <span id="delegate-which" hidden>A folder or a file?
-      <button type="button" class="small secondary" data-delegate-which="folder">Folder</button>
-      <button type="button" class="small secondary" data-delegate-which="file">File</button></span>
-    <span class="muted">it works in them directly - a folder: anything in it may be changed
-      or deleted; a file: that file alone</span>
-    <p class="delegate-error" id="delegate-folder-held" hidden></p>`;
-  delegateFolderCheck();
-}
-
-/* ONE PIECE OF WORK AT A TIME IN A FOLDER (the user, 2026-10-26): while
-   other work is going in a folder this one would work in - its own project's
-   too - Start is not offered, and the box says which work it is waiting for.
-   Asked again as the runs going change (watchWorkGoing). */
-async function delegateFolderCheck() {
-  const draft = delegateState.draft;
-  if (!draft || !$("#delegate") || !$("#delegate").open) return;
-  let said = {};
-  try {
-    said = await api.post("/api/work/folders/held", {
-      paths: delegateState.folders || [],
-      unit: draft.unit_id && draft.source !== "delegate" ? draft.unit_id : "" });
-  } catch (_err) {
-    return;                               // the start itself is refused then
-  }
-  delegateState.folderHeld = said.held ? said.said : "";
-  const note = $("#delegate-folder-held");
-  if (note) {
-    note.hidden = !delegateState.folderHeld;
-    note.textContent = delegateState.folderHeld ? `Start waits: ${delegateState.folderHeld}` : "";
-  }
-  const start = $("#delegate-start");
-  if (start && !start.hidden) {
-    start.disabled = Boolean(delegateState.folderHeld);
-    if (delegateState.folderHeld) start.title = delegateState.folderHeld;
-  }
-}
-
-/* The settings as the box shows them now - null before they are drawn. */
-function delegateReadSettings() {
-  const box = $("#delegate-settings");
-  if (!box || !box.firstChild) return null;
-  const settings = {
-    draft: (delegateState.draft || {}).id,
-    way: (box.querySelector('input[name="delegate-way"]:checked') || {}).value || "auto",
-    sound: Boolean((box.querySelector("[data-delegate-sound]") || {}).checked),
-    unconfined: Boolean((box.querySelector("[data-delegate-unconfined]") || {}).checked),
-    seeTries: (box.querySelector("[data-delegate-see-tries]") || { checked: true }).checked,
-  };
-  delegateState.settings = settings;
-  return settings;
-}
-
-document.addEventListener("change", (event) => {
-  if (event.target.closest && event.target.closest("#delegate-settings")) delegateReadSettings();
-});
-
-document.addEventListener("click", async (event) => {
-  if (!event.target.closest) return;
-  const drop = event.target.closest("[data-delegate-drop]");
-  if (drop) {
-    delegateState.folders.splice(Number(drop.dataset.delegateDrop), 1);
-    delegateFoldersDraw();
-    return;
-  }
-  // ONE BUTTON FOR A FOLDER OR A FILE (the user, 2026-10-26): what is
-  // selected last in the one chooser is what is added. Where the machine has
-  // no chooser for both, which of the two is asked first.
-  const which = event.target.closest("[data-delegate-which]");
-  if (event.target.closest("#delegate-add-folder") || which) {
-    const add = (path, kind) => {
-      if (!path || delegateState.folders.includes(path)) return;
-      delegateState.folders.push(path);
-      (delegateState.kinds || (delegateState.kinds = {}))[path] = kind;
-      delegateFoldersDraw();
-    };
-    try {
-      if (which) {
-        $("#delegate-which").hidden = true;
-        const folder = which.dataset.delegateWhich === "folder";
-        const chosen = await api.post(folder ? "/api/settings/choose-directory"
-          : "/api/settings/choose-file", { title: folder
-            ? "A folder the work may change - anything in it" : "A file the work may change - that file alone" });
-        add(chosen.selected, folder ? "folder" : "file");
-        return;
-      }
-      const chosen = await api.post("/api/settings/choose-place", {
-        title: "Where the work may change things - a folder, or a file alone" });
-      if (chosen.two) {
-        $("#delegate-which").hidden = false;
-        return;
-      }
-      add(chosen.selected, chosen.kind);
-    } catch (err) { toast(err.message, "error"); }
-    return;
-  }
-  if (event.target.closest("#delegate-cancel")) {
-    clearTimeout(delegateState.timer);
-    const draft = delegateState.draft;
-    // A DRAFT SAVED stays as it was saved - Cancel only closes the box (Save
-    // as draft again keeps what changed); one never saved is thrown away.
-    if (draft && !(draft.options || {}).saved) {
-      api.post("/api/work/drafts/cancel", { id: draft.id }).catch(() => {})
-        .then(() => { if (draft.source === "todo") loadTodos(); });
-    }
-    $("#delegate").close();
-    return;
-  }
-  if (event.target.closest("#delegate-start")) {
-    const draft = delegateState.draft;
-    if (!draft) return;
-    $("#delegate-start").disabled = true;
-    try {
-      // STARTED BEFORE ITS PLAN IS DRAFTED (the user, 2026-10-26): the
-      // instruction taken as Create takes it, and the work starts once its
-      // context is collected and its plan drafted - with these settings,
-      // and nothing more to approve.
-      if (draft.status === "writing") {
-        const instruction = ($("#delegate-instruction") || {}).value || "";
-        if (!instruction.trim() && !draft.text && !(draft.folders || []).length
-            && !(draft.files || []).length && !draft.unit_id) {
-          toast("Say what you want done");
-          $("#delegate-start").disabled = false;
-          return;
-        }
-        await api.post("/api/work/drafts/compose", { id: draft.id, instruction });
-      }
-      clearTimeout(delegateState.timer);
-      const ready = ["ready", "failed"].includes(draft.status);
-      const settings = delegateReadSettings() || {};
-      const plan = ready ? delegatePlan() : { way: settings.way || "auto" };
-      // ANSWERED AT ONCE: the work is set going apart - seconds, with its
-      // process to start - and how it went is asked of the draft.
-      await api.post("/api/work/drafts/start", { id: draft.id,
-        plan, folders: delegateState.folders,
-        options: {
-                   sound: Boolean(settings.sound), unconfined: Boolean(settings.unconfined),
-                   see_tries: settings.seeTries !== false } });
-      $("#delegate-head").innerHTML = "";
-      $("#delegate-settings").innerHTML = "";
-      if (DELEGATE_SOLO) {
-        // CLOSED AT ONCE, AS A TO-DO'S DELEGATE IS (the user, 2026-11-02:
-        // "和to do的assign一样，不用等到plan出来"): its context collected, its
-        // plan drafted and its start go on without the box - where it stands
-        // is on the Overview, under Work assigned - the agent's window told.
-        ovSayAssigned();
-        $("#delegate").close();
-        return;
-      }
-      $("#delegate").close();
-      toast(ready ? "Starting - follow it on the Overview"
-        : "It starts once its context is collected - follow it on the Overview");
-      // SHOWN AT ONCE, WHATEVER IT CAME FROM (the user, 2026-11-08: "直接让他启动了（显示状态），然后慢慢
-      // 收集context"): a project's step or whole, a to-do - at work on the Overview now, collecting
-      // its context, not only once its run has begun (half a minute later).
-      ovListsAskedAt = 0;
-      ovListsAgain();
-      const said = await delegateHowItStarted(draft.id);
-      if (said.error) {
-        // Back in the box, as it was, with why: to change and Start again.
-        toast(`It did not start: ${said.error}`, "error");
-        openDelegateDraft(draft.id);
-        return;
-      }
-      if (said.waiting) toast(`Waiting to start: ${said.why}`);
-      loadTodos();
-      if (activeTab === "experience") {
-        if (said.unit) experienceState.unit = said.unit;
-        await loadExperience(false);
-      }
-    } catch (err) {
-      toast(err.message, "error");
-      $("#delegate-start").disabled = false;
-    }
-  }
-});
-
-/* How a start went (`start_apart`): the draft asked until it is started -
-   with what starting it said - or is back where it was, with why. Asked
-   each second at first, then every three. */
-async function delegateHowItStarted(id) {
-  for (let asked = 0; asked < 1200; asked += 1) {
-    await new Promise((done) => setTimeout(done, asked < 30 ? 1000 : 3000));
-    let draft;
-    try {
-      draft = (await api.get(`/api/work/drafts?id=${encodeURIComponent(id)}`)).draft;
-    } catch (_err) {
-      continue;                           // asked again
-    }
-    if (draft.status === "started") return Object.assign({ unit: draft.unit_id }, draft.start || {});
-    // Started before its plan was drafted: waiting for it, then starting.
-    const waiting = ["collecting", "drafting", "starting"].includes(draft.status)
-      || (draft.status === "ready" && (draft.options || {}).start_when_ready);
-    if (!waiting) {
-      return { error: draft.error || (draft.start || {}).error || "it did not start" };
-    }
-  }
-  return { error: "it has not said it started" };
-}
-
-document.addEventListener("click", async (event) => {
-  if (!event.target.closest) return;
-  const item = event.target.closest(".ov-todo-item[data-todo]");
-  if (!item) return;
-  // × asks first; Yes removes it, No leaves it.
-  if (event.target.closest(".ov-todo-edit")) {
-    delegateState.editing = item.dataset.todo;
-    ovPlaceTodos();
-    const box = $(`[data-todo="${CSS.escape(item.dataset.todo)}"] [data-todo-edit-text]`);
-    if (box) box.focus();
-  } else if (event.target.closest("[data-todo-edit-cancel]")) {
-    delegateState.editing = null;
-    ovPlaceTodos();
-  } else if (event.target.closest(".ov-todo-done")) {
-    try {
-      await api.post("/api/todos/done", { id: item.dataset.todo });
-      delegateState.opened.delete(item.dataset.todo);
-      ovTodoOpenedKeep();
-    } catch (err) { toast(err.message, "error"); }
-    loadTodos();
-  } else if (event.target.closest(".ov-todo-decline")) {
-    // NOT DONE / KEEP: the suggestion goes, and when they said so is kept.
-    try {
-      await api.post("/api/todos/decline", { id: item.dataset.todo });
-    } catch (err) { toast(err.message, "error"); }
-    loadTodos();
-  } else if (event.target.closest(".ov-todo-delete")) {
-    delegateState.removing = item.dataset.todo;
-    ovPlaceTodos();
-  } else if (event.target.closest(".ov-todo-no")) {
-    delegateState.removing = null;
-    ovPlaceTodos();
-  } else if (event.target.closest(".ov-todo-yes")) {
-    delegateState.removing = null;
-    try {
-      await api.post("/api/todos/delete", { id: item.dataset.todo });
-    } catch (err) { toast(err.message, "error"); }
-    loadTodos();
-  }
-});
 
 /* Every scrolled box inside `host` (and `host` itself), by its class and
    its place among boxes of that class - which a redraw gives back. */
@@ -23103,7 +18557,7 @@ async function applyDebuggerAvailability() {
   document.querySelector("#listenerdebug")?.remove();
   // EVERY DEBUGGER: an installed build is for the user, not for whoever
   // develops the agent - run from Python, they are all there.
-  ["naturedebug", "connectiondebug", "languagedebug", "resourcedebug", "lessons"].forEach((name) => {
+  ["naturedebug", "connectiondebug", "languagedebug", "resourcedebug", "lessons", "cachedebug"].forEach((name) => {
     document.querySelector(`[data-tab="${name}"]`)?.remove();
     document.querySelector(`#${name}`)?.remove();
   });
@@ -23474,7 +18928,7 @@ const dbgTokens = { calls: [], since: "", metric: "estimated_cost", open: true,
 
 /* BY CLASS: each call's class (common/modules.py, the new pipeline's - the user, 2026-11-22), as its name - where the
    server did not name it already (`module_name`). */
-const MODULE_NAMES = { core: "State heartbeat (tasks and projects)", agent_heartbeat: "Heartbeat (screen and reminders)", connections: "Contacts", learning: "Learning from your work and feedback",
+const MODULE_NAMES = { agent_heartbeat: "Heartbeat (screen and reminders)", connections: "Contacts", learning: "Learning from your work and feedback",
   manual_chat: "Main chat", manual_other: "Diagnostics", information_queue: "When to tell you (retired)",
   // An old row still named by the deleted Monitor's class (2026-11-23): readable as it was.
   monitor: "Monitor (retired)",
@@ -24123,8 +19577,12 @@ async function loadCallCache() {
     said = null;
   }
   const kinds = (said && Array.isArray(said.by_task)) ? said.by_task : [];
-  if (!said || (!said.on && !kinds.length)) { box.hidden = true; return; }
-  box.hidden = false;
+  // ITS OWN TAB NOW (the Cache debugger, 2026-12-21): said why it is empty, not hidden.
+  if (!said || (!said.on && !kinds.length)) {
+    body.innerHTML = `<p class="muted">${escapeHtml(
+      "Nothing recorded: each call's cache is recorded only while the Debugger collects.")}</p>`;
+    return;
+  }
   if (!kinds.length) {
     body.innerHTML = `<p class="muted">No model calls recorded in these hours.</p>`;
     return;
@@ -24199,34 +19657,21 @@ async function loadCallCache() {
    limit.
 
    Each way's runs are drawn as the Experience tab draws a run (xpRun): the
-   live session, the versions and their slides, the contract in force,
+   live session, the versions,
    Stop, Pause and Continue - the same controls, with this panel as their
-   host - and the tree of its cards and stages as the Experience tab draws
-   the agents' work on a piece of work. Never drawn again under your typing
-   (xpEditing / xpDefer); while a way goes, only its live parts change. */
+   host. Never drawn again under your typing
+   (xpEditing / xpDefer); while a way goes, only its live parts change.
+
+   ONE WAY NOW (2026-12-16: "thorough 可以都删掉"): B - a builder and a reviewer without your context - and C - the
+   whole system - went with the thorough way, and each way's own tree of cards and stages with them. */
 const XD_VARIANTS = [
   { variant: "single", label: "Single model", folder: "A",
     about: "one model with the same tools - no contract, no stages, no reviewer" },
-  { variant: "noctx", label: "Builder + reviewer, no context", folder: "B",
-    about: "contract and rounds, but the reviewer gets none of your experience" },
-  { variant: "full", label: "Full", folder: "C",
-    about: "the whole system, its reviewer reading your experience" },
 ];
 const xdState = { open: true, projects: [], project: null, newOpen: false, newFolder: "",
                   drafts: {}, editing: null, removeAsk: false, clearAsk: "", clearAllAsk: false, runs: {},
                   runVariant: {}, timer: null, loading: false, way: "", waySnaps: {},
                   waiting: {}, leaveOut: null, leaveOutAsk: "" };
-
-/* EACH WAY'S OWN TREE of cards and stages - how its work evolved - drawn and
-   opened as the Experience tab draws the agents' work on a piece of work
-   (xpGraphSvg, xpShowStage, xpShowCard), in boxes of its own: "xd-<way>". */
-experienceState.xdTrees = experienceState.xdTrees || {};
-XD_VARIANTS.forEach((v) => {
-  XP_VIEWS[`xd-${v.variant}`] = {
-    graphs: () => [experienceState.xdTrees[v.variant] || {}], box: `#xd-stage-${v.variant}`,
-    frame: `#xd-tree-${v.variant}`, stage: `xdStage-${v.variant}`,
-    card: `xdCard-${v.variant}`, work: true };
-});
 
 /* THE PROJECT OPEN, REMEMBERED - across a refresh and a restart of the
    application. It was kept in the page's memory alone, so a reload showed no
@@ -24288,8 +19733,7 @@ function xdNewForm() {
         <ul class="xp-work-list xd-subfolders">${XD_VARIANTS.map((v) => `<li><code>${
           escapeHtml(xdUnder(folder, v.folder))}</code> <span class="muted">${
           escapeHtml(v.label)}</span></li>`).join("")}</ul>
-        <p class="muted">These three are made in it. Each way writes only in its own,
-          and cannot read the other two.</p>`
+        <p class="muted">This is made in it. The way writes only in its own.</p>`
         : `<span class="muted">no folder chosen</span>`}</div>
     <p><button type="button" class="small" data-xd-create="1">Create</button>
       <button type="button" class="small secondary" data-xd-new-cancel="1">Cancel</button></p>
@@ -24334,7 +19778,7 @@ function xdClearAllButton() {
   });
   return `<button type="button" class="small secondary" data-xd-clear-all="1"${going
     ? ` disabled title="A way is going: stop it first"`
-    : ` title="Empty all three ways' folders and forget their runs - the project stays"`
+    : ` title="Empty the way's folder and forget its runs - the project stays"`
   }>Clear all</button>`;
 }
 
@@ -24342,14 +19786,13 @@ function xdClearLine(v, folder, going) {
   const id = escapeHtml(v.variant);
   if (xdState.clearAsk === v.variant) {
     return `<p class="xd-clear-ask" data-xd-clear-ask="${id}">Clear everything this way
-      wrote in <code>${escapeHtml(folder)}</code>? Its runs are forgotten; the other two
-      ways and the project stay.
+      wrote in <code>${escapeHtml(folder)}</code>? Its runs are forgotten; the project stays.
       <button type="button" class="small danger" data-xd-clear-yes="${id}">Clear</button>
       <button type="button" class="small secondary" data-xd-clear-no="${id}">Keep it</button></p>`;
   }
   return `<button type="button" class="small secondary" data-xd-clear="${id}"${going
     ? ` disabled title="This way is going: stop it first"`
-    : ` title="Empty this way's folder and forget its runs - the other two ways stay"`
+    : ` title="Empty this way's folder and forget its runs - the project stays"`
   }>Clear</button>`;
 }
 
@@ -24446,9 +19889,9 @@ function xdWayLive(v) {
     parts.push(stopping
       ? `<span class="muted">wrapping up…</span> <button type="button" class="small secondary danger"
           data-xp-stop-now="${escapeHtml(way.going.id)}"
-          title="Stop at once - no slides, no to-do list">Stop now</button>`
+          title="Stop at once - no to-do list">Stop now</button>`
       : `<button type="button" class="small secondary" data-xp-stop="${escapeHtml(way.going.id)}"
-          title="It wraps up: slides of what exists, and a to-do list">Stop</button>`);
+          title="It wraps up: a to-do list">Stop</button>`);
   }
   if (xdState.clearAsk !== v.variant) {
     parts.push(xdClearLine(v, folder, Boolean(way.going || shown.alive)));
@@ -24545,50 +19988,12 @@ function xdWayTabs(body) {
   });
 }
 
-/* A WAY'S OWN TREE of cards and stages - how its work evolved, round by
-   round - as the Experience tab shows the agents' work on a piece of work:
-   a row per card, a dot per stage, opened below it. The single model works
-   alone, with no cards and no stages: said so. */
-function xdTreeHtml(v) {
-  if (v.variant === "single") {
-    return `<p class="muted xd-no-tree">The single model works alone - no contract, no cards,
-      no stages: there is no tree of its work to show.</p>`;
-  }
-  const tree = experienceState.xdTrees[v.variant] || {};
-  return (tree.stages || []).length ? xpGraphSvg(tree, `xd-${v.variant}`)
-    : `<p class="muted">No stages yet - each round of the work is drawn here as it is
-      made.</p>`;
-}
-
-/* A new stage or round while the way goes: its tree drawn again in place -
-   the box where it was scrolled, the stage or card open still open. */
-function xdTreePatch(v) {
-  const box = $(`#xd-tree-${v.variant}`);
-  if (!box) return;
-  const html = xdTreeHtml(v);
-  if (box._xpHtml === xpShows(html)) return;
-  const frame = box.querySelector(".xp-frame");
-  const at = frame ? [frame.scrollLeft, frame.scrollTop] : [0, 0];
-  box.innerHTML = html;
-  box._xpHtml = xpShows(html);
-  const again = box.querySelector(".xp-frame");
-  if (again) [again.scrollLeft, again.scrollTop] = at;
-  xdStageAgain(v);
-}
-
-function xdStageAgain(v) {
-  const where = `xd-${v.variant}`;
-  const view = XP_VIEWS[where];
-  const box = $(view.box);
-  const top = box ? box.scrollTop : 0;
-  if (experienceState[view.stage]) xpShowStage(experienceState[view.stage], where);
-  else if (experienceState[view.card]) xpShowCard(experienceState[view.card], where);
-  if (box) box.scrollTop = top;
-}
+/* (A way's own tree of cards and stages - "The agents' work on it", which the single model never had - went with
+   the ways that drew one, 2026-12-16: "thorough 可以都删掉".) */
 
 /* One way of the open project: its heading - the name, where its run
-   stands, Stop and Clear - its limits, how packages come, Start, the tree
-   of its work, and its runs, drawn as any run is. */
+   stands, Stop and Clear - its limits, how packages come, Start, and its
+   runs, drawn as any run is. */
 function xdVariant(project, v, shown) {
   const runs = xdState.runs[v.variant] || [];
   const way = (project.variants || []).find((one) => one.variant === v.variant) || {};
@@ -24602,9 +20007,7 @@ function xdVariant(project, v, shown) {
     data-xd-limit="${name}" data-xd-field="${key(name)}"${step ? ` step="${step}"` : ""}
     placeholder="no limit" value="${escapeHtml(String(xdDraft(key(name))))}"></label>`;
   const id = escapeHtml(v.variant);
-  // Its runs' links into the tree lead to this way's own tree.
-  const drawn = runs.map((run, i) => xpRun(run, !going, i === 0, false)).join("")
-    .split('data-xp-where="work"').join(`data-xp-where="xd-${id}"`);
+  const drawn = runs.map((run, i) => xpRun(run, !going, i === 0, false)).join("");
   return `<section class="xd-variant" data-xd-variant="${id}" role="tabpanel"
       id="xd-way-${id}" aria-labelledby="xd-tab-${id}"${shown ? "" : " hidden"}>
     <div class="xd-way-head">
@@ -24636,11 +20039,6 @@ function xdVariant(project, v, shown) {
           <button type="button" class="small" data-xd-start="${id}"
             >Start</button> ${xpSoundBox(`data-xd-sound="${id}" data-xd-field="sound-${
           id}"`, xdDraft(`sound-${v.variant}`, "1") === "1")}`}</p>`}
-    <div class="xd-work-tree" data-xp-keep="xd-tree:${id}">
-      <h4>The agents' work on it</h4>
-      <div class="xd-tree" id="xd-tree-${id}">${xdTreeHtml(v)}</div>
-      <div class="xd-stage xp-stage" id="xd-stage-${id}" data-xp-keep="xd-stage:${id}"></div>
-    </div>
     <div class="xd-runs">${drawn || `<p class="muted">Not started yet.</p>`}</div>
   </section>`;
 }
@@ -24684,7 +20082,7 @@ function xdTries(project) {
       ${tries.length > 1 ? xdState.removeTryAsk === shown
         ? `<span class="xd-try-ask" role="alert">Remove try ${shown}? Its folder
             <code>${escapeHtml(project.try_folder || "")}</code> and everything in it - what
-            its three ways made and what you wrote there - is deleted, with its runs and the
+            its way made and what you wrote there - is deleted, with its runs and the
             Claude Code and Codex sessions of work in it. This cannot be undone.
             <button type="button" class="small danger" data-xd-remove-try-yes="${shown}">Remove try ${shown}</button>
             <button type="button" class="small secondary" data-xd-remove-try-no="1">Keep it</button></span>`
@@ -24701,7 +20099,7 @@ function xdTries(project) {
    project's own folder - its tries, and what you wrote of them - and the
    folders you name for it, such as the project it redoes; with what Claude
    Code and Codex kept of work in each. The folders you name are closed to
-   all three ways besides. (debug_projects.leave_out_view) */
+   the way besides (one way now, 2026-12-16). (debug_projects.leave_out_view) */
 function xdLeaveOut(project) {
   const base = String(project.id || "").split("~")[0];
   const view = xdState.leaveOut && xdState.leaveOut.id === base
@@ -24715,8 +20113,8 @@ function xdLeaveOut(project) {
     return `<li><code>${path}</code> ${one.own
       ? `<span class="muted">this project's folder</span>`
       : one.agent ? `<span class="muted">the agent's own folder</span>`
-      : asking ? `<span class="xd-try-ask" role="alert">Give C what was learned from this folder
-          again, and let the three ways read it?
+      : asking ? `<span class="xd-try-ask" role="alert">Use what was learned from this folder
+          again, and let the way read it?
           <button type="button" class="small danger" data-xd-leave-remove-yes="${path}">Use it again</button>
           <button type="button" class="small secondary" data-xd-leave-remove-no="1">Keep it left out</button></span>`
         : `<button type="button" class="small secondary" data-xd-leave-remove="${path}">Remove</button>`}
@@ -24725,11 +20123,11 @@ function xdLeaveOut(project) {
         ? `, <span>${Number(one.codex)} Codex conversations</span>` : ""}</div>` : ""}</li>`;
   }).join("");
   return `<div class="xd-leave-out">
-      <p><strong>Experience left out</strong> <span class="muted">C's reviewer is given nothing
-        learned from these folders and all their subfolders, nor from the Claude Code and Codex
-        conversations held of work in any of them; and no way finds, in your records, what was
-        done in them. A folder you add - the project this one redoes, say - is closed to all
-        three ways as well, with all its subfolders. So is the agent's own folder.</span></p>
+      <p><strong>Experience left out</strong> <span class="muted">Nothing learned from these
+        folders and all their subfolders is used, nor from the Claude Code and Codex
+        conversations held of work in any of them; and the way does not find, in your records,
+        what was done in them. A folder you add - the project this one redoes, say - is closed to
+        the way as well, with all its subfolders. So is the agent's own folder.</span></p>
       <ul class="xd-leave-out-list">${rows}</ul>
       <p>${view ? `<span class="muted">Left out of what was learned: ${Number(view.cases)} cases whole, ${
         Number(view.judgments)} judgments in all.</span> `
@@ -24773,16 +20171,16 @@ function xdDraw() {
         ${xdState.removeAsk ? `Remove this project? Its records go; nothing in its folder
           is deleted. <button type="button" class="small danger" data-xd-remove-yes="1">Remove</button>
           <button type="button" class="small secondary" data-xd-remove-no="1">Keep it</button>`
-          : xdState.clearAllAsk ? `Clear all three ways? Everything they wrote in
+          : xdState.clearAllAsk ? `Clear the way? Everything it wrote in
           ${XD_VARIANTS.map((v) => `<code>${escapeHtml(v.folder || "")}</code>`).join(", ")}
-          is deleted and their runs are forgotten; the folders, your own files beside them
+          is deleted and its runs are forgotten; the folders, your own files beside them
           and the project stay.
           <button type="button" class="small danger" data-xd-clear-all-yes="1">Clear all</button>
           <button type="button" class="small secondary" data-xd-clear-all-no="1">Keep them</button>`
           : `<button type="button" class="small secondary" data-xd-remove="1">Remove</button>
           ${xdClearAllButton()}`}</p>
       ${xdTries(project)}
-      <div class="xd-tabs" role="tablist" aria-label="The three ways">${XD_VARIANTS.map((v) => `
+      <div class="xd-tabs" role="tablist" aria-label="The way">${XD_VARIANTS.map((v) => `
         <button type="button" role="tab" class="xd-tab${v.variant === shown ? " selected" : ""}"
           id="xd-tab-${escapeHtml(v.variant)}" data-xd-tab="${escapeHtml(v.variant)}"
           aria-controls="xd-way-${escapeHtml(v.variant)}"
@@ -24797,8 +20195,8 @@ function xdDraw() {
 }
 
 /* What makes the panel drawn again whole: the projects and which is open,
-   the forms and questions open in it, each way's runs in kind (xpRunSig),
-   and whether its tree has anything yet. Not what only goes on while a way
+   the forms and questions open in it, each way's runs in kind (xpRunSig).
+   Not what only goes on while a way
    works - that is changed in place - nor which way is shown: switching
    draws nothing. */
 function xdSig() {
@@ -24811,12 +20209,11 @@ function xdSig() {
     xdState.leaveOut, xdState.leaveOutAsk,
     xdState.newOpen, xdState.newFolder, xdState.editing, xdState.removeAsk, xdState.clearAsk,
     XD_VARIANTS.map((v) => (xdState.runs[v.variant] || []).map(xpRunSig)),
-    XD_VARIANTS.map((v) => Boolean(xdWaits(v.variant))),
-    XD_VARIANTS.map((v) => Boolean(((experienceState.xdTrees[v.variant] || {}).stages || []).length))]);
+    XD_VARIANTS.map((v) => Boolean(xdWaits(v.variant)))]);
 }
 
 /* THE PANEL, asked for again - changed in place when only what is live
-   changed (each run's live parts, each way's heading, tab badge and tree);
+   changed (each run's live parts, each way's heading and tab badge);
    drawn whole only when something changed in kind, and never under the
    user's typing: then once the field is left. Drawn whole, the live
    sessions open in it are kept and moved into it, and the view is put back
@@ -24846,24 +20243,19 @@ async function loadDebuggerExperience(force = false) {
   if (xdState.project) xdRemember(xdState.project);
   if (xdState.project) await xdLoadLeaveOut(xdState.project);
   const runsNow = {};
-  const treesNow = {};
   const waitsNow = {};
   if (xdState.project) {
     const id = encodeURIComponent(xdState.project.id);
-    const got = await Promise.all(XD_VARIANTS.map((v) => Promise.all([
+    const got = await Promise.all(XD_VARIANTS.map((v) =>
       api.get(`/api/debugger/experience/runs?project=${id}&variant=${v.variant}`)
         .then((r) => { waitsNow[v.variant] = r.waiting || {}; return r.runs || []; })
-        .catch(() => []),
-      v.variant === "single" ? Promise.resolve({})
-        : api.get(`/api/debugger/experience/tree?project=${id}&variant=${v.variant}`)
-          .catch(() => ({}))])));
+        .catch(() => [])));
     XD_VARIANTS.forEach((v, i) => {
-      [runsNow[v.variant], treesNow[v.variant]] = got[i];
+      runsNow[v.variant] = got[i];
     });
   }
   xdState.runs = runsNow;
   xdState.waiting = waitsNow;
-  experienceState.xdTrees = treesNow;
   const kept = xpVersionsState();
   kept.idle = kept.idle || {};
   const all = [];
@@ -24880,9 +20272,9 @@ async function loadDebuggerExperience(force = false) {
   const alive = all.some((run) => run.alive)
     || XD_VARIANTS.some((v) => Boolean(xdWaits(v.variant)));
   if (!force && xpPanelSame(body, xdSig())) {
-    // Only what is live: each run in place, each way's heading, tab and tree.
+    // Only what is live: each run in place, each way's heading and tab.
     all.forEach(xpRunPatch);
-    XD_VARIANTS.forEach((v) => { xdWayPatch(v.variant); xdTreePatch(v); });
+    XD_VARIANTS.forEach((v) => xdWayPatch(v.variant));
     xdTimer(alive);
     return;
   }
@@ -24900,16 +20292,6 @@ async function loadDebuggerExperience(force = false) {
   const lives = xpLiveKeep(body);
   body.innerHTML = xdDraw();
   body._xpSig = xdSig();
-  XD_VARIANTS.forEach((v) => {
-    const tree = $(`#xd-tree-${v.variant}`);
-    if (tree) tree._xpHtml = xpShows(xdTreeHtml(v));
-    if (tree) xdStageAgain(v);
-  });
-  all.forEach((run) => {
-    if (kept.views[run.id]) {
-      xpVersionSlides($(`#xp-version-view-${CSS.escape(run.id)}`), kept.views[run.id]);
-    }
-  });
   xpLivePut(body, lives);
   all.forEach((run) => {
     if (!xpLiveState(run.id).open) return;
@@ -24953,7 +20335,7 @@ async function xdClick(event) {
     return;
   }
   if (at("[data-xd-choose]")) {
-    const path = await xpChooseFolder("A folder for the three ways - a subfolder is made in it for each");
+    const path = await xpChooseFolder("A folder for the way - a subfolder is made in it");
     if (path) xdState.newFolder = path;
     await loadDebuggerExperience(true);
     return;
@@ -25088,7 +20470,7 @@ async function xdClick(event) {
         delete xdState.runVariant[runId];
       });
       const left = (said.not_removed || []).length + (said.left_alone || []).length;
-      toast(`Cleared all three ways: ${Number(said.files || 0)} file${said.files === 1 ? "" : "s"}, ${
+      toast(`Cleared the way: ${Number(said.files || 0)} file${said.files === 1 ? "" : "s"}, ${
         Number(said.folders || 0)} folder${said.folders === 1 ? "" : "s"} and ${
         Number(said.runs || 0)} run${said.runs === 1 ? "" : "s"}${left
         ? ` - ${left} could not be removed` : ""}.`);
@@ -25228,20 +20610,7 @@ async function xdClick(event) {
     await loadDebuggerExperience(true);
     return;
   }
-  // A way's own tree: a stage or a card opened under it, as in the
-  // Experience tab. (A link to the Experience tab's own tree leads nowhere
-  // here.)
-  const stageAt = at("[data-xp-stage]");
-  const cardAt = at("[data-xp-card]");
-  if (stageAt || cardAt) {
-    event.preventDefault();
-    const where = (stageAt || cardAt).dataset.xpWhere || "";
-    if (!where.startsWith("xd-") || !XP_VIEWS[where]) return;
-    if (stageAt) xpShowStage(stageAt.dataset.xpStage, where);
-    else xpShowCard(cardAt.dataset.xpCard, where);
-    $(XP_VIEWS[where].box)?.scrollIntoView({ block: "nearest" });
-    return;
-  }
+  // (A stage or a card of a way's own tree, opened under it, went with the tree, 2026-12-16: "thorough 可以都删掉".)
   await xpRunClick(event, XD_HOST);
 }
 
@@ -25277,15 +20646,11 @@ function wireDebuggerExperience() {
   });
 }
 
-if (DELEGATE_SOLO || new URLSearchParams(location.search).get("solo") === "report") {
-  // The box alone: its face, and nothing else of the page asked for.
-  loadDelegateIcon();
+if (new URLSearchParams(location.search).get("solo") === "report") {
+  // The report alone: nothing else of the page asked for.
 } else {
 refresh();
-wireAvatarEditor();
 applyDebuggerAvailability();
-// The avatar's face, for each "Delegate work".
-loadDelegateIcon().then(() => { if (typeof ovPlaceTodos === "function") ovPlaceTodos(); });
 wireDebuggerStates();
 loadDebuggerStates();
 wireFileActivity();
@@ -25361,22 +20726,14 @@ function pagePlaceWanted(wanted, askedAt = 0) {
 }
 
 /* Where the page opens. "#chatdebug" - or any tab's name after the # - opens
-   that tab, which is how the desktop's menu reaches one; an address naming a
-   conversation or a chat project opens the Chat tab on it. */
+   that tab, which is how the desktop's menu reaches one; an address naming the
+   chat, a conversation or a chat project opens the chat's own window - the Chat
+   tab is gone (the user, 2026-12-15: "就靠那个按钮就行了") - over the Overview. */
 (() => {
   const params = new URLSearchParams(location.search);
   const wanted = location.hash.replace(/^#/, "");
   // (Nothing is handed over from Explorer, an editor or the browser's menu any more, ?delegate_inbox -
   // the user, 2026-11-23: "Remove them all".)
-  // A piece of work handed over from outside the page: its plan, to check -
-  // or, from the avatar's menu, the box empty, to say what to hand over.
-  if (wanted.startsWith("delegate=")) {
-    const id = decodeURIComponent(wanted.slice("delegate=".length));
-    history.replaceState(null, "", location.pathname);
-    if (id === "new") openDelegateNew();
-    else openDelegateDraft(id);
-    return;
-  }
   if (pagePlaceWanted(wanted)) return;
   // An event of the report, linked from a notification (agent/reports.py _linked): the report, at that event.
   if (wanted.startsWith("report=")) {
@@ -25387,8 +20744,9 @@ function pagePlaceWanted(wanted, askedAt = 0) {
     return;
   }
   const tab = wanted && $(`#tabs button[data-tab="${CSS.escape(wanted)}"]`);
-  if (params.get("tab") === "chat" || params.has("conversation") || params.has("project")) {
-    $('#tabs button[data-tab="chat"]')?.click();
+  if (wanted === "chat" || params.get("tab") === "chat" || params.has("conversation") || params.has("project")) {
+    $('#tabs button[data-tab="overview"]')?.click();
+    api.post("/api/side/chat_pop", { show: true }).catch((err) => toast(err.message, "error"));
   } else if (MOVED_TABS[wanted] || wanted === "society") {
     // Once the whole script has run: the Society's state is made further down (societyState).
     setTimeout(() => { if (!openMovedTab(wanted)) tab?.click(); }, 0);
@@ -27209,119 +22567,6 @@ function accountSaidHtml(one, saved) {
       ? "Each use of its key waits for your click in the side panel. Paying is never done by the agent."
       : "Each sign-in, and each send, post, delete, invite or share there, waits for your click in the side panel. Paying is never done by the agent.")}</span>`;
 }
-/* THE SUBSCRIPTION'S ROOM (models/usage_budget.py; the user, 2026-11-22: "不要让用户自己选套餐，不是根据5h, weekly limit
-   dynamical adjust吗"): no plan to choose - each window's share used and when it resets, as Claude Code says it on
-   every call; what is kept for the user; the level now. */
-const USAGE_LEVEL_WORDS = { normal: "Normal", save: "Saving - optional background work waits",
-  pause: "Paused - background work waits", blocked: "At the limit - waiting for it to reset" };
-async function renderUsage() {
-  const body = $("#usage-body");
-  if (!body) return;
-  let said;
-  try { said = await api.get("/api/usage/budget"); } catch (err) { body.textContent = err.message; return; }
-  const windows = said.windows || {};
-  const bar = (key, label) => {
-    const one = windows[key];
-    const shown = one ? `${Math.round(one.share * 100)}%` : escapeHtml("not known yet");
-    const width = one ? Math.min(100, Math.round(one.share * 100)) : 0;
-    const resets = one && one.resets ? `${escapeHtml("resets")} ${escapeHtml(localStamp(one.resets))}` : "";
-    return `<div class="usage-row"><span>${escapeHtml(label)}</span><div class="usage-bar"><i style="width:${width}%"></i></div>
-      <span>${shown}</span><span class="muted">${resets}</span></div>`;
-  };
-  // SMART TOKEN PROTECTION, ON BY DEFAULT (the user, 2026-12-01): off - background work never saved nor paused for the
-  // room, only a real limit stops it; the share kept for you then has no use.
-  const protecting = said.protecting !== false;
-  body.innerHTML = `
-    <label class="usage-field"><input id="usage-protect" type="checkbox" ${protecting ? "checked" : ""}>
-      <span>${escapeHtml("Smart token protection")}</span></label>
-    <p class="panel-note">${escapeHtml(protecting
-      ? "On: background work saves and then waits as your plan's room runs short, keeping your share."
-      : "Off: background work goes on until a real limit is hit.")}</p>
-    <label class="usage-field"><span>${escapeHtml("Keep for yourself (%)")}</span>
-      <input id="usage-keep" type="number" min="0" max="90" step="5" value="${escapeHtml(String(said.keep_for_me))}"
-        ${protecting ? "" : "disabled"}></label>
-    ${bar("5h", "5-hour window")}${bar("7d", "Weekly window")}
-    <p class="panel-note">${escapeHtml(said.known ? "As Claude Code says it on each call."
-      : "Not known yet: Claude Code says it with the agent's next call through your subscription.")}
-      ${escapeHtml("Now")}: <b>${escapeHtml(USAGE_LEVEL_WORDS[said.level] || said.level)}</b></p>
-    <div id="usage-classes" class="usage-classes-box"></div>`;
-  const save = async () => {
-    try { await api.post("/api/usage/budget", { keep_for_me: Number($("#usage-keep").value) }); }
-    catch (err) { toast(err.message, "error"); }
-    renderUsage();
-  };
-  $("#usage-keep").addEventListener("change", save);
-  $("#usage-protect").addEventListener("change", async (event) => {
-    try { await api.post("/api/usage/budget", { protecting: Boolean(event.target.checked) }); }
-    catch (err) { toast(err.message, "error"); }
-    renderUsage();
-  });
-  renderUsageClasses();
-}
-
-/* WHERE THE TOKENS WENT, PER CLASS (common/modules.py by_class, /api/usage/classes; the user, 2026-11-22, the
-   redesign's section 39: "the usage panel shows calls / input / cache read / output / cost / tier per class" - "work
-   sessions ALSO per project"): each class of the new pipeline, then what is left of the old while it still spends -
-   its tiers in the subscription's room, its calls, what it read (the cache's reads among it), wrote and cost; Work
-   sessions per project, Play by cause. */
-const USAGE_TIER_WORDS = { foreground: "Foreground", important: "Important", background: "Background",
-  optional: "Optional" };
-const USAGE_SPANS = [[24, "the last day"], [168, "the last 7 days"], [720, "the last 30 days"]];
-const usageClasses = { hours: 168 };
-function usageTokens(value) {
-  const n = Number(value || 0);
-  const short = (x) => String(Number(x.toFixed(1)));
-  if (n >= 1e6) return `${short(n / 1e6)}M`;
-  if (n >= 1e3) return `${short(n / 1e3)}k`;
-  return String(Math.round(n));
-}
-function usageCost(value) {
-  const n = Number(value || 0);
-  return n >= 0.1 || n === 0 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
-}
-async function renderUsageClasses() {
-  const host = $("#usage-classes");
-  if (!host) return;
-  let said;
-  try { said = await api.get(`/api/usage/classes?hours=${usageClasses.hours}`); } catch (err) {
-    host.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
-    return;
-  }
-  const figures = (one) => `<td class="num">${escapeHtml(Number(one.calls || 0).toLocaleString())}</td>
-    <td class="num">${escapeHtml(usageTokens(one.input_tokens))}</td>
-    <td class="num">${escapeHtml(usageTokens(one.cached_tokens))}</td>
-    <td class="num">${escapeHtml(usageTokens(one.output_tokens))}</td>
-    <td class="num">${escapeHtml(usageCost(one.estimated_cost))}</td>`;
-  const rows = (said.classes || []).map((one) => {
-    const tiers = (one.tiers || []).map((tier) => escapeHtml(USAGE_TIER_WORDS[tier] || tier)).join(" · ");
-    const off = one.on === false ? ` <span class="badge warn">${escapeHtml("off")}</span>` : "";
-    const head = `<tr class="usage-class usage-kind-${escapeHtml(one.kind || "")}" data-usage-class="${escapeHtml(one.key)}">
-      <th scope="row">${escapeHtml(one.name)}${off}</th><td class="usage-tier">${tiers}</td>${figures(one)}</tr>`;
-    const parts = one.parts || [];
-    if (!parts.length) return head;
-    return head + `<tr class="usage-part-head"><td colspan="7">${escapeHtml(one.parts_by === "project"
-      ? "Per project" : one.parts_by === "feature" ? "By feature" : "By cause")}</td></tr>` + parts.map((part) => `<tr class="usage-part"
-      data-usage-part="${escapeHtml(part.key)}"><th scope="row">${escapeHtml(part.name)}</th><td></td>${
-      figures(part)}</tr>`).join("");
-  }).join("");
-  host.innerHTML = `<div class="usage-classes-head"><h4>${escapeHtml("Where the tokens went")}</h4>
-      <select id="usage-classes-span" aria-label="${escapeHtml("Over")}">${USAGE_SPANS.map(([hours, label]) =>
-        `<option value="${hours}"${hours === usageClasses.hours ? " selected" : ""}>${escapeHtml(label)}</option>`)
-        .join("")}</select></div>
-    <div class="usage-classes-wrap"><table class="usage-classes">
-      <thead><tr><th scope="col">${escapeHtml("What")}</th><th scope="col">${escapeHtml("Tier")}</th>
-        <th scope="col">${escapeHtml("Calls")}</th><th scope="col">${escapeHtml("Input")}</th>
-        <th scope="col">${escapeHtml("Cache read")}</th><th scope="col">${escapeHtml("Output")}</th>
-        <th scope="col">${escapeHtml("API-price equivalent")}</th></tr></thead>
-      <tbody>${rows}</tbody>
-      <tfoot><tr><th scope="row">${escapeHtml("All of it")}</th><td></td>${figures(said.total || {})}</tr></tfoot>
-    </table></div>
-    <p class="panel-note">${escapeHtml("Input is everything a call read, its cache reads among it; output is what it wrote. The API-price equivalent is each call at the list price of the model that answered - on a subscription it is not what you pay, only what the same calls would cost on the API. The tier is how a call waits when tokens run low. What you ran of one with a button is counted in it.")}</p>`;
-  $("#usage-classes-span").addEventListener("change", (event) => {
-    usageClasses.hours = Number(event.target.value) || 168;
-    renderUsageClasses();
-  });
-}
 async function renderAccounts() {
   const list = $("#accounts-list"), add = $("#accounts-add");
   if (!list || !add) return;
@@ -27340,7 +22585,8 @@ async function renderAccounts() {
         <button type="button" class="small secondary" data-account-delete="${escapeHtml(one.id)}">${escapeHtml("Take off")}</button></div>
       ${one.kind === "chrome_web_store" || one.kind === "firefox_addons" ? accountPublisherHtml(one) : ""}
     </div>`).join("") : `<p class="muted">${escapeHtml("No accounts yet.")}</p>`;
-  list.insertAdjacentHTML("beforeend", await accountsRulesHtml());
+  // THE COMMANDS ALWAYS ALLOWED NOT SHOWN (the user, 2026-12-22: "这些不用显示"): kept and used as before (local_commands.py,
+  // chat_commands.py), only not listed here.
   // THE APP'S OWN GOOGLE CLIENT (common/google_client.py; the user, 2026-11-29: "不是就登陆我的google 账号就好了吗"): then a
   // Chrome Web Store account is only signing in - the boxes for one's own OAuth client hidden.
   add.dataset.googleClient = said.google_client ? "1" : "";
@@ -27436,38 +22682,7 @@ document.addEventListener("click", async (event) => {
     try { await api.post("/api/accounts/delete", { id: gone.dataset.accountDelete }); } catch (err) { /* said below */ }
     renderAccounts();
   }
-  // A COMMAND ALWAYS ALLOWED, TAKEN AWAY (common/local_commands.py): asked by its click again from now on.
-  const rule = event.target.closest && event.target.closest("[data-command-rule]");
-  if (rule) {
-    try { await api.post("/api/command-rules/remove", { n: Number(rule.dataset.commandRule), chat: rule.dataset.commandRuleChat === "1" }); }
-    catch (err) { toast(err.message, "error"); }
-    renderAccounts();
-  }
 });
-/* THE COMMANDS YOU ALWAYS ALLOW (common/local_commands.py; the user, 2026-11-29: "允许用户把这个命令添加进permanent allow
-   之类的（和claude 自己的manage机制比较类似）"): each exact command and the folder it runs in, as you as you allowed it on its
-   card - each taken away here. */
-async function accountsRulesHtml() {
-  let said;
-  try { said = await api.get("/api/command-rules"); } catch (_err) { return ""; }
-  const rows = (said.rules || []).map((one) => `<div class="accounts-row">
-      <div class="accounts-what"><code>${escapeHtml(one.command)}</code>
-        <span class="muted">${escapeHtml(one.folder)}${one.why ? ` · ${escapeHtml(one.why)}` : ""}</span></div>
-      <div class="accounts-set"><button type="button" class="small secondary" data-command-rule="${escapeHtml(String(one.n))}">${escapeHtml("Take away")}</button></div>
-    </div>`).join("");
-  // THE CHAT'S, TICKED ON THEIR CARDS (agent/chat_commands.py; the user, 2026-12-12): run in the background without a card
-  const chat = (said.chat || []).map((one) => `<div class="accounts-row">
-      <div class="accounts-what"><code>${escapeHtml(one.command)}</code>
-        <span class="muted">${escapeHtml(one.folder)}${one.shell ? ` · ${escapeHtml(one.shell)}` : ""}${one.why ? ` · ${escapeHtml(one.why)}` : ""}</span></div>
-      <div class="accounts-set"><button type="button" class="small secondary" data-command-rule="${escapeHtml(String(one.n))}" data-command-rule-chat="1">${escapeHtml("Take away")}</button></div>
-    </div>`).join("");
-  return `<h4>${escapeHtml("Commands you always allow")}</h4>
-    <p class="muted">${escapeHtml("Run as you, with your own sign-ins on this computer, without asking - each exact command in its folder. Anything else is asked on a card.")}</p>
-    ${rows || `<p class="muted">${escapeHtml("None - each is asked on its card.")}</p>`}
-    ${chat ? `<h4>${escapeHtml("Chat commands you always allow")}</h4>
-    <p class="muted">${escapeHtml("Run by the chat in the background without a card - each exact command in its folder, as ticked on its card.")}</p>
-    ${chat}` : ""}`;
-}
 document.addEventListener("change", async (event) => {
   const box = event.target.closest && event.target.closest("[data-account-action]");
   if (!box) return;

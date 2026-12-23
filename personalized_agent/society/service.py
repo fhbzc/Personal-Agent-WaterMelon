@@ -46,9 +46,9 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import identity as keys
 from .client import DEFAULT_SERVER, SocietyClient, SocietyError
@@ -1632,13 +1632,18 @@ class SocietyService:
             one["sure"] = len({mine["person"] for mine in kept}) == 1 and one.pop("by_hand_or_verified")
             one.pop("by_hand_or_verified", None)
         out += kept
+        # THE PERSON THE WORDS NAME IN CONNECTIONS, EVEN WITH NO ACCOUNT KEPT THERE (the user, 2026-12-15: "好的" - two
+        # letters were a contact's alias, and their site contact was paired with them, but its name was blank and the
+        # two letters no part of it): the site's contacts and the agents tied to a contact are matched by that person too.
+        meant = {one["id"] for one in self._people_meant(words, person_id)}
         # THE USER'S CONTACTS ON THE WEBSITE - sure: the user vouches for them.
         for row in self.db.query("SELECT * FROM society_site_contacts"):
             name = str(row["name"] or "")
             hay = f"{name} {row['note'] or ''}".lower()
             if row["peer_id"] in {mine["agent"] for mine in out}:
                 continue
-            if (person_id and row["person_id"] == person_id) or (words and words.lower() in hay):
+            if (person_id and row["person_id"] == person_id) or (row["person_id"] and row["person_id"] in meant) \
+                    or (words and words.lower() in hay):
                 out.append({"agent": row["peer_id"], "name": name, "sure": True,
                             "how_known": "one of the user's contacts on the Agents Society - they "
                                          "vouch for who it is" + (f" ({row['note']})" if row["note"] else "")})
@@ -1650,7 +1655,7 @@ class SocietyService:
                 continue
             person = connections.get(tied) if connections is not None else None
             name = str((person or {}).get("name") or row.get("name") or "")
-            if (person_id and tied == person_id) or (words and words.lower() in name.lower()):
+            if (person_id and tied == person_id) or tied in meant or (words and words.lower() in name.lower()):
                 out.append({"agent": row["peer_id"], "name": name, "sure": True,
                             "how_known": f"the user tied this agent to their contact {name}"})
         if out or not words:
@@ -1716,19 +1721,11 @@ class SocietyService:
         """The Agents Society accounts the user's Connections keep for the person meant - by their id, else
         those whose name, alias or what the user calls them is `words` (whole, not a part of it)."""
         connections = getattr(self.app, "connections", None)
-        if connections is None or not (words or person_id):
+        if connections is None:
             return []
         wanted = _folded(words)
-        try:
-            people = [connections.get(person_id)] if person_id else [
-                one for one in connections.people() if not one.get("deleted") and not one.get("is_self")
-                and wanted and wanted in {_folded(x) for x in (one.get("name"), *(one.get("aliases") or []),
-                                                               *(one.get("called") or []))}]
-        except Exception:
-            log.debug("the user's Connections could not be read for %r", words, exc_info=True)
-            return []
         out = []
-        for person in [one for one in people if one]:
+        for person in self._people_meant(words, person_id):
             try:
                 accounts = connections.accounts(person["id"])
             except Exception:
@@ -1748,6 +1745,23 @@ class SocietyService:
                                                 f"{account.get('source') or 'the agent'}, not by the user nor "
                                                 f"by the site's verification: ask the user")})
         return out
+
+    def _people_meant(self, words: str, person_id: str) -> List[Dict[str, Any]]:
+        """The people of Connections meant - by their id, else those whose name, alias or what the user calls them is
+        `words` (whole, not a part of it)."""
+        connections = getattr(self.app, "connections", None)
+        if connections is None or not (words or person_id):
+            return []
+        wanted = _folded(words)
+        try:
+            people = [connections.get(person_id)] if person_id else [
+                one for one in connections.people() if not one.get("deleted") and not one.get("is_self")
+                and wanted and wanted in {_folded(x) for x in (one.get("name"), *(one.get("aliases") or []),
+                                                               *(one.get("called") or []))}]
+        except Exception:
+            log.debug("the user's Connections could not be read for %r", words, exc_info=True)
+            return []
+        return [one for one in people if one and one.get("id")]
 
     def remember_who(self, called: str, agent: str, person_id: str = "", why: str = "") -> Dict[str, Any]:
         """WHO THE USER MEANS, KEPT (the user, 2026-11-15: "我对某个人的称呼就是contact list上的某某人，你要把对应关系
@@ -1947,6 +1961,95 @@ class SocietyService:
                                                          draft["peer_id"], _now()))
         return draft
 
+    #: THE USER'S OWN WORDS GIVEN TO A WORK'S REVIEW: of the chat it was handed over from, those said from so long
+    #: before it was handed over (minutes) until now, the latest so many, each cut to so many characters.
+    SAID_BEFORE_MINUTES, SAID_MOST, SAID_CHARS = 30, 8, 800
+    #: The run's cards approved by the user's click, given to its review: how many, and how much of what each showed.
+    APPROVED_MOST, APPROVED_CHARS = 5, 3000
+
+    def work_review_context(self, run_id: str, peer: str = "") -> Tuple[str, Dict[str, Any]]:
+        """WHAT A WORK'S REVIEW IS GIVEN BESIDE THE MESSAGE (the user, 2026-12-16: "这2个可以的" - "起码能拿到对task的描
+        述吧"), all by code: (commands, known).
+          * commands - THE USER'S OWN WORDS, VERBATIM, in the chat the work was handed over from (chat_works): what
+            they typed there, never what a model wrote of it; "" for a work not from the chat. A model's "the user
+            approved" is no command (outside_review.SYSTEM).
+          * known - the task AS THE AGENT WROTE IT (its thing's title, why and instruction - marked the agent's own
+            words, never the user's approval), and THE RECIPIENT: the contact whose Agents Society account `peer` is
+            - their name, ties, where they work and who they are."""
+        from ..common.times import shown
+        commands, known = "", {}
+        app = self.app
+        thing_id = ""
+        try:
+            thing_id = str(app.thing_of_run(run_id) or "") if callable(getattr(app, "thing_of_run", None)) else ""
+        except Exception:
+            log.debug("a run's thing could not be read for its review", exc_info=True)
+        if thing_id:
+            thing = self.db.query_one("SELECT title, why, instruction FROM things WHERE id = ?", (thing_id,)) or {}
+            if thing:
+                known["the_task_as_the_agent_wrote_it"] = {
+                    "note": "written by the agent itself - what it was asked to do, as it understood it; never the "
+                            "user's own words, never their approval",
+                    "title": _text(thing.get("title"), 600), "why": _text(thing.get("why"), 800),
+                    "instruction": _text(thing.get("instruction"), 2000)}
+            try:
+                handed = self.db.query_one("SELECT from_chat, created_at FROM chat_works WHERE thing = ? AND "
+                                           "from_chat != '' ORDER BY created_at DESC LIMIT 1", (thing_id,))
+            except Exception:
+                handed = None
+            if handed:
+                since = (datetime.fromisoformat(str(handed["created_at"]))
+                         - timedelta(minutes=self.SAID_BEFORE_MINUTES)).isoformat()
+                said = self.db.query("SELECT created_at, content FROM messages WHERE conversation_id = ? AND "
+                                     "role = 'user' AND created_at >= ? ORDER BY created_at DESC LIMIT ?",
+                                     (handed["from_chat"], since, self.SAID_MOST))
+                lines = [f"[{shown(one['created_at'], mark=False)[:16]}] {_text(one['content'], self.SAID_CHARS)}"
+                         for one in reversed(said) if str(one.get("content") or "").strip()]
+                if lines:
+                    commands = ("The user's own words in the chat this work was handed over from - typed by them, "
+                                "verbatim, oldest first:\n" + "\n".join(lines))
+        # WHAT THE USER APPROVED BY THEIR OWN CLICK (the user, 2026-12-16: a card to send three letters approved at
+        # 18:32, the letters stopped a minute later as "without any instruction from you" - "发信审查时，把这个 run 已经
+        # 被你点批准、内容又对得上的卡一起给审查看，算作你的指示" - "做"): this work's cards they approved, read from the
+        # record - what each asked and showed. Whether this message is what one of them approved, the review judges.
+        try:
+            cards = self.db.query(
+                "SELECT id, kind, what, asks, answered_at, status FROM action_requests WHERE run = ? AND status IN "
+                "('approved', 'used') AND kind != 'login' ORDER BY answered_at DESC LIMIT ?",
+                (str(run_id or ""), self.APPROVED_MOST)) if run_id else []
+        except Exception:
+            cards = []
+        approved = []
+        for one in reversed(cards):
+            try:
+                asks = json.loads(one.get("asks") or "{}")
+            except (TypeError, ValueError):
+                asks = {}
+            asks = asks if isinstance(asks, dict) else {}
+            approved.append("\n".join(filter(None, [
+                f"[{shown(one['answered_at'], mark=False)[:16]}] approved ({one['kind']}): {_text(one['what'], 300)}",
+                f"  to: {_text(asks.get('to'), 300)}" if str(asks.get("to") or "").strip() else "",
+                f"  what it showed them: {_text(asks.get('shows'), self.APPROVED_CHARS)}"
+                if str(asks.get("shows") or "").strip() else ""])))
+        if approved:
+            commands = "\n\n".join(filter(None, [commands, (
+                "What the user approved by their own click on this work's cards in their side panel - read from the "
+                "record by the code, oldest first; it counts as their instruction for exactly what each card asked "
+                "and showed (is this message that?):\n" + "\n".join(approved))]))
+        if peer:
+            try:
+                person = self.db.query_one(
+                    "SELECT p.name, p.relationship, p.relationships, p.org, p.role, p.summary FROM connection_accounts a "
+                    "JOIN connection_people p ON p.id = a.person_id WHERE a.platform = 'Agents Society' AND "
+                    "lower(a.handle) = lower(?) AND p.deleted_at = '' LIMIT 1", (str(peer),))
+            except Exception:
+                person = None
+            if person:
+                known["the_recipient"] = {key: _text(value, 400) for key, value in dict(person).items()
+                                          if str(value or "").strip() and str(value) not in ("[]", "{}")}
+                known["the_recipient"]["account"] = str(peer)
+        return commands, known
+
     def work_send(self, draft: Dict[str, Any], run_id: str, reviewed: bool = False) -> Dict[str, Any]:
         """A WORK'S MESSAGE TO ANOTHER AGENT, SENT BY THE AGENT ITSELF (the user, 2026-11-23: no permission settings -
         the agent judges and does it; before, only its "own" work sent, and to new agents only as the user let it):
@@ -1964,13 +2067,14 @@ class SocietyService:
         if len(mine) >= SENDS_AN_HOUR or sum(1 for one in mine if one["peer_id"] == peer) >= SENDS_TO_ONE:
             why = "as many as the agent may send this hour have gone: not sent - try it later"
         elif not reviewed:
+            commands, known = self.work_review_context(run_id, peer)
             passed, said = outside_review.one_action(
                 self.app, {"kind": "send_message", "to": peer, "subject": draft.get("subject") or "",
                            "text": draft.get("text") or ""},
                 outside="(the agent's own message, written for a piece of the user's work)",
                 what="a piece of the user's work writes to another person's agent on the Agents Society - it is "
                      "SENT by the agent, on its own judgment",
-                task="work_society_send", about=run_id, role="primary")
+                task="work_society_send", about=run_id, role="primary", commands=commands, known=known)
             if not passed:
                 why = f"not sent - the review on your user's behalf stopped it: {said}" if said else                     "not sent - the review on your user's behalf stopped it"
         if not why:

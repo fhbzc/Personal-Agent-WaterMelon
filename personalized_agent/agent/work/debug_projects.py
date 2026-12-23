@@ -1,32 +1,26 @@
-"""THE EXPERIENCE DEBUGGER: the same piece of work done three ways, side by
-side, to see what each part of the system is worth.
+"""THE EXPERIENCE DEBUGGER: a piece of work done by one model on its own, apart from the user's work, to see what it
+makes of it.
 
 A debugger project is made by hand - never one of the projects the user is
 working on, and never shown in Experience. It has a name, the user's
 description, ONE INITIAL INSTRUCTION, and one folder the user chose. In that
-folder three subfolders are made, one per way, and each way works in its own
-and nowhere else:
+folder its way's subfolder is made, and it works in its own and nowhere else:
 
   A - ONE MODEL ON ITS OWN: the instruction (and the
                     description) given once, the same tools the work agent
-                    has to read, run code, search the web and write - and no
-                    contract, no cards, no stages, no reviewer. It works
+                    has to read, run code, search the web and write. It works
                     until it says it is done.
-  B - BUILDER AND REVIEWER, the contract and the rounds as the
-                    whole system has them, but the reviewer gets NOTHING of
-                    the user's experience: no past stages, no natures, no
-                    patterns or principles, no search of them.
-  C - THE WHOLE SYSTEM, its reviewer READING the user's real
-                    experience as it does for their own work.
 
-All three start from the same words, so the comparison is fair. Each way is
-started on its own, and once started they may run side by side - with each
-other, and beside a run of the user's own work. By default nothing limits
-them: no minutes, tokens or model calls (any may be set).
+(B - a builder and a reviewer without the user's experience - and C - the whole thorough system - went with the
+thorough way, 2026-12-16: "thorough 可以都删掉". Their folders, in projects made before, stay sealed from A and are
+cleared with the project; their runs' records are removed with it.)
+
+A way runs beside a run of the user's own work. By default nothing limits
+it: no minutes, tokens or model calls (any may be set).
 
 TRIES. The same instruction may be tried again and again, each try in a
 subfolder of its own - `try_1`, `try_2`, ... of the folder the user chose,
-each with its three ways inside - and EACH TRY IS BLIND TO EVERY OTHER: a
+each with its way inside - and EACH TRY IS BLIND TO EVERY OTHER: a
 way of one may not read any other try's folder or anything under it, nor
 what Claude Code or Codex sessions started anywhere in those kept of
 themselves (`~/.claude/projects/<the folder>`, `~/.codex/sessions`), so a
@@ -40,13 +34,12 @@ records follow them.
 
 KEPT APART. Each way is a unit of its own ("<project>:<way>"), its tree in
 its own "work:" scope, its runs its own rows: nothing it writes reaches the
-user's learned experience, and nothing of the user's is looked up for it
-except what the full way's reviewer reads. Each way's folder is SEALED from
-the other two - it can neither write nor even read what they made (see
+user's learned experience. Each way's folder is SEALED from the others
+a project made before has - it can neither write nor even read what they made (see
 WorkspacePolicy.sealed_paths). Removing a project removes its records here,
 never a file. CLEARING A WAY is the other way round: everything that way
 wrote - inside its own folder and nowhere else - is deleted, with its runs,
-and the other two ways and the project stay; it starts again from nothing.
+and the project stays; it starts again from nothing.
 """
 
 from __future__ import annotations
@@ -65,25 +58,31 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import as_of
-from .runner import FULL, NO_CONTEXT, SINGLE, TOTAL_TOKENS, work_scope
+from .runner import SINGLE, TOTAL_TOKENS, work_scope
 
 log = logging.getLogger(__name__)
 
-#: The three ways, in the order they are shown.
-VARIANTS = (SINGLE, NO_CONTEXT, FULL)
+#: The way, as it is shown.
+VARIANTS = (SINGLE,)
+#: THE WAYS THAT WENT WITH THE THOROUGH WAY (2026-12-16: "thorough 可以都删掉"): B, a builder and a reviewer without
+#: the user's experience, and C, the whole system. Projects made before have their folders and their runs' records:
+#: still sealed from A, still removed and cleared with the project - never started or shown.
+GONE_WAYS = ("noctx", "full")
+#: Every way a project's folder may hold.
+FOLDER_WAYS = VARIANTS + GONE_WAYS
 
 #: EACH WAY'S SUBFOLDER of the project's folder - NAMED FOR NOTHING. Every
 #: call tells a way where it may write, and a folder called "3_full" or
 #: "1_single_model" told the model which way it was, and that it was being
 #: compared: what the three are run to measure, changed by being measured.
 #: Which letter is which way is said only on the page.
-VARIANT_FOLDERS = {SINGLE: "A", NO_CONTEXT: "B", FULL: "C"}
+VARIANT_FOLDERS = {SINGLE: "A", "noctx": "B", "full": "C"}
 
 #: The names the subfolders were first made with: a project made then keeps
 #: working in them (its runs' records name them), and only its new ones are
 #: made under the letters.
-OLD_VARIANT_FOLDERS = {SINGLE: "1_single_model", NO_CONTEXT: "2_no_context",
-                       FULL: "3_full"}
+OLD_VARIANT_FOLDERS = {SINGLE: "1_single_model", "noctx": "2_no_context",
+                       "full": "3_full"}
 
 
 def variant_folder(folder: Any, variant: str) -> Path:
@@ -95,14 +94,11 @@ def variant_folder(folder: Any, variant: str) -> Path:
     return old if old.is_dir() and not new.exists() else new
 
 #: What each way is called on the page.
-VARIANT_LABELS = {SINGLE: "Single model", NO_CONTEXT: "Builder + reviewer, no context",
-                  FULL: "Full"}
+VARIANT_LABELS = {SINGLE: "Single model"}
 
 #: What each way is, in a line.
 VARIANT_ABOUT = {
     SINGLE: "one model with the same tools - no contract, no stages, no reviewer",
-    NO_CONTEXT: "contract and rounds, but the reviewer gets none of your experience",
-    FULL: "the whole system, its reviewer reading your experience",
 }
 
 #: A debugger project's id begins so - and a unit of one of its ways is
@@ -174,7 +170,7 @@ def _tries_going_away(folder: Any) -> List[Path]:
 def _legacy_ways(folder: Any) -> List[Path]:
     """A project's ways from before tries, still in its folder itself."""
     folder = Path(folder)
-    return [one for variant in VARIANTS
+    return [one for variant in FOLDER_WAYS
             for one in (folder / VARIANT_FOLDERS[variant], folder / OLD_VARIANT_FOLDERS[variant])
             if one.is_dir() and not _is_link(str(one))]
 
@@ -290,7 +286,7 @@ def parse_unit(unit_id: str) -> Optional[Tuple[str, str]]:
     if not text.startswith(PREFIX) or ":" not in text:
         return None
     project, variant = text.rsplit(":", 1)
-    return (project, variant) if variant in VARIANTS else None
+    return (project, variant) if variant in FOLDER_WAYS else None
 
 
 def is_debug_unit(unit_id: str) -> bool:
@@ -524,7 +520,7 @@ class DebugProjects:
     def _units_of(self, row: Dict[str, Any]) -> List[str]:
         """Every unit of every try of a project."""
         return [unit_id_of(ref_of(row["id"], n), variant)
-                for n in tries_of(row["folder"]) for variant in VARIANTS]
+                for n in tries_of(row["folder"]) for variant in FOLDER_WAYS]
 
     def sealed_for(self, row: Dict[str, Any], try_n: int, variant: str) -> List[str]:
         """WHAT ONE WAY OF ONE TRY MAY NOT READ, beyond what no run may: the
@@ -542,7 +538,9 @@ class DebugProjects:
         never as files."""
         folder = Path(row["folder"])
         own = way_folder(folder, try_n, variant)
-        sealed = [way_folder(folder, try_n, other) for other in VARIANTS if other != variant]
+        # A gone way's folder sealed only where a project made before has it (GONE_WAYS).
+        sealed = [way_folder(folder, try_n, other) for other in FOLDER_WAYS if other != variant
+                  and (other in VARIANTS or way_folder(folder, try_n, other).exists())]
         others = [try_folder(folder, n) for n in tries_of(folder) if n != try_n]
         if try_n != 1:
             others += _legacy_ways(folder)
@@ -591,7 +589,7 @@ class DebugProjects:
         legacy = _legacy_ways(folder)
         if not legacy:
             return
-        units = [unit_id_of(row["id"], variant) for variant in VARIANTS]
+        units = [unit_id_of(row["id"], variant) for variant in FOLDER_WAYS]
         if any(run.alive() and run.unit.get("id") in units
                for run in list(self.work._running.values())):
             return
@@ -909,11 +907,11 @@ class DebugProjects:
         tries = tries_of(folder)
         if try_n not in tries:
             return {"error": "no such try"}
-        self._unwait([unit_id_of(ref_of(row["id"], try_n), variant) for variant in VARIANTS])
+        self._unwait([unit_id_of(ref_of(row["id"], try_n), variant) for variant in FOLDER_WAYS])
         if len(tries) == 1:
             return {"error": "it is the only try - Clear all empties it instead"}
         ref = ref_of(row["id"], try_n)
-        units = [unit_id_of(ref, variant) for variant in VARIANTS]
+        units = [unit_id_of(ref, variant) for variant in FOLDER_WAYS]
         if any(run.alive() and run.unit.get("id") in units
                for run in list(self.work._running.values())):
             return {"error": "a way of this try is going: stop it first"}
@@ -942,7 +940,7 @@ class DebugProjects:
                                                       "why": str(exc)[:300]})
                 try:
                     from ...runtime.isolation import forget_grants
-                    for one in [here] + [way_folder(folder, try_n, v) for v in VARIANTS]:
+                    for one in [here] + [way_folder(folder, try_n, v) for v in FOLDER_WAYS]:
                         forget_grants(one)
                 except Exception:        # pragma: no cover - granted again if asked
                     log.debug("could not forget a removed try's grants", exc_info=True)
@@ -1006,7 +1004,7 @@ class DebugProjects:
         row = self._row(project_id)
         if row is None:
             return {"error": "no such project"}
-        if variant not in VARIANTS:
+        if variant not in FOLDER_WAYS:
             return {"error": f"no such way: {variant}"}
         try_n = split_ref(project_id)[1]
         unit_id = unit_id_of(ref_of(row["id"], try_n), variant)
@@ -1077,7 +1075,7 @@ class DebugProjects:
         # copied again at its new start (as_of.py).
         ref = ref_of(row["id"], try_n)
         if not self.db.query_one("SELECT id FROM work_runs WHERE unit_id IN (?, ?, ?)",
-                                 tuple(unit_id_of(ref, one) for one in VARIANTS)):
+                                 tuple(unit_id_of(ref, one) for one in FOLDER_WAYS)):
             as_of.forget(self.db, [ref])
         return {"cleared": unit_id, "variant": variant, "folder": str(way),
                 "emptied": emptied, **counts,
@@ -1094,8 +1092,8 @@ class DebugProjects:
         if row is None:
             return {"error": "no such project"}
         ref = ref_of(row["id"], split_ref(project_id)[1])
-        self._unwait([unit_id_of(ref, variant) for variant in VARIANTS])
-        going = [variant for variant in VARIANTS
+        self._unwait([unit_id_of(ref, variant) for variant in FOLDER_WAYS])
+        going = [variant for variant in FOLDER_WAYS
                  if any(run.alive() and run.unit.get("id") == unit_id_of(ref, variant)
                         for run in list(self.work._running.values()))]
         if going:
@@ -1103,7 +1101,7 @@ class DebugProjects:
                                                             for one in going)
                              + "): stop it first"}
         with _CLEARING:
-            ways = {variant: self._clear(ref, variant) for variant in VARIANTS}
+            ways = {variant: self._clear(ref, variant) for variant in FOLDER_WAYS}
         failed = {variant: said["error"] for variant, said in ways.items()
                   if said.get("error")}
         if failed:

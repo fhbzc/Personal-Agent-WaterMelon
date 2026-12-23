@@ -39,24 +39,19 @@ SAMPLED = [
     ("POST", "/api/settings"),
     ("GET", "/api/conversations"),
     ("POST", "/api/chat"),
-    ("GET", "/api/lessons"),
-    ("GET", "/api/experience"),
-    ("POST", "/api/experience/learn"),
+    ("GET", "/api/lessons/cards"),
+    # (GET /api/experience went with the old Work page, 2026-12-15: "你检查一下能不能删" - its patterns stand for it.)
+    ("GET", "/api/experience/patterns"),
     ("GET", "/api/tasks"),
     ("POST", "/api/tasks"),
     ("GET", "/api/work/folders"),
     ("POST", "/api/work/folders"),
     ("POST", "/api/work/start"),
-    ("GET", "/api/work/presentation"),
     ("GET", "/api/models"),
     ("GET", "/api/notifications"),
-    ("GET", "/api/protocol/applications"),
-    # It signs whatever it is given with the agent's own key: not open.
-    ("POST", "/api/protocol/sign"),
+    # (/api/protocol/* went with the application protocol, the user 2026-12-16: "删掉吧".)
     ("GET", "/api/lessons/package"),
     ("POST", "/api/lessons/load"),
-    ("POST", "/api/protocol/permissions"),
-    ("POST", "/api/protocol/revoke"),
     ("GET", "/api/debugger/experience/projects"),
     ("POST", "/api/debugger/experience/projects"),
     ("GET", "/api/state_heartbeat"),
@@ -140,7 +135,7 @@ class ApiAccessTests(unittest.TestCase):
 
     def test_with_the_key_it_answers(self) -> None:
         for path in ("/api/status", "/api/settings", "/api/conversations",
-                     "/api/lessons", "/api/experience", "/api/notifications"):
+                     "/api/lessons/cards", "/api/experience/patterns", "/api/notifications"):
             with self.subTest(path=path):
                 status, _h, body = self.ask("GET", path, self.keyed_headers())
                 self.assertEqual(status, 200, body[:300])
@@ -239,9 +234,7 @@ class ApiAccessTests(unittest.TestCase):
             **cookie, "Sec-Fetch-Site": "same-origin", "Origin": own},
             body={"values": {"font_size": 21}})[0], 200)
         self.assertEqual(self.app.config.get("font_size"), 21)
-        # The run's deck, in a frame of this page: a frame sends no header.
-        self.assertNotEqual(self.ask("GET", "/api/work/presentation?run=none", {
-            **cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "iframe"})[0], 401)
+        # (The run's deck, in a frame of this page, went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
         # A browser sends the cookie to this port from a page on any port of
         # 127.0.0.1 - an agent's own server, say - and says so.
         other = f"http://127.0.0.1:{self.port + 1}"
@@ -353,40 +346,19 @@ class ApiAccessTests(unittest.TestCase):
                           "Sec-Fetch-Site": "same-origin"}
                 self.assertEqual(self.ask("GET", "/api/status", cookie)[0], 200)
 
-    # -- the external protocol keeps working, and no more ---------------------
-    def test_registering_without_the_key_is_for_pushing_events_only(self) -> None:
-        # A program, not a page: no Origin, and no key.
-        program = {}
-        first = {"application_id": "editor-plugin-1", "public_key": "AAAA",
-                 "permissions": ["ingest_events"]}
-        self.assertEqual(self.ask("POST", "/api/protocol/register", program,
-                                  body=first)[0], 200)
-        # Saying again what it already is: a reconnect.
-        self.assertEqual(self.ask("POST", "/api/protocol/register", program,
-                                  body=first)[0], 200)
-        # More than pushing events, or someone else's name: refused.
-        self.assertEqual(self.ask("POST", "/api/protocol/register", program, body={
-            **first, "application_id": "other", "permissions": ["write"]})[0], 403)
-        self.assertEqual(self.ask("POST", "/api/protocol/register", program, body={
-            **first, "public_key": "BBBB"})[0], 403)
-        # Nor may it undo the user's revoking it.
-        self.app.app_registry.revoke("editor-plugin-1")
-        self.assertEqual(self.ask("POST", "/api/protocol/register", program,
-                                  body=first)[0], 403)
-        # Its events still need its own session.
-        self.assertEqual(self.ask("POST", "/api/listener/ingest",
-                                  body={"event_type": "integration.x", "data": {}})[0], 401)
-        # A browser add-on's origin is another origin like any other.
-        self.assertEqual(self.ask("POST", "/api/protocol/register",
-                                  {"Origin": "moz-extension://abcdef"},
-                                  body={**first, "application_id": "y"})[0], 403)
-        # The page, with the key, may.
-        self.assertEqual(self.ask("POST", "/api/protocol/register", self.keyed_headers(),
-                                  body={**first, "permissions": ["write"]})[0], 200)
-        # And a site may not register anything at all.
-        self.assertEqual(self.ask("POST", "/api/protocol/register",
-                                  {"Origin": "http://evil.example"},
-                                  body={**first, "application_id": "x"})[0], 403)
+    # -- nothing answers without the key now ----------------------------------
+    def test_the_old_protocol_routes_need_the_key_and_are_gone(self) -> None:
+        # The application protocol went (the user, 2026-12-16: "删掉吧"): its routes, open
+        # before, are refused without the key like any other, and with it are not there.
+        for method, path in (("GET", "/api/protocol/identity"),
+                             ("POST", "/api/protocol/register"),
+                             ("POST", "/api/protocol/challenge"),
+                             ("POST", "/api/protocol/authenticate"),
+                             ("POST", "/api/listener/ingest")):
+            with self.subTest(route=f"{method} {path}"):
+                body = {} if method == "POST" else None
+                self.assertEqual(self.ask(method, path, body=body)[0], 401)
+                self.assertEqual(self.ask(method, path, self.keyed_headers(), body=body)[0], 404)
 
     # -- an agent cannot reach it ----------------------------------------------
     def test_an_agents_web_reader_is_refused(self) -> None:

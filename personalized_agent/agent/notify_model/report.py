@@ -9,7 +9,10 @@ everything since the last issue:
     for_you         what the notification model kept for the report - its words, each with its project
     waits           what waits for the user: approvals and questions held, sign-ins and the like waiting for their
                     click, work that needs them, the offline-done asks not answered yet
-    done            what the agent did: its work's reports, and every thing it did on its own (agent/reports.py did)
+    asked           a work the user gave - in the chat, or a routine of theirs - one line each (the user, 2026-12-14)
+    done            what the agent did of itself: its own work's reports, and what it did on its own (agent/reports.py
+                    did) - its own bookkeeping in no report (service.py INTERNAL_KINDS)
+    system          a reader of the browser extension that stopped reading; an account kept, taken off or used
     told            what was told since the last issue, card by card
     unconfirmed     the projects' to-dos left unconfirmed - never told again
     not_told        what was not told, and why: decided not to, found no longer needed right before sending, a
@@ -33,7 +36,10 @@ log = logging.getLogger(__name__)
 
 #: "Recommended for you": what the web had for what the user was doing, found once they had moved on from it
 #: (heartbeat/judgment/look.py `keep_for_report`; the user, 2026-12-03).
-SECTIONS = (("for_you", "For you to know"), ("recommended", "Recommended for you"), ("waits", "Waiting for you"), ("done", "Done by your agent"),
+#: "What you asked for" and "System and accounts" (the user, 2026-12-14: "单独开一栏"; "合成一栏'系统与账户'" - "可以的"):
+#: out of "Done by your agent", which is what it did of itself alone.
+SECTIONS = (("for_you", "For you to know"), ("recommended", "Recommended for you"), ("waits", "Waiting for you"),
+            ("asked", "What you asked for"), ("done", "Done by your agent"), ("system", "System and accounts"),
             ("told", "Told you since the last report"), ("unconfirmed", "Unconfirmed"),
             ("not_told", "Not told, and why"))
 #: Of each section, at most.
@@ -113,6 +119,8 @@ ul.items li:first-child { border-top: 0; padding-top: 0; }
 .chip { background: var(--chip); color: var(--accent); border-radius: 6px; padding: 0 7px; font-size: 12px; }
 .at { color: var(--muted); font-size: 12px; margin-left: auto; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+.text ul.said { margin: 4px 0 0; padding-left: 18px; white-space: normal; display: grid; gap: 2px; }
+.text code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .where { font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--muted); margin-top: 4px;
   overflow-wrap: anywhere; }
 .why { color: var(--muted); font-size: 13px; margin-top: 4px; }
@@ -134,6 +142,36 @@ aside.issues .sub { color: var(--muted); font-size: 12px; }
 """
 
 
+def _said_html(text: Any) -> str:
+    """WHAT AN ITEM SAYS, ITS MARKDOWN DRAWN (the user, 2026-12-22, of "**Agents Society**" and " - " shown as
+    written: "这个是不是没有markdown 显示"): bold and code, and its list - on lines of their own, or run into one line
+    (two or more " - " followed by a word, as the items come)."""
+    import re
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    if len(lines) == 1 and len(re.findall(r" - (?=[^\W\d_])", lines[0])) >= 2:
+        head, *rest = re.split(r" - (?=[^\W\d_])", lines[0])
+        lines = [head] + ["- " + one for one in rest]
+
+    def inline(words: str) -> str:
+        words = _e(words)
+        words = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", words)
+        return re.sub(r"`([^`]+)`", r"<code>\1</code>", words)
+
+    out: List[str] = []
+    listed: List[str] = []
+    for line in lines + [""]:
+        bullet = re.match(r"^\s*[-*•]\s+(.*)$", line)
+        if bullet:
+            listed.append(f"<li>{inline(bullet.group(1))}</li>")
+            continue
+        if listed:
+            # No line break after a list: the text keeps its own (pre-wrap).
+            out.append(f'<ul class="said">{"".join(listed)}</ul>')
+            listed = []
+        out.append(inline(line) + "\n")
+    return "".join(out).strip()
+
+
 def _item_html(one: Dict[str, Any]) -> str:
     parts = ['<li><div class="item-head">']
     parts.append(f'<span class="item-title">{_e(one.get("title") or one.get("text") or "")}</span>')
@@ -143,7 +181,7 @@ def _item_html(one: Dict[str, Any]) -> str:
         parts.append(f'<span class="at">{_e(_local(one["at"]))}</span>')
     parts.append("</div>")
     if one.get("text") and one.get("text") != one.get("title"):
-        parts.append(f'<div class="text">{_e(one["text"])}</div>')
+        parts.append(f'<div class="text">{_said_html(one["text"])}</div>')
     if one.get("where"):
         parts.append(f'<div class="where">{_e(one["where"])}</div>')
     url = str(one.get("url") or "")

@@ -1,6 +1,7 @@
 """EACH STEP AT ITS OWN PACE (the user, 2026-11-09: "每个step记录上一次做的时间，每个step有独立的duration,
-超过这个duration才做"; the paces agreed: step one every round, notifications every 30 minutes,
-people every 2 hours). A step run less often is given what it skipped. Everything here is made up."""
+超过这个duration才做"; the paces agreed: step one every round, people every 2 hours - the notifications
+step, every 30 minutes, deleted 2026-12-15). A step run less often is given what it skipped. Everything here
+is made up."""
 
 from __future__ import annotations
 
@@ -14,17 +15,7 @@ from support import TemporaryAgent
 from personalized_agent.common.events.models import ListenerEvent, utcnow
 from personalized_agent.heartbeat.core import heartbeat as beat
 
-# THE NOTIFICATIONS STEP IS NOT RUN ANY MORE (the user, 2026-12-03: "你直接切换" - agent/things/notices.py): its code is
-# kept to go back to, and tested here as it would run - the pause lifted while these tests run.
-def setUpModule() -> None:
-    global _PAUSED_BEFORE
-    _PAUSED_BEFORE = beat.PAUSED_STEPS
-    beat.PAUSED_STEPS = tuple(one for one in beat.PAUSED_STEPS if one != "step_notify")
-
-
-def tearDownModule() -> None:
-    beat.PAUSED_STEPS = _PAUSED_BEFORE
-
+# (THE NOTIFICATIONS STEP and its tests here deleted - the user, 2026-12-15.)
 
 def _reply(text):
     return SimpleNamespace(text=text, stop_reason="end_turn", tool_calls=None, usage=None,
@@ -43,7 +34,7 @@ class _Models:
                                                   "detail": "In the survey sheet.",
                                                   "people": [{"name": "Wren Halloway",
                                                               "did": "shares the survey sheet"}]}]}))
-        return _reply('{"notifications": []}')
+        return _reply('{"people": []}')
 
     def resolve(self, *a, **k):
         return SimpleNamespace(to_dict=lambda: {})
@@ -92,17 +83,15 @@ class StepPaceTests(unittest.TestCase):
         self.beat.run_once(trigger="timer")
         first = self._asked()
         self.assertIn("heartbeat:step_people", first)
-        self.assertIn("heartbeat:step_notify", first)
         self._event("Orchard survey: the plum trees", 0)
         report = self.beat.run_once(trigger="timer")
         self.assertEqual(self._asked(), ["heartbeat:step_state"], "the others are not due")
-        self.assertEqual(set(report["steps_not_due"]), {"step_people", "step_notify"})
-        # Thirty minutes on: the notifications step, not the people's.
-        self._ran_ago("step_notify", 31)
+        self.assertEqual(set(report["steps_not_due"]), {"step_people"})
+        # Thirty minutes on: not the people's.
         self._ran_ago("step_people", 31)
         self._event("Orchard survey: the cherry trees", 0)
         self.beat.run_once(trigger="timer")
-        self.assertEqual(set(self._asked()), {"heartbeat:step_state", "heartbeat:step_notify"})
+        self.assertEqual(set(self._asked()), {"heartbeat:step_state"})
         self._ran_ago("step_people", 125)
         self._event("Orchard survey: the apple trees", 0)
         self.beat.run_once(trigger="timer")
@@ -117,16 +106,16 @@ class StepPaceTests(unittest.TestCase):
 
     def test_a_little_early_is_not_a_round_missed(self) -> None:
         self.beat.run_once(trigger="timer")
-        self._ran_ago("step_notify", 28)
-        self.assertTrue(self.beat._step_due("step_notify"), "within the slack")
-        self._ran_ago("step_notify", 20)
-        self.assertFalse(self.beat._step_due("step_notify"))
+        self._ran_ago("step_people", 118)
+        self.assertTrue(self.beat._step_due("step_people"), "within the slack")
+        self._ran_ago("step_people", 100)
+        self.assertFalse(self.beat._step_due("step_people"))
 
     def test_run_less_often_it_is_given_what_it_skipped(self) -> None:
         self.beat.run_once(trigger="timer")
         self._asked()
-        self._ran_ago("step_notify", 40)
-        # A state written meanwhile, by a round the notifications step sat out.
+        self._ran_ago("step_people", 130)
+        # A state written meanwhile, by a round the people step sat out.
         from personalized_agent.common.events.models import new_id
         at = (utcnow() - timedelta(minutes=20)).isoformat()
         self.app.db.execute(
@@ -135,10 +124,10 @@ class StepPaceTests(unittest.TestCase):
             (new_id("state"), "Promised Wren Halloway the yields by Friday", at, at, at, at))
         self._event("Orchard survey: the quince trees", 0)
         self.beat.run_once(trigger="timer")
-        notify = [one for one in self.models.asked if one.task == "heartbeat:step_notify"]
-        self.assertTrue(notify)
+        people = [one for one in self.models.asked if one.task == "heartbeat:step_people"]
+        self.assertTrue(people)
         self.assertIn("Promised Wren Halloway the yields by Friday",
-                      json.dumps([m.get("content") for m in notify[0].messages], default=str,
+                      json.dumps([m.get("content") for m in people[0].messages], default=str,
                                  ensure_ascii=False))
 
     def test_the_states_are_written_first_and_given_once(self) -> None:
@@ -161,19 +150,19 @@ class StepPaceTests(unittest.TestCase):
         self.beat.run_once(trigger="timer")
         [state] = [one for one in self.app.states.after(utcnow() - timedelta(hours=1))
                    if one.title == "Counting the orchard's pear trees"]
-        for task in ("heartbeat:step_notify", "heartbeat:step_people"):
+        for task in ("heartbeat:step_people",):
             self.assertIn(state.id, given(task), "given as written, by its id")
             # A state's own mark ("state 1, not written yet"); the md's rules say "not written yet" of a rule.
             self.assertNotRegex(given(task), r"state \d+, not written yet")
         self.models.asked.clear()
         # Due again - time passing only: their marks of the states they read stay where they were.
         kept = dict(self.app.config.get(beat.STEP_RAN, None) or {})
-        for step in ("step_notify", "step_people"):
+        for step in ("step_people",):
             kept[step] = dict(kept[step], at=(utcnow() - timedelta(minutes=125)).isoformat())
         self.app.config.set(beat.STEP_RAN, kept, internal=True)
         self._event("Orchard survey: the plum trees", 0)
         self.beat.run_once(trigger="timer")
-        for task in ("heartbeat:step_notify", "heartbeat:step_people"):
+        for task in ("heartbeat:step_people",):
             self.assertIn("plum trees", given(task))
             self.assertNotIn("pear trees", given(task), "read already - not given again")
 

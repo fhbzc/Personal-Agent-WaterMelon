@@ -31,7 +31,9 @@ NAME_LEAST = 3
 #: THE CONTACTS' NAMES, set by the application (connections): a list of each person's names. Read again after a while.
 people_names: Optional[Callable[[], List[List[str]]]] = None
 _PEOPLE_FOR = 600.0
-_people_kept: Dict[str, Any] = {"at": 0.0, "names": []}
+#: Not read yet: `at` None - never 0.0, which a computer started less than _PEOPLE_FOR ago (its clock's 0 is its start)
+#: took for read just now, so for its first ten minutes no one was named.
+_people_kept: Dict[str, Any] = {"at": None, "names": []}
 
 
 def _terms(text: str) -> set:
@@ -80,7 +82,7 @@ def same_place(place: str, other_place: str, other_words: str) -> bool:
 def _names() -> List[List[str]]:
     if people_names is None:
         return []
-    if time.monotonic() - _people_kept["at"] > _PEOPLE_FOR:
+    if _people_kept["at"] is None or time.monotonic() - _people_kept["at"] > _PEOPLE_FOR:
         try:
             _people_kept["names"] = [[str(n) for n in one if len(str(n).strip()) >= NAME_LEAST]
                                      for one in people_names() or []]

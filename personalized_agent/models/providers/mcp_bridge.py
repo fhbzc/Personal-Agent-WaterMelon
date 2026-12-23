@@ -55,11 +55,14 @@ class ToolBridge:
 
     def __init__(self, tools: List[Any], runner: Callable[[str, Dict[str, Any]], Any],
                  guard: Any = None,
-                 checks: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None
-                 ) -> None:
+                 checks: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None,
+                 chrome: Any = None) -> None:
         self.tools = {str(one.name): one for one in tools or []}
         self.runner = runner
         self.guard = guard
+        #: THE USER'S CHROME, EACH STEP CHECKED (runtime/chrome_guard.py ChromeGuard): asked before and after each step
+        #: of Claude in Chrome; None - none of its steps is let through.
+        self.chrome = chrome
         #: WITHOUT THE SANDBOX: the agent's check of the client's own tools
         #: (agent/work/unconfined.py, `hook`) - asked before each command and
         #: file it touches; its answer, or None to leave it to the client.
@@ -102,7 +105,7 @@ class ToolBridge:
                 except (ValueError, OSError):
                     self._empty(400)
                     return
-                hook = (bridge.guard is not None or bridge.checks is not None) \
+                hook = (bridge.guard is not None or bridge.checks is not None or bridge.chrome is not None) \
                     and bridge._ours(self.path, "hook")
                 if not hook and not bridge._ours(self.path):
                     self._empty(404)
@@ -172,11 +175,12 @@ class ToolBridge:
         port = self._server.server_address[1] if self._server else 0
         return f"http://127.0.0.1:{port}/{self.secret}/hook"
 
-    def hook_command(self) -> str:
+    def hook_command(self, seconds: float = 0) -> str:
         """The command the client's hook runs: this application as the hook
         (runtime/web_hook.py) - its own executable when packaged, the hook's
         file with this Python otherwise - with forward slashes, which every
-        shell the client may run it in reads as written."""
+        shell the client may run it in reads as written. `seconds`: how long
+        it waits for the answer, where not its own 20."""
         import sys
         from pathlib import Path
         if getattr(sys, "frozen", False):
@@ -184,14 +188,21 @@ class ToolBridge:
         else:
             hook = Path(__file__).resolve().parents[2] / "runtime" / "web_hook.py"
             parts = [sys.executable, str(hook), self.hook_url]
+        if seconds:
+            parts.append(str(int(seconds)))
         return " ".join('"' + str(one).replace("\\", "/") + '"' for one in parts)
 
-    def hook_settings(self, unconfined: bool = False, web: bool = True) -> Dict[str, Any]:
+    def hook_settings(self, unconfined: bool = False, web: bool = True, chrome: bool = False) -> Dict[str, Any]:
         """The client's settings for this call: the hook before and after its
         WebSearch and WebFetch - and, without the sandbox, before each of its
-        commands and file tools (`checks`)."""
+        commands and file tools (`checks`) - and before and after each step of
+        Claude in Chrome (`chrome`), waited for as long as its card may be."""
         hook = [{"type": "command", "command": self.hook_command(), "timeout": 30}]
         entry = [{"matcher": "WebFetch|WebSearch", "hooks": hook}] if web else []
+        if chrome:
+            from ...runtime.chrome_guard import HOOK_SECONDS, PREFIX
+            entry.append({"matcher": PREFIX + ".*", "hooks": [
+                {"type": "command", "command": self.hook_command(HOOK_SECONDS - 5), "timeout": HOOK_SECONDS}]})
         before = list(entry)
         if unconfined:
             from ...agent.work.unconfined import HOOKED
@@ -205,6 +216,8 @@ class ToolBridge:
         self.last_activity = time.monotonic()
         if not isinstance(body, dict):
             return {}
+        if str(body.get("tool_name") or "").startswith("mcp__claude-in-chrome__"):
+            return self._chrome_hook(body)
         if str(body.get("tool_name") or "") not in ("WebFetch", "WebSearch") \
                 or self.guard is None:
             if self.checks is None:
@@ -227,6 +240,21 @@ class ToolBridge:
                     "hookEventName": "PreToolUse", "permissionDecision": "deny",
                     "permissionDecisionReason": f"the web check failed: {exc}"}}
             return {}
+
+    def _chrome_hook(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """A step of Claude in Chrome, to its guard - refused with none, or when the guard fails."""
+        before = body.get("hook_event_name") == "PreToolUse"
+        if self.chrome is None:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": "the browser is not this call's"}} \
+                if before else {}
+        try:
+            return self.chrome.hook(body) or {}
+        except Exception as exc:              # pragma: no cover - refused then
+            log.warning("the check of a browser step failed: %s", exc, exc_info=True)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": f"the check failed: {exc}"}} \
+                if before else {}
 
     # -- the protocol -------------------------------------------------------
     def _answer(self, message: Any) -> Optional[Dict[str, Any]]:
@@ -253,7 +281,11 @@ class ToolBridge:
                                     if getattr(one, "read_only", False) else {})}
                                 for name, one in self.tools.items()]}
         elif method == "tools/call":
-            result = self._call(str(params.get("name") or ""), params.get("arguments") or {})
+            # THE ID THE MODEL GAVE THE CALL, told by the client beside it: which reply asked for it (common/tool_rounds.py).
+            from ...common.tool_rounds import calling
+            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            with calling(meta.get("claudecode/toolUseId")):
+                result = self._call(str(params.get("name") or ""), params.get("arguments") or {})
         else:
             return {"jsonrpc": "2.0", "id": ident,
                     "error": {"code": -32601, "message": f"no method {method}"}}

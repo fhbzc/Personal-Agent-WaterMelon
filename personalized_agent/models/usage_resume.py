@@ -26,15 +26,12 @@ log = logging.getLogger(__name__)
 #: THE FEATURES RESUMED, MOST PRESSING FIRST - each with the name the side panel's token line says (the interface's
 #: words, api/web/lang/zh.json).
 FEATURES: Dict[str, str] = {
-    "state_heartbeat": "State heartbeat",
     "project_pictures": "Project pictures",
     "work_stage": "Work sessions",
     "notification_model": "Notification model",
     "society_checker": "Society checker",
-    "list_grouping": "Task organisation",
     "connections": "Contacts",
     "chat": "Main chat",
-    "talk_style": "Main chat",
     "learning": "Learning from your work and feedback",
     "morning_recommendations": "Morning recommendations",
     "question_agent": "Question agent",
@@ -47,16 +44,12 @@ BEHIND = {"work_stage": "project_pictures"}
 
 #: A held task's feature, by the task itself first.
 BY_TASK: Dict[str, str] = {
-    "state_heartbeat": "state_heartbeat", "state_heartbeat_english": "state_heartbeat",
-    "project_round": "state_heartbeat", "project_round_review": "state_heartbeat",
-    "list_grouping": "list_grouping",
     "connections": "connections",
     "chat_after_answer": "chat", "chat_steps_fold": "chat", "chat_steps_promote": "chat",
-    "talk_style": "talk_style",
     "judgment_morning_news": "morning_recommendations",
 }
 #: Then by the start of its task.
-BY_PREFIX: Tuple[Tuple[str, str], ...] = (("state_heartbeat", "state_heartbeat"), ("play_world", "play_world"),
+BY_PREFIX: Tuple[Tuple[str, str], ...] = (("play_world", "play_world"),
                                           ("question_agent", "question_agent"), ("project_picture", "project_pictures"),
                                           ("work_s", "work_stage"))
 #: Then by its class (common/modules.py CLASSES).
@@ -80,6 +73,27 @@ LEFT: Dict[str, str] = {
     "judgment_look": "the judgment system looks at the screen again each minute; what was on it then has passed",
     "judgment_recheck": "never lost: a held heads-up the model cannot look at again is told as it is",
     "judgment_recommendation": "flagged by a look at a screen that has passed",
+    # THE NEW REFLECTION (agent/reflection/run.py, 2026-12-20): each step kept as it is done.
+    "reflection_scenes": "the day's reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_week_scenes": "the day's reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_week": "the day's reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_day": "the day's reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_people": "the day's reflection goes on after a later heartbeat: only the people not written yet",
+    "reflection_bring_up": "the day's reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_sort": "done again after a later heartbeat, from where it last read",
+    "reflection_sort_settle": "left; the hours' things stand as first told",
+    "reflection_find": "done again after a later heartbeat, from where it last read",
+    "reflection_edit": "its lessons kept for the next reflection, which reads them again",
+    "work_cold_start": "the work began without it; its next session begins with it",
+    "reflection_plan": "the reflection done again after a later heartbeat, from where it last read",
+    "search_tuning": "the reflection done again after a later heartbeat, from where it last read",
+    "search_tuning_apply": "the plan's changes of the searches lost; the next reflection reads the searches again",
+    # THE RANDOM WANDER (the old reflection's wander.py, deleted 2026-12-20; the user, 2026-12-16: "之后继续补完N-K"): what was had is kept.
+    "reflection_wander_pick": "the reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_wander_translate": "the reflection goes on after a later heartbeat, from the step it stopped at",
+    "reflection_wander_small": "the reflection goes on after a later heartbeat: only the batches not read yet",
+    "reflection_wander_review": "the reflection goes on after a later heartbeat, from the step it stopped at",
+    "agent_chat_open": "a moment that has passed; the next good one is looked for",
     "notify_model_summary": "never lost: a held summary's facts are listed by code and told as ever",
     "chat_digest": "DROPPED: the chat's learning moves its mark on when its call is held - what it would have learned "
                    "then is not learned again",
@@ -88,7 +102,6 @@ LEFT: Dict[str, str] = {
     "agenda": "the day's plan is deleted; a briefing is for the moment the user turned to something, which has passed",
     "connections": "the Agents Society's replies are important - held only at a limit - and answered as messages come",
     "agent_heartbeat": "on the agent heartbeat's next turn",
-    "core": "at the state heartbeat's next round",
     "manual_work": "the user's own work: started again by them",
     "manual_scheduled": "a scheduled task runs at its own next time",
     "manual_lessons": "the user's own: started again by them",

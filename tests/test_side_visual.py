@@ -155,7 +155,7 @@ class ThePageReadsItTests(unittest.TestCase):
 
     def test_a_picture_in_the_chat_has_its_colours(self) -> None:
         css = (WEB / "styles.css").read_text(encoding="utf-8")
-        self.assertEqual(css.count(".side-board, .side-msg-viz { --viz-1:"), 2, "light and dark")
+        self.assertEqual(css.count(".side-msg-viz { --viz-1:"), 2, "light and dark")
 
     def test_an_axis_has_round_steps_from_zero_past_the_most(self) -> None:
         said = self.run_js("process.stdout.write(JSON.stringify([sideTicks(0, 14), sideTicks(0, 0.7), "
@@ -181,14 +181,6 @@ class ThePageReadsItTests(unittest.TestCase):
         self.assertEqual(said[0], ["Garden"])
         self.assertEqual(said[1], ["Garden", "Admin"], "each once, in the order marked")
         self.assertEqual(said[2], [])
-
-    def test_what_is_marked_goes_with_the_next_message_and_is_shown(self) -> None:
-        notes = (WEB / "notes.js").read_text(encoding="utf-8")
-        send = notes[notes.index("async function sideSend"):notes.index("/* A full turn told")]
-        send = send[send.index("WHAT THE USER MARKED"):]          # the chat's own way, past a reply to one waiting
-        self.assertLess(send.index("sideMarksSaid()"), send.index('text: text || " "'),
-                        "the marks in the words shown: what the agent is told is what the user sees")
-        self.assertIn("sideMarksClear()", send)
 
     def test_numbers_are_written_as_people_write_them(self) -> None:
         said = self.run_js("process.stdout.write(JSON.stringify([sideNumber(6.5, 'h'), sideNumber(1234.6), "

@@ -3,8 +3,8 @@
 A reply is opened in the thread it answers (handed.py), found among the
 webmail pages the user opened - titled by their subjects - and checked
 against who was on the page while it was open. The listener's own records
-of both are kept eight days (`raw_activity_keep_days`): an email opened
-before that was not found. So two longer memories, of the mail pages alone:
+of both are kept thirty days (`raw_activity_keep_days`; eight until
+2026-12-15): an email opened before that was not found. So two longer memories, of the mail pages alone:
 
   - KEPT HERE (`keep`): each webmail page showing a message, from the
     records before they go - its address, its site, its title, when it was

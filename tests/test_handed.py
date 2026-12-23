@@ -132,20 +132,17 @@ class WhereItOpensTests(unittest.TestCase):
             "VALUES (?, 'window', 'screen', '2026-10-26T10:00:00', 'chrome', ?)",
             (f"ev_{n}", json.dumps({"title": title, "url": url})))
 
-    def test_found_from_the_windows_they_had_open_unless_set(self) -> None:
+    def test_found_from_the_windows_they_had_open(self) -> None:
+        # Never set (2026-12-20: "那就都auto好了，直接删掉").
         for n in range(3):
             self._window(n, "Inbox (2) - sam@example.com - Gmail", "https://mail.google.com/")
         self._window(9, "Inbox - other@example.com - Gmail")
         self._window(10, "Google Calendar - Week of Nov 2")
-        self.assertEqual(handed.where(self.app.config, self.app.db),
+        self.assertEqual(handed.where(self.app.db),
                          {"mail": "gmail", "account": "sam@example.com", "calendar": "google"})
-        self.app.config.set("mail_app", "outlook")
-        self.app.config.set("calendar_app", "file")
-        self.assertEqual(handed.where(self.app.config, self.app.db),
-                         {"mail": "outlook", "account": "", "calendar": "file"})
 
     def test_found_nothing_the_computers_own(self) -> None:
-        self.assertEqual(handed.where(self.app.config, self.app.db),
+        self.assertEqual(handed.where(self.app.db),
                          {"mail": "default", "account": "", "calendar": "file"})
 
 
@@ -575,7 +572,7 @@ class HandedOverByTheWorkTests(unittest.TestCase):
                 return super().invoke(request, role)
         models = _Checked(_Hands())
         self.app.work.models = models
-        self.app.work.start(self.unit, "write Ada an email", way="quick")
+        self.app.work.start(self.unit, "write Ada an email")
         run = self._wait()
         self.assertEqual(run["status"], "done", run["log"][-6:])
         # Every way's agent is told how results are handed over.
@@ -598,8 +595,13 @@ class HandedOverByTheWorkTests(unittest.TestCase):
 
             def int_param(self, key, default=0):
                 return int(self.get(key, default))
-        self.app.config.set("mail_app", "gmail")
-        self.app.config.set("mail_account", "sam@example.com")
+        # Their mail found from what they use: Gmail, by a window they had open.
+        handed._found.clear()
+        self.addCleanup(handed._found.clear)
+        self.app.db.execute(
+            "INSERT INTO raw_events (id, event_type, source, timestamp, application, data) "
+            "VALUES ('ev_mail', 'window', 'screen', '2026-10-26T10:00:00', 'chrome', ?)",
+            (json.dumps({"title": "Inbox (2) - sam@example.com - Gmail", "url": "https://mail.google.com/"}),))
         shown = routes[("GET", "/api/work/runs")](_Ask(unit=self.unit["id"]))["runs"][0]
         acts = shown["handed"][0]["actions"]
         self.assertTrue(acts["open"].startswith("https://mail.google.com/mail/?"))

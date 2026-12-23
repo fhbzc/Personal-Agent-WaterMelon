@@ -94,7 +94,7 @@ class TheGateTests(unittest.TestCase):
         source = (ROOT / "personalized_agent" / "agent" / "core" / "agent_core.py").read_text("utf-8")
         self.assertIn("self.tool_gate(name, arguments, gate or {})", source)
         self.assertLess(source.index("self.tool_gate(name, arguments"),
-                        source.index("outcome = self._execute_tool(task_id, name,"))
+                        source.index("self._execute_tool(task_id, name, placed)"))
         app = (ROOT / "personalized_agent" / "app.py").read_text("utf-8")
         self.assertIn("self.agent.tool_gate = self._event_tool_gate", app)
 

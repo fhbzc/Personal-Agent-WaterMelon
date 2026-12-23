@@ -4,7 +4,6 @@ title: What the agent will never do on its own
 summary: Whatever the agent does by itself, a few rules hold, enforced by the app's code and not only by the model. Sending, posting, publishing, inviting, deleting and commands that change things wait for your own click on a card; the agent never pays and never connects to bank, payment or finance apps; and text it reads on pages or in mail is never taken as an order.
 places:
   - side|#side-drawer-actions
-  - main:settings|#accounts-card
 settings: []
 ---
 ## Only your click approves

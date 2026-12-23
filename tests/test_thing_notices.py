@@ -211,7 +211,8 @@ class TheOldStepTests(unittest.TestCase):
 
     def test_the_notifications_step_is_not_run_and_items_with_a_time_are_never_left_out(self) -> None:
         from personalized_agent.heartbeat.core import heartbeat as hb
-        self.assertIn("step_notify", hb.PAUSED_STEPS)
+        # Paused 2026-12-03, deleted 2026-12-15.
+        self.assertNotIn("step_notify", hb.STEP_PROMPTS)
         self.assertIn("THREE ARE NEVER LEFT OUT", hb.STEP_PROMPTS["step_state"]["system"]
                       if "system" in hb.STEP_PROMPTS["step_state"] else str(hb.STEP_PROMPTS["step_state"]))
 

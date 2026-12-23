@@ -168,8 +168,7 @@ class JobsTests(_Base):
 class TheEnvironmentIsSaidTests(unittest.TestCase):
 
     def test_every_limit_and_prohibition_in_one_place(self) -> None:
-        from personalized_agent.agent.work.runner import (AGENT_SYSTEM, ALONE_SYSTEM,
-                                                          environment_rules)
+        from personalized_agent.agent.work.runner import ALONE_SYSTEM, environment_rules
         said = environment_rules("C:/work", "No network.", debug=True)
         for words in ("run logs", "where sign-ins and", "ONLY in C:/work", "WAL mode",
                       "NEW Python process", "ENDS WHEN IT ENDS", "background=true",
@@ -183,7 +182,7 @@ class TheEnvironmentIsSaidTests(unittest.TestCase):
         # A way is never told it is one of several being compared.
         for words in ("debugger", "variant", "other two ways", "benchmark"):
             self.assertNotIn(words, said.lower())
-        for system in (AGENT_SYSTEM, ALONE_SYSTEM):
+        for system in (ALONE_SYSTEM,):
             self.assertIn("{environment}", system)
             self.assertNotIn("{network}", system)
 

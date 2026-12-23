@@ -34,7 +34,7 @@ class ToldNeverLostTests(unittest.TestCase):
         told = []
         app = NS(TOLD_WATCH_SECONDS=0.01, TOLD_WATCH_MOST=5,
                  work=NS(_running={"run_a": NS(tools=tools)}, run_going=lambda run: going["now"],
-                         tell=lambda run, words: tools.incoming.append(str(words)[:6000]) or True),
+                         tell=lambda run, words, todo=True: tools.incoming.append(str(words)[:6000]) or True),
                  continue_work=lambda run, words, title="": told.append((run, words)) or "resumed")
         self.assertTrue(AgentApplication.tell_running_work(app, "run_a", "THEY APPROVED IT", "Harbour"))
         self.assertEqual(tools.incoming, ["THEY APPROVED IT"], "given with its next step")
@@ -236,7 +236,7 @@ class TheTaskTests(unittest.TestCase):
         # Going: told with its next step.
         self.going.add("run_t")
         heard = []
-        with mock.patch.object(self.app.work, "tell", side_effect=lambda run, words: heard.append(words) or True):
+        with mock.patch.object(self.app.work, "tell", side_effect=lambda run, words, todo=True: heard.append(words) or True):
             self.assertEqual(self.works.say(ident, "Use the shorter title")["how"], "told")
         # told as the user's words in its panel, with the ask to report them (the user, 2026-11-30 - "可以的")
         from personalized_agent.agent.work.chat_work import PANEL_WORDS
@@ -871,7 +871,10 @@ process.stdout.write(JSON.stringify({up, keptUp, most, least, again, tall: asks.
         self.assertEqual(chat_about.said_about(self.app, {"kind": "task", "id": "cw_none", "title": "x"})[1]["kind"],
                          "task", "a work gone: its title alone")
         notes = (ROOT / "personalized_agent" / "api" / "web" / "notes.js").read_text(encoding="utf-8")
-        self.assertIn('sideChatAboutHtml({ kind: "task", id: String(id), title: said })', notes, "its button")
+        link = notes[notes.index("function sideOngoingLink("):notes.index("function sideWorkGroup(")]
+        self.assertNotIn("sideChatAboutHtml(", link, "one Chat about this on a work's line: the bar (2026-12-16)")
+        self.assertIn('if (about.kind === "message" && line && line.dataset.workLine) {\n    about = { kind: "task", '
+                      'id: String(line.dataset.workLine),', notes, "the bar's press refers to the work")
 
     def test_a_run_held_for_a_click_says_its_list_once_it_settled(self) -> None:
         """The user, 2026-12-04: "是的" - a run standing still for the user's click has done what it could; its list
@@ -955,46 +958,7 @@ process.stdout.write(JSON.stringify({up, keptUp, most, least, again, tall: asks.
         self.assertIn("show_progress", tools)
         self.assertEqual(self.app.agent.tools.call("show_progress", {"thing": thing}), {"shown": ident})
 
-    def test_heard_when_it_needs_you_and_when_done_unless_switched_off(self) -> None:
-        """"如果需要approve, done什么的也是有音效的 ... 这个可以在setting里设置关掉"; "这个要打包发给用户"."""
-        from personalized_agent.common import sound
-        from personalized_agent.common.config.schema import SettingField  # noqa: F401
-        played = []
-        said = self.ask("Write the harbour privacy page")
-        thing = said["thing"]
-        self.session = {"project": thing, "run": "run_t", "state": "idle", "todos": [thing]}
-        self.runs["run_t"] = {"status": "waiting for you", "unit_id": "u", "plan": {}, "updated_at": "1"}
-        self.app.action_requests.request("publish", "Publish the page", "For the site", "It goes live", run="run_t")
-        with mock.patch.object(sound, "play_task_sound", side_effect=lambda kind: played.append(kind) or True):
-            self.works.look()
-            self.works.look()
-            self.assertEqual(played, [sound.NEEDS_YOU], "once, as it newly needs you")
-            [request] = self.app.action_requests.pending()
-            # THE SAME CARD ASKED AGAIN: a new wait - said and heard anew (2026-11-30)
-            self.app.action_requests.answer_by_click(request["id"], False)
-            self.works.look()
-            before = len(played)
-            self.app.action_requests.ask_again(request["id"])
-            self.works.look()
-            self.assertEqual(played[before:], [sound.NEEDS_YOU], "asked again: heard again")
-            # ITS PANEL CLOSED: not heard (the user, 2026-11-30: "只对挂在sidebar旁边的时候生效")
-            self.app.action_requests.answer_by_click(request["id"], False)
-            self.app.db.execute("UPDATE chat_works SET panel_closed = '2026-11-30T20:00:00+00:00'")
-            self.works.look()
-            before = len(played)
-            self.app.action_requests.ask_again(request["id"])
-            self.works.look()
-            self.assertEqual(len(played), before, "its panel closed: not heard")
-            self.app.db.execute("UPDATE chat_works SET panel_closed = ''")
-            self.app.action_requests.answer_by_click(request["id"], True)
-            self.runs["run_t"].update(status="done", updated_at="2")
-            self.app.config.set("task_sounds", False)
-            before = len(played)
-            self.works.look()
-            self.assertEqual(len(played), before, "switched off: not heard")
-        # Nothing shipped: the machine's own sounds only.
-        self.assertEqual(sound.TASK_SOUNDS, {sound.NEEDS_YOU: "chimes.wav", sound.DONE: "notify.wav"})
-        self.assertFalse(any(one.suffix == ".wav" for one in (ROOT / "personalized_agent").rglob("*.wav")))
+    # (NO TASK SOUNDS - the user, 2026-12-20: "这个功能现在好像没什么用，直接删了".)
 
     def test_waiting_on_others_says_what_from_whom_until_when(self) -> None:
         said = self.ask("Write the harbour privacy page")
@@ -1192,6 +1156,7 @@ class EveryThingHandedOpensItsInstructionsTests(unittest.TestCase):
         me = SimpleNamespace(DRAWER_TITLE=DesktopAgent.DRAWER_TITLE, DRAWER_LEAST=DesktopAgent.DRAWER_LEAST,
                              DRAWER_SMALL_HEIGHT=DesktopAgent.DRAWER_SMALL_HEIGHT, DRAWER_AT=DesktopAgent.DRAWER_AT,
                              DRAWER_WIDTH=DesktopAgent.DRAWER_WIDTH,
+                             _notes_on_a_mac=lambda: False,         # Windows' own follow (a Mac's: test_mac_drawer_window)
                              config=SimpleNamespace(set=lambda key, value, internal=False: saved.__setitem__(key, value)))
         held = {}
 
@@ -1296,7 +1261,8 @@ console.log(kids.map((one) => one.name).join(","));
         self.assertNotIn("sideOngoingMade", asks, "never in the part that changes with its state")
         # each part of its wait a short line, the user's first (sideWaitPartsHtml; 2026-12-01)
         self.assertIn("sideWaitPartsHtml(said.waiting_on)", asks)
-        self.assertIn('escapeHtml(sideWords(one.on === "you" ? "Waiting for you" : "Waiting on others"))', js)
+        # Two lines, the user's and others' (2026-12-21: "卡片上把"等你的"和"等别人的"分两行写").
+        self.assertIn('escapeHtml(sideWords(side === "you" ? "Waiting for you" : "Waiting on others"))', js)
 
     def test_a_categorys_new_ones_counted_in_red(self) -> None:
         """The user, 2026-11-30: "这个弹出的红点，可以再明显一点，和那个work panel上显示的红色的1一样，显示红色数字"."""

@@ -66,7 +66,9 @@ class TheListAndItsNotesTests(unittest.TestCase):
         engine = nav._browser()
         if not engine:
             self.skipTest("a browser is needed to draw the page")
-        for filename in ("index.html", "chat.html"):
+        # The conversation window's alone: the main window's Chat tab is gone (the user, 2026-12-15: "main panel里的chat
+        # panel删去").
+        for filename in ("chat.html",):
             with self.subTest(page=filename):
                 stdout, stderr = nav._run_browser_probe(engine, self._page(filename),
                                                         size="1400,900", budget=6000)

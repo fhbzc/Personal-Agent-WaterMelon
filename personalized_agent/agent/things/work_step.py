@@ -23,22 +23,27 @@ given whole. On the large model (the user, 2026-11-25: "是的").
 from __future__ import annotations
 
 import json
+import uuid
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ...common.languages import in_display, in_english
+from ...common.used_results import RefBook, USED_FIELD, keep as keep_used, log_searches, number
 from ...models import answers as _answers
 from ...models.base import ModelRequest, ToolSpec
 from ..states import lookups as _lookups
 from ..states.items import ITEM_KINDS
 from ..states.people_cards import item_line
+from .. import installed_tool as _installed
 from . import dates_found as _dates
 from . import event_lengths as _event_lengths
 from .store import ACTIVE, CLASSES, ENDED, STATUSES, Things, now_iso
 from ...common.times import shown as time_shown
 from ...common.step_notes import OWN_EDITS_RULE, own_edits
+from ...common.record_sources import SOURCE_LINK_WORDS
+from ...common.tool_rounds import in_round
 from ...scheduler.core.given import DUE_RULE, due_given
 
 log = logging.getLogger(__name__)
@@ -119,6 +124,9 @@ how its coming will be seen, until when, and how often the waiting check is to l
 over when it comes), "done" (the screen shows it done), "closed" (nothing more is to be done).
    A "came" ITEM is what someone was waiting on, come: put it to the WAITING thing it answers (its "waiting" says what \
 it waits for) and judge that thing by it.
+   A "changed" ITEM says where a matter stands now: put it to the thing it is (search for it when no candidate is \
+plainly it) and set that thing by it - "done" when the user did what was theirs, "closed" when it was called off or \
+declined, its time and what is left when it moved. With no thing it is of, "none" - a change is not a new thing.
    ITS WAIT: A THING WAITING ALREADY, STILL FOR THE SAME - "waiting" with NO "waiting" object: its wait is kept as \
 it is, every word (often its work session's). A NEW WAIT - it begins waiting, or it now waits for SOMETHING ELSE (what \
 it waited for came and it is now someone else's turn, or another thing is needed first) - the whole "waiting", every \
@@ -158,7 +166,11 @@ user's language - what is awaited, shown alone", "for": "what it waits for, in a
 "check_every_hours": "by its nature"}, "due": "only to set or change it - as below", "prepare": false, "class": "mine | small | session | skip | unsure", "urgent": false, \
 "why": "one line: the facts or the rule it rests on", "instruction": "small and session: what exactly to do and \
 deliver", "question": "unsure: the one question", "ask": "unsure: start | review | info | decide", "choices": \
-["unsure: 2-4 short answers"], "together_with": [], "approval": ""}]}"""
+["unsure: 2-4 short answers"], "together_with": [], "approval": "", "used": ["r3"]}]}"""
+SYSTEM += "\n\nFor each thing, " + USED_FIELD + " What you looked up to put an item to its thing counts " \
+    "for that thing. What code gave you - the candidate things, an item's earlier items of its type, the things " \
+    "close to an old reminder - carries refs too (r1, r2, ...): name in that thing's \"used\" those that decided " \
+    "where an item went or what to do with it; none did - leave them out."
 SYSTEM += "\n\nA new thing's " + DUE_RULE + " A wait's `until` is written the same way."
 # ITS DEADLINE FROM ITS SOURCE (the user, 2026-12-03): a call's "Submission deadline" at the top of the page its mail
 # linked to was never seen - the look keeps what was new on the screen, not the page's top.
@@ -190,7 +202,9 @@ SYSTEM += ("\n\nTIMES AND NOTIFICATIONS ARE YOURS. Every notification the agent 
            "\"notify\": {\"add\": [{\"at_local\": \"YYYY-MM-DD HH:MM\", \"zone\": \"user\", \"purpose\": "
            "\"before_due | event_start | along_the_way | should_be_done | may_interest\", \"title\": \"a few words\", "
            "\"message\": \"what to tell them - with the place, the link, what to bring\", \"why\": \"the facts it rests "
-           "on\", \"repeat\": \"\" - or, for one that repeats, {\"every\": 1, \"unit\": \"weeks\"} (unit: minutes, "
+           "on\", \"sources\": [\"the ids of the records given here that it rests on (item_..., event_..., msg_...) - "
+           "kept with it, so the user can open where it came from\"], \"source_link\": \"" + SOURCE_LINK_WORDS.replace(
+               '"', '\\"') + "\", \"repeat\": \"\" - or, for one that repeats, {\"every\": 1, \"unit\": \"weeks\"} (unit: minutes, "
            "hours, days or weeks)}], \"change\": [{\"id\": \"task_...\", \"at_local\" / \"title\" / \"message\" / "
            "\"purpose\": only what changes, \"thing\": \"th_... | new:1 - only to move it to another thing\", "
            "\"why\": \"\"}], \"cancel\": [{\"id\": \"task_...\", \"why\": \"\"}]} - a thing's notifications still to "
@@ -200,7 +214,14 @@ SYSTEM += ("\n\nTIMES AND NOTIFICATIONS ARE YOURS. Every notification the agent 
            "At its time code tells the notification model what it is for and how long is left, and it says whether it "
            "pops or waits for the report. A thing done or closed is not told of: close a decision about an event, never "
            "the event - an event the user still attends is a thing of its own, its reminders on it (move them by "
-           "\"change\" with \"thing\").")
+           "\"change\" with \"thing\").\n"
+           # SOMETHING TO INSTALL ON THIS COMPUTER (the user, 2026-12-15: an update installed in the background, reminded
+           # of all the same - "那你给这个工具吧"): the screen never shows it done.
+           "A THING THAT IS TO INSTALL OR UPDATE SOMETHING ON THIS COMPUTER (a program, a system update): look with "
+           + _installed.NAME + " at what is installed now before you set or keep its notifications - the screen does "
+           "not show a background install finish. Installed already (the version asked, or newer): the thing is "
+           "\"done\" and its notifications cancelled; installed but the computer waits for a restart: tell them to "
+           "restart instead.")
 # A QUESTION LEFT UNANSWERED, JUDGED HERE (the user, 2026-12-03: "没回答就关，这个是不是应该让模型判断" - "我觉得不要代码兜底，
 # 模型可以无限期postpone(只要他愿意)"): woken by code (agent/approvals.py `_no_answer_woken`), decided by the model.
 SYSTEM += ("\n\nA THING WOKEN BECAUSE THE USER DID NOT ANSWER ITS QUESTION (woken: \"" + NO_ANSWER + "...\"): judge "
@@ -356,8 +377,9 @@ class WorkStep:
             record["called"] = True
             said, error = self._session(new, woken, unclassed, now, record)
             record["error"] = error
+            refs = record.pop("used_refs", None)
             if said is not None:
-                record["applied"] = self.apply(said, new, woken, unclassed)
+                record["applied"] = self.apply(said, new, woken, unclassed, refs=refs)
                 try:
                     own_edits(self.notes("work_scheduler"), said.get("md_edits"), "the work step")
                 except Exception:
@@ -366,13 +388,32 @@ class WorkStep:
                 # Not read: what was new is given again next time (at most OFFERED_MOST times).
                 for item in new:
                     self.db.execute("UPDATE state_items SET offered = offered + 1 WHERE id = ?", (item["id"],))
+            # THE CALL'S SEARCHES LOGGED, USED OR NOT (the user, 2026-12-15: "没用上也要写，只是是空的内容而已"): those no
+            # thing's row took (none used, or the answer unread) under the call itself - nothing when none are left.
+            log_searches(self.db, "work_step", getattr(self, "_call_id", ""), refs)
         self._as_record(record, asked or {})
         self.last = {key: value for key, value in record.items() if key != "items"} | {"items": len(record["items"])}
         return record
 
     # -- the session ----------------------------------------------------------------------------------------------
+    #: How code found each list it gives, for the search log (common/used_results.py `number`).
+    CANDIDATES_RULES = ("the open, waiting and lately ended things of the new items' type or with their people, and "
+                        "the things going on closest to each new item's words (keyword match, the best few of each)")
+    PRECEDENTS_RULES = "the latest earlier items of the item's kind and type"
+    ARRANGE_RULES = "the things going on and lately ended closest to the old reminder's words (keyword match)"
+
+    @staticmethod
+    def _numbered_line(line: str, ref: Optional[str]) -> str:
+        """A line "- [<id>] ..." with its ref put before its id - as it was when it has none."""
+        if not ref:
+            return line
+        at = line.find("[")
+        return line[:at] + f"({ref}) " + line[at:] if at >= 0 else f"({ref}) {line}"
+
     def prompt(self, new: Sequence[Dict[str, Any]], woken: Sequence[Dict[str, Any]],
-               unclassed: Sequence[Dict[str, Any]], now: datetime) -> str:
+               unclassed: Sequence[Dict[str, Any]], now: datetime, refs: Optional[RefBook] = None) -> str:
+        """THE SESSION'S PROMPT. `refs`: the call's numbers - what code gives here numbered in it, as a search of its
+        own (the user, 2026-12-16: "就直接都让模型标注"), so the answer's "used" can name it."""
         parts = [f"NOW: {now.astimezone():%Y-%m-%d %H:%M} (this computer's clock)."]
         try:
             own = str(self.notes("work_scheduler").context(now) or "")
@@ -397,7 +438,14 @@ class WorkStep:
                     earlier = _lookups.precedent_lines(self.items, self.calendar, item, most=2)
                 except Exception:
                     earlier = []
-                lines += [f"    earlier of this type: {one}" for one in earlier]
+                ids = [one[1:one.find("]")] if one.startswith("[") and "]" in one else "" for one in earlier]
+                numbered = number(refs, "work_step_precedents",
+                                  [{"id": ident, "kind": "item", "title": one[:120]}
+                                   for ident, one in zip(ids, earlier) if ident],
+                                  query=" ".join(str(item.get(key) or "") for key in ("text", "quote")),
+                                  rules=self.PRECEDENTS_RULES)
+                lines += [f"    earlier of this type: {self._numbered_line(one, numbered.get(ident))}"
+                          for ident, one in zip(ids, earlier)]
             parts.append(f"NEW ITEMS, {len(new)}:\n" + "\n".join(lines))
         if woken:
             parts.append("THINGS WOKEN - each with why (a wait that may be over: open it, or keep it waiting; else as its "
@@ -407,6 +455,11 @@ class WorkStep:
         # BY THEIR WORDS TOO, FOUND BY CODE (the user, 2026-12-01: "可以" - a quarter of the items went to a thing of
         # another type; one begun in the chat had no type and no people, found only when the model thought to search)
         candidates += self.by_words(new, {one["id"] for one in candidates})
+        found = number(refs, "work_step_candidates",
+                       [{"id": one["id"], "kind": "thing", "title": str(one.get("title") or "")[:120]}
+                        for one in candidates if one["id"] not in {w["id"] for w in woken}],
+                       query=" | ".join(" ".join(str(item.get(key) or "") for key in ("text", "quote"))
+                                        for item in new), rules=self.CANDIDATES_RULES)
         shown = {one["id"] for one in woken}
         listed = [one for one in [*woken, *candidates, *unclassed] if one["id"] not in shown or one in woken]
         seen: set = set()
@@ -415,7 +468,7 @@ class WorkStep:
             if thing["id"] in seen:
                 continue
             seen.add(thing["id"])
-            lines.append(self.thing_text(thing))
+            lines.append(self._numbered_line(self.thing_text(thing), found.get(thing["id"])))
         if lines:
             parts.append("THE THINGS TO JUDGE AGAINST - the candidates (the same type, the same people), those woken "
                          "and those never classed:\n" + "\n".join(lines))
@@ -423,7 +476,7 @@ class WorkStep:
             parts.append("NEVER CLASSED (give each its status and class): " + ", ".join(one["id"] for one in unclassed))
         if self.arranging:
             parts.append("OLD REMINDERS TO ARRANGE - each to the thing it is of, or none:\n"
-                         + "\n".join(self.old_reminder_text(task) for task in self.arranging))
+                         + "\n".join(self.old_reminder_text(task, refs) for task in self.arranging))
         queue = self.approvals_open()
         if queue:
             parts.append("THE USER'S APPROVALS QUEUE - what waits for their Approve / Decline:\n" + "\n".join(
@@ -445,7 +498,7 @@ class WorkStep:
     #: The things shown under an old reminder, at most.
     ARRANGE_CANDIDATES = 4
 
-    def old_reminder_text(self, task: Any) -> str:
+    def old_reminder_text(self, task: Any, refs: Optional[RefBook] = None) -> str:
         """AN OLD REMINDER, AS THE WORK STEP IS SHOWN IT: when, its kind, its words and why - and the things closest to
         its words (going on, and those ended lately: an ended one cannot take it)."""
         from ...common.keyword_rank import rank_texts
@@ -462,8 +515,14 @@ class WorkStep:
         ranked = rank_texts(f"{task.title} {message}", pool, lambda one: {
             "title": one.get("title") or "", "body": f"{one.get('why') or ''} {one.get('instruction') or ''}"},
             {"title": 2.0}) if pool else []
-        for _score, one in ranked[:self.ARRANGE_CANDIDATES]:
-            line += f"\n    close to: [{one['id']}] {_text(one['title'], 160)} · {one['status']}"
+        close = [one for _score, one in ranked[:self.ARRANGE_CANDIDATES]]
+        numbered = number(refs, "work_step_arrange",
+                          [{"id": one["id"], "kind": "thing", "title": str(one.get("title") or "")[:120]}
+                           for one in close], query=f"{task.title} {message}", rules=self.ARRANGE_RULES)
+        for one in close:
+            ref = numbered.get(one["id"])
+            line += (f"\n    close to: {f'({ref}) ' if ref else ''}[{one['id']}] {_text(one['title'], 160)} · "
+                     f"{one['status']}")
         return line
 
     #: The approvals queue's items shown, at most.
@@ -540,7 +599,8 @@ class WorkStep:
         # (list_things and search_records went into search_context - the lookups' - the user, 2026-11-28: "我觉得
         # 应该收拢search".)
         own = [ToolSpec("read_thing", "A thing whole: its record, its items, and its whole log - every step of it.",
-                        schema({"id": s_}, ["id"]))]
+                        schema({"id": s_}, ["id"])),
+               _installed.TOOL]
         store = getattr(getattr(self.notices, "scheduler", None), "store", None)
         if store is not None:
             own.append(ToolSpec("past_events", _event_lengths.WORDS, schema({"words": s_}, ["words"])))
@@ -550,6 +610,8 @@ class WorkStep:
         def run(name: str, args: Dict[str, Any]) -> Any:
             if lookups is not None and lookups.handles(name):
                 return lookups.run(name, args)
+            if name == _installed.NAME:
+                return _installed.run(args)
             if name == "past_events" and store is not None:
                 return _event_lengths.find(store, self.things, str(args.get("words") or ""))
             if name == "read_thing":
@@ -568,17 +630,22 @@ class WorkStep:
                  unclassed: Sequence[Dict[str, Any]], now: datetime,
                  record: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
         from ...models.manager import ModelUnavailable
-        text = self.prompt(new, woken, unclassed, now)
+        # EACH RESULT NUMBERED FOR THIS CALL (common/used_results.py; the user, 2026-12-14): its "used" names those
+        # that helped - what code gives in the prompt first (the user, 2026-12-16).
+        refs = RefBook()
+        record["used_refs"] = refs
+        text = self.prompt(new, woken, unclassed, now, refs)
         record["prompt_chars"] = len(text)
         specs, runner = self._tools()
         looked: List[str] = []
+        self._call_id = uuid.uuid4().hex[:12]
 
         def run(name: str, args: Dict[str, Any]) -> Any:
             record["looks"] += 1
             if record["looks"] > MOST_LOOKS:
                 return {"error": "no more looks: answer now with the one JSON object"}
             try:
-                said = runner(name, dict(args or {}))
+                said = refs.tag(name, runner(name, dict(args or {})), args)
             except Exception as exc:
                 said = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             whole = json.dumps(said, ensure_ascii=False, default=str)
@@ -616,10 +683,11 @@ class WorkStep:
                     break
                 messages.append({"role": "assistant", "content": getattr(response, "raw_content", None)
                                  or getattr(response, "text", "")})
-                messages.append({"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": call.id,
-                     "content": json.dumps(run(call.name, call.arguments or {}), ensure_ascii=False, default=str)}
-                    for call in calls]})
+                with in_round():
+                    messages.append({"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": call.id,
+                         "content": json.dumps(run(call.name, call.arguments or {}), ensure_ascii=False, default=str)}
+                        for call in calls]})
                 if turn >= MOST_TURNS - 1 or record["tokens_in"] >= MOST_INPUT_TOKENS:
                     offered = []
             answer = _answers.read(response, parse=_answers.json_of)
@@ -638,7 +706,7 @@ class WorkStep:
 
     # -- the answer kept ------------------------------------------------------------------------------------------
     def apply(self, said: Dict[str, Any], new: Sequence[Dict[str, Any]], woken: Sequence[Dict[str, Any]],
-              unclassed: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+              unclassed: Sequence[Dict[str, Any]], refs: Optional[RefBook] = None) -> Dict[str, Any]:
         """THE ANSWER KEPT, BY CODE: the new things made, each item put to its thing (or let go, with why), each thing
         touched given its status and class - its log said so; what was given and not accounted for given again
         (at most OFFERED_MOST times)."""
@@ -708,6 +776,10 @@ class WorkStep:
             thing = self.things.get(resolve(one.get("thing")))
             if thing is None:
                 continue
+            if refs is not None and one.get("used"):
+                # EACH THING ITS OWN ROW of what it used (common/used_results.py; the user, 2026-12-14: one call judges
+                # several things - one row for the call would join what has nothing to do with each other).
+                keep_used(self.db, "work_step", refs, one.get("used"), task=f"{getattr(self, '_call_id', '')}:{thing['id']}")
             status = str(one.get("status") or "").strip().lower()
             if thing["status"] in ENDED and status not in ENDED:
                 # OPENED AGAIN ONLY BY NEWS WRITTEN AFTER IT WAS CLOSED (the user, 2026-11-27: "你要reopen必须要是后面的

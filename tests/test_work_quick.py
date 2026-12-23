@@ -3,9 +3,8 @@ its own judgement, as a session told everything at the start would do it -
 no contract, no cards, no reviewer - but with the user's context: their files
 and records to search (what the learning read of how they work is given no
 more - the user, 2026-11-24). At its end only the privacy check, and a
-README only when it made more than one file. Too big for it, it says so,
-and the work is carried on the thorough way from what it made. Every box
-that starts work offers the way, as the plan suggests it, with why."""
+README only when it made more than one file. (Too big for it, carried on the thorough way, and the way offered
+by every box that starts work went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
 
 from __future__ import annotations
 
@@ -19,19 +18,19 @@ from test_final_checks import PASS, _Checked
 from test_work_runs import _TwoAgents
 
 from personalized_agent.agent.work.delegate import plan_of
-from personalized_agent.agent.work.runner import DONE, FULL, NEEDS_THOROUGH, QUICK
+from personalized_agent.agent.work.runner import DONE, QUICK
 
 
 class _Quick(_TwoAgents):
     """The quick agent: its questions before it starts, then a turn that
-    writes email.md, then done - or, `too_big`, that it needs the thorough
-    way. Anything else is the two agents of a thorough run."""
+    writes email.md, then done. Anything else is answered as `_TwoAgents` does."""
 
-    def __init__(self, too_big=False, files=("email.md",), report="wrote email.md", **kwargs):
+    def __init__(self, files=("email.md",), report="wrote email.md", hand=False, **kwargs):
         super().__init__(**kwargs)
-        self.too_big = too_big
         self.files = files
         self.report = report
+        # What it made, handed over: nothing handed, nothing checked (the user, 2026-12-22: "没有交卡片就不审查").
+        self.hand = hand
         self.quick = []
 
     def invoke(self, request, role=""):
@@ -55,11 +54,10 @@ class _Quick(_TwoAgents):
         if not said.startswith("GO ON") and len(self.quick) == 1:
             return self._reply("", [ToolCall(id=f"w{n}", name="write_file",
                                              arguments={"path": name, "content": "Dear Ada,"})
-                                    for n, name in enumerate(self.files)])
-        if self.too_big:
-            return self._reply(json.dumps({
-                "done": False, "report": "began the email",
-                "thorough": "it needs a mail merge built and tested"}))
+                                    for n, name in enumerate(self.files)] + ([ToolCall(
+                id="h1", name="hand_over", arguments={"kind": "file", "title": "The email", "path": self.files[0],
+                                                      "how": "Open it and send it.", "check": "The date."})]
+                if self.hand else []))
         return self._reply(json.dumps({"done": True, "report": self.report,
                                        "commit": {"title": "Write the email", "body": []}}))
 
@@ -96,8 +94,8 @@ class TheQuickWayTests(unittest.TestCase):
 
     def test_one_agent_with_the_users_context_and_the_privacy_check_alone(self) -> None:
         self.app.work.final_checks = True
-        models = _Checked(_Quick())
-        started = self._start(models, way="quick")
+        models = _Checked(_Quick(hand=True))
+        started = self._start(models)
         self.assertEqual(started["way"], QUICK)
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
@@ -135,8 +133,8 @@ class TheQuickWayTests(unittest.TestCase):
         report = ("Wrote email.md.\n\nWHAT I WOULD DO ON MY OWN\n"
                   "1. Send email.md to Ada Quillfeather, adding Wren's phone number for the visit.\n"
                   "2. I would not book the hall.")
-        models = _Checked(_Quick(report=report))
-        self._start(models, way="quick")
+        models = _Checked(_Quick(report=report, hand=True))
+        self._start(models)
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         told = models.checks["privacy"][0].messages[0]["content"]
@@ -146,14 +144,14 @@ class TheQuickWayTests(unittest.TestCase):
 
     def test_no_plan_of_its_own_nothing_added(self) -> None:
         self.app.work.final_checks = True
-        models = _Checked(_Quick())
-        self._start(models, way="quick")
+        models = _Checked(_Quick(hand=True))
+        self._start(models)
         self._wait()
         self.assertNotIn("WHAT IT SAYS IT WOULD DO ON ITS OWN",
                          models.checks["privacy"][0].messages[0]["content"])
 
     def test_a_readme_only_for_more_than_one_file(self) -> None:
-        self._start(_Quick(files=("email.md", "list.csv")), way="quick")
+        self._start(_Quick(files=("email.md", "list.csv")))
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         self.assertTrue((self.app.work.folder_of(self.unit) / "README.md").exists())
@@ -169,7 +167,7 @@ class TheQuickWayTests(unittest.TestCase):
                 if "on your own" in (request.system or ""):
                     seen.append(("readme" if "WRITE THE README" in str(last) else "turn", request))
                 return super().invoke(request, role)
-        self._start(_Seen(files=("email.md", "list.csv")), way="quick")
+        self._start(_Seen(files=("email.md", "list.csv")))
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         turns = [one for kind, one in seen if kind == "turn"]
@@ -180,34 +178,12 @@ class TheQuickWayTests(unittest.TestCase):
                     [(one.name, one.description, one.read_only) for one in request.tools or []])
         self.assertEqual(made_of(readme), made_of(turns[-1]))
 
-    def test_too_big_it_is_carried_on_thoroughly(self) -> None:
-        models = _Quick(too_big=True)
-        self._start(models, way="quick")
-        quick = self._wait()
-        self.assertEqual(quick["status"], NEEDS_THOROUGH, quick["log"][-6:])
-        self.assertEqual(quick["final"]["thorough"], "it needs a mail merge built and tested")
-        said = self.app.work.thorough(quick["id"], self.unit)
-        self.assertNotIn("error", said, said)
-        self.assertEqual(said["way"], FULL)
-        run = self._wait(count=2)
-        self.assertEqual(run["plan"]["way"], FULL)
-        self.assertIn("BEGUN THE QUICK WAY", run["instruction"])
-        self.assertIn("mail merge", run["instruction"])
-        self.assertIn("began the email", run["instruction"])
-        self.assertTrue(any("You review a work agent" in (r.system or "")
-                            for r in models.asked))
-        # Only a quick run is carried on so.
-        self.assertIn("error", self.app.work.thorough(run["id"], self.unit))
-
-    def test_thorough_unless_told(self) -> None:
-        self._start(_Quick(), way="nonsense")
-        run = self._wait()
-        self.assertEqual(run["plan"]["way"], FULL)
-        self.assertTrue(run["plan"].get("contract"))
+    # (Too big for it, carried on thoroughly - and thorough unless told - went with the thorough way, 2026-12-16:
+    # "thorough 可以都删掉".)
 
     def test_continued_the_same_way(self) -> None:
         models = _Quick()
-        self._start(models, way="quick")
+        self._start(models)
         run = self._wait()
         self.assertEqual(run["status"], DONE, run["log"][-6:])
         said = self.app.work.continue_run(run["id"], self.unit, instruction="add a PS")
@@ -221,16 +197,13 @@ class TheQuickWayTests(unittest.TestCase):
 
 class TheWayInThePlanTests(unittest.TestCase):
 
-    def test_suggested_with_why_and_thorough_when_unsure(self) -> None:
-        quick = plan_of(dict(PLAN, way="quick", way_why="one email, read by the user"))
-        self.assertEqual((quick["way"], quick["way_why"]),
-                         ("quick", "one email, read by the user"))
-        self.assertFalse(any("README" in one for one in quick["deliverables"]),
-                         "an email needs no README")
-        for said in (PLAN, dict(PLAN, way="maybe")):
-            full = plan_of(said)
-            self.assertEqual(full["way"], "full")
-            self.assertTrue(any("README" in one for one in full["deliverables"]))
+    def test_always_the_quick_way_whatever_was_said(self) -> None:
+        # (The way suggested with why - thorough when unsure, its README added - went, 2026-12-16: "thorough 可以都删掉".)
+        for said in (PLAN, dict(PLAN, way="maybe"), dict(PLAN, way="full", way_why="code to build")):
+            plan = plan_of(said)
+            self.assertEqual((plan["way"], plan["way_why"]), ("quick", ""))
+            self.assertFalse(any("README" in one for one in plan["deliverables"]),
+                             "an email needs no README")
 
     def test_started_the_way_and_with_the_settings_the_box_shows(self) -> None:
         agent = TemporaryAgent()
@@ -247,36 +220,22 @@ class TheWayInThePlanTests(unittest.TestCase):
         app.drafts.start(draft["id"], folders=[],
                          options={"limits": {"minutes": 5}, "sound": True, "instruction": "x"})
         kw = started[0]
-        self.assertEqual(kw["way"], "quick")
+        self.assertNotIn("way", kw)
         self.assertEqual((kw["limits"], kw["packages"], kw["sound"]),
                          ({}, "auto", True), "nothing to set: whatever a draft saved is left")
         # The user's instruction is not a setting the box sends.
         self.assertNotEqual(app.drafts.get(draft["id"])["options"].get("instruction"), "x")
-        # The user chose the other way: theirs.
+        # A plan that says another way: the quick way all the same (the thorough way went, 2026-12-16: "thorough
+        # 可以都删掉").
         draft = app.drafts.create(text="Write Ada a note", collect=False)
         app.drafts.collect_and_plan(draft["id"])
         app.drafts.start(draft["id"], folders=[], plan=dict(PLAN, way="full"))
-        self.assertEqual(started[1]["way"], "full")
-        self.assertEqual(app.drafts.get(draft["id"])["plan_by"], "user")
+        self.assertNotIn("way", started[1])
+        self.assertEqual(app.drafts.get(draft["id"])["plan"]["way"], "quick")
 
 
-class WorksListSaysTheWayTests(unittest.TestCase):
-
-    def test_its_latest_runs_way(self) -> None:
-        agent = TemporaryAgent()
-        self.addCleanup(agent.cleanup)
-        app = agent.app
-        experience = app.experience
-        unit = experience.store.create_work_project("Email to Ada")["unit_id"]
-        for n, way in enumerate(("full", "quick")):
-            app.db.execute(
-                "INSERT INTO work_runs (id, unit_id, unit_name, folder, status, instruction, "
-                "plan, log, final, started_at, ended_at, updated_at) VALUES (?, ?, 'x', '', "
-                "'done', '', ?, '[]', '{}', ?, ?, ?)",
-                (f"run_{n}", unit, json.dumps({"way": way}), f"2026-10-2{n}T10:00:00+00:00",
-                 f"2026-10-2{n}T10:00:00+00:00", f"2026-10-2{n}T10:00:00+00:00"))
-        row = next(one for one in experience.units() if one["id"] == unit)
-        self.assertEqual(row["way"], "quick")
+# (Work's list saying each project's latest run's way went with that list, Experience.units, and the old Work page,
+# 2026-12-15: "我现在没有work 页面了，删掉"; "你检查一下能不能删".)
 
 
 if __name__ == "__main__":

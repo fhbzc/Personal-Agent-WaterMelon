@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "personalized-agent"
-version = "0.4.2"
+version = "0.4.3"
 description = "Cross-platform desktop AI agent with activity awareness, a knowledge graph and a scheduler"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -40,11 +40,18 @@ dependencies = [
     "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
+    "pyobjc-framework-UserNotifications>=10.0; sys_platform == 'darwin'",
     "keyring>=25.0",
     "tzdata>=2024.1",
     "certifi>=2024.2",
     "playwright>=1.47",
     "zstandard>=0.22",
+    # The reflection's grouping (agent/reflection/graph.py): the records' words compared, and their communities.
+    "scikit-learn>=1.3",
+    "igraph>=0.11",
+    # Pictures' words on Windows (platform_layer/rapid_ocr.py), in a process of its own.
+    "rapidocr-onnxruntime>=1.4; sys_platform == 'win32'",
+    "opencv-python>=4.5,<4.12; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

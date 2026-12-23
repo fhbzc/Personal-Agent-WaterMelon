@@ -261,21 +261,12 @@ class DesignLoop:
                "drawn_by": drawn or "nothing here - the loop goes on without seeing it: look by reading the file "
                                     "(and, for a deck, its layout) and say in your report that it was not seen drawn",
                "next": "make the draft, render it, look, make a fix list, then save it as the draft"}
-        # THE USER'S OWN WIN ON STYLE (the redesign's section 17): none of theirs chosen, and their library has some that
-        # match - they are given, to look at before the draft (begin again if they change the spec).
+        # THE USER'S OWN WIN ON STYLE (the redesign's section 17): none of theirs chosen - said so; their library is the
+        # model's to search (find_examples), never searched by code here (the user, 2026-12-13: "让模型自己搜更好").
         theirs = [one for one in examples if "online" not in str(one.get("whose") or "").lower()]
         if self.examples is not None and not theirs:
-            try:
-                matched = self.examples.find(" ".join(filter(None, [str(args.get("kind") or ""),
-                                                                     Path(str(args.get("path") or "")).stem,
-                                                                     spec[:600]])),
-                                             " ".join(value for value in occasion.values() if value))
-            except Exception:
-                matched = []
-            if matched:
-                out["the_users_own_examples"] = matched
-                out["said"] = ("None of the user's own examples was chosen, and these of theirs match: their own win "
-                               "on style - open them, and begin again with them if they change the spec.")
+            out["said"] = ("None of the user's own examples was chosen: their own win on style - search their library "
+                           "(find_examples) for pieces of this kind, and begin again with one if it changes the spec.")
         return out
 
     def _render(self, args: Dict[str, Any]) -> Dict[str, Any]:

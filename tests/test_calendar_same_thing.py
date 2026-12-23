@@ -27,7 +27,7 @@ class SameThingTests(unittest.TestCase):
         patcher = mock.patch.object(same_thing, "people_names", lambda: names)
         patcher.start()
         self.addCleanup(patcher.stop)
-        same_thing._people_kept.update(at=0.0, names=[])
+        same_thing._people_kept.update(at=None, names=[])
 
     def test_a_chinese_and_an_english_reminder_of_one_evening_are_put_to_the_model(self) -> None:
         evening = _task("t_en", "Potluck at Mara's place at 6:00", DAY.replace(hour=23, minute=35),
@@ -67,7 +67,7 @@ class SameThingTests(unittest.TestCase):
         self.assertIn("return same_thing.maybe_same(words, \"\", when,", tools)
         self.assertIn("alike = alike_on_calendar(scheduler, f\"{title}\\n{description}\", when, place)", tools)
         heartbeat = (root / "heartbeat" / "core" / "heartbeat.py").read_text(encoding="utf-8")
-        self.assertIn("alike = same_thing.maybe_same(", heartbeat)
+        # (The heartbeat's own adding of notifications went with the cleanup of 2026-12-16 - b9f8c51b; the chat's stays.)
         self.assertIn("(listed for: {', '.join(task.maybe_same_why)})", heartbeat)
         self.assertIn("two reminders of one get-together are one too many", heartbeat)
         self.assertIn("The same\nday, place or people alone does not make it the same thing.", heartbeat)

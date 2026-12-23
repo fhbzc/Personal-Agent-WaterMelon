@@ -33,7 +33,7 @@ from support import TemporaryAgent
 from personalized_agent.agent import two_speed
 from personalized_agent.common.observability import started
 from personalized_agent.models import usage_budget
-from personalized_agent.models.base import ModelRequest, ModelResponse, ModelUsage, ToolSpec
+from personalized_agent.models.base import ModelAvailability, ModelRequest, ModelResponse, ModelUsage, ToolSpec
 from personalized_agent.models.providers import claude_code_provider as cc
 from personalized_agent.models.providers import claude_warm
 
@@ -99,7 +99,8 @@ class TheQuickSystemTests(unittest.TestCase):
         self.assertIn("a personal desktop agent for one user", system)
         self.assertIn("RIGHT NOW YOU ARE THE QUICK VOICE", system)
         self.assertIn('{"reply": "...", "full_agent": "run" or "stop"}', system)
-        self.assertIn("say the full agent is doing it and to wait for it below", system)
+        # (since 2026-12-17 the page says what is being done, the quick words shown meanwhile: nothing to say, none)
+        self.assertIn('with "reply" empty: the page itself says that it is being done', system)
         tools = self.app.two_speed._full_tools()
         self.assertTrue(tools)
         for spec in tools:
@@ -139,7 +140,7 @@ class TheChatFirstTests(unittest.TestCase):
 
     def test_a_background_call_waits_while_the_chat_answers_and_starts_after(self) -> None:
         self.first.begun("turn_1")
-        for task in ("play_world_keepsake_paint:large", "judgment_look", "talk_style", "chat_after_answer"):
+        for task in ("play_world_keepsake_paint:large", "judgment_look", "chat_after_answer"):
             with self.subTest(task):
                 self.assertTrue(usage_budget.chat_holds(task), task)
         went, waited = self._call_in_thread("play_world_keepsake_paint:large")
@@ -239,10 +240,6 @@ class TheChatFirstInTheManagerTests(unittest.TestCase):
         agent's kept answer waited for it."""
         app = self.agent.app
         stuck = threading.Event()
-        # Both at once - the full agent's cache warm (2026-11-29: cold, the quick voice first).
-        warm = mock.patch.object(type(app.two_speed), "_warm", return_value=True)
-        warm.start()
-        self.addCleanup(warm.stop)
         app.two_speed.models = SimpleNamespace(chat_first=self.models.chat_first, invoke=lambda request, role=None: (
             stuck.wait(10.0), _answer('{"reply": "", "full_agent": "run"}'))[1])
 
@@ -430,10 +427,16 @@ class TheReadyProcessTests(unittest.TestCase):
     def test_the_manager_makes_it_ready_with_the_request_as_the_call_would_have_it(self) -> None:
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
+        # A MODEL ADDED (since 2026-12-16 there is no stand-in model of the app's own: with none, nothing is made ready).
+        agent.app.config.set("primary_provider", "claude_code")
+        agent.app.config.set("primary_model", "claude-opus-5-5")
         models = agent.app.models
         provider = models.provider(models.resolve("fast_reply").provider_id)
         handed = []
-        with mock.patch.object(provider, "prepare", create=True,
+        usable = ModelAvailability(available=True, authentication_valid=True)    # (no client signed in under the tests)
+        with mock.patch.object(models, "check_availability", return_value=usable), \
+                mock.patch.object(models, "_check", return_value=usable), \
+                mock.patch.object(provider, "prepare", create=True,
                                side_effect=lambda request, model: handed.append(request) or True), \
                 mock.patch.object(provider, "invoke", side_effect=lambda request, model: handed.append(request) or
                                   ModelResponse(text='{"reply": "3.", "full_agent": "stop"}', usage=ModelUsage())):

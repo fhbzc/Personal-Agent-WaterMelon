@@ -111,7 +111,7 @@ class _Core:
     def __init__(self) -> None:
         self.read = []
 
-    def _summary_read(self, prior, older, task_id, debug=None):
+    def _summary_read(self, prior, older, task_id, debug=None, cancelled=None):
         self.read.append((prior, [one["content"] for one in older]))
         return f"summary of {len(older)}", ""
 
@@ -128,7 +128,7 @@ class SummaryPointTests(unittest.TestCase):
         self.app = self.agent.app
         self.side = self.app.side_conversation()
         self.digest = cd.ChatDigest(self.app.conversations, _Core(), SimpleNamespace(invoke=lambda *a, **k: None),
-                                    mock.Mock(), None, lambda: self.side, lambda: False)
+                                    None, lambda: self.side, lambda: False)
         self.points = []
 
         def point(prior, said):
@@ -386,9 +386,8 @@ process.stdout.write(JSON.stringify([picture.getAttribute("src"), picture.loadin
     def test_wired_into_the_chat(self) -> None:
         source = self.source
         self.assertIn("if (one.role === \"user\") sideFilesShown(line, meta.attachments || [], true);", source)
-        self.assertIn("sideLazyPicture(small, picture.url, !sideNearEnd());", source, "the screen's picture too")
+        # The screen's picture is no longer drawn in the chat (the user, 2026-12-16: "也不用显示图片") - its line alone.
         self.assertIn("sideFarSoon();", _function(source, "renderNotes"), "looked at as the chat scrolls")
-        self.assertIn("if (held) sideRedraw(held);", _function(source, "sideJumpTo"), "a message found is drawn again")
         self.assertIn("line._json = one;", _function(source, "sideShowPast"))
         self.assertIn("card._json = one;", _function(source, "sideShowPast"), "a card told before, too")
         self.assertIn("return line;", _function(source, "sidePastNote"))

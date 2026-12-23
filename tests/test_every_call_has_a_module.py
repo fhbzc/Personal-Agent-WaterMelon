@@ -19,7 +19,7 @@ NAMED = re.compile(r"""\btask\s*=\s*(?:f)?["']([^"'{}]{3,80})["']|\bTASK[A-Z_]*\
 ALSO = ("judge whether to brief", "brief the user", "know what the user waits for",
         "look for the answer the user waits for", "check a deadline's thing is done already",
         "heartbeat_notify_review", "heartbeat_notify_revise", "trigger_review", "trigger_revise",
-        "project_round_review", "society_reply_review", "after_todo_review", "after_todo_revise", "after_todo_words",
+        "society_reply_review", "after_todo_review", "after_todo_revise", "after_todo_words",
         "own_work_done_review", "play_world_room:grown", "play_world_piece:new")
 
 

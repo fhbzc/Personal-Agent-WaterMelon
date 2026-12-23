@@ -666,22 +666,9 @@ def _by_keys(db: Any, keys: Sequence[str]) -> List[Any]:
                     tuple(keys))
 
 
-def kept_for(db: Any, url: str, keys: Sequence[str] = (), most: int = 20) -> List[Dict[str, Any]]:
-    """WHAT WAS KEPT OF THIS PAGE - the extension's popup: the records this tab's captures went to (`keys`), else
-    those read at this address."""
-    ready(db)
-    rows = _by_keys(db, keys)
-    if not rows:
-        key = address_key(url)
-        rows = [one for one in db.query("SELECT * FROM web_records WHERE site = ? ORDER BY last_at DESC LIMIT 200",
-                                        (site_of(url),)) if address_key(one["url"]) == key]
-    return [_row(one) for one in rows[:most]]
-
-
 def forget(db: Any, url: str = "", ident: str = "", keys: Sequence[str] = (), site: str = "") -> int:
-    """Let go of - the user's word in the popup, or a page found private: the records of these `keys`, or one by
-    its id, or every record at that address (`url`), or every record from a `site` (Settings > Privacy's "Delete
-    all from this site", the user, 2026-11-24). How many."""
+    """Let go of - a page found private: the records of these `keys`, or one by its id, or every record at that
+    address (`url`), or every record from a `site`. How many."""
     ready(db)
     if site:
         gone = [one["id"] for one in db.query("SELECT id FROM web_records WHERE site = ?", (str(site).lower(),))]
@@ -723,26 +710,6 @@ def recent(db: Any, since: Optional[datetime] = None, most: int = 50) -> List[Di
         log.debug("the web records could not be read", exc_info=True)
         return []
     return [_row(one) for one in rows]
-
-
-def listed(db: Any, words: str = "", offset: int = 0, most: int = 50) -> Dict[str, Any]:
-    """WHAT THE EXTENSION HAS KEPT, A PAGE AT A TIME - Settings > Privacy (the user, 2026-11-24: "a list ... a search
-    box, a delete per row ... pages by 50"): the newest first; with `words`, only the records holding every one of
-    them in their title, address, site, fields or text. {"records", "total", "offset"}."""
-    terms = [one.casefold() for one in re.split(r"\s+", str(words or "").strip()) if one][:12]
-    where = " AND ".join("instr(lower(title || ' ' || url || ' ' || site || ' ' || fields || ' ' || text), ?) > 0"
-                         for _ in terms)
-    clause, values = (f" WHERE {where}" if terms else ""), tuple(terms)
-    offset, most = max(0, int(offset or 0)), max(1, min(200, int(most or 50)))
-    try:
-        ready(db)
-        total = int(db.query(f"SELECT COUNT(*) AS n FROM web_records{clause}", values)[0]["n"])
-        rows = db.query(f"SELECT * FROM web_records{clause} ORDER BY last_at DESC LIMIT ? OFFSET ?",
-                        values + (most, offset))
-    except Exception:
-        log.debug("the web records could not be listed", exc_info=True)
-        return {"records": [], "total": 0, "offset": offset}
-    return {"records": [_row(one) for one in rows], "total": total, "offset": offset}
 
 
 def find(db: Any, words: str, most: int = 5) -> List[Dict[str, Any]]:
@@ -903,20 +870,6 @@ def drain(data_dir: Any, handle: Callable[[Dict[str, Any]], Any]) -> int:
     return count
 
 
-def forget_queued(data_dir: Any, url: str) -> int:
-    """The queue's captures at this address let go of (the popup's delete while the application is off)."""
-    key, gone = address_key(url), 0
-    for path in queued(data_dir):
-        try:
-            capture = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if address_key((capture or {}).get("url")) == key:
-            path.unlink(missing_ok=True)
-            gone += 1
-    return gone
-
-
 class WebRecordsClock:
     """At the start, the queue drained; then every SUMMARY_EVERY_SECONDS the old summed up."""
 
@@ -955,5 +908,5 @@ class WebRecordsClock:
 
 
 __all__ = ["take", "take_from_app", "refused", "refused_here", "scrub", "fingerprint", "address_key", "is_finance",
-           "kept_for", "forget", "recent", "listed", "find", "at_addresses", "summarise_due", "enqueue", "drain",
-           "queued", "forget_queued", "WebRecordsClock", "FINANCE_SITES", "TASK", "SUMMARY_AFTER_DAYS"]
+           "forget", "recent", "find", "at_addresses", "summarise_due", "enqueue", "drain",
+           "queued", "WebRecordsClock", "FINANCE_SITES", "TASK", "SUMMARY_AFTER_DAYS"]

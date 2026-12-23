@@ -23,6 +23,11 @@ TIMEOUT = 20
 
 def hook_main(argv: list) -> int:
     url = argv[0] if argv else ""
+    # ITS OWN WAIT, WHERE ITS SETTINGS GIVE ONE (runtime/chrome_guard.py HOOK_SECONDS: a card's minute in it)
+    try:
+        waited = float(argv[1]) if len(argv) > 1 else TIMEOUT
+    except ValueError:
+        waited = TIMEOUT
     raw = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else b""
     try:
         event = str(json.loads(raw or b"{}").get("hook_event_name") or "")
@@ -33,7 +38,7 @@ def hook_main(argv: list) -> int:
             raise ValueError("not this computer's own server")
         request = urllib.request.Request(url, data=raw, method="POST",
                                          headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+        with urllib.request.urlopen(request, timeout=waited) as answer:
             said = json.loads(answer.read() or b"{}")
         if not isinstance(said, dict):
             raise ValueError("not an answer")

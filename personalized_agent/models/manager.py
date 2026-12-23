@@ -36,6 +36,10 @@ log = logging.getLogger(__name__)
 
 ROLES = ("primary", "heartbeat", "scheduled_task")
 
+#: The application's own stand-in (providers/offline_provider.py): no model of the list - it answers only while none is
+#: on it, saying there is none.
+OFFLINE, OFFLINE_MODEL = "offline", "offline-1"
+
 _ROLE_OVERRIDE_KEYS = {
     "heartbeat": "heartbeat_model_override",
     "scheduled_task": "scheduled_task_model_override",
@@ -233,6 +237,7 @@ class ModelManager:
         self._claude_models_by_name()
         self.register(CodexProvider(self.credentials,
                                     data_dir=getattr(self.config, "data_dir", None)))
+        self._codex_models_by_name()
         # GOOGLE ANTIGRAVITY'S CLI, agy - and so its desktop application's sign-in, which it shares (the user,
         # 2026-11-23: "要支持google antigravity 的cli和desktop").
         from .providers.antigravity_provider import AntigravityProvider
@@ -302,6 +307,31 @@ class ModelManager:
                     self.config.set(key, f"{provider}/{ALIASES[model]}")
         except Exception:                                   # pragma: no cover
             log.warning("could not name the Claude Code model", exc_info=True)
+
+    def _codex_models_by_name(self) -> None:
+        """CODEX'S "DEFAULT", KEPT FROM BEFORE, BY ITS NAME (the user, 2026-12-21: "两边都去掉 default，只能选具体型号。
+        现在选着 default 的，改成 Codex 目录里排第一的那个"): the model it names (codex_provider `named`). Left as it was
+        while Codex has no catalog here to name one from."""
+        codex = self.provider("codex")
+        try:
+            named = codex.named("default") if codex is not None else "default"
+            if named == "default":
+                return
+            if self.config.get("primary_provider") == "codex" and self.config.get("primary_model") == "default":
+                self.config.set("primary_model", named)
+            chain = self.config.get("model_chain") or []
+            if isinstance(chain, list) and any(isinstance(one, dict) and one.get("provider") == "codex"
+                                               and one.get("model") == "default" for one in chain):
+                self.config.set("model_chain", [
+                    dict(one, model=named) if isinstance(one, dict) and one.get("provider") == "codex"
+                    and one.get("model") == "default" else one for one in chain])
+                log.info("Codex's default model is now named: %s", named)
+            for key in ("heartbeat_model_override", "data_heartbeat_model_override",
+                        "scheduled_task_model_override"):
+                if str(self.config.get(key) or "") == "codex/default":
+                    self.config.set(key, f"codex/{named}")
+        except Exception:                                   # pragma: no cover
+            log.warning("could not name Codex's default model", exc_info=True)
 
     def _desktop_chosen_before(self) -> None:
         """The desktop application's client, chosen before it was a model of
@@ -393,10 +423,14 @@ class ModelManager:
             return out
         if self.config.get("model_chain_emptied"):
             return []
-        out = [self._primary(role)]
+        # NO LOCAL MODEL ON THE LIST (the user, 2026-12-16: "默认的local model 取消 ... 直接是没有model的时候那么做就行了"):
+        # the offline stand-in is no model of the list - with none chosen the list is empty, and `invoke` hands the
+        # call to the stand-in unseen. A primary model set before the list still stands.
+        primary = self._primary(role)
+        out = [primary] if primary.provider_id != OFFLINE else []
         fallback = self._fallback(role)
         # Kept as it was set, the same model too: asked afresh, by its own check.
-        if fallback is not None:
+        if fallback is not None and fallback.provider_id != OFFLINE:
             out.append(ResolvedModel(role, fallback.provider_id, fallback.model_id, False))
         return out
 
@@ -555,7 +589,7 @@ class ModelManager:
             else:
                 primary_model = primary_model.split("/", 1)[1].strip()
         if self.provider(primary_provider) is None:
-            primary_provider, primary_model = "offline", "offline-1"
+            primary_provider, primary_model = OFFLINE, OFFLINE_MODEL
         return ResolvedModel(role, primary_provider, primary_model, False)
 
     # -- availability -------------------------------------------------------
@@ -804,6 +838,10 @@ class ModelManager:
         failure is raised: it is the one the user put first."""
         resolved = self.resolve(role)
         candidates = [resolved] if resolved.is_override else self.chain(role)
+        # NO MODEL ON THE LIST: ANSWERED BY THE STAND-IN (the user, 2026-12-16: "如果只是不管什么都回复的话，直接是没有model的
+        # 时候那么做就行了") - what needs a model is told there is none; nothing is refused for it.
+        if not candidates and self.provider(OFFLINE) is not None:
+            candidates = [ResolvedModel(role, OFFLINE, OFFLINE_MODEL, False)]
         # THE SUBSCRIPTION'S ROOM KEPT (models/usage_budget.py; the user, 2026-11-22: "订阅用量方案开始做"): a call
         # through Claude Code that can wait, held while the room is short - refused as a limit is, tried again later.
         # What the user started from the chat never waits (the user, 2026-11-23: "通过chat启动的事情，都算前台").

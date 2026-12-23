@@ -4,7 +4,10 @@ Each on the keys the user chose, else its own:
 
 * CHAT BUBBLE, Ctrl+Alt+C - the chat bubble opened beside the avatar, and the
   same keys close it (the user, 2026-11-08), what is half written kept;
-* SIDE PANEL, Ctrl+Alt+Space; A PART OF THE SCREEN INTO THE SMALL SCREEN, Ctrl+Alt+S.
+* SIDE PANEL, Ctrl+Alt+Space; A SCREENSHOT, Ctrl+Alt+A.
+
+THE SMALL SCREEN'S CUT-OUT (Ctrl+Alt+S) WENT WITH THE SMALL SCREEN (2026-12-21); its setting is dropped as the
+settings are read (ConfigStore.RETIRED).
 
 NO DELEGATE WORK SHORTCUT ANY MORE (Ctrl+Alt+D, its quick box; the user, 2026-11-23:
 "全部在chat里说就行", then "Remove them all"): work is started in the chat. Its setting,
@@ -34,21 +37,12 @@ RETRY_SECONDS = 180
 
 #: Each shortcut: its setting, its default, what it does.
 SHORTCUTS: List[Dict[str, str]] = [
-    {"key": "open_chat", "setting": "shortcut_open_chat",
-     # THE CHAT IS THE SIDE PANEL (the chat bubble beside the avatar gone, 2026-11-23).
-     "default": "Ctrl+Alt+C", "name": "Open or close the chat",
-     "what": "Opens the chat - the side panel on the right - from any program; pressed again, puts it away."},
+    # NO CHAT SHORTCUT (the user, 2026-12-22: "Open or close the chat 这个快捷键取消"): the chat is the side panel, at its keys.
     # THE SIDE PANEL AT A KEY (the user, 2026-11-16: "用户可以点击之后随时召唤sidebar").
     {"key": "side_panel", "setting": "shortcut_side_panel",
      "default": "Ctrl+Alt+Space", "name": "Open or close the side panel",
      "what": "Opens the side panel on the right - what waits for you, and a chat with your "
              "agent - from any program; pressed again, puts it away."},
-    # A PART OF THE SCREEN INTO THE SMALL SCREEN (the user, 2026-11-17: "能不能我点一个快捷键，我能把某个矩形框的内容拖到image
-    # 里面") - ui/snip.py.
-    {"key": "board_snip", "setting": "shortcut_board_snip",
-     "default": "Ctrl+Alt+S", "name": "Cut a part of the screen into the small screen",
-     "what": "Freezes the screen; drag over a part of it and it goes into the side panel's small screen, to "
-             "draw on and send. Esc cancels."},
     # A SCREENSHOT, AS WECHAT TAKES ONE (the user, 2026-11-30: "内置一个截图快捷键，默认是ctrl + alt + A ... 拖动矩形选择要截屏
     # 哪里，对全屏幕有效（参考wechat的截屏)") - ui/snip.py over every screen, onto the clipboard.
     {"key": "screenshot", "setting": "shortcut_screenshot",

@@ -62,7 +62,7 @@ POST_TOKEN_GRACE_SECONDS = 5.0
 PTY_COLUMNS = 1000
 PTY_SIZE = (50, PTY_COLUMNS)
 
-CLAUDE_CODE_URL = "https://claude.com/product/claude-code"
+CLAUDE_CODE_URL = "https://code.claude.com/docs/en/setup"      # its install guide (2026-12-21; the product page gave the desktop app)
 ANTHROPIC_CLI_URL = "https://docs.claude.com/en/api/overview"
 
 

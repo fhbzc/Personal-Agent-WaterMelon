@@ -179,6 +179,28 @@ class WindowsActivityProvider(PlatformActivityProvider):
             log.debug("could not take the window in front", exc_info=True)
             return None
 
+    def window_image(self, handle: int) -> Optional[Any]:
+        """WHAT ONE WINDOW DRAWS, by its handle (listener/providers/page_ocr.py: a page read by OCR): at its frame,
+        never what stands over it - the agent's avatar, a bubble. None where it cannot draw itself."""
+        if not self.available or not handle:
+            return None
+        ctypes = self._ctypes
+        try:
+            from ctypes import wintypes
+            hwnd = wintypes.HWND(int(handle))
+            if self._user32.IsIconic(hwnd):
+                return None
+            rect = wintypes.RECT()
+            if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+                return None
+            box = (rect.left, rect.top, rect.right, rect.bottom)
+            if box[2] - box[0] < 120 or box[3] - box[1] < 90:
+                return None
+            return self._window_itself(hwnd, box)
+        except Exception:
+            log.debug("could not take a picture of the window", exc_info=True)
+            return None
+
     def _window_itself(self, hwnd: Any, box: tuple) -> Optional[Any]:
         """WHAT THE WINDOW DRAWS, NOT WHAT IS ON THE SCREEN THERE (the user, 2026-11-04: the chat
         or the Delegate work box must not be in the picture): read off the screen, whatever

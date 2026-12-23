@@ -125,6 +125,40 @@ def patch_info_plist(app: Path) -> None:
     print(f"Info.plist updated: {plist_path}")
 
 
+def nested_safari(app: Path) -> Path:
+    """Where the Safari extension's application is inside the agent's (platform_layer/safari_extension.py)."""
+    from personalized_agent.platform_layer import safari_extension
+    return app.joinpath(*safari_extension.NESTED) / f"{safari_extension.APP_NAME}.app"
+
+
+def nest_safari(app: Path) -> Path | None:
+    """THE SAFARI EXTENSION IN THE SAME DOWNLOAD (the user, 2026-12-21: "正式发布...跟 Mac 安装包一起发"): its
+    application made from the sources and put inside the agent's, signed with it below (`_signed`). Without its
+    sources or Swift, the application goes without it, said so."""
+    from personalized_agent.platform_layer import safari_extension
+    if not safari_extension.has_source():
+        print("note: the Safari extension's sources are not here - the application goes without it.")
+        return None
+    if not which("xcrun"):
+        print("note: xcrun not found - the application goes without the Safari extension.")
+        return None
+    made = safari_extension.build(nested_safari(app).parent, __version__, safari_extension.default_icon(), "-")
+    print(f"Safari extension: {made}")
+    return made
+
+
+def _signed(app: Path, command: list, identity: str, notarized: bool) -> None:
+    """`command` (codesign's, without --deep, the application last) run over the whole application; then the Safari
+    extension's application inside signed again, each part with its own entitlements (--deep gave them the outer
+    one's), and the application around it signed again (not --deep), so its seal holds theirs."""
+    from personalized_agent.platform_layer import safari_extension
+    run(command[:2] + ["--deep"] + command[2:])
+    nested = nested_safari(app)
+    if nested.exists():
+        safari_extension.sign(nested, identity, notarized)
+        run(command)
+
+
 def sign_and_notarize(app: Path) -> None:
     identity = os.environ.get("MACOS_SIGN_IDENTITY")
     if not identity:
@@ -135,7 +169,7 @@ def sign_and_notarize(app: Path) -> None:
         # quit on start, its identity key unstored, before its window or
         # its menu-bar icon appeared.
         print("note: MACOS_SIGN_IDENTITY is not set - signing ad hoc, no notarization.")
-        run(["codesign", "--force", "--deep", "--sign", "-", str(app)])
+        _signed(app, ["codesign", "--force", "--sign", "-", str(app)], "-", False)
         run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
         return
     profile = os.environ.get("MACOS_NOTARY_PROFILE")
@@ -147,17 +181,16 @@ def sign_and_notarize(app: Path) -> None:
         # signed ad hoc, each version was another program, and an update
         # left the switches on in System Settings and the agent not allowed.
         print("note: MACOS_NOTARY_PROFILE is not set - signed, not notarized.")
-        run(["codesign", "--force", "--deep", "--timestamp=none",
-             "--sign", identity, str(app)])
+        _signed(app, ["codesign", "--force", "--timestamp=none", "--sign", identity, str(app)], identity, False)
         run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
         return
     entitlements = HERE / "entitlements.plist"
-    run([
-        "codesign", "--force", "--deep", "--timestamp",
+    _signed(app, [
+        "codesign", "--force", "--timestamp",
         "--options", "runtime",
         "--entitlements", str(entitlements),
         "--sign", identity, str(app),
-    ])
+    ], identity, True)
     run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
     archive = dist_dir(TARGET) / "notarize.zip"
     run(["ditto", "-c", "-k", "--keepParent", str(app), str(archive)])
@@ -283,6 +316,7 @@ def build() -> int:
     prepare_assets()
     app = build_bundle()
     patch_info_plist(app)
+    nest_safari(app)
     sign_and_notarize(app)
     artifacts = [app]
     dmg = build_dmg(app)

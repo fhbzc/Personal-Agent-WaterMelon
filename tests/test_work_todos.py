@@ -90,6 +90,27 @@ class HandedMeanwhileTests(unittest.TestCase):
         self.assertEqual(todos_view(me.plan)["told"], [], "on its own list since")
         self.assertIsNone(todos_view({}))
 
+    def test_a_cards_answer_never_on_the_list(self) -> None:
+        """The user, 2026-12-16: a declined card stood as a to-do after the letters went - "只有你在聊天里交给它的话才进 To
+        do"."""
+        me = SimpleNamespace(plan={}, tools=SimpleNamespace(_log_lock=threading.Lock(), incoming=[]),
+                             _note=lambda what, **said: None)
+        said = "YOU ASKED THE USER: Send the bean club notes\nTHEY DECLINED IT (request areq_x)."
+        self.assertTrue(Run.heard_meanwhile(me, said, todo=False))
+        self.assertEqual(me.tools.incoming, [said], "given to it as before")
+        self.assertIsNone(todos_view(me.plan))
+        told = []
+        app = SimpleNamespace(work=SimpleNamespace(run_going=lambda run: True),
+                              tell_running_work=lambda run, words, title="", todo=True: told.append(todo) or True)
+        from personalized_agent.app import AgentApplication
+        self.assertEqual(AgentApplication.continue_work(app, "run_a", said, "Bean club"), "going")
+        self.assertEqual(told, [False], "a card's answer to a run going: not a to-do")
+        from personalized_agent.agent.work.child import ChildRun
+        sent = []
+        child = SimpleNamespace(_tell=lambda what, **order: sent.append(order) or True)
+        ChildRun.tell_words(child, said, False)
+        self.assertIs(sent[0]["todo"], False)
+
 
 class InThePanelTests(unittest.TestCase):
     def test_carried_to_the_page(self) -> None:

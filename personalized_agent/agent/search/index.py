@@ -6,7 +6,8 @@ ONE INDEX, in a database file of its own (<data>/search/index.db - the applicati
 can neither read nor write it, it is reached through the tool alone), of what comes in streams: the screen's events,
 the states, the chats, WeChat, the Agents Society's letters. THE THINGS, THE CONTACTS AND THE ITEMS ARE NOT COPIED
 HERE (the user, 2026-11-28: "为什么不直接查原表呢"): few, and the record itself - read from their own tables at each
-search (`live`), so none is a minute late or let go after KEEP_DAYS.
+search (`live`), so none is a minute late or let go after KEEP_DAYS - nor the calendar's reminders (kind "reminder"; the
+user, 2026-12-15: "日历提醒不进索引； 这个可以做进去").
 
 FOUND BY THEIR WORDS IN ANY LANGUAGE (common/keyword_rank.py - the user, 2026-11-28: "中文全部都是要切开再匹配的"): each
 document's pieces (Latin words, Chinese in pairs of characters) kept in a full-text table of their own (`grams`), what
@@ -16,7 +17,7 @@ how recent (the user: "你的打分明显应该只管你打出来的matching分�
 A state's and a thing's title counts twice.
 
 AND BY ITS FIELDS (the user, 2026-11-25: "可以支持更structured的搜索"; "要支持多种filter"; "允许模型设置or 或者and"):
-its KIND (event, state, item, thing, person, chat, wechat, society), WHEN - a STATE by its whole span, from its start
+its KIND (event, state, item, thing, person, chat, wechat, society, link, reminder), WHEN - a STATE by its whole span, from its start
 to its end (the user, 2026-11-28: "按照这个时间匹配"), anything else by its moment - the PEOPLE in it (contact ids),
 its SOURCE (the application, the site, the chat) and its TAGS ("key:value"). Each filter may name several values, and
 the model says how they go together: ANY of them or ALL of them (the words too: any by default - one keyword found is
@@ -26,14 +27,25 @@ Each document keeps its own copy of its TEXT - at most TEXT_MOST characters, key
 it was made from may be let go sooner (the raw events' housekeeping), and it is still found and read here (`read`).
 What the user deleted from the record stays found (the user: "不需要，搜索记录就留着").
 
-KEPT KEEP_DAYS DAYS FROM ITS LAST USE (the user, 2026-11-25: "每次被模型search hit（比如前k个答案）就重新刷新保留时间，这样
-重要的东西可以一直保留"; "60天就够了"): from when it happened, or from the last time a search gave it among its answers.
+ONLY THE SCREEN'S RECORDS GO, KEEP_DAYS FROM WHEN THEY WERE MADE (the user, 2026-12-15: "都从记录产生算，统一一个判断";
+"被搜到且标为used 就续期（或者被reflection改过），否则就删掉，没有续期"): an event - what the screen, the browser, a coding
+assistant gave - is let go KEEP_DAYS after it happened, as its raw row is (data_manage/storage/raw_store.py, the same
+days), but for one kept for good: used by a task, or touched by the reflection (common/kept_for_good.py). A search
+finding it keeps it no longer (until 2026-12-15 it did: "每次被模型search hit ... 就重新刷新保留时间"). The states, the
+chats, WeChat and the Society's letters are kept for good ("另外state 什么的都是永久保存的").
+
+THE SEARCH'S OWN WORDS OF AN ENTITY (overlay.py; the user, 2026-12-14, the search shortening): one the reflection gave a
+title, a description, a category or keywords for the search is matched by them - a field written replaces its own,
+the rest are its own (`overlay.apply`) - found by them even when none of its own words is asked, and given with them
+("searched_as"); its own words are what is shown. A LINK (kind "link"): entities wanted together, its members given
+with it ("links").
 
 Filled by the indexer (indexer.py), a minute at a time. Nothing here calls a model.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -46,12 +58,19 @@ from urllib.parse import urlparse
 from ...common import keyword_rank as kr
 from ...common.words import words as pieces_of
 
-KINDS = ("event", "state", "item", "thing", "person", "chat", "wechat", "society")
-#: Read from their own tables at each search, never copied here (the user, 2026-11-28).
-LIVE_KINDS = ("item", "thing", "person")
+log = logging.getLogger(__name__)
+
+#: (A calendar reminder, "reminder", since 2026-12-15 - the user: "日历提醒不进索引； 这个可以做进去".)
+KINDS = ("event", "state", "item", "thing", "person", "chat", "wechat", "society", "link", "reminder")
+#: Read from their own tables at each search, never copied here (the user, 2026-11-28) - a link too (overlay.py), and
+#: a calendar reminder (search/live.py `reminder_doc`, 2026-12-15).
+LIVE_KINDS = ("item", "thing", "person", "link", "reminder")
 INDEXED_KINDS = tuple(one for one in KINDS if one not in LIVE_KINDS)
-#: Kept this long from its last use (the user, 2026-11-25: "你不需要留90天，60天就够了").
-KEEP_DAYS = 60
+#: An event is kept this long from when it happened (sixty from 2026-11-25; from its making and thirty, the user,
+#: 2026-12-15: "要不统一改成30天删除这样好了").
+KEEP_DAYS = 30
+#: The kinds let go after KEEP_DAYS; the others are kept for good (the user, 2026-12-15).
+EXPIRING_KINDS = ("event",)
 TEXT_MOST = 4000
 MOST_HITS = 50
 #: The candidates scored for one search, at most - those holding the most of its pieces first.
@@ -67,7 +86,7 @@ CONTEXT_CHARS, CONTEXT_MOST, CHARS_PER_TOKEN, CONTEXT_MOST_CHARS = 150, 10, 3, 1
 CONVERSATIONS = ("wechat", "chat", "society")
 #: A title counts this many times over (the user, 2026-11-28: a thing's and a state's).
 TITLE_WEIGHT = 2.0
-TITLED = ("state", "thing")
+TITLED = ("state", "thing", "link", "reminder")
 MODES = ("any", "all")
 
 SCHEMA = """
@@ -149,6 +168,20 @@ def record_of(kind: str, text: str) -> kr.Record:
     return kr.Record({"body": text})
 
 
+def _scored(row: Dict[str, Any], over: Dict[str, Dict[str, str]]) -> kr.Record:
+    """A document as it is scored - with the search's own words of it, when it was given them (overlay.py)."""
+    fields = over.get(row["doc_id"]) if over else None
+    if not fields:
+        return record_of(row["kind"], row["text"])
+    from .overlay import apply
+    if row["kind"] in TITLED:
+        head, _, rest = str(row["text"] or "").partition("\n")
+        own: Dict[str, Any] = {"title": head, "body": rest}
+    else:
+        own = {"body": str(row["text"] or "")}
+    return kr.Record(apply(own, fields), {"title": TITLE_WEIGHT})
+
+
 def snippet(text: str, keywords: Sequence[str], side: int = 0) -> str:
     """The words around the first keyword found - or the start of the text; `side`: about so many characters before
     it and after it (else SNIPPET in all)."""
@@ -207,6 +240,18 @@ def source_variants(value: str) -> List[str]:
     return [one for one in dict.fromkeys(out) if len(one) >= 2]
 
 
+def _links_alone() -> List[Dict[str, Any]]:
+    """The links as documents, with no other live table read: a search limited to kinds none of which is read live
+    still searches the links (`_Filters.passes`)."""
+    from . import overlay as _overlay
+    from .live import link_doc
+    try:
+        return [link_doc(one) for one in _overlay.links_now(None)]
+    except Exception:
+        log.debug("the links could not be read", exc_info=True)
+        return []
+
+
 class _Filters:
     """THE FIELDS ASKED FOR, as SQL over `meta` (m) and as a test of a document in hand (`passes`) - each filter's values
     put together as asked, any or all."""
@@ -231,6 +276,7 @@ class _Filters:
 
     def wants(self, kind: str) -> bool:
         return not self.kinds or kind in self.kinds
+
 
     def sql(self, words_first: bool = False) -> Tuple[str, List[Any]]:
         """`words_first`: beside a match of the words - the columns written so (`+m.kind`) that no index of `meta` is
@@ -277,7 +323,9 @@ class _Filters:
     def passes(self, doc: Dict[str, Any]) -> bool:
         """The same test of a document read from its own table (`live`)."""
         kind = str(doc.get("kind") or "")
-        if not self.wants(kind):
+        # A LINK IS ALWAYS SEARCHED, whatever the kinds asked - found by its own words alone (the user, 2026-12-16:
+        # "连接永远参与搜索" - a search limited to kinds never asked for links, 15 of 28 searches since 12-14).
+        if not self.wants(kind) and kind != "link":
             return False
         at = _moment(doc.get("at"))
         if self.since and (_moment(doc.get("ends")) or at) < self.since:
@@ -299,10 +347,12 @@ class _Filters:
                      lambda have, one: any(way.casefold() in have for way in source_variants(one) or [one])):
             return False
         if self.tags:
-            mine = {str(key): " ".join(str(value).split()) for key, value in (doc.get("tags") or {}).items()}
+            # (A tag of several values - a link's, its members' put together: any of them.)
+            mine = {str(key): [" ".join(str(one).split()) for one in (value if isinstance(value, list) else [value])]
+                    for key, value in (doc.get("tags") or {}).items()}
             per_key = []
             for key, values in self.tags.items():
-                hits = [mine.get(key, "") == " ".join(one.split()) for one in values]
+                hits = [" ".join(one.split()) in mine.get(key, []) for one in values]
                 per_key.append(all(hits) if self.tag_values_mode == "all" else any(hits))
             if not (any(per_key) if self.tags_mode == "any" else all(per_key)):
                 return False
@@ -407,24 +457,36 @@ class SearchIndex:
                                       tuple(kinds)).fetchall()
         return self.forget(row["doc_id"] for row in rows)
 
-    def forget_older(self, days: float = KEEP_DAYS) -> int:
-        """KEPT KEEP_DAYS DAYS FROM ITS LAST USE: what neither happened nor was found by a search since is let go."""
+    def forget_older(self, days: float = KEEP_DAYS, kept: Iterable[str] = ()) -> int:
+        """AN EVENT KEPT KEEP_DAYS DAYS FROM WHEN IT HAPPENED, then let go - never one of `kept` (kept for good:
+        common/kept_for_good.py). Any other kind is kept for good."""
         before = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        spared = set(kept)
         with self._lock:
-            rows = self._conn.execute("SELECT doc_id FROM meta WHERE at != '' AND at < ? AND (hit_at = '' OR hit_at < ?)",
-                                      (before, before)).fetchall()
-        return self.forget(row["doc_id"] for row in rows)
-
-    def _touch(self, doc_ids: Sequence[str]) -> None:
-        """Found by a search, or read: kept KEEP_DAYS days from now."""
-        at = datetime.now(timezone.utc).isoformat()
-        with self._lock:
-            self._conn.executemany("UPDATE meta SET hit_at = ? WHERE doc_id = ?", [(at, one) for one in doc_ids])
-            self._conn.commit()
+            rows = self._conn.execute(f"SELECT doc_id FROM meta WHERE kind IN ({','.join('?' * len(EXPIRING_KINDS))}) "
+                                      f"AND at != '' AND at < ?", (*EXPIRING_KINDS, before)).fetchall()
+        return self.forget(row["doc_id"] for row in rows if row["doc_id"] not in spared)
 
     def count(self) -> int:
         with self._lock:
             return int(self._conn.execute("SELECT count(*) FROM meta").fetchone()[0])
+
+    def kept_of(self, doc_ids: Sequence[str]) -> set:
+        """Which of these documents are kept (indexer.py: a record read late is added only when it is not)."""
+        ids, out = [str(one) for one in doc_ids if one], set()
+        with self._lock:
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                out |= {row["doc_id"] for row in self._conn.execute(
+                    f"SELECT doc_id FROM meta WHERE doc_id IN ({','.join('?' * len(part))})", part)}
+        return out
+
+    def ids_tagged(self, kind: str, tag: str, value: str) -> List[str]:
+        """The documents of `kind` whose tag `tag` is `value` (indexer.py: the browser's captures, to let go of those
+        whose raw record went)."""
+        with self._lock:
+            return [row["doc_id"] for row in self._conn.execute(
+                "SELECT doc_id FROM meta WHERE kind = ? AND tags LIKE ?", (kind, f"%|{tag}:{value}|%"))]
 
     # -- read ---------------------------------------------------------------------------------------------------------
     def _corpus(self, wanted: Sequence[str]) -> Tuple[Dict[str, int], int, float]:
@@ -444,13 +506,14 @@ class SearchIndex:
                tags: Optional[Dict[str, Any]] = None, most: int = 20, words_mode: str = "any",
                people_mode: str = "any", sources_mode: str = "any", tags_mode: str = "all",
                tag_values_mode: str = "any", person: str = "",
-               live: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> List[Dict[str, Any]]:
+               live: Optional[Callable[[], List[Dict[str, Any]]]] = None, as_of: str = "") -> List[Dict[str, Any]]:
         """THE BEST MATCHES, by the match alone (common/keyword_rank.py) - each its id, kind, when (a state's end too),
         source, people, tags, the words around the match and its score. With no words, every document the fields ask
         for, the newest first. `live()`: the things, contacts and items, read from their own tables now - scored and
         filtered as the rest. Each filter of several values: "any" or "all" (`*_mode`) - the words any by default (one
         keyword found is enough; `all`: every keyword), people and sources any, the tags' keys all and one key's
-        values any."""
+        values any. `as_of`: a search as of that moment (code's, never a model's) - no link made after it (a link's
+        time is its members' span, which may be long before it was made)."""
         filters = _Filters(since, until, list(kinds or []), _many(people) + _many(person), _mode(people_mode, "any"),
                            _many(source), _mode(sources_mode, "any"), dict(tags or {}), _mode(tags_mode, "all"),
                            _mode(tag_values_mode, "any"))
@@ -461,7 +524,12 @@ class SearchIndex:
         where, args = filters.sql()
         indexed = not filters.kinds or any(one in INDEXED_KINDS for one in filters.kinds)
         theirs = [doc for doc in (live() if live is not None and any(filters.wants(one) for one in LIVE_KINDS)
-                                  else []) if filters.passes(doc)]
+                                  else _links_alone() if filters.kinds else []) if filters.passes(doc)]
+        if as_of:
+            from ...common.times import utc_text
+            cut = str(utc_text(as_of, naive_is_local=True) or "")
+            theirs = [doc for doc in theirs if doc.get("kind") != "link"
+                      or str(utc_text(doc.get("made_at") or doc.get("at")) or "") <= cut]
         rows: List[Dict[str, Any]] = []
         if not keywords:
             if indexed:
@@ -488,41 +556,66 @@ class SearchIndex:
                         (query, *args, CANDIDATES)).fetchall()]
                 except sqlite3.OperationalError:
                     rows = []
+        # THE SEARCH'S OWN WORDS (overlay.py): one given them is a candidate whatever its own words - with the fields asked.
+        from . import overlay as _overlay
+        over = _overlay.by_doc()
+        if indexed and over:
+            have = {row["doc_id"] for row in rows}
+            missing = [one for one in over if one not in have]
+            plain_where, plain_args = filters.sql()
+            for start in range(0, len(missing), 200):
+                part = missing[start:start + 200]
+                with self._lock:
+                    try:
+                        rows += [dict(row) for row in self._conn.execute(
+                            "SELECT m.doc_id, m.row, m.kind, m.at, m.ends, m.source, m.people, m.tags, d.text FROM "
+                            f"meta m JOIN docs d ON d.rowid = m.row WHERE m.doc_id IN ({','.join('?' * len(part))})"
+                            + (f" AND {plain_where}" if plain_where else ""), (*part, *plain_args)).fetchall()]
+                    except sqlite3.OperationalError:
+                        pass
         rows += [self._as_row(doc) for doc in theirs]
         if not rows:
             return []
         # HOW RARE EACH PIECE IS over everything - what is kept here and what was read from its own table.
         wanted = sorted({one for keyword in keywords for one in kr.pieces(keyword)})
         df, n, mean = self._corpus(wanted)
-        live_records = [record_of(row["kind"], row["text"]) for row in rows if row.get("live")]
+        # Each scored once (2026-12-15: a thing, a contact, an item was cut into its pieces twice a search - a third of
+        # a search's time, measured for the records picked by code, agent/search/related.py).
+        scored = [_scored(row, over) for row in rows]
+        live_records = [record for row, record in zip(rows, scored) if row.get("live")]
         for record in live_records:
             for one in wanted:
                 if record.counts.get(one):
                     df[one] = df.get(one, 0) + 1
+        # One kept here and given words of its own: counted once more only for a piece its own words do not hold.
+        for row, theirs_now in zip(rows, scored):
+            if not row.get("live") and row["doc_id"] in over:
+                mine = record_of(row["kind"], row["text"])
+                for one in wanted:
+                    if theirs_now.counts.get(one) and not mine.counts.get(one):
+                        df[one] = df.get(one, 0) + 1
         n += len(theirs)
         mean = mean or (sum(r.length for r in live_records) / len(live_records) if live_records else 1.0)
-        ranker = kr.Ranker(words, lambda one: df.get(one, 0), n, mean)
-        ranked = ranker.rank(((index, record_of(row["kind"], row["text"])) for index, row in enumerate(rows)),
-                             every=_mode(words_mode, "any") == "all")
+        ranker = kr.Ranker(words, lambda one: min(df.get(one, 0), n), n, mean)
+        ranked = ranker.rank(enumerate(scored), every=_mode(words_mode, "any") == "all")
         # THE SAME, ONCE (the user, 2026-12-01: "exactly一模一样的信息都可以去重 ... 让模型知道是什么时间的"): one text
         # read again and again - a message on the screen at each look - given once, with every time it was seen.
         chosen = _once_each([rows[index] for _score, index in ranked], limit)
         scores = {rows[index]["doc_id"]: round(score, 3) for score, index in ranked}
-        return self._found(chosen, keywords, scores)
+        return self._found(chosen, keywords, scores, over)
 
     @staticmethod
     def _as_row(doc: Dict[str, Any]) -> Dict[str, Any]:
-        tags = "".join(f"|{k}:{' '.join(str(v).split())}" for k, v in (doc.get("tags") or {}).items()
-                       if str(v or "").strip())
+        tags = "".join(f"|{k}:{' '.join(str(one).split())}" for k, v in (doc.get("tags") or {}).items()
+                       for one in (v if isinstance(v, list) else [v]) if str(one or "").strip())
         return {"doc_id": str(doc.get("id") or ""), "kind": str(doc.get("kind") or ""), "at": str(doc.get("at") or ""),
                 "ends": str(doc.get("ends") or ""), "source": str(doc.get("source") or ""),
                 "people": " ".join(str(one) for one in doc.get("people") or []), "tags": f"{tags}|" if tags else "",
-                "text": str(doc.get("text") or ""), "live": True}
+                "text": str(doc.get("text") or ""), "live": True,
+                **({"links": list(doc["links"])} if doc.get("links") else {})}
 
     def _found(self, chosen: List[Dict[str, Any]], keywords: Sequence[str],
-               scores: Dict[str, float]) -> List[Dict[str, Any]]:
-        # THE ANSWERS GIVEN ARE KEPT LONGER (the user, 2026-11-25): their KEEP_DAYS counted again from now.
-        self._touch([row["doc_id"] for row in chosen if not row.get("live")])
+               scores: Dict[str, float], over: Optional[Dict[str, Dict[str, str]]] = None) -> List[Dict[str, Any]]:
         out = []
         for place, row in enumerate(chosen):
             near = place < CONTEXT_MOST
@@ -535,6 +628,10 @@ class SearchIndex:
                 one["also_at"] = row["also_at"]
             if row["doc_id"] in scores:
                 one["score"] = scores[row["doc_id"]]
+            if over and over.get(row["doc_id"]):
+                one["searched_as"] = dict(over[row["doc_id"]])
+            if row.get("links"):
+                one["links"] = list(row["links"])
             if near and row.get("kind") in CONVERSATIONS and not row.get("live"):
                 one.update(self.conversation_of(row, CONTEXT_CHARS, CONTEXT_CHARS))
             out.append(one)
@@ -595,7 +692,7 @@ class SearchIndex:
         return out
 
     def read(self, doc_id: str, before: int = 0, after: int = 0) -> Optional[Dict[str, Any]]:
-        """A document whole, as the search keeps it (at most TEXT_MOST characters) - and its use counted. A message:
+        """A document whole, as the search keeps it (at most TEXT_MOST characters). A message:
         with about `before` and `after` tokens of its conversation around it, when asked (EXPANDED - the user,
         2026-12-01)."""
         with self._lock:
@@ -604,7 +701,6 @@ class SearchIndex:
                                      (str(doc_id),)).fetchone()
         if row is None:
             return None
-        self._touch([row["doc_id"]])
         out = dict(row)
         if out.get("kind") in CONVERSATIONS and (before or after):
             out.update(self.conversation_of(out, min(CONTEXT_MOST_CHARS, max(0, int(before)) * CHARS_PER_TOKEN),

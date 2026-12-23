@@ -3,35 +3,11 @@ user, 2026-11-23: "现在不需要有个explicit的学习面板了。没有需�
 look from the debugger's Python, its route gone.)
 
 NOTHING IS READ ANY MORE (the user, 2026-11-24: "我觉得是不是只需要留着example library和learning from my feedback
-就行了，reviewer和builder都不需要其它learning的lesson。"): `READING_ON` is False - an update, on its 12-hour clock, makes
-THE EXAMPLE LIBRARY's step alone (4. below; or, with the library off, the lessons round it stands in for) and is done.
-No unit is planned or read, no reasons, terms or answers are asked for (no `learning_read` / `learning_reasons` /
-`learning_terms` / `learning_answers` call), no history of the screen is looked for (`catch_up`), no unit is marked
-first read. An update left open by an earlier version - half read - carries on to that step alone and ends. The
-reading's code (1.-3. and what the screen showed, below; reading.py, reasons.py, activity.py) and its tables are KEPT,
-unused: nothing of it is deleted. What was read before is given to no run (agent/work/runner.py `LEARNED_FOR_WORK`,
-heartbeat/lessons/retrieve.py `LEARNED_REASONS`).
-
-AN UPDATE - while `READING_ON` - reads everything up to its CUTOFF:
-
-  1. the units: the user's Work projects, each a unit of its own, its folders
-     the directories its tasks name, with the conversations with coding agents
-     that worked in them (places.py; the user, 2026-11-22: "所有的learning只从user
-     自己的work ... 和对应directory的代码学习，不允许用户自己指定directory") - and the
-     rules every agent is given (`~/.claude/CLAUDE.md`, Codex's AGENTS.md);
-  2. read in this order: the units with conversations or rules first, then
-     the most recently changed. A unit read for the first time goes back
-     `reading.RECENT_DAYS` first; what is older is read at the end;
-  3. the reasons (`reasons.py`) - once all is read;
-  4. THE EXAMPLE LIBRARY (learning/examples.py; the user, 2026-11-22: the
-     work's learning is an index of their own examples - "examples over
-     generalized rules"): its index checked again and its new entries made,
-     at the end of every update - and, while it is on, IN PLACE OF the work's
-     lessons (the user, 2026-11-22: the only learning kept is the work's; one
-     loop, not two clocks): the lessons engine's round - the natures of the
-     user's work and the stages since, learned as lessons (`after_update`,
-     heartbeat/lessons/engine.py `learn_due`), its code kept - made only while
-     the library is off.
+就行了，reviewer和builder都不需要其它learning的lesson。"): an update, on its 12-hour clock, makes THE EXAMPLE LIBRARY's
+step alone (learning/examples.py: its index checked again and its new entries made; the lessons round it once
+stood in for was deleted with the lessons engine, 2026-12-21) and is done. The reading it once did - the units of the user's work,
+the reasons, what the screen showed (reading.py, reasons.py, activity.py) - was deleted with its code (the user,
+2026-12-15: "删掉可以的"); its tables and what it read are kept.
 
 ONE UPDATE AT A TIME. Its cutoff stays what it was when it began, through
 a pause, a day's limit or the application closing: it carries on where it
@@ -50,18 +26,6 @@ cutoff then. Not while one is open: that one carries on first. (The local
 index that was brought up to date at the start of every update is gone -
 the user, 2026-11-22: "remove it".)
 
-WHAT THE SCREEN SHOWED (activity.py, the user 2026-11-07): the states of the
-user's work, read into each Work project's unit and into a unit of each other
-piece of their work, and the earlier learning's patterns - all of it, the
-history too, `activity.PER_UPDATE` of it an update. What of it is not learned
-is looked for once at the start (`catch_up`): nothing to do for a new user.
-
-Any unit - a
-project, the rules, a piece of the screen's activity - may be TURNED OFF (not
-read, nothing of it given) or DELETED: what was learned from it goes, the
-reasons it bore on are weighed again (and go with nothing left to rest on),
-and its folders, or the unit itself, are put on the NEVER LIST (never.py).
-
 THE LEARNING LIST IS GONE (the user, 2026-11-22: "现在那个active learning的功能直接取消，
 agent不再从user的work directory学习（包括add to collections这个右键框也取消）"): nothing
 handed over, added or found by the heartbeat is learned any more; what it
@@ -70,24 +34,17 @@ brought before is given to no run (store.held_units).
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
-from . import records
-from .activity import (CAUGHT_UP, EARLIER_KIND, EARLIER_UNIT, KIND as ACTIVITY, Activity,
-                       allot, catch_up)
 from .ask import Asker
 from .never import NeverList
 from .places import Places
-from .reading import UnitReader, waits
-from .reasons import Reasons
 from .store import LearningStore, now
-from .vocab import Vocabulary
 
 log = logging.getLogger(__name__)
 
@@ -95,19 +52,13 @@ log = logging.getLogger(__name__)
 #: as its default, its key kept (hidden) so an older settings file still loads - `learning_auto_on` (always on),
 #: `learning_daily_input_tokens` / `learning_daily_output_tokens` (0: no limit), `learning_reads_per_update` (100).
 DAILY_LIMIT_DEFAULT = 0
-READS_PER_UPDATE = 100
 #: AN UPDATE EVERY 12 HOURS (the user, 2026-11-22: "现在改成每12h一次"): once the last one to
 #: end ended this long ago. The times of day it had (`learning_times`) are read no more.
 EVERY_HOURS = 12
 LOOKS_EVERY = 60
-#: THE READING, OFF (the user, 2026-11-24: "我觉得是不是只需要留着example library和learning from my feedback就行了，
-#: reviewer和builder都不需要其它learning的lesson。"): an update reads no unit, asks for no reasons, terms or answers and
-#: looks for no history of the screen - it makes the example library's step alone (`_finish`). Its code kept.
-READING_ON = False
-
-
-def _unit_id(kind: str, key: str) -> str:
-    return f"{kind}:" + hashlib.sha1(key.lower().encode("utf-8")).hexdigest()[:12]
+#: (THE READING - the units, the reasons, what the screen showed - off since 2026-11-24 ("我觉得是不是只需要留着example
+#: library和learning from my feedback就行了"), deleted with its code, reading.py, reasons.py and activity.py, 2026-12-15:
+#: "删掉可以的". An update makes the example library's step alone, `_finish`.)
 
 
 class Stop(Exception):
@@ -123,7 +74,6 @@ class Learning:
         self.data_dir = Path(data_dir)
         self.never = [Path(one) for one in never if one]
         self.store = LearningStore(db)
-        self.vocab = Vocabulary(db)
         self.places = Places(config, self.never)
         #: What the user deleted from the learning (never.py).
         self.never_list = NeverList(config)
@@ -132,14 +82,8 @@ class Learning:
         self._stop = threading.Event()
         self._clock: Optional[threading.Thread] = None
         self._sessions_cache: Optional[List[Any]] = None
-        #: Run at the end of an update, after the reasons: THE WORK'S LESSONS - the lessons
-        #: engine's round, the work's natures and the stages since (set by the application:
-        #: heartbeat/lessons/engine.py `learn_due`; the user, 2026-11-22: one loop, every 12
-        #: hours, for the work alone).
-        self.after_update: Optional[Callable[[], Any]] = None
         #: THE WORK'S LEARNING AS AN EXAMPLE LIBRARY (learning/examples.py; the user, 2026-11-22, the redesign's
-        #: section 12 - set by the application): built at the end of each update; while it is on, the lessons round
-        #: above (`after_update`) is not made - its code kept.
+        #: section 12 - set by the application): built at the end of each update.
         self.example_library: Any = None
 
     # -- settings -------------------------------------------------------------
@@ -334,124 +278,20 @@ class Learning:
         if not update:
             return
         ask = self._asker(update_id)
-        if not READING_ON:
-            # NOTHING READ (the user, 2026-11-24; `READING_ON`): no plan, no unit, no reasons - the example library's
-            # step alone, then done. An update begun by an earlier version, half read, ends the same way: what it
-            # read stays as it was, the rest is never read.
-            plan = dict(update.get("plan") or {})
-            plan["reading_off"] = "2026-11-24"
-            self._finish(update_id, ask, plan)
-            return
-        self.vocab.ensure_fixed()
-        cutoff = update["cutoff"]
-        reader = UnitReader(self.db, ask, self.data_dir / "learning" / "copies", self.places,
-                            self.never)
-        reader.activity = self._activity_source()
-        sessions = self.places.sessions()
-        plan = update.get("plan") or {}
-        if not plan.get("units"):
-            plan = self._plan(update_id, ask, reader, sessions, cutoff)
-            update = self.store.update(update_id)
-            update["plan"] = plan
-            update["total"] = sum(one["size"] for one in plan["units"])
-            self.store.save_update(update)
-        # As much of the screen as the plan gave each unit: none to a plan made before it.
-        reader.activity_allow = {one["id"]: int(one.get("activity") or 0) for one in plan["units"]}
-        # AT MOST SO MANY PIECES AN UPDATE, AS BEFORE (the user, 2026-11-23: "还是用之前的上限就行"):
-        # `learning_reads_per_update`, hidden, READS_PER_UPDATE its default; 0, none.
-        try:
-            most = int(self.config.get("learning_reads_per_update", READS_PER_UPDATE) or 0)
-        except (TypeError, ValueError):
-            most = READS_PER_UPDATE
-        reader.reads_left = most if most > 0 else None
-        used_up = False
-        # Reading, unit by unit.
-        for phase in ("recent", "older"):
-            if used_up:
-                break
-            for one in plan["units"]:
-                if one.get("done_" + phase) or (phase == "older" and not one.get("older")):
-                    continue
-                if reader.reads_left is not None and reader.reads_left <= 0:
-                    used_up = True
-                    break
-                self._check(update_id)
-                unit = self.store.unit(one["id"])
-                if not unit:
-                    one["done_" + phase] = True
-                    continue
-                update = self.store.update(update_id)
-                update["now_reading"] = unit.get("title") or one["id"]
-                self.store.save_update(update)
-                pieces, marks = reader.pending(unit, cutoff, sessions, older=(phase == "older"))
-                first = not unit.get("first_read")
-
-                def progress(size: int) -> None:
-                    current = self.store.update(update_id)
-                    if current:
-                        current["done"] = int(current.get("done") or 0) + size
-                        self.store.save_update(current)
-
-                said = reader.read(unit, pieces, marks, progress,
-                                   stopped=lambda: ask.stopped and ask.stopped())
-                self._check(update_id)
-                if said.get("held"):
-                    # The update's reading used up within this unit: what it read is kept (its
-                    # marks), the rest of it - and of the others - read next time.
-                    used_up = True
-                    break
-                if reader.model_wrong:
-                    # The model, not the units: the update stops and says so; nothing it held
-                    # is recorded, and the next update reads it again.
-                    update = self.store.update(update_id)
-                    update["state"] = "failed"
-                    update["note"] = reader.model_wrong[:400]
-                    update["now_reading"] = ""
-                    update["finished_at"] = now()
-                    self.store.save_update(update)
-                    return
-                if said.get("failed"):
-                    one["failed"] = said["failed"]
-                if first and phase == "recent":
-                    unit = self.store.unit(one["id"]) or unit
-                    unit["first_read"] = cutoff
-                    unit["state"] = "read"
-                    self.store.save_unit(unit)
-                    one["older"] = bool((unit.get("marks") or {}).get("recent_from"))
-                    one["first"] = True
-                one["done_" + phase] = True
-                update = self.store.update(update_id)
-                update["plan"] = plan
-                self.store.save_update(update)
-        # What was held as unreadable, recorded failed now the model is known to answer.
-        reader.settle()
-        # The reasons, once everything is read.
-        self._check(update_id)
-        if not plan.get("reasoned"):
-            update = self.store.update(update_id)
-            update["now_reading"] = "reasons"
-            self.store.save_update(update)
-            first_learning = any(one.get("first") for one in plan["units"])
-            # LEARNING FROM YOUR ANSWERS, ITS OWN SWITCH (common/modules.py; the user, 2026-11-11):
-            # off, no answer is taken in, guessed or tied across contexts - they wait, kept.
-            from ..common import modules as _modules
-            report = Reasons(self.db, ask, embedder=getattr(self, "embedder", None)).run(
-                first_learning, stopped=lambda: ask.stopped and ask.stopped(),
-                from_answers=_modules.enabled(self.config, "learning"))
-            self._check(update_id)
-            reader.settle()
-            plan["reasoned"] = True
-            plan["reasons"] = report
-        self._finish(update_id, ask, plan, removed=reader.removed)
+        # NOTHING READ (the user, 2026-11-24): no plan, no unit, no reasons - the example library's step alone, then
+        # done. An update begun by an earlier version, half read, ends the same way.
+        plan = dict(update.get("plan") or {})
+        plan["reading_off"] = "2026-11-24"
+        self._finish(update_id, ask, plan)
 
     def _finish(self, update_id: str, ask: Any, plan: Dict[str, Any], removed: int = 0) -> None:
-        """THE END OF AN UPDATE: the example library's step (or, with it off, the lessons round), then done - all an
-        update does while `READING_ON` is False (the user, 2026-11-24)."""
+        """THE END OF AN UPDATE: the example library's step, then done - all an update does (the user,
+        2026-11-24)."""
         # THE WORK'S LEARNING IS THE EXAMPLE LIBRARY (learning/examples.py; the user, 2026-11-22, the redesign's
         # sections 5 and 12: "examples over generalized rules"): its index checked again and its new entries made, at
-        # the end of the update - IN PLACE OF the lessons round below while it is on (`learning_example_library`; that
-        # round's code kept). Once an update; stopped by a pause or the day's limit, it carries on with the update; a
-        # failure of it never fails the update.
+        # the end of the update, while it is on (`learning_example_library`). (The lessons round once made with it
+        # off was deleted with the lessons engine, 2026-12-21.) Once an update; stopped by a pause or the day's limit,
+        # it carries on with the update; a failure of it never fails the update.
         library = self.example_library
         if library is not None and library.on():
             if not plan.get("examples_built"):
@@ -473,25 +313,6 @@ class Learning:
                 update = self.store.update(update_id)
                 update["plan"] = plan
                 self.store.save_update(update)
-        # THE WORK'S LESSONS, LAST (the user, 2026-11-22: the only learning kept is the work's -
-        # in this one loop, every 12 hours, no longer with the state heartbeat's round): the
-        # natures of the work and the stages since, learned as lessons (`after_update`). Once an
-        # update; a failure of theirs never fails it. NOT WHILE THE EXAMPLE LIBRARY IS ON (above).
-        elif self.after_update is not None and not plan.get("lessons_learned"):
-            update = self.store.update(update_id)
-            update["now_reading"] = "the work's lessons"
-            update["plan"] = plan
-            self.store.save_update(update)
-            try:
-                plan["lessons"] = self.after_update() or {}
-            except Exception as exc:
-                log.warning("the work's lessons could not be learned", exc_info=True)
-                plan["lessons"] = {"failed": str(exc)[:300]}
-            plan["lessons_learned"] = True
-            update = self.store.update(update_id)
-            update["plan"] = plan
-            self.store.save_update(update)
-            self._check(update_id)
         update = self.store.update(update_id)
         update["plan"] = plan
         update["state"] = "done"
@@ -501,187 +322,6 @@ class Learning:
         if removed:
             update["note"] = f"{removed} secret-like strings were taken out before reading"
         self.store.save_update(update)
-
-    def _plan(self, update_id: str, ask: Any, reader: UnitReader, sessions: List[Any],
-              cutoff: str) -> Dict[str, Any]:
-        """The units this update reads, in order, with how much each has."""
-        units: List[Dict[str, Any]] = []
-        # THE USER'S OWN WORK ONLY (the user, 2026-11-22): each Work project, its folders the
-        # directories its tasks name (places.py) - with the conversations that worked in them.
-        # No folder listed, found through the records, made in Work's tab, nor handed over.
-        for project in self.places.work_projects(self.db):
-            unit_id = _unit_id("work", project["id"])
-            if self.never_list.unit_never(unit_id):
-                continue
-            unit = self.store.unit(unit_id) or {"id": unit_id, "kind": "work",
-                                                "key": project["id"], "marks": {}}
-            unit.update({"title": project["title"], "summary": project["summary"],
-                         "folders": project["folders"]})
-            self.store.save_unit(unit)
-            units.append(unit)
-        # THE RULES EVERY AGENT IS GIVEN (~/.claude/CLAUDE.md, Codex's AGENTS.md): read while
-        # there are any, or units to read them with - no longer tied to record folders listed.
-        if (records.global_rule_files() or units) and not self.never_list.unit_never("rules:global"):
-            unit_id = "rules:global"
-            unit = self.store.unit(unit_id) or {"id": unit_id, "kind": "rules", "key": "global",
-                                                "marks": {}}
-            unit.update({"title": "Rules for every agent", "summary": "", "folders": []})
-            self.store.save_unit(unit)
-            units.append(unit)
-        # WHAT THE SCREEN SHOWED AND THE EARLIER LEARNING FOUND (activity.py, the user
-        # 2026-11-07): each piece of their work not a Work project's own, with states not read yet.
-        activity = reader.activity or self._activity_source()
-        reader.activity = activity
-        for found in activity.units():
-            if self.never_list.unit_never(found["id"]):
-                continue
-            unit = self.store.unit(found["id"]) or {"id": found["id"], "kind": ACTIVITY,
-                                                    "key": found["key"], "marks": {}}
-            unit.update({"title": found["title"], "summary": found["summary"], "folders": []})
-            self.store.save_unit(unit)
-            units.append(unit)
-        if activity.earlier() and not self.never_list.unit_never(EARLIER_UNIT):
-            unit = self.store.unit(EARLIER_UNIT) or {"id": EARLIER_UNIT, "kind": EARLIER_KIND,
-                                                     "key": "experience", "marks": {}}
-            unit.update({"title": "What the earlier learning found",
-                         "summary": "The patterns of how you work that the earlier learning "
-                                    "found from your screen, until 2026-10-19.", "folders": []})
-            self.store.save_unit(unit)
-            units.append(unit)
-        # Units no longer listed are marked gone - kept, not read. One of the screen's, or the
-        # earlier learning's, is listed only while it has something not read.
-        wanted = {one["id"] for one in units}
-        for old in self.store.units():
-            if old["id"] not in wanted and old["state"] != "gone" and old.get("kind") not in (
-                    "lessons", ACTIVITY, EARLIER_KIND):
-                old["state"] = "gone"
-                self.store.save_unit(old)
-        # How much each has, and the order - looked at without keeping a
-        # thing (`dry`): what is read is kept when it is read.
-        planned = []
-        reader.dry = True
-        # THE HISTORY AT THE LEARNING'S OWN PACE: of the screen, at most `PER_UPDATE` an update.
-        reader.activity_allow = None
-        offered = []
-        for unit in units:
-            if unit.get("state") == "inactive" or unit.get("kind") not in (
-                    "work", ACTIVITY, EARLIER_KIND):
-                continue
-            self._check(update_id)
-            pieces = reader._activity_pieces(unit, cutoff)
-            if pieces:
-                offered.append((unit["id"], pieces))
-        reader.activity_allow = allot(offered)
-        # SMALL CHANGES WAIT (the user, 2026-11-11): a unit read before, with little new in it -
-        # all of it together - waits for more, up to reading.WAIT_DAYS; its pieces stay pending,
-        # nothing lost (reading.waits). Not when the user started the update: "Update now"
-        # reads all there is at once.
-        started_by_you = (self.store.update(update_id) or {}).get("by") == "you"
-        waited: List[Dict[str, Any]] = []
-        for unit in units:
-            # Turned off by the user: not read.
-            if unit.get("state") == "inactive":
-                continue
-            self._check(update_id)
-            pieces, _marks = reader.pending(unit, cutoff, sessions)
-            if not pieces and unit.get("kind") in (ACTIVITY, EARLIER_KIND):
-                continue                        # its turn comes at a later update
-            if not started_by_you and waits(unit, pieces, cutoff):
-                marks = dict(unit.get("marks") or {})
-                if not marks.get("waiting_since"):
-                    # From when it waits: at most WAIT_DAYS from here, whatever its pieces say.
-                    unit["marks"] = dict(marks, waiting_since=cutoff)
-                    self.store.save_unit(unit)
-                waited.append({"id": unit["id"], "title": unit.get("title", ""),
-                               "size": reader.size(pieces),
-                               "since": str(unit["marks"].get("waiting_since") or "")})
-                continue
-            has_talk = any(piece.mark[0] in ("sessions", "rules") for piece in pieces)
-            latest = max((piece.at for piece in pieces), default="")
-            planned.append({"id": unit["id"], "title": unit.get("title", ""),
-                            "size": reader.size(pieces), "talk": has_talk, "latest": latest,
-                            "activity": int(reader.activity_allow.get(unit["id"]) or 0)})
-        reader.dry = False
-        # Conversations and rules first; within each, the latest first.
-        planned.sort(key=lambda one: one["latest"], reverse=True)
-        planned.sort(key=lambda one: not one["talk"])
-        # The update says how many waited, and which (2026-11-11).
-        return {"units": planned, "history": activity.left(), "waited": len(waited),
-                "waiting": waited[:50]}
-
-    # -- what the screen showed (activity.py) ---------------------------------------------
-    def _activity_source(self) -> Activity:
-        """The screen's activity and the earlier patterns, with what is never read of it: the
-        places the user left out or deleted, the application's own."""
-        left = list(self.never_list.never()) + [str(one) for one in self.never]
-        return Activity(self.db, self.config, left)
-
-    def catch_up(self) -> Dict[str, Any]:
-        """FOR EVERY USER (the user, 2026-11-07): whether there is history - states, the
-        earlier learning's patterns - the learning has not learned. Looked for at the start; it
-        goes into the next updates' plans by itself."""
-        return catch_up(self.db, self.config, self._activity_source())
-
-    # -- turning a unit off, or deleting it -------------------------------------------
-    def set_active(self, unit_id: str, active: bool) -> Dict[str, Any]:
-        """A unit turned off - not read, nothing learned from it given - or
-        on again."""
-        unit = self.store.unit(unit_id)
-        if unit is None:
-            raise ValueError("no such place")
-        self.store.set_unit_state(unit_id, "inactive" if not active else (
-            "read" if unit.get("first_read") else "new"))
-        return self.status()
-
-    def _forget_unit(self, unit_id: str) -> None:
-        touched = self.store.forget_unit(unit_id)
-        reasons = Reasons(self.db, lambda *a, **k: {})
-        for rid in touched:
-            if not self.store.links_of_reason(rid):
-                self.store.drop_reason(rid)
-            else:
-                reasons.rescore(rid)
-
-    def delete(self, unit_id: str) -> Dict[str, Any]:
-        """DELETED: everything learned from the unit gone for good, and it
-        is put on the never list - its folders, or the unit itself - so
-        nothing brings it back."""
-        if self.store.open_update() and self.running():
-            raise ValueError("an update is going - pause it first, then delete")
-        unit = self.store.unit(unit_id)
-        if unit is None:
-            raise ValueError("no such place")
-        # Its folders on the never list: not learned, not searched again.
-        for folder in unit.get("folders") or []:
-            self.never_list.put_never(folder)
-        if unit.get("kind") != "place":
-            self.never_list.put_never_unit(unit_id, str(unit.get("title") or unit_id))
-        self._forget_unit(unit_id)
-        return self.status()
-
-    def lessons(self) -> Dict[str, Any]:
-        """THE PANEL'S LESSONS: the user's own projects, their rules and the
-        screen's activity - each with how much was learned of it and whether it
-        is on - and the never list."""
-        counts = self.store.unit_counts()
-        yours = []
-        for unit in self.store.units():
-            # What the learning list brought is gone with it (the user, 2026-11-22).
-            if unit.get("state") == "gone" or unit.get("kind") == "item":
-                continue
-            yours.append({"id": unit["id"], "kind": unit.get("kind", ""),
-                          "title": unit.get("title", ""), "summary": unit.get("summary", ""),
-                          "folders": unit.get("folders") or [], "state": unit.get("state", ""),
-                          "first_read": unit.get("first_read", ""),
-                          **{key: int((counts.get(unit["id"]) or {}).get(key) or 0)
-                             for key in ("cases", "judgments", "reasons")}})
-        order = {"work": 0, "place": 1, "rules": 2}
-        yours.sort(key=lambda one: (order.get(one["kind"], 3), one["title"].lower()))
-        never = ([{"key": one, "title": one, "kind": "address" if one.startswith("http")
-                   else "folder"} for one in self.never_list.never()]
-                 + [{"key": one["id"], "title": one.get("title") or one["id"], "kind": "unit"}
-                    for one in self.never_list.never_units()])
-        return {"yours": yours, "never": never}
 
     # -- the clock ------------------------------------------------------------
     def look(self, moment: Optional[datetime] = None) -> None:
@@ -720,13 +360,6 @@ class Learning:
                 thread.join(max(0.0, until - time.monotonic()))
 
     def _loop(self) -> None:
-        # At the start, behind: what of the history is not learned yet (activity.py) - not while nothing is read
-        # (the user, 2026-11-24; `READING_ON`).
-        if READING_ON:
-            try:
-                self.catch_up()
-            except Exception:                  # pragma: no cover - looked at again next start
-                log.warning("learning: the history not learned could not be looked for", exc_info=True)
         while not self._stop.wait(LOOKS_EVERY):
             try:
                 self.look()
@@ -760,9 +393,6 @@ class Learning:
             "counts": self.store.counts(),
             "breakdown": self.store.breakdown(),
             "spending": self.spending(),
-            "lessons": self.lessons(),
-            # What of the history was found not learned at the start, and when it all was.
-            "history": dict(self.config.get(CAUGHT_UP, {}) or {}),
             # THE EXAMPLE LIBRARY (learning/examples.py, item 9): its entries, to remove or pin.
             "examples": self._examples_view(),
         }

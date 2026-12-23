@@ -96,10 +96,10 @@ for line in sys.stdin:
     def test_refresh_discovers_all_pages_and_keeps_new_list(self):
         with patch.object(self.provider, "executable", return_value="codex"), self._server():
             models = self.provider.refresh_models()
-        self.assertEqual([m.id for m in models], ["default", "future-one", "future-two"])
-        self.assertEqual(models[1].display_name, "Future One")
-        self.assertEqual(models[1].reasoning_efforts, ["low", "medium"])
-        self.assertEqual(models[1].default_reasoning_effort, "medium")
+        self.assertEqual([m.id for m in models], ["future-one", "future-two"])
+        self.assertEqual(models[0].display_name, "Future One")
+        self.assertEqual(models[0].reasoning_efforts, ["low", "medium"])
+        self.assertEqual(models[0].default_reasoning_effort, "medium")
         self.assertEqual(self.provider.list_models(), models)
         requests = [json.loads(line) for line in
                     self.messages.read_text(encoding="utf-8").splitlines()]
@@ -112,7 +112,7 @@ for line in sys.stdin:
             self.provider.refresh_models()
         (self.agent.dir / "models_cache.json").write_text(json.dumps({"models": [
             {"slug": "newer-model", "visibility": "list"}]}), encoding="utf-8")
-        self.assertEqual([m.id for m in self.provider.list_models()], ["default", "newer-model"])
+        self.assertEqual([m.id for m in self.provider.list_models()], ["newer-model"])
 
     def test_failure_timeout_and_invalid_results_preserve_the_previous_list(self):
         with patch.object(self.provider, "executable", return_value="codex"), self._server():
@@ -233,16 +233,15 @@ const api = {post: (path, body) => {
 const source = fs.readFileSync(process.argv[1], 'utf8');
 // From the settings' own definitions on: the heartbeats in minutes, the
 // times of day, the cards shown until Edit - renderSettings uses them.
-const start = source.indexOf("/* THE HEARTBEATS' INTERVALS");
+const start = source.indexOf("/* MODULES: each with what it does");
 const end = source.indexOf('/* -------------------------------------------------------------- debugger */', start);
 const render = new Function('document', '$', '$$', 'api', 'toast', 'loadSettings', 'escapeHtml',
-  'refreshBrowserCard',
   'let codexModelsRefreshing = false;' + source.slice(start, end) + '; return Object.assign(renderSettings, {edit: settingsEdit});')(
-    document, selector => selector === '#settings-form' ? root : null,
+    document, selector => selector === '#settings-form-general' ? root : null,
     () => [find(root, e => e.className?.includes('refresh-models'))].filter(Boolean), api,
     (message, kind) => notices.push({message, kind}),
     async () => { loads++; data.choices.models = ['codex/default', 'codex/new-model']; render(data); },
-    text => String(text), () => {});
+    text => String(text));
 (async () => {
   render(data);
   let picker = find(root, e => e.className === 'model-picker');

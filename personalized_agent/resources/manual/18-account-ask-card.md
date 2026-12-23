@@ -5,7 +5,6 @@ summary: When a job needs an account the agent does not have, it asks with a car
 places:
   - side|#side-drawer-actions
   - side|#side-drawer-task
-  - main:settings|#accounts-card
 settings: []
 ---
 # When the agent asks for an account

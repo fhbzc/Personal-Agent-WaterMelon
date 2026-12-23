@@ -133,6 +133,47 @@ def _print_sign_in(root: Path | None) -> int:
     return 0
 
 
+def _open_note(rest: list[str]) -> int:
+    """A SYSTEM NOTIFICATION PRESSED (platform_layer/system_notice.py): its link - and `--root`, the data folder of
+    the agent that showed it - handed to that agent, running, which opens the side panel at its card. Through the
+    local API with the key, as `--sign-in` reads it: nothing else is started or touched. 0 when it was taken."""
+    import urllib.request
+    from .api.access import ApiAccess, key_file_for
+    from .common.paths import AppPaths, resolve_root
+    from .platform_layer.system_notice import note_of
+
+    ident = note_of(rest[0] if rest else "")
+    if not ident:
+        return 2
+    root = Path(rest[rest.index("--root") + 1]) if "--root" in rest[:-1] else None
+    paths = AppPaths(resolve_root(root))
+    try:
+        values = json.loads(paths.settings_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        values = {}
+    values = values if isinstance(values, dict) else {}
+    host = values.get("api_host") or "127.0.0.1"
+    port = values.get("api_port") or 8756
+    if sys.platform == "win32":
+        # Pressed by the user: the one running may bring its panel to the front (ASFW_ANY).
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
+    access = ApiAccess(key_file_for(paths.credentials_dir))
+    request = urllib.request.Request(f"http://{host}:{port}/api/side/open-note",
+                                     data=json.dumps({"notification": ident}).encode("utf-8"),
+                                     headers={**access.headers(), "Content-Type": "application/json"},
+                                     method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return 0 if answer.status == 200 else 1
+    except Exception as exc:
+        print(f"the notification could not be opened: {exc}", file=sys.stderr)
+        return 1
+
+
 def _port_problem(root: Path | None) -> str:
     """Why the page cannot be served where the settings put it - "" when it
     can. Read from the settings file, not loaded: nothing is opened yet."""
@@ -339,21 +380,6 @@ def _set_display_language(root: Path | None, code: str) -> int:
     return 0
 
 
-def _add_ocr() -> int:
-    """`--add-ocr`: what the installer runs when its box stays ticked - the languages of the
-    screens the OCR has not got yet, after the one yes Windows asks for. Nothing is asked when
-    they are all here, and an answer of no is no failure of the installation."""
-    from .platform_layer.ocr import LANGUAGES, current
-
-    ocr = current()
-    wanting = [code for code, _name in LANGUAGES
-               if code not in ocr.installed() and ocr.can_add(code)] if ocr.available() else []
-    if wanting:
-        ocr.add(wanting)
-    print(f"Languages asked for: {', '.join(wanting) or 'none'}.")
-    return 0
-
-
 #: STARTING THAT TAKES THIS LONG IS STUCK (the user, 2026-11-08: a start stood still 44 seconds after
 #: "internal :", nothing said): every thread's place then written down - in a build with the
 #: Debugger only ("只在debugger版加").
@@ -438,6 +464,14 @@ def _record_crashes(root: Any) -> None:
             if CRASH_FILE_MARK in said.split("\n", 1)[0] and CLEAN_END not in said:   # (a file of before: not judged)
                 kept = folder / f"crash-{time.strftime('%Y%m%d-%H%M%S', time.localtime(path.stat().st_mtime))}.txt"
                 path.replace(kept)
+                # ITS LAST MOMENTS KEPT WITH IT (common/last_moments.py; the user, 2026-12-16): a crash inside
+                # Windows' own code is not written by faulthandler - what the window's side did, and where each thread
+                # was, at most two seconds before.
+                from .common import last_moments
+                moments = last_moments.left_by_the_last_run(folder)
+                if moments:
+                    with open(kept, "a", encoding="utf-8") as told:
+                        told.write("\n--- its last moments (last_moments.txt) ---\n" + moments)
                 log.warning("the last run did not end as it should (a crash) - what it said is in %s", kept)
         _CRASH_FILE = open(path, "w", encoding="utf-8")
         _CRASH_FILE.write(f"{APP_NAME} {__version__}, started {time.strftime('%Y-%m-%d %H:%M:%S')}, "
@@ -445,6 +479,12 @@ def _record_crashes(root: Any) -> None:
         _CRASH_FILE.flush()
         faulthandler.enable(file=_CRASH_FILE, all_threads=sys.platform != "win32")
         atexit.register(_ended_cleanly)
+        from .common import last_moments
+        last_moments.start(folder)
+        # WHO CLOSES \\KnownDlls (common/knowndlls_watch.py; the user, 2026-12-22: "加"): where every thread was, the moment
+        # the process's handle to it goes - three crashes that day, each an hour after it had gone at the start.
+        from .common import knowndlls_watch
+        knowndlls_watch.start(folder)
     except Exception:                        # never in the way of starting
         log.debug("crashes could not be recorded", exc_info=True)
 
@@ -553,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     from .common.children import WATCH_FLAG, watch_main
     if args_in and args_in[0] == WATCH_FLAG:
         return watch_main(args_in[1:])
-    # A PART OF THE SCREEN CUT OUT FOR THE SMALL SCREEN, in a process of its own (ui/snip.py).
+    # THE SCREENSHOT'S CUT-OUT (Ctrl+Alt+A), in a process of its own (ui/snip.py).
     if args_in and args_in[0] == "--snip":
         from .ui.snip import ALL, SERVE, serve, snip
         if len(args_in) > 1 and args_in[1] == SERVE:
@@ -563,6 +603,15 @@ def main(argv: list[str] | None = None) -> int:
     if args_in and args_in[0] == "--panel-host":
         from .platform_layer.panel_host import serve as host_the_panel
         return host_the_panel(args_in[1] if len(args_in) > 1 else "")
+    # A SYSTEM NOTIFICATION PRESSED (platform_layer/system_notice.py): its card handed to the one running, nothing else.
+    from .platform_layer.system_notice import OPEN_FLAG
+    if args_in and args_in[0] == OPEN_FLAG:
+        return _open_note(args_in[1:])
+    # RapidOCR, in a process of its own (platform_layer/rapid_ocr.py).
+    from .platform_layer.rapid_ocr import OCR_FLAG
+    if args_in and args_in[0] == OCR_FLAG:
+        from .platform_layer.ocr_worker import serve as read_pictures
+        return read_pictures()
     # The embedding model, in a process of its own (see embedding.py).
     if args_in and args_in[0] == "--embedding-worker":
         from .heartbeat.states.embed_worker import serve
@@ -599,8 +648,6 @@ def main(argv: list[str] | None = None) -> int:
                         dest="display_language",
                         help="the language the agent is shown in, kept as the setting; "
                              "then exit (the installer, in the language it was run in)")
-    parser.add_argument("--add-ocr", action="store_true", dest="add_ocr",
-                        help="add the languages pictures are read in that are missing")
     parser.add_argument("--updates", choices=("install", "ask", "off"), default=None,
                         help="how new versions are taken - installed by themselves, "
                              "asked first, or not looked for; then exit (the installer)")
@@ -628,6 +675,9 @@ def main(argv: list[str] | None = None) -> int:
                         dest="explorer_menu",
                         help="off: take out every right-click entry an earlier version put "
                              "in (the uninstaller); on: nothing any more; then exit")
+    parser.add_argument("--system-notices", choices=("off",), default=None, dest="system_notices",
+                        help="off: take the system notifications' identity and link out of the "
+                             "registry (the uninstaller); then exit")
     args = parser.parse_args(args_in)
 
     if args.guarded_script:
@@ -638,8 +688,6 @@ def main(argv: list[str] | None = None) -> int:
         return _set_autostart(args.root or args.data_dir, args.autostart == "on")
     if args.display_language:
         return _set_display_language(args.root or args.data_dir, args.display_language)
-    if args.add_ocr:
-        return _add_ocr()
     if args.updates:
         return _set_updates(args.root or args.data_dir, args.updates)
     if args.learn is not None or args.learn_note is not None or args.learn_picked is not None:
@@ -649,6 +697,11 @@ def main(argv: list[str] | None = None) -> int:
         return _delegate_gone()
     if args.explorer_menu:
         return _set_explorer_menu(args.root or args.data_dir, args.explorer_menu == "on")
+    if args.system_notices:
+        # The uninstaller's (build/windows/installer.iss): the identity and the link put in at each start, taken out.
+        from .platform_layer.system_notice import unregister
+        unregister()
+        return 0
 
     from .app import AgentApplication
     from .common.instance import AlreadyRunning, SingleInstance

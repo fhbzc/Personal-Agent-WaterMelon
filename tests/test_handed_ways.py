@@ -117,7 +117,7 @@ class CheckedAsSoonAsItIsDoneTests(unittest.TestCase):
         return SimpleNamespace(
             _checks_on=lambda: on, _going=lambda work=True, quiet=False: True,
             instruction="tell Mira the date moved", plan={"contract": {"goal": "Mira knows"}},
-            _branch_words=lambda: [], variant=variant, checks_folder=Path("checks"),
+            _words_given=lambda: [], variant=variant, checks_folder=Path("checks"),
             _event=lambda *a, **k: None, _note=lambda *a, **k: None, _ask=ask,
             _testing_tools=lambda: None, _at_once=lambda asks: [one() for one in asks]), asked
 

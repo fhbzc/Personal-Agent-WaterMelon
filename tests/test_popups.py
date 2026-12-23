@@ -61,6 +61,45 @@ class TopRightTests(unittest.TestCase):
         self.assertEqual(self.place("win32", None, size=(300, 1000), below=200)[1], 1040 - 1000 - edge)
 
 
+class FollowsThePanelTests(unittest.TestCase):
+    """The user, 2026-12-16: "我程序刚启动，还没有expand完成你就弹出了，然后弹出在错误的地方"."""
+
+    def test_the_side_panel_come_after_it_it_moves_beside_it(self) -> None:
+        moved, later = [], []
+
+        class Pop(Widget):
+            _closing = False
+
+            def winfo_exists(self) -> bool:
+                return True
+
+            def winfo_x(self) -> int:
+                return moved[-1][0] if moved else 1920 - 300 - popups.EDGE
+
+            def winfo_y(self) -> int:
+                return popups.EDGE
+
+            def geometry(self, where: str) -> None:
+                x, y = where.lstrip("+").split("+")
+                moved.append((int(x), int(y)))
+        desk, pop = Desk(), Pop()
+        desk._popup = pop
+        desk.root = SimpleNamespace(after=lambda ms, then: later.append((ms, then)))
+        edge = [None]
+        with mock.patch("personalized_agent.ui.window_parts.work_area", return_value=(0, 0, 1920, 1040)), \
+                mock.patch.object(popups.sys, "platform", "win32"), \
+                mock.patch.object(popups, "_panel_left_windows", side_effect=lambda _desk: edge[0]):
+            popups._follow(desk, pop, (300, 120))
+            self.assertEqual(moved, [], "where it should be: not moved")
+            edge[0] = 1500                                 # the panel come in meanwhile
+            later.pop()[1]()
+            self.assertEqual(moved, [(1500 - 300 - popups.EDGE, popups.EDGE)])
+            self.assertEqual(later[-1][0], popups.FOLLOW_MS, "and kept on")
+            desk._popup = None                             # gone: no more
+            later.pop()[1]()
+            self.assertEqual(later, [])
+
+
 class PoppedByTheDesktopTests(unittest.TestCase):
     def test_the_side_panel_pops_none_where_the_desktop_does(self) -> None:
         from personalized_agent.agent import achievements

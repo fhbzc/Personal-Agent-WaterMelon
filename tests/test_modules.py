@@ -17,7 +17,7 @@ class WhichModuleTests(unittest.TestCase):
     def test_each_call_to_its_module(self) -> None:
         # THE AGENT HEARTBEAT, APART FROM THE STATE HEARTBEAT (the user, 2026-11-24: "我记得我本来是state heartbeat和
         # heartbeat分开的" - "可以的"): its steps - the states, the calendar's reminders, the next steps ticked - its own
-        # class; the state heartbeat's tasks and projects the core's.
+        # class; the state heartbeat's old tasks and projects taken out (2026-12-21).
         self.assertEqual(modules.module_of("heartbeat:step_state"), "agent_heartbeat")
         self.assertEqual(modules.module_of("heartbeat:step_people"), "connections")
         self.assertEqual(modules.module_of("heartbeat:step_notify"), "agent_heartbeat")
@@ -26,8 +26,7 @@ class WhichModuleTests(unittest.TestCase):
         self.assertEqual(modules.module_of("heartbeat:a_step_not_named"), "agent_heartbeat")
         self.assertEqual(modules.module_name("agent_heartbeat"), "Heartbeat (screen and reminders)")
         for task in ("state_heartbeat", "state_heartbeat_english", "list_grouping", "project_round"):
-            self.assertEqual(modules.module_of(task), "core", task)
-        self.assertEqual(modules.module_name("core"), "State heartbeat (tasks and projects)")
+            self.assertEqual(modules.module_of(task), "other", task)
         # The screen's step and the state heartbeat's tasks never in one class again (the user, 2026-11-24: "我记得我本来是
         # state heartbeat和heartbeat分开的").
         self.assertNotEqual(modules.module_of("heartbeat:step_state"), modules.module_of("state_heartbeat"))
@@ -43,7 +42,7 @@ class WhichModuleTests(unittest.TestCase):
                      "lessons_general", "lessons_recommendations", "lessons_groups",
                      "notification_lessons", "learning_answers", "lessons_other"):
             self.assertEqual(modules.module_of(task), "learning", task)
-        self.assertEqual(modules.module_of("lessons_package"), "manual_lessons", "the user's")
+        self.assertEqual(modules.module_of("lessons_package"), "other", "the learning package, taken out")
         # The day's plan, retired, its own; what a to-do leaves behind, the agent heartbeat's; back to a
         # project left a while, the Monitor's.
         for task in ("agenda_words", "agenda_triage", "agenda_build", "agenda_review", "agent_check",
@@ -93,11 +92,13 @@ class WhichModuleTests(unittest.TestCase):
         """THE USER, 2026-11-22 (the redesign's sections 39-40): the classes in the pipeline's order, then what is
         left of the old while its code runs, the user's own runs, and the features taken out."""
         names = [one["name"] for one in modules.CLASSES]
-        self.assertEqual(names[:17], ["Heartbeat (screen and reminders)", "State heartbeat (tasks and projects)",
+        self.assertEqual(names[:18], ["Heartbeat (screen and reminders)",
                                       "Project pictures", "Work scheduler", "Work sessions",
                                       "Notification model", "Briefing (retired)", "Judgment system", "Society checker",
                                       "Contacts",
-                                      "Main chat", "Instruction", "Learning from your work and feedback", "Question agent", "Play",
+                                      "Main chat", "Instruction", "Learning from your work and feedback",
+                                      # 2026-12-14: the reflection, and the chats the agent starts.
+                                      "Reflection", "Agent starts a chat", "Question agent", "Play",
                                       "Growth", "Diagnostics"])
         self.assertNotIn("Monitor (retired)", names, "deleted (the user, 2026-11-23): its calls are features taken out")
         self.assertIn("When to tell you (retired)", names)
@@ -137,36 +138,33 @@ class WhichModuleTests(unittest.TestCase):
         for one in said["modules"]:
             self.assertTrue(one["what"] and one["off"] and one["setting"], one["key"])
         self.assertEqual([one["name"] for one in said["always_on"]],
-                         ["Heartbeat (screen and reminders)", "State heartbeat (tasks and projects)",
+                         ["Heartbeat (screen and reminders)",
                           "Project pictures", "Work scheduler", "Notification model", "Main chat", "Instruction",
-                          "Learning from your work and feedback"],
-                         "the briefing no longer begun; the Instruction tab its own class (2026-12-03)")
+                          "Learning from your work and feedback", "Reflection", "Agent starts a chat"],
+                         "the briefing no longer begun; the Instruction tab its own class (2026-12-03); the reflection "
+                         "and the agent's chats (2026-12-14)")
         for one in said["always_on"]:
             self.assertNotIn("setting", one, "no switch")
             self.assertTrue(one["what"], one["key"])
-        # The old switches kept as settings, not shown: the day's plan, the plan's work, the information queue, the
-        # lessons - and learning's own, read as on.
+        # The old switches kept as settings, not shown: the day's plan, the plan's work, the information queue - and
+        # learning's own, read as on. (The lessons' went with their engine, 2026-12-21.)
         hidden = {one["key"]: one for one in said["hidden"]}
-        for key in ("agenda", "agenda_work", "information_queue", "learning", "experience", "tasks", "calendar"):
+        self.assertNotIn("learning", hidden)
+        for key in ("agenda", "agenda_work", "information_queue", "experience", "calendar"):
             self.assertIn(key, hidden, key)
             self.assertTrue(hidden[key]["why"], key)
         self.assertTrue(hidden["experience"]["read_as_on"], "learning loses its old switch")
-        self.assertTrue(hidden["tasks"]["read_as_on"], "the state heartbeat cannot be turned off")
         self.assertFalse(hidden["calendar"]["read_as_on"], "kept as it was set")
 
-    def test_learning_and_the_state_heartbeat_always_on(self) -> None:
+    def test_learning_always_on(self) -> None:
         class Config(dict):
             def get(self, key, default=None):
                 return super().get(key, default)
-        off = Config(module_experience_enabled=False, module_tasks_enabled=False, module_calendar_enabled=False,
-                     module_learning_enabled=False)
+        off = Config(module_experience_enabled=False, module_calendar_enabled=False)
         self.assertTrue(modules.enabled(off, "experience"), "learning's old switch read as on")
         self.assertTrue(modules.own_switch(off, "experience"))
-        self.assertTrue(modules.enabled(off, "tasks"), "the state heartbeat's")
         self.assertFalse(modules.enabled(off, "calendar"), "kept as it was set")
-        self.assertFalse(modules.enabled(off, "learning"), "the lessons' hidden switch kept as it was set")
         self.assertTrue(modules.class_on(off, "learning"), "the class is always on")
-        self.assertTrue(modules.class_on(off, "core"))
         self.assertFalse(modules.class_on(off, "other"), "what was taken out asks nothing")
         self.assertFalse(modules.class_on(Config(), "agenda"), "the day's plan no longer runs by itself")
         self.assertFalse(modules.class_on(Config(module_play_world_enabled=False), "play_world"))
@@ -225,7 +223,7 @@ class WhichModuleTests(unittest.TestCase):
         for task, key in (("work_run", "manual_work"), ("agent_instruction", "manual_chat"),
                           ("chat_followup", "manual_chat"), ("scheduled_task", "manual_scheduled"),
                           ("task_completion", "manual_scheduled"),
-                          ("lessons_package", "manual_lessons"), ("diagnostic", "manual_other")):
+                          ("diagnostic", "manual_other")):
             self.assertEqual(modules.module_of(task), key, task)
             self.assertTrue(modules.is_manual(key))
         self.assertEqual(modules.module_name("manual_chat"), "Main chat")
@@ -265,17 +263,13 @@ class TurnedOffTests(unittest.TestCase):
 
     def test_a_heartbeat_step_of_a_module_off_is_not_run(self) -> None:
         from personalized_agent.heartbeat.core.heartbeat import _step_on
-        for step in ("step_state", "step_people", "step_notify"):
+        for step in ("step_state", "step_people"):
             self.assertTrue(_step_on(self.app.config, step))
         self._off("calendar")
         self._off("connections")
-        self._off("tasks")
-        self.assertTrue(_step_on(self.app.config, "step_state"), "the core is always on")
-        self.assertFalse(_step_on(self.app.config, "step_notify"))
+        self.assertTrue(_step_on(self.app.config, "step_state"), "the heartbeat is always on")
         self.assertFalse(_step_on(self.app.config, "step_people"))
-        # And calendar management's triggers - the meeting invitation and the time agreed, plain rules (the Monitor
-        # deleted, 2026-11-23): none run with Calendar off.
-        self.assertFalse(self.app.triggers.enabled())
+        # (The notifications step and calendar management's triggers - deleted, 2026-12-15.)
 
     def test_each_heartbeat_step_is_counted_under_its_own_function(self) -> None:
         """Every step's calls carry the step's own tag - one tag for all four
@@ -285,27 +279,11 @@ class TurnedOffTests(unittest.TestCase):
             "SELECT DISTINCT task FROM model_calls WHERE task LIKE 'heartbeat:%'")}
         self.assertTrue(tags, "the round asked a model")
         self.assertGreater(len(tags), 1, f"one tag for every step: {tags}")
-        self.assertTrue({"heartbeat:step_notify", "heartbeat:step_people"} & tags, tags)
-        self.assertEqual({modules.module_of(tag) for tag in tags} - {"agent_heartbeat", "core", "calendar",
-                                                                     "connections", "tasks"},
+        self.assertTrue({"heartbeat:step_state", "heartbeat:step_people"} & tags, tags)
+        self.assertEqual({modules.module_of(tag) for tag in tags} - {"agent_heartbeat", "calendar", "connections"},
                          set())
         # The round's steps are the agent heartbeat's, apart from the state heartbeat (the user, 2026-11-24).
         self.assertEqual(modules.module_of("heartbeat:step_notify"), "agent_heartbeat")
-
-    def test_the_one_kind_of_lesson_learned_by_its_module(self) -> None:
-        engine = self.app.lessons
-        engine.record("notifications", "calact_1", "The user deleted this event.",
-                      action="delete")
-        engine.record("connections", "cact_1", "The user deleted Ana.", action="delete")
-        engine.record("work", "stage_1", "A made-up stage of the user's work.", action="stage")
-        # ONLY THE WORK IS LEARNED (the user, 2026-11-22); the others are kept, not learned, whatever is on - and
-        # learning cannot be turned off now: Work learning's old switch, off, is read as on.
-        self.assertEqual(engine.due(), ["work"])
-        self._off("experience")
-        self.assertEqual(engine.due(), ["work"])
-        # The lessons' own hidden switch is kept as it was set.
-        self.app.config.set("module_learning_enabled", False)
-        self.assertEqual(engine.due(), [])
 
     def test_connections_off_no_round_by_itself(self) -> None:
         tz = datetime.now().astimezone().tzinfo
@@ -339,25 +317,23 @@ class TurnedOffTests(unittest.TestCase):
         # The calendar's step and its trigger - the agent heartbeat's; the state heartbeat apart (the user, 2026-11-24:
         # "我记得我本来是state heartbeat和heartbeat分开的").
         self.assertEqual(always["agent_heartbeat"]["spent"]["total_tokens"], 1500)
-        self.assertEqual(always["core"]["spent"]["total_tokens"], 300)
         # Each one's share of the cost: of what every function spent by itself
         # (0.02 and 0.01 of 0.04), and of everything, the user's own work too (of 0.06).
         self.assertEqual(always["agent_heartbeat"]["spent"]["of_automatic"], 50.0)
         self.assertEqual(always["agent_heartbeat"]["spent"]["of_all"], 33.3)
-        self.assertEqual(always["core"]["spent"]["of_automatic"], 25.0)
-        self.assertEqual(always["core"]["spent"]["of_all"], 16.7)
         # What the user started: a work run and a task learned into stages,
         # together - neither a function's share.
         self.assertEqual(said["manual"]["of_all"], 33.4)
         self.assertEqual(said["manual"]["total_tokens"], 9000)
-        # The heartbeat from before its steps were counted apart, shown too.
+        # The heartbeat from before its steps were counted apart, shown too; the state heartbeat's old call, taken out
+        # (2026-12-21), among the features taken out.
         self.assertEqual([(one["key"], one["name"], one["of_automatic"]) for one in said["unassigned"]],
-                         [("heartbeat (before modules)", "Agent heartbeat (before modules)", 25.0)])
+                         [("heartbeat (before modules)", "Agent heartbeat (before modules)", 25.0),
+                          ("other", "Features taken out", 25.0)])
         self.assertEqual(said["manual"]["of_automatic"], 0.0)
         by_key = {one["key"]: one for one in said["modules"]}
         self.assertFalse(by_key["connections"]["enabled"])
         self.assertTrue(by_key["judgment"]["enabled"])
-        self.assertEqual(said["core"]["name"], "State heartbeat (tasks and projects)")
 
 
 class ByTheUserTests(unittest.TestCase):
@@ -460,7 +436,6 @@ class TheUsagePanelPerClassTests(unittest.TestCase):
              task, fresh, out, fresh + out, cost, cached, written, by_user, module, run, project))
 
     def _made_up(self):
-        self._call("state_heartbeat", fresh=50, cached=2000, written=100, out=300, cost=0.04)
         self._call("heartbeat:step_notify", fresh=20, cached=1000, out=50, cost=0.02)
         self._call("work_session", module="work_sessions", run="run_a", fresh=100, cached=8000, out=400, cost=0.3)
         self._call("work_session_urgent", module="work_sessions", run="run_b", fresh=10, cached=900, out=40,
@@ -487,28 +462,20 @@ class TheUsagePanelPerClassTests(unittest.TestCase):
         by = {one["key"]: one for one in said["classes"]}
         keys = [one["key"] for one in said["classes"]]
         # The new pipeline's classes always, in its order; an old one only when it spent.
-        self.assertEqual(keys[:15], ["agent_heartbeat", "core", "project_picture", "work_scheduler", "work_sessions",
+        self.assertEqual(keys[:16], ["agent_heartbeat", "project_picture", "work_scheduler", "work_sessions",
                                      "notification_model", "judgment", "society_checker", "connections",
-                                     "manual_chat", "instruction", "learning", "question_agent", "play_world",
-                                     "growth"])
-        self.assertEqual(keys[15:], ["information_queue"], "an old one shown because it spent; the diagnostics did not "
+                                     "manual_chat", "instruction", "learning", "reflection", "agent_chat",
+                                     "question_agent", "play_world", "growth"])
+        self.assertEqual(keys[16:], ["information_queue"], "an old one shown because it spent; the diagnostics did not "
                                                            "nor the briefing, retired (2026-12-03)")
         self.assertNotIn("agenda", keys, "spent nothing: not shown")
         self.assertNotIn("other", keys)
-        # The agent heartbeat's step and the state heartbeat, each in its own class (the user, 2026-11-24: "我记得我本来是
-        # state heartbeat和heartbeat分开的").
         beat = by["agent_heartbeat"]
         self.assertEqual((beat["name"], beat["calls"], beat["cached_tokens"], beat["output_tokens"]),
                          ("Heartbeat (screen and reminders)", 1, 1000, 50))
         self.assertEqual(beat["input_tokens"], 20 + 1000)
         self.assertAlmostEqual(beat["estimated_cost"], 0.02)
         self.assertEqual(beat["tiers"], ["important"])
-        core = by["core"]
-        self.assertEqual((core["name"], core["calls"], core["cached_tokens"], core["output_tokens"]),
-                         ("State heartbeat (tasks and projects)", 1, 2000, 300))
-        self.assertEqual(core["input_tokens"], 50 + 2000 + 100, "all it read, its cache reads among it")
-        self.assertAlmostEqual(core["estimated_cost"], 0.04)
-        self.assertEqual(core["tiers"], ["important"])
         self.assertEqual(by["project_picture"]["calls"], 0, "shown with nothing spent")
         self.assertEqual(by["project_picture"]["tiers"], ["important"], "its tiers from its calls' kinds")
         # Work sessions, per project: the runs the work stage kept for each; a call by its project; the small
@@ -527,8 +494,16 @@ class TheUsagePanelPerClassTests(unittest.TestCase):
         self.assertEqual(by["connections"]["calls"], 1)
         self.assertEqual(by["connections"]["name"], "Contacts")
         self.assertEqual(by["information_queue"]["name"], "When to tell you (retired)")
-        self.assertEqual(said["total"]["calls"], 14)
-        self.assertEqual(said["total"]["cached_tokens"], 2000 + 1000 + 8000 + 900 + 100)
+        self.assertEqual(said["total"]["calls"], 13)
+        self.assertEqual(said["total"]["cached_tokens"], 1000 + 8000 + 900 + 100)
+
+    def test_the_tokens_spent_count_the_cache_as_the_debugger_does(self) -> None:
+        # The stored total leaves out what was read from the cache and written into it (2026-12-15: a reflection's
+        # 65,851 shown as 9,354).
+        self._call("reflection_find", fresh=2, written=35635, out=7205, cost=0.5)
+        self._call("reflection_edit", fresh=2, cached=1051, written=1547, out=199, cost=0.01)
+        spent = modules.shares(self.app.db, 24)["reflection"]
+        self.assertEqual(spent["total_tokens"], 2 + 35635 + 7205 + 2 + 1051 + 1547 + 199)
 
     def test_a_class_switched_off_says_so(self) -> None:
         self.app.config.set("module_play_world_enabled", False)
@@ -584,7 +559,6 @@ class TheChartByModuleTests(unittest.TestCase):
                  "input_tokens": 10, "output_tokens": 10, "total_tokens": tokens,
                  "estimated_cost": 0.01}
                 for task, module, tokens in (("work_run", "manual", 900),
-                                             ("state_heartbeat", "core", 300),
                                              ("connections", "connections", 200),
                                              ("monitor_morning", "monitor", 100))]
         stub = {"/api/debugger": {"model_metrics": {"by_task": by_task,
@@ -605,7 +579,7 @@ class TheChartByModuleTests(unittest.TestCase):
         self.assertFalse(result["out"]["choice"], "no 'kind of work' to choose")
         legend = result["out"]["legend"]
         # BY CLASS (the user, 2026-11-22, the redesign's section 39).
-        for name in ("Started by you", "State heartbeat", "Contacts", "Monitor (retired)"):
+        for name in ("Started by you", "Contacts", "Monitor (retired)"):
             self.assertIn(name, legend)
         self.assertNotIn("Other", legend)
 

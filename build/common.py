@@ -74,7 +74,7 @@ DATA_FILES = [
 BASE_HIDDEN_IMPORTS = [
     "personalized_agent.models.providers.anthropic_provider",
     "personalized_agent.models.providers.offline_provider",
-    "personalized_agent.listener.integrations.ingest",
+    # (listener.integrations.ingest went with the application protocol, 2026-12-16: "删掉吧".)
     "personalized_agent.listener.providers.application",
     "personalized_agent.listener.providers.browser",
     "personalized_agent.listener.providers.filesystem",
@@ -326,9 +326,16 @@ _VIDEO = ["av", "faster_whisper", "ctranslate2"]
 # (pystray is shipped as its own source - LGPL, replaceable: lgpl_source_arguments.)
 # Playwright (common/account_web.py: signing in with an account the user kept - the user, 2026-11-21: "打进安装包"):
 # whole, its driver with it; it drives the user's own Chrome, no browser of its own is shipped.
+# igraph (the reflection's grouping, agent/reflection/graph.py - its communities; the user, 2026-12-20: "这两个都做"):
+# its compiled core with it, and no hook of PyInstaller's own - bundled whole. scikit-learn and scipy, which the
+# grouping also needs, have their hooks (pyinstaller-hooks-contrib) and are found by their imports. (jieba, for the
+# old reflection's wander, went with it.)
+# RapidOCR (platform_layer/rapid_ocr.py, Windows - the user, 2026-12-22): its models and its config.yaml are files of
+# the package, bundled whole with it.
 COLLECT_ALL_PACKAGES = {"windows": ["winpty", "comtypes", "tzdata", "webview", "clr_loader",
-                                    "pythonnet", "playwright", *_VIDEO],
-                        "macos": ["playwright", *_VIDEO], "linux": ["tkinterdnd2", "playwright", *_VIDEO]}
+                                    "pythonnet", "playwright", "igraph", "rapidocr_onnxruntime", *_VIDEO],
+                        "macos": ["playwright", "igraph", *_VIDEO],
+                        "linux": ["tkinterdnd2", "playwright", "igraph", *_VIDEO]}
 
 
 def collect_arguments(target: str) -> List[str]:

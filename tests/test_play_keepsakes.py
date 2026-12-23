@@ -640,8 +640,6 @@ class TheBareStructureTests(unittest.TestCase):
 
     def test_the_room_design_is_told_and_offered_only_the_bare_structure(self) -> None:
         note = pw.KEEPSAKE_ROOM_NOTE.format(furniture=ks.STRUCTURE_MOST, decor=ks.DECOR_MOST)
-        self.assertIn("房间里的小item不要太多", note)
-        self.assertIn("可能再砍一半", note)
         self.assertIn(f"at most {ks.DECOR_MOST} small plain things", note)
         with tempfile.TemporaryDirectory() as folder:
             keeper, _world = keeper_with(folder, {})
@@ -681,26 +679,6 @@ class OldItemsUntouchedTests(unittest.TestCase):
                 self.assertEqual(now[one["id"]], one, "left as it was")
 
 
-class _Db:
-    """A made-up record in memory: the tables moments were once read from, each with something in it."""
-
-    def __init__(self):
-        import sqlite3
-        self.con = sqlite3.connect(":memory:")
-        self.con.row_factory = sqlite3.Row
-        self.con.executescript(
-            "CREATE TABLE state_tasks (id TEXT, described TEXT, created_at TEXT);"
-            "CREATE TABLE states (id TEXT, created_at TEXT, title TEXT, about TEXT);"
-            "CREATE TABLE scheduled_tasks (id TEXT, scheduled_at TEXT, title TEXT);"
-            "CREATE TABLE messages (id TEXT, created_at TEXT, content TEXT, role TEXT);")
-
-    def query(self, sql, args=()):
-        return self.con.execute(sql, tuple(args)).fetchall()
-
-    def add_task(self, ident, described, created_at="2026-11-04T09:00:00"):
-        self.con.execute("INSERT INTO state_tasks VALUES (?, ?, ?)", (ident, json.dumps(described), created_at))
-
-
 #: A made-up task, as the state heartbeat describes one (heartbeat/states/project_round.py).
 DESCRIBED = {"title": "Melon Patch seed catalogue", "what_it_is": "A catalogue of heirloom melon seeds for a garden club",
              "line": "A catalogue of heirloom melon seeds for a garden club", "summary": "Sorting seed packets by "
@@ -708,40 +686,17 @@ DESCRIBED = {"title": "Melon Patch seed catalogue", "what_it_is": "A catalogue o
              "directories": ["C:/made/up/melon-catalogue"],
              "todo": [{"id": f"s{n}", "text": f"step {n}: " + "label the packets " * 8, "done": n == 0} for n in range(12)],
              "todo_log": ["a long log that is never told"] * 50, "importance": 3}
+#: What a call is told of it (the digest's `described`).
+TOLD = {"title": DESCRIBED["title"], "what_it_is": DESCRIBED["what_it_is"], "summary": DESCRIBED["summary"],
+        "kind": "work", "minutes": 312, "to_do": ["[done] step 0: label the packets"]}
 
 
 class TheTaskDescriptionIsTheBasisTests(unittest.TestCase):
     """2026-11-24: "能不能让play画图用state heartbeat的task description作为design基础，然后允许他搜相关文件"."""
 
-    def test_moments_are_the_state_tasks_with_their_description_no_states_calendar_or_chats(self) -> None:
-        db = _Db()
-        db.add_task("t5", DESCRIBED)
-        db.add_task("t6", {"title": ""})                             # no title: no moment
-        db.con.execute("INSERT INTO states VALUES ('s1', '2026-11-04T10:00:00', 'reading about melons', 'user')")
-        db.con.execute("INSERT INTO scheduled_tasks VALUES ('c1', '2026-11-05T10:00:00', 'garden club meeting')")
-        db.con.execute("INSERT INTO messages VALUES ('m1', '2026-11-05T11:00:00', 'a long message about melons', 'user')")
-        moments = ks.moments_between(db, "2026-11-01T00:00:00", "2026-11-15T00:00:00")
-        self.assertEqual([m["id"] for m in moments], ["task:t5"], "a task's id as before; no state, calendar or chat")
-        one = moments[0]
-        self.assertEqual((one["source"], one["task"], one["when"]), ("task", "t5", "2026-11-04"))
-        described = one["described"]
-        self.assertEqual(described["title"], "Melon Patch seed catalogue")
-        self.assertEqual(described["what_it_is"], DESCRIBED["what_it_is"])
-        self.assertNotIn("line", described, "the same as what it is: told once")
-        self.assertIn("planting calendar", described["summary"])
-        self.assertEqual((described["kind"], described["minutes"]), ("work", 312))
-        self.assertTrue(described["to_do"][0].startswith("[done] step 0"))
-        self.assertLessEqual(sum(len(s) for s in described["to_do"]), ks.TODO_TOLD, "a short part of its to-do")
-        self.assertLess(len(described["to_do"]), 12)
-        for never in ("directories", "todo_log", "importance"):
-            self.assertNotIn(never, described)
-        self.assertEqual(one["directories"], ["C:/made/up/melon-catalogue"], "for code to look in, apart")
-        self.assertEqual(ks.kept_moment(one), {k: one[k] for k in ks.MOMENT_KEPT if one.get(k)})
-        self.assertNotIn("described", ks.kept_moment(one), "the library keeps the moment's shape as before")
-        # each task's description by its id, for its story's steps and deliverables
-        found = ks.task_descriptions(db, ["t5", "t6", "nowhere"])
-        self.assertEqual(list(found), ["t5"])
-        self.assertEqual(found["t5"]["described"], described)
+    def test_a_storys_step_and_a_deliverable_are_moments_of_their_task(self) -> None:
+        # (The state heartbeat's tasks, read as moments, went with the old task grouping - 2026-12-15: the Play
+        # digest's moments are read instead.)
         # no mood period a moment now; a story's step and a deliverable are, each of its task
         world = {"projects": [{"name": "Melon Patch", "tasks": ["t5"]}], "moods": [{"since": "2026-11-05", "feeling": "calm"}],
                  "work_trees": {"t5": [{"id": "c1", "first": "2026-11-06", "depth": 1, "title": "the seed list"}]}}
@@ -753,7 +708,7 @@ class TheTaskDescriptionIsTheBasisTests(unittest.TestCase):
         self.assertIn("state", ks.SOURCES, "a keepsake of a state made before still loads")
 
     def test_associations_may_come_from_the_tasks_description_and_its_files(self) -> None:
-        moment_ = {**a_moment(), "described": ks.describe_task(DESCRIBED), "files": [{"file": "packets/heirloom_list.md"}]}
+        moment_ = {**a_moment(), "described": TOLD, "files": [{"file": "packets/heirloom_list.md"}]}
         tied = ks.associations_of([{"word": "heirloom", "association": "old seed tins on a shelf"},
                                    {"word": "calendar", "association": "a farmer's almanac page"},
                                    {"word": "submarine", "association": "a periscope"}], moment_)
@@ -787,7 +742,7 @@ class TheTaskDescriptionIsTheBasisTests(unittest.TestCase):
                 return pw.names_in(directories, words, config)
 
             task_moment = {**ks.moment("task", "t5", "2026-11-04", "began Melon Patch seed catalogue", "Melon Patch", "t5"),
-                           "described": ks.describe_task(DESCRIBED), "directories": [str(work)]}
+                           "described": TOLD, "directories": [str(work)]}
             others = [ks.moment(source, f"x{n}", "2026-11-05", f"a {source} of theirs") for n, source in
                       enumerate(("state", "calendar", "chat", "mood"))]
             said = {ks.TASK_KEEPSAKE_FIND: FOUND, ks.TASK_KEEPSAKE_PAINT: DESIGNED,
@@ -854,7 +809,7 @@ class TheTaskDescriptionIsTheBasisTests(unittest.TestCase):
             keeper = pw.PlayWorld(Path(folder), ByTask({ks.TASK_KEEPSAKE_CONCEIVE: {"keepsakes": []}}), CONFIG,
                                   moments=lambda since, until: [step],
                                   described=lambda ids: asked.append(list(ids)) or {
-                                      "t5": {"described": ks.describe_task(DESCRIBED), "directories": []}})
+                                      "t5": {"described": TOLD, "directories": []}})
             keeper.world()
             keeper._drawing = ("2026-11-01T00:00:00", "2026-11-15T00:00:00")
             keeper._keepsakes("2026-11-15T10:00:00")

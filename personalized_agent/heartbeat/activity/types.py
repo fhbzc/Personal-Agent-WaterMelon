@@ -28,8 +28,8 @@ def day_type(weekday: int) -> str:
 
 @dataclass
 class Window:
-    """What the user did over one window, as numbers and two labels: the kind
-    of work, and - when the agent has grouped the work into one - the project."""
+    """What the user did over one window, as numbers and the label of the kind of work. (The project it was
+    placed in went with the old task grouping - the user, 2026-12-15: "删掉可以的"; the table keeps its columns.)"""
 
     start: datetime                        # local, timezone-aware
     minutes: int = 15
@@ -44,10 +44,6 @@ class Window:
     idle_share: float = 0.0
     references: List[str] = field(default_factory=list)
     state_id: Optional[str] = None
-    project_id: str = ""                   # the project the work was in, if known
-    project: str = ""                      # its name when this was written
-    on_project_min: float = 0.0            # consecutive minutes on the same unit
-    project_today_min: float = 0.0         # minutes on the same unit since midnight
 
     @property
     def weekday(self) -> int:
@@ -61,33 +57,16 @@ class Window:
     def day_type(self) -> str:
         return day_type(self.weekday)
 
-    @property
-    def unit(self) -> str:
-        """What the window was about: the project when the work is in one,
-        otherwise the kind of work. Being away is always away."""
-        if self.main == AWAY:
-            return AWAY
-        return self.project_id or self.main
-
-    @property
-    def unit_name(self) -> str:
-        if self.main == AWAY:
-            return AWAY
-        return self.project or self.main
-
     def to_dict(self) -> Dict[str, Any]:
         return {
             "start": self.start.isoformat(), "minutes": self.minutes,
             "main": self.main, "activities": self.activities, "task": self.task,
-            "project": self.project, "project_id": self.project_id,
             "weekday": self.weekday, "bucket": self.bucket,
             "day_type": self.day_type,
             "session_elapsed_min": round(self.session_elapsed_min, 1),
             "since_break_min": round(self.since_break_min, 1),
             "own_work_min": round(self.own_work_min, 1),
             "on_task_min": round(self.on_task_min, 1),
-            "on_project_min": round(self.on_project_min, 1),
-            "project_today_min": round(self.project_today_min, 1),
             "switch_rate": round(self.switch_rate, 2),
             "idle_share": round(self.idle_share, 2),
             "references": self.references, "state_id": self.state_id,

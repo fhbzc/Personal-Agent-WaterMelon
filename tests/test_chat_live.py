@@ -78,10 +78,6 @@ class BothAtOnceTests(unittest.TestCase):
 
     def setUp(self) -> None:
         _two_speeds(self)
-        # BOTH AT ONCE while the full agent's cache is warm (2026-11-29) - these are that case; ColdCacheTests the other.
-        warm = mock.patch.object(type(self.two), "_warm", return_value=True)
-        warm.start()
-        self.addCleanup(warm.stop)
 
     def _done(self, turn):
         self.assertTrue(_wait(lambda: self.two.state(turn)["state"] != "running"), "the full agent never finished")
@@ -262,6 +258,7 @@ class BothAtOnceTests(unittest.TestCase):
         self.assertEqual(self._done(slow["turn"])["answer"], "Read it: plant in spring.")
         self.assertNotIn("fast_reply", self.asked)
 
+    @mock.patch("personalized_agent.agent.core.agent_core.AgentCore.WRITTEN_AS_IT_COMES", True)  # as it was written: shown whole since 2026-12-16
     def test_what_it_writes_is_held_till_it_is_the_answer(self) -> None:
         written = threading.Event()
         shown = []
@@ -300,55 +297,6 @@ class BothAtOnceTests(unittest.TestCase):
         settled = TurnControl()
         self.assertTrue(settled.settle())
         self.assertFalse(settled.cancel())
-
-
-class ColdCacheTests(unittest.TestCase):
-    """The user, 2026-11-29: "可以的" - the full agent's last turn over five minutes ago (its cache cold): the quick voice
-    first, the full agent begun only when it must; within five minutes, both at once as before."""
-
-    _done = BothAtOnceTests._done
-    _messages = BothAtOnceTests._messages
-
-    def setUp(self) -> None:
-        _two_speeds(self)
-
-    def test_cold_the_quick_voice_alone_and_the_full_agent_never_begun(self) -> None:
-        self.slow = lambda request: (self.slow_began.set(), _answer("never"))[1]
-        self.quick = lambda request: _answer(json.dumps({"reply": "Hello!", "full_agent": "stop"}))
-        said = self.two.send("hi")
-        self.assertEqual((said["answer"], said["layer"], said["turn"]), ("Hello!", "fast", ""))
-        self.assertFalse(self.slow_began.wait(1.0), "nothing begun, nothing spent")
-        self.assertEqual(self.asked, ["fast_reply"])
-        self.assertEqual(self._messages(said["conversation_id"]), [("user", None, "hi"), ("assistant", "fast", "Hello!")])
-
-    def test_cold_the_full_agent_after_the_quick_voice_then_warm_both_at_once(self) -> None:
-        order = []
-
-        def slow(request):
-            order.append("full")
-            self.slow_began.set()
-            return _answer("Two meetings today.")
-
-        def quick(request):
-            order.append("quick")
-            return _answer(json.dumps({"reply": "Let me look.", "full_agent": "run"}))
-        self.slow, self.quick = slow, quick
-        said = self.two.send("What is on today?")
-        self.assertEqual(self._done(said["turn"])["answer"], "Two meetings today.")
-        self.assertEqual(order, ["quick", "full"], "cold: the full agent begun after the quick voice said it must")
-        self.assertTrue(self.two._warm(said["conversation_id"]), "warm now")
-        began_first = threading.Event()
-
-        def quick_after(request):
-            began_first.set() if self.slow_began.wait(10) else None
-            return _answer(json.dumps({"reply": "Let me look.", "full_agent": "run"}))
-        self.slow_began.clear()
-        self.quick = quick_after
-        again = self.two.send("And tomorrow?", said["conversation_id"])
-        self._done(again["turn"])
-        self.assertTrue(began_first.is_set(), "warm: the full agent began beside the quick voice")
-        with mock.patch.object(type(self.two), "WARM_SECONDS", 0.0):
-            self.assertFalse(self.two._warm(said["conversation_id"]))
 
 
 # -- 2. the stand-in client --------------------------------------------------------------------------------------------
@@ -510,6 +458,22 @@ class TheLiveSessionTests(unittest.TestCase):
         self.assertEqual(len(self.stand_in.live_starts()), 2)
         self.assertIn("[THE CONVERSATION SO FAR", self.stand_in.events("turn")[-1]["text"],
                       "begun again from the conversation as the store has it")
+
+    def test_a_turn_that_says_how_long_it_is_kept_idle_kept_that_long(self) -> None:
+        """The chat's, an hour (2026-12-17: live_chat CHAT_IDLE_SECONDS); any other, the pool's own."""
+        from personalized_agent.agent.core import live_chat
+        self.assertEqual(live_chat.CHAT_IDLE_SECONDS, 3600)
+        self.pool().idle_seconds = 0.6
+        records = []
+        self.ask("one", idle=30.0, on_session=records.append)
+        time.sleep(1.5)
+        self.assertTrue(self.pool().held("chat:c1")["alive"], "kept past the pool's own")
+        self.assertFalse(self.ask("two", idle=30.0).session["fresh"], "carried on")
+        self.pool().close_all("the application stopped")
+        old = dict(records[-1], at=records[-1]["at"] - 10)        # ten seconds idle: past the pool's, within its own
+        self.assertFalse(self.ask("three", idle=30.0, resume=old).session["fresh"], "resumed")
+        self.ask("four")                                     # saying none: the pool's own again
+        self.assertTrue(_wait(lambda: not self.pool().held("chat:c1")["alive"], 15), "ended once idle")
 
     def test_begun_again_when_its_model_changes(self) -> None:
         self.ask("one")
@@ -678,9 +642,6 @@ class TheSidePanelInOneSessionTests(unittest.TestCase):
         two = self.app.two_speed
         real = self.app.agent.models
         stand_in = self.stand_in
-        warm = mock.patch.object(type(two), "_warm", return_value=True)   # both at once (2026-11-29)
-        warm.start()
-        self.addCleanup(warm.stop)
 
         class Models:
             def __getattr__(self, name):

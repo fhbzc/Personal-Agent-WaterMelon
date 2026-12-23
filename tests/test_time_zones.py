@@ -1,9 +1,10 @@
 """A time as a clock shows it, made into one moment - across daylight saving.
 
 scheduler/core/zones.py and the repeats that keep a clock
-(scheduler/core/recurrence.py), and the notification step reading the
-times the model gives (heartbeat/core/heartbeat.py, _when_said). Places
-and dates only: no person, nothing of anyone's.
+(scheduler/core/recurrence.py), and the one reader of the times the
+model gives (scheduler/core/given.py, time_given - the notification
+step's `_when_said` went with that step, 2026-12-15). Places and dates
+only: no person, nothing of anyone's.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timezone
 
-from personalized_agent.heartbeat.core.heartbeat import _when_said
+from personalized_agent.scheduler.core.given import time_given as _when_said
 from personalized_agent.scheduler.core import zones
 from personalized_agent.scheduler.core.recurrence import (
     next_occurrence, occurrences, parse_recurrence, step)
@@ -211,7 +212,7 @@ class AZoneRefusedIsAskedOnceMoreTests(unittest.TestCase):
 
         heart = type("Heart", (), {"models": _Answers(*answers),
                                    "_charge": staticmethod(lambda row, response: None)})()
-        step_row = {"id": "step_notify", "context": "From: a colleague in New York"}
+        step_row = {"id": "step_state", "context": "From: a colleague in New York"}
         report: dict = {}
         entry = {**self.ENTRY, "zone": zone}
         when, said, refused = _when_said(

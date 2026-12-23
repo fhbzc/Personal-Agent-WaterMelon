@@ -321,56 +321,8 @@ class DecisionTests(_Case):
         self.assertEqual(self.handoff.pending(), [], "taken, never decided again")
 
 
-class OthersTests(_Case):
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.notify.taking = True                    # running, as when the application has started
-
-    def test_not_running_it_takes_none_and_they_stay_timed(self) -> None:
-        self.notify.taking = False
-        self.assertIsNone(self.notify.heartbeat_candidate({"title": "Choir rehearsal moved", "message": "x"}))
-        self.assertEqual(self.notify.store.others_waiting(), [])
-
-    def test_an_other_reaches_the_model_and_a_task_linked_one_stays_timed(self) -> None:
-        self.project("proj_harbour", "Harbour survey", [_todo("td-h2", "Send the buoy readings to the port office")])
-        heartbeat = self.app.heartbeat
-        heartbeat.notification_candidate = self.notify.heartbeat_candidate
-        local = (self.now + timedelta(days=1)).astimezone()
-        when = local.strftime("%Y-%m-%d %H:%M")
-        added = heartbeat._add_notifications("hb_test", [
-            {"type": "reminder", "title": "Send the buoy readings to the port office",
-             "message": "The port office asked for the buoy readings.", "at_local": when, "zone": "user",
-             "why": "their mail asked for them"},
-            {"type": "notice", "title": "Choir rehearsal moved", "message": "The rehearsal is at the old hall.",
-             "at_local": when, "zone": "user", "why": "the newsletter said so"}], {})
-        self.assertTrue(added[0].get("task_id"), "linked to the harbour's to-do: on the calendar as before")
-        self.assertTrue(added[1].get("others"), "linked to no task: to the notification model")
-        self.assertEqual([one["title"] for one in self.notify.store.others_waiting()], ["Choir rehearsal moved"])
-        on_calendar = [task.title for task in self.app.scheduler.store.list(status="pending")]
-        self.assertIn("Send the buoy readings to the port office", on_calendar)
-        self.assertNotIn("Choir rehearsal moved", on_calendar)
-        other = self.notify.store.others_waiting()[0]["id"]
-        self.model.answer("notify_model", _decisions((other, "at_time", "", "Rehearsal moved", "", "it is for then")))
-        record = self.notify.run_batch()
-        self.assertIn("Choir rehearsal moved", self.model.prompt("notify_model"), "the model is shown it")
-        self.assertEqual(record["decided"][0]["how"], "on the calendar at its time")
-        task = self.app.scheduler.store.get(record["decided"][0]["task"])
-        self.assertEqual(task.title, "Choir rehearsal moved")
-        self.assertEqual(task.metadata["decided_by"], "notification model")
-        self.assertEqual(self.notify.store.others_waiting(), [])
-
-    def test_a_repeat_and_an_event_to_explore_stay_on_the_calendar(self) -> None:
-        heartbeat = self.app.heartbeat
-        heartbeat.notification_candidate = self.notify.heartbeat_candidate
-        when = (self.now + timedelta(days=1)).astimezone().strftime("%Y-%m-%d %H:%M")
-        added = heartbeat._add_notifications("hb_test", [
-            {"type": "reminder", "title": "Water the plants", "message": "Every Monday.", "at_local": when,
-             "zone": "user", "why": "they said weekly", "repeat": {"every": 1, "unit": "weeks"}},
-            {"type": "explore", "title": "A talk on tides", "message": "At the museum.", "at_local": when,
-             "zone": "user", "why": "seen on a page"}], {})
-        self.assertTrue(all(one.get("task_id") for one in added))
-        self.assertEqual(self.notify.store.others_waiting(), [])
+# (OthersTests - the heartbeat's notifications handed to the notification model, `heartbeat_candidate` - deleted
+# with the heartbeat's notifications step, the user, 2026-12-15.)
 
 
 class OutletTests(_Case):
@@ -450,6 +402,39 @@ class OutletTests(_Case):
 
 
 class ReportTests(_Case):
+
+    def test_done_by_your_agent_is_what_it_did_of_itself_alone(self) -> None:
+        """The user, 2026-12-14: "done by agent有很多事情都不应该在report里，比如我用chat里的work做的好像也在里面" - a work
+        they gave "单独开一栏"; its own bookkeeping "只留在 Debugger 里"; a reader's warning and an account used
+        "合成一栏'系统与账户'"."""
+        self.deliverable(summary="Drafted the tide table summary.")              # its own work (a session)
+        self.handoff.add("deliverable", {"source": "chat", "project": "", "project_title": "Ferry timetable",
+                                         "work_title": "Ferry timetable", "status": "done", "summary": "Made it.",
+                                         "items": [], "deliverable": []})
+        self.handoff.add("deliverable", {"source": "routine", "project": "", "project_title": "Weekly moorings",
+                                         "status": "done", "summary": "Counted.", "items": [], "deliverable": []})
+        at = self.now.isoformat()
+        self.notify.did_since = lambda since: [
+            {"kind": "society_sent", "title": "Wrote to the harbour office", "at": at},
+            {"kind": "check_set", "title": "A check set", "at": at},
+            {"kind": "notifications_scheduled", "title": "Put on your calendar: Tide", "at": at},
+            {"kind": "agenda_seen_done", "title": "Seen done", "at": at},
+            {"kind": "site_reader", "title": "The browser extension's GitHub reader may no longer work", "at": at},
+            {"kind": "account_used", "title": "Used the account Ferry to sign in", "at": at},
+            {"kind": "unconfirmed", "title": "Unconfirmed, not asked again: buoys", "at": at}]
+        out = self.notify._gather("", self.now)
+        titles = {key: [one["title"] for one in out[key]] for key in ("asked", "done", "system")}
+        self.assertEqual(titles["asked"], ["Ferry timetable: done", "Weekly moorings: done"])
+        self.assertEqual(titles["done"], ["Harbour survey: done", "Wrote to the harbour office"])
+        self.assertEqual(titles["system"], ["The browser extension's GitHub reader may no longer work",
+                                            "Used the account Ferry to sign in"])
+        self.assertIn("Unconfirmed, not asked again: buoys", [one["title"] for one in out["unconfirmed"]])
+        whole = json.dumps(out)
+        for never in ("A check set", "Put on your calendar: Tide", "Seen done"):
+            self.assertNotIn(never, whole, never)
+        from personalized_agent.agent.notify_model import report
+        keys = [key for key, _name in report.SECTIONS]
+        self.assertEqual(keys[keys.index("waits"):keys.index("told")], ["waits", "asked", "done", "system"])
 
     def _summaries(self):
         """THE MORNING AND EVENING SUMMARIES ON THIS MODEL - the report comes with them (the user, 2026-11-23)."""
@@ -737,8 +722,8 @@ class WiredTests(unittest.TestCase):
         self.assertIsNone(app.notifications.gate, "the old information queue no longer decides")
         self.assertEqual(app.work_stage.deliver, app.notify_model.handed)
         self.assertFalse(app.notify_model.handed({"id": "ho_x"}), "not told to the side panel by the work stage")
-        self.assertEqual(app.heartbeat.notification_candidate, app.notify_model.heartbeat_candidate)
-        self.assertFalse(app.notify_model.taking, "built only, not started: the heartbeat's stay timed")
+        self.assertFalse(hasattr(app.heartbeat, "notification_candidate"), "the notifications step deleted, 2026-12-15")
+        self.assertFalse(app.notify_model.taking, "built only, not started")
         app.notify_model.begin()
         self.addCleanup(app.notify_model.stop)
         self.assertTrue(app.notify_model.taking, "started with the application")

@@ -28,8 +28,8 @@ Write your message (or nothing) and press **Send** or Enter. Everything waiting 
 
 What is on your screen also goes with a message as context. Inside your message the panel says what happened:
 
-- "Sent with it, a picture of your screen" - with a small copy you can press.
-- "Sent with it, the words read in this picture of your screen" - when the model in use cannot see pictures.
+- "Sent with it, a picture of your screen" - the picture itself is not shown.
+- "Sent with it, the words read in a picture of your screen" - when the model in use cannot see pictures.
 - "No picture of your screen went with it" or "Not sent with it" - with the reason.
 
 If only the quick answer replied and it never looked at the picture, the picture is taken off the message.

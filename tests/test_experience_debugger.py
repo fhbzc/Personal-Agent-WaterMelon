@@ -1,8 +1,7 @@
-"""The Experience debugger: one piece of work done three ways side by side -
-one model on its own, builder and reviewer with no experience, and the whole
-system - each in its own subfolder of the folder the user chose, sealed from
-the other two, unlimited unless told otherwise, and never reaching the
-user's learned experience."""
+"""The Experience debugger: one piece of work done by one model on its own, in its own subfolder of the folder the
+user chose, sealed from the folders the other ways of a project made before have, unlimited unless told otherwise,
+and never reaching the user's learned experience. (Ways B and C - a builder and a reviewer, with no experience and
+with the whole system - went with the thorough way, 2026-12-16: "thorough 可以都删掉".)"""
 
 from __future__ import annotations
 
@@ -138,6 +137,13 @@ class _DebuggerBase(unittest.TestCase):
         self.assertTrue(ok, row and row["status"])
         return row
 
+    def _old_ways(self):
+        """A, and B and C as a project made before the thorough way went has them (debug_projects.GONE_WAYS)."""
+        ways = [self.chosen / "try_1" / name for name in ("A", "B", "C")]
+        for one in ways:
+            one.mkdir(parents=True, exist_ok=True)
+        return ways
+
     def _live_rows(self):
         out = {}
         for table in ("experience_stages", "experience_cards", "experience_edges",
@@ -150,29 +156,30 @@ class _DebuggerBase(unittest.TestCase):
 
 class AProjectAndItsFoldersTests(_DebuggerBase):
 
-    def test_three_subfolders_are_made_and_it_is_not_in_experience(self) -> None:
+    def test_its_subfolder_is_made_and_it_is_not_in_experience(self) -> None:
         project = self._project()
         self.assertTrue(project["id"].startswith("dbg_"))
-        # In the project's first try: tries sit side by side in its folder.
-        for name in ("A", "B", "C"):
-            self.assertTrue((self.chosen / "try_1" / name).is_dir(), name)
+        # In the project's first try: tries sit side by side in its folder. (B and C went with the thorough way.)
+        self.assertTrue((self.chosen / "try_1" / "A").is_dir())
+        for name in ("B", "C"):
+            self.assertFalse((self.chosen / "try_1" / name).exists(), name)
         self.assertEqual(project["tries"], [1])
-        self.assertEqual([one["variant"] for one in project["variants"]],
-                         ["single", "noctx", "full"])
+        self.assertEqual([one["variant"] for one in project["variants"]], ["single"])
         listed = self._get("/api/debugger/experience/projects")["projects"]
         self.assertEqual([one["name"] for one in listed], ["Notes"])
-        # Never one of the user's projects.
-        units = self._get("/api/experience")["units"]
+        # Never one of the user's projects (read from the experience itself: GET /api/experience, the old Work
+        # page's list, went with that page - 2026-12-15: "你检查一下能不能删").
+        units = self.app.experience._shown_units()
         self.assertFalse(any(str(one["id"]).startswith("dbg_") for one in units), units)
         self.assertFalse(any(one["name"] == "Notes" for one in units))
         changed = self._post("/api/debugger/experience/projects", {
             "action": "update", "id": project["id"], "instruction": "write it shorter"})
         self.assertEqual(changed["project"]["instruction"], "write it shorter")
         # Removed: its records, not its files.
-        (self.chosen / "try_1" / "C" / "kept.txt").write_text("mine")
+        (self.chosen / "try_1" / "A" / "kept.txt").write_text("mine")
         self._post("/api/debugger/experience/projects", {"action": "remove", "id": project["id"]})
         self.assertEqual(self._get("/api/debugger/experience/projects")["projects"], [])
-        self.assertTrue((self.chosen / "try_1" / "C" / "kept.txt").is_file())
+        self.assertTrue((self.chosen / "try_1" / "A" / "kept.txt").is_file())
 
     def test_some_folders_are_refused(self) -> None:
         from personalized_agent.api.errors import ApiError
@@ -201,9 +208,9 @@ class TheInstructionIsGivenAtStartTests(_DebuggerBase):
         shown = self._get("/api/debugger/experience/projects")["projects"][0]
         self.assertEqual(shown["instruction"], "write the short notes")
         self._finished(project, "single")
-        # The next way, given nothing: the same words as the last.
-        self._start(project, "noctx", instruction="")
-        row = self._run_row(project, "noctx")
+        # Started again, given nothing: the same words as the last.
+        self._start(project, "single", instruction="")
+        row = self._run_row(project, "single")
         self.assertEqual(row["instruction"], "write the short notes")
 
 
@@ -218,12 +225,14 @@ class EachWayWritesAndReadsOnlyItsOwnTests(_DebuggerBase):
 
     def test_its_policy_and_its_tools(self) -> None:
         project = self._project()
+        self._old_ways()
         folders = {"single": self.chosen / "try_1" / "A",
                    "noctx": self.chosen / "try_1" / "B", "full": self.chosen / "try_1" / "C"}
         for name, folder in folders.items():
             (folder / "secret.txt").write_text(f"made by {name}")
         (self.chosen / "shared.txt").write_text("the user's")
-        for variant, own in folders.items():
+        # The one way there is: B and C, of a project made before, sealed from it.
+        for variant, own in [("single", folders["single"])]:
             unit, runtime, tools = self._tools(project, variant)
             others = [one for key, one in folders.items() if key != variant]
             policy = runtime.policy
@@ -262,8 +271,10 @@ class EachWayWritesAndReadsOnlyItsOwnTests(_DebuggerBase):
             for other in others:
                 self.assertNotIn(other.name, listed)
             found = tools.call("find_files", {"root": str(self.chosen), "pattern": "**/*.txt"})
+            # Each found numbered for the run (common/used_results.py, 2026-12-14): by its path.
+            paths = [one["path"] if isinstance(one, dict) else one for one in found["files"]]
             self.assertFalse(any("made by" in Path(one).read_text() and
-                                 Path(one).parent != own for one in found["files"]), found)
+                                 Path(one).parent != own for one in paths), found)
             # Code it runs cannot open them either.
             said = tools.call("run_python", {"code": (
                 "import os\n"
@@ -285,6 +296,7 @@ class EachWayWritesAndReadsOnlyItsOwnTests(_DebuggerBase):
         if isolation_status().get("backend") != "appcontainer":
             self.skipTest("no AppContainer isolation here")
         project = self._project()
+        self._old_ways()
         (self.chosen / "try_1" / "B" / "secret.txt").write_text("theirs")
         (self.chosen / "shared.txt").write_text("the user's")
         _unit, _runtime, tools = self._tools(project, "single")
@@ -323,7 +335,6 @@ class TheSingleModelTests(_DebuggerBase):
         self.assertEqual(models.reviewed_rounds, 0)
         self.assertFalse(any("You review a work agent" in r.system for r in models.asked))
         self.assertFalse(run["plan"].get("contract"))
-        self.assertIsNone(run["contract_in_force"])
         scope = f"work:{project['id']}:single"
         for table in ("experience_stages", "experience_cards"):
             self.assertEqual(self.app.db.query(
@@ -356,148 +367,20 @@ class TheSingleModelTests(_DebuggerBase):
         self.assertIn("add a title", json.dumps(models.asked[-1].messages))
 
 
-class BuilderAndReviewerTests(_DebuggerBase):
-
-    def setUp(self) -> None:
-        super().setUp()
-        # WHAT WAS LEARNED of the user's work (learning/): a reason they said,
-        # holding for any job - given to the full way's reviewer.
-        from personalized_agent.learning.store import LearningStore
-        self.reason = LearningStore(self.app.db).save_reason({
-            "statement": "Notes are written ZEBRAQUOKKA style", "source": "stated",
-            "aspect": "output", "state": "active", "condition": {},
-            "first_seen": "2026-09-01", "last_seen": "2026-10-01"})
-        # The old record of stages: read by no way now.
-        from personalized_agent.heartbeat.experience.store import ExperienceStore
-        self.past = ExperienceStore(self.app.db).add_stage({
-            "task_id": "task-past", "kind": "plan",
-            "summary": "planned how to write the notes, OKAPIWOMBAT style", "states": [],
-            "began": "2026-01-01T00:00:00", "ended": "2026-01-01T00:00:00"})
-        # The index of the user's stages is made once, by whoever searches
-        # first: made now, so what follows is compared with it in place.
-        from personalized_agent.heartbeat.experience.retrieve import Retriever
-        Retriever(self.app.db, self.app.library).find({"text": "notes"})
-
-    def _reviewer(self, models):
-        return [r for r in models.asked if "You review a work agent" in r.system]
-
-    @staticmethod
-    def _holds_check(request):
-        """The reviewer's own short call: whether the reasons hold for the job."""
-        from personalized_agent.learning.find import HOLDS_PROMPT
-        return HOLDS_PROMPT[:40] in (request.system or "")
-
-    def test_no_context_the_reviewer_gets_none_of_the_users_experience(self) -> None:
-        models = _Models()
-        self.app.work.models = models
-        project = self._project()
-        before = self._live_rows()
-        self._start(project, "noctx")
-        run = self._finished(project, "noctx")
-        self.assertEqual(run["status"], "done", run["log"][-6:])
-        self.assertTrue(run["plan"]["contract"]["goal"])
-        reviewer = self._reviewer(models)
-        self.assertTrue(reviewer)
-        for request in reviewer:
-            said = request.system + json.dumps(request.messages, default=str)
-            for words in ("ZEBRAQUOKKA", self.reason, "OKAPIWOMBAT", self.past["id"],
-                          "HOW THE USER HAS WORKED", "WHAT WAS LEARNED OF THE USER'S OWN WORK",
-                          "past stages", "natures", "patterns and principles",
-                          "past work supports", "the way the user likes",
-                          "check|experience|own judgement"):
-                self.assertNotIn(words, said)
-            names = [s.name for s in request.tools or []]
-            # No search of the user's own record, nothing learned to open;
-            # the web, as the full way's - but its questions, before it
-            # writes criteria, asked with no tools at all, as the full way's
-            # are - and answered by itself.
-            for local in ("search_stages", "search_records", "open_stage",
-                          "search_files", "open_case", "open_reason"):
-                self.assertNotIn(local, names)
-            if "web_search" not in names:
-                self.assertEqual(names, [])
-                self.assertIn("BEFORE YOU WRITE THE CRITERIA OF",
-                              json.dumps(request.messages, default=str))
-            # THE SAME WORK AS THE FULL WAY'S, only without the context
-            # (2026-10-18): what was asked comes first, nothing added to it.
-            self.assertIn("WHAT THEY ASKED COMES FIRST: the core promises", request.system)
-            self.assertIn("never add\n    work they did not ask for", request.system)
-        # The web, as the full way's reviewer has it.
-        self.assertTrue(any("web_search" in [s.name for s in r.tools or []] for r in reviewer))
-        self.assertTrue(any("NO RECORD OF THE USER'S PAST WORK" in json.dumps(r.messages)
-                            for r in reviewer))
-        # Nothing learned is looked at for it: no check of whether a reason
-        # holds.
-        self.assertFalse(any(self._holds_check(r) for r in models.asked))
-        # Nor told where the user's own folders and conversation records are
-        # (the user, 2026-11-22): the user's own work only, never a debugger way.
-        from personalized_agent.agent.work.runner import WHERE_THINGS_ARE
-        self.assertFalse(any(WHERE_THINGS_ARE in (r.system or "") for r in models.asked))
-        # Nothing written to the user's experience.
-        self.assertEqual(self._live_rows(), before)
-        self.assertGreater(self.app.db.query(
-            "SELECT COUNT(*) AS n FROM experience_stages WHERE scope = ?",
-            (f"work:{project['id']}:noctx",))[0]["n"], 0)
-        # ITS OWN TREE, for the debugger to show how its stages evolved - as
-        # /api/work/tree gives a work's - and the other ways' their own.
-        tree = self._get("/api/debugger/experience/tree",
-                         {"project": project["id"], "variant": "noctx"})
-        self.assertTrue(tree["cards"])
-        self.assertTrue(tree["stages"])
-        self.assertEqual({one["id"] for one in tree["stages"]},
-                         {row["id"] for row in self.app.db.query(
-                             "SELECT id FROM experience_stages WHERE scope = ?",
-                             (f"work:{project['id']}:noctx",))})
-        other = self._get("/api/debugger/experience/tree",
-                          {"project": project["id"], "variant": "full"})
-        self.assertEqual(other["stages"], [])
-        from personalized_agent.api.routes import ApiError
-        with self.assertRaises(ApiError):
-            self._get("/api/debugger/experience/tree", {"project": "dbg_none", "variant": "noctx"})
-
-    def test_full_reads_the_users_experience_and_writes_none(self) -> None:
-        models = _Models()
-        self.app.work.models = models
-        project = self._project()
-        before = self._live_rows()
-        self._start(project, "full")
-        run = self._finished(project, "full")
-        self.assertEqual(run["status"], "done", run["log"][-6:])
-        # What was learned of the user's work: NO ONE'S since the user's 2026-11-24 ("reviewer和builder都不需要其它
-        # learning的lesson") - not its reviewer's either: no reason, no tools to open more.
-        reviewer = self._reviewer(models)
-        self.assertTrue(reviewer)
-        for request in models.asked:
-            said = json.dumps(request.messages, default=str)
-            # The old record of stages: read by no one.
-            self.assertNotIn("OKAPIWOMBAT", said)
-            self.assertNotIn("ZEBRAQUOKKA", said)
-            self.assertNotIn(self.reason, said)
-            self.assertFalse({"open_case", "open_reason", "search_stages", "open_stage"}
-                             & {s.name for s in request.tools or []})
-        # Not pointed to the user's conversation records (the user, 2026-11-22): those since
-        # the try began would undo its copy as of then (as_of.py).
-        from personalized_agent.agent.work.runner import WHERE_THINGS_ARE
-        self.assertFalse(any(WHERE_THINGS_ARE in (r.system or "") for r in models.asked))
-        self.assertEqual(self._live_rows(), before)
-        # Nor recorded as the agent's activity, which the heartbeats read.
-        events = [e for e in self.app.raw_store.recent_events(limit=200)
-                  if (e.data or {}).get("by") == "agent"]
-        self.assertEqual(events, [])
+# (BuilderAndReviewerTests - ways B and C, a builder and a reviewer with and without the user's experience -
+# went with the thorough way, 2026-12-16: "thorough 可以都删掉".)
 
 
 class SideBySideTests(_DebuggerBase):
 
-    def test_two_ways_at_once_and_the_users_own_rule_unchanged(self) -> None:
+    def test_a_way_beside_the_users_own_and_their_rule_unchanged(self) -> None:
+        # (Two ways at once went with ways B and C, 2026-12-16: "thorough 可以都删掉".)
         models = _Models(gate=True)
         self.app.work.models = models
         project = self._project()
         one = self._start(project, "single")
-        two = self._start(project, "noctx")
-        self.assertNotEqual(one["run"], two["run"])
-        self.assertTrue(_until(lambda: models.waiting >= 2, 30))
-        rows = {v: self._run_row(project, v) for v in ("single", "noctx")}
-        self.assertTrue(all(row["alive"] for row in rows.values()), rows)
+        self.assertTrue(_until(lambda: models.waiting >= 1, 30))
+        self.assertTrue(self._run_row(project, "single")["alive"])
         # One run at a time of each way.
         from personalized_agent.api.errors import ApiError
         with self.assertRaises(ApiError):
@@ -513,11 +396,10 @@ class SideBySideTests(_DebuggerBase):
         # Each way followed, stopped, by its run alone.
         live = self._get("/api/work/live", {"run": one["run"]})
         self.assertEqual(live["run"], one["run"])
-        self.assertEqual(self._post("/api/work/pause", {"run": two["run"]}), {"paused": True})
-        self.assertEqual(self._post("/api/work/resume", {"run": two["run"]}), {"paused": False})
+        self.assertEqual(self._post("/api/work/pause", {"run": one["run"]}), {"paused": True})
+        self.assertEqual(self._post("/api/work/resume", {"run": one["run"]}), {"paused": False})
         models.gate.set()
-        for variant in ("single", "noctx"):
-            self.assertEqual(self._finished(project, variant)["status"], "done")
+        self.assertEqual(self._finished(project, "single")["status"], "done")
 
 
 class TheLogFolderTests(_DebuggerBase):
@@ -565,7 +447,7 @@ def _link(link: Path, target: Path) -> str:
 class ClearingAWayTests(_DebuggerBase):
     """CLEAR, a way at a time: everything that way wrote - in its own folder
     and nowhere else - gone, and its runs forgotten; its folder stays, empty,
-    and the other two ways and the project are as they were."""
+    and the other ways' folders a project made before has, and the project, are as they were."""
 
     def _clear(self, project, variant):
         return self._post("/api/debugger/experience/projects",
@@ -576,79 +458,72 @@ class ClearingAWayTests(_DebuggerBase):
         import stat
         self.app.work.models = _Models()
         project = self._project()
-        for variant in ("single", "noctx"):
-            self._start(project, variant)
-            self.assertEqual(self._finished(project, variant)["status"], "done")
-        single = self.chosen / "try_1" / "A"
-        noctx = self.chosen / "try_1" / "B"
-        full = self.chosen / "try_1" / "C"
+        self._start(project, "single")
+        self.assertEqual(self._finished(project, "single")["status"], "done")
+        single, noctx, full = self._old_ways()
         self.assertTrue((single / "alone.md").is_file())
-        self.assertTrue((noctx / "notes.md").is_file())
+        (noctx / "notes.md").write_text("way B's")
         (full / "c_made.txt").write_text("the full way's")
         # The user's own files, beside the three: their input.
         (self.chosen / "input.csv").write_text("the user's own")
         (self.chosen / "theirs").mkdir()
         (self.chosen / "theirs" / "notes.txt").write_text("also theirs")
-        # Whatever else way B wrote: deep folders, versions, a read-only file.
-        deep = noctx / "a" / "b" / "c"
+        # Whatever else way A wrote: deep folders, versions, a read-only file.
+        deep = single / "a" / "b" / "c"
         deep.mkdir(parents=True)
         (deep / "made.py").write_text("print(1)")
-        (noctx / ".versions").mkdir(exist_ok=True)
-        (noctx / ".versions" / "blob").write_bytes(b"\x00" * 10)
-        locked = noctx / "read_only.txt"
+        (single / ".versions").mkdir(exist_ok=True)
+        (single / ".versions" / "blob").write_bytes(b"\x00" * 10)
+        locked = single / "read_only.txt"
         locked.write_text("cannot be written")
         os.chmod(locked, stat.S_IREAD)
-        single_files = sorted(p.relative_to(single) for p in single.rglob("*"))
-        said = self._clear(project, "noctx")
-        self.assertEqual(said["cleared"], f"{project['id']}:noctx")
+        said = self._clear(project, "single")
+        self.assertEqual(said["cleared"], f"{project['id']}:single")
         self.assertEqual(said["runs"], 1)
         self.assertGreaterEqual(said["files"], 4)
         self.assertGreaterEqual(said["folders"], 4)
         self.assertEqual(said["not_removed"], [])
-        # B: there, and empty; its runs and its tree gone.
-        self.assertTrue(noctx.is_dir())
-        self.assertEqual(list(noctx.iterdir()), [])
+        # A: there, and empty; its runs gone.
+        self.assertTrue(single.is_dir())
+        self.assertEqual(list(single.iterdir()), [])
         self.assertEqual(self._get("/api/debugger/experience/runs",
-                                   {"project": project["id"], "variant": "noctx"})["runs"], [])
-        self.assertEqual(self.app.db.query(
-            "SELECT COUNT(*) AS n FROM experience_cards WHERE scope = ?",
-            (f"work:{project['id']}:noctx",))[0]["n"], 0)
-        # A and C as they were - their files and A's run.
-        self.assertEqual(sorted(p.relative_to(single) for p in single.rglob("*")), single_files)
+                                   {"project": project["id"], "variant": "single"})["runs"], [])
+        # B and C as they were.
+        self.assertEqual((noctx / "notes.md").read_text(), "way B's")
         self.assertEqual((full / "c_made.txt").read_text(), "the full way's")
-        self.assertIsNotNone(self._run_row(project, "single"))
         # The user's own files, and the project.
         self.assertEqual((self.chosen / "input.csv").read_text(), "the user's own")
         self.assertEqual((self.chosen / "theirs" / "notes.txt").read_text(), "also theirs")
         listed = self._get("/api/debugger/experience/projects")["projects"]
         self.assertEqual([one["id"] for one in listed], [project["id"]])
-        # And B starts again, from nothing.
-        self._start(project, "noctx")
-        self.assertEqual(self._finished(project, "noctx")["status"], "done")
+        # And A starts again, from nothing.
+        self._start(project, "single")
+        self.assertEqual(self._finished(project, "single")["status"], "done")
 
     def test_refused_while_that_way_goes_and_not_for_another(self) -> None:
         from personalized_agent.api.errors import ApiError
         models = _Models(gate=True)
         self.app.work.models = models
         project = self._project()
-        (self.chosen / "try_1" / "B" / "b_kept.txt").write_text("still here")
-        (self.chosen / "try_1" / "A" / "a_made.txt").write_text("A's")
-        self._start(project, "noctx")
+        self._old_ways()
+        (self.chosen / "try_1" / "A" / "a_kept.txt").write_text("still here")
+        (self.chosen / "try_1" / "B" / "b_made.txt").write_text("B's")
+        self._start(project, "single")
         self.assertTrue(_until(lambda: models.waiting >= 1, 30))
-        # B goes, A is idle: B is refused...
+        # A goes: A is refused...
         with self.assertRaises(ApiError) as caught:
-            self._clear(project, "noctx")
+            self._clear(project, "single")
         self.assertIn("going", str(caught.exception))
-        self.assertTrue((self.chosen / "try_1" / "B" / "b_kept.txt").is_file())
-        self.assertIsNotNone(self._run_row(project, "noctx"))
-        # ...and A, beside it, is cleared.
-        said = self._clear(project, "single")
+        self.assertTrue((self.chosen / "try_1" / "A" / "a_kept.txt").is_file())
+        self.assertIsNotNone(self._run_row(project, "single"))
+        # ...and B, of a project made before, beside it, is cleared.
+        said = self._clear(project, "noctx")
         self.assertEqual(said["files"], 1)
-        self.assertEqual(list((self.chosen / "try_1" / "A").iterdir()), [])
-        self.assertTrue((self.chosen / "try_1" / "B" / "b_kept.txt").is_file())
-        self.assertTrue(self._run_row(project, "noctx")["alive"])
+        self.assertEqual(list((self.chosen / "try_1" / "B").iterdir()), [])
+        self.assertTrue((self.chosen / "try_1" / "A" / "a_kept.txt").is_file())
+        self.assertTrue(self._run_row(project, "single")["alive"])
         models.gate.set()
-        self._finished(project, "noctx")
+        self._finished(project, "single")
         for body in ({"action": "clear", "id": "dbg_none", "variant": "single"},
                      {"action": "clear", "id": project["id"], "variant": "fourth"},
                      {"action": "clear", "id": project["id"]}):
@@ -660,6 +535,7 @@ class ClearingAWayTests(_DebuggerBase):
         project = self._project()
         self._start(project, "single")
         self.assertEqual(self._finished(project, "single")["status"], "done")
+        self._old_ways()
         (self.chosen / "try_1" / "B" / "b_made.txt").write_text("B's")
         (self.chosen / "try_1" / "C" / "deep").mkdir()
         (self.chosen / "try_1" / "C" / "deep" / "c_made.txt").write_text("C's")
@@ -683,17 +559,18 @@ class ClearingAWayTests(_DebuggerBase):
         models = _Models(gate=True)
         self.app.work.models = models
         project = self._project()
-        (self.chosen / "try_1" / "A" / "a_kept.txt").write_text("A's")
-        self._start(project, "noctx")
+        self._old_ways()
+        (self.chosen / "try_1" / "B" / "b_kept.txt").write_text("B's")
+        self._start(project, "single")
         self.assertTrue(_until(lambda: models.waiting >= 1, 30))
         with self.assertRaises(ApiError) as caught:
             self._post("/api/debugger/experience/projects",
                        {"action": "clear_all", "id": project["id"]})
         self.assertIn("going", str(caught.exception))
-        self.assertTrue((self.chosen / "try_1" / "A" / "a_kept.txt").is_file())
-        self.assertIsNotNone(self._run_row(project, "noctx"))
+        self.assertTrue((self.chosen / "try_1" / "B" / "b_kept.txt").is_file())
+        self.assertIsNotNone(self._run_row(project, "single"))
         models.gate.set()
-        self._finished(project, "noctx")
+        self._finished(project, "single")
 
     def test_clear_returns_at_once_and_the_old_files_go_behind_it(self) -> None:
         """A way with its packages installed is tens of thousands of files,
@@ -789,7 +666,7 @@ class ClearingAWayTests(_DebuggerBase):
         target.mkdir()
         (target / "precious.txt").write_text("not the project's")
         way = self.chosen / "try_1" / "B"
-        _shutil.rmtree(way)
+        _shutil.rmtree(way, ignore_errors=True)            # a project made before has it
         if not _link(way, target):
             self.skipTest("this machine can make neither a symbolic link nor a junction")
         said = self._clear(project, "noctx")
@@ -808,12 +685,12 @@ class StartingAWayTests(_DebuggerBase):
     on the request (a second way's Start waited behind the first's seal)."""
 
     def test_packages_are_auto_unless_asked(self) -> None:
-        self.app.work.models = _Models(gate=True)
+        self.app.work.models = _Models()
         project = self._project()
         self._start(project, "single")
-        self._start(project, "noctx", packages="ask")
-        self.assertEqual(self._run_row(project, "single")["plan"]["packages"]["mode"], "auto")
-        self.assertEqual(self._run_row(project, "noctx")["plan"]["packages"]["mode"], "ask")
+        self.assertEqual(self._finished(project, "single")["plan"]["packages"]["mode"], "auto")
+        self._start(project, "single", packages="ask")
+        self.assertEqual(self._run_row(project, "single")["plan"]["packages"]["mode"], "ask")
 
     def test_the_logs_are_sealed_on_the_runs_thread(self) -> None:
         import threading
@@ -840,12 +717,12 @@ class TheReadoutListsWhatIsGoingTests(_DebuggerBase):
         models = _Models(gate=True)
         self.app.work.models = models
         project = self._project()
-        said = self._start(project, "full")
+        said = self._start(project, "single")
         self.assertTrue(_until(lambda: models.waiting >= 1, 30))
         going = self.app.agent_state()["work"]
         self.assertEqual([one["id"] for one in going], [said["run"]])
         self.assertEqual(going[0]["name"], "Notes")
-        self.assertEqual(going[0]["way"], "Full")
+        self.assertEqual(going[0]["way"], "Single model")
         self.assertTrue(going[0]["debugger"])
 
     def test_nothing_going_says_nothing(self) -> None:

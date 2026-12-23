@@ -263,7 +263,10 @@ class TheBubbleInTheCornerTests(unittest.TestCase):
 
     def test_the_corner_of_the_room_for_windows(self) -> None:
         area = (0, 0, 1920, 1000)
-        with mock.patch("personalized_agent.ui.window_parts.work_area", return_value=area):
+        # No side panel of this computer's own read: the corner of the room given alone.
+        with mock.patch("personalized_agent.ui.window_parts.work_area", return_value=area), \
+                mock.patch("personalized_agent.ui.popups._panel_left_windows", return_value=None), \
+                mock.patch("personalized_agent.ui.popups._panel_left_mac", return_value=None):
             self.assertEqual(self.agent._avatar_box(), (1919, 999, 0, 0))
             self.agent.notify_bubble("The gauge reads 3.2 metres at noon.", notification_id="n1",
                                      template="passive")

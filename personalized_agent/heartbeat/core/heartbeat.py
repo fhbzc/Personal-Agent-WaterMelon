@@ -23,22 +23,17 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from ...common.local_files import path_of_file_url
-from ...scheduler.core.recurrence import RecurrenceError, parse_recurrence
-from ...scheduler.core.recurrence import describe as describe_recurrence
 from ...scheduler.core.zones import PLACE_RULE as _PLACE_RULE
 from ...scheduler.core.given import DUE_RULE as _DUE_RULE
-from ...scheduler.core.given import HOW_TO_GIVE as _HOW_TO_GIVE
 from ...scheduler.execution.executors import (DEFAULT_CHECK_AFTER_SECONDS,
                                               DEFAULT_RECHECK_AFTER_SECONDS,
                                               VERIFICATION, _interval)
-from ...common.events.models import ScheduledTask, new_id, parse_iso, utcnow
+from ...common.events.models import new_id, parse_iso, utcnow
 from ...common.observability.tracing import NullTracer, new_trace_id
-from ...common.reason import BY_HEARTBEAT
 from ...data_manage.text import estimate_tokens
 from ...common.languages import in_display, in_english
-from .pending import INSTRUCTION as _PENDING_INSTRUCTION
 from ...agent.overview.keywords import Moments, page_key, pairs_of
-from ...agent.feedback.templates import PASSIVE, REMINDER
+from ...agent.feedback.templates import PASSIVE
 from ...models.base import SIGN_IN_STATES, ModelRequest, ToolSpec
 from ...models.manager import ModelUnavailable
 from ...models import answers as _answers
@@ -210,8 +205,9 @@ user promising to write next month - and a state that records only
 the offer has lost the one thing they said they would do.
 
 ITEMS: WHAT ARRANGING THE USER'S WORK NEEDS, EACH ON ITS OWN. Every state
-lists in `items` the things in it that someone will have to act on later -
-nothing else, and [] when there are none (most states have none):
+lists in `items` the things in it that someone will have to act on later,
+and what changes one of them - nothing else, and [] when there are none
+(most states have none):
 
   - "user_promised": the user said THEY will do something ("I'll draft the
     letter", "I'll send the slides tonight").
@@ -226,6 +222,14 @@ nothing else, and [] when there are none (most states have none):
     file or a delivery they were owed ("Mozilla approved WaterMelon 0.0.12
     on Firefox Add-ons"). Its `text` says what came and from whom, its
     `quote` the words that show it, its `evidence` where it was read.
+  - "changed": WHERE A MATTER STANDS HAS CHANGED - the user did what was
+    theirs (replied, said yes or no, sent, submitted, paid, finished it), or
+    it was called off, moved or settled on either side ("The user declined
+    Lin Yue's interview invitation"; "The talk moved to Friday"). One already
+    being arranged - promised, asked of the user, waited on - is changed too
+    when the user does it with no word of it before. Its `text` says which
+    matter and where it stands now, its `quote` the words that show it, its
+    `evidence` where it was read, its `type` the matter's.
 
 THREE ARE NEVER LEFT OUT - every reminder the user gets is made from the
 items, and from nothing else:
@@ -308,11 +312,17 @@ no names, no dates) and say in `type_new_why` why none of the listed ones
 fits. Earlier things of the same type are found by this label alone, so a
 second name for an existing type hides them.
 
-PEOPLE: WHO IS IN EACH STATE. `people` lists the people the user deals with
-in it - by the rule of the contacts: someone they wrote to, met, work with
-or had a message from; not a name they only read about. Each: `id` as in
+PEOPLE: WHO IS IN EACH STATE. `people` lists everyone in it from the user's
+own life - someone they wrote to, met, work with or had a message from; and
+as much someone their own chats, mails and channels name or talk of, and
+someone taking part in the same thing (a dinner, a trip, a meeting) - talking
+with the user directly is not needed. Not someone only in the news, an
+article, a video, search results or a feed, a public figure or a fictional
+character. At most six a state: with more in it, the six who matter most to
+it. Each: `id` as in
 WHO IS IN THIS WINDOW when they are listed there, else "" and their `name`
-as written; `did`, a line on what they did or said here; `seen`, what the
+as written; `did`, a line on what they did or said here, or how they come
+into it; `seen`, what the
 window showed of who they are - an account or address, an organisation, a
 role, how they stand to the user - each `what` with the `evidence` (event
 ids) it rests on; `user_wrote`, what THE USER wrote or sent to them, word for
@@ -451,7 +461,25 @@ What is done for enjoyment - films, music, shows, games, recaps, sport,
 hobbies, the news, browsing for fun, chatting with friends - is "kind":
 "leisure". The rest of a day that is neither - meals, rest, errands,
 chores - is "kind": "routine"; it stays on the calendar and is never grouped
-into a task.""",
+into a task.
+
+HOW THE USER FEELS, IN THE SAME STATE. Where what is in front of you shows
+how the user themself feels - in their own words (a message, an email, a
+chat with an assistant, a note or document they wrote) or plainly in what
+they do - give that state an "emotion". You may guess: where something
+may have touched them - what was said to them, how they answered, what
+they did after - give it too, as a guess, with what it rests on and how
+sure you are. Ordinary work, chores and browsing with nothing in them are
+not a feeling. Only the user's own: what someone else feels, or what the user
+quotes, relays or drafts for someone else to say, is not theirs. Tell what is
+meant from teasing, banter, venting for effect and irony ("完蛋了哈哈哈" after
+a friend's joke is banter; "haha, but I'm really nervous" is both), and say
+which it is. Do not diagnose. What they write is what they chose to show: read it
+with who they are and what was happening. Where it could be read more
+than one way, give the likeliest in the emotion's own fields and the
+others in its "readings" - the two or three ways it may have gone for
+them, each with what it rests on. Cite what shows it - the id, and their words as written - and
+say how sure you are and why.""",
         "returns": """{
   "states": [
     {"title": "ONE COMPLETE SENTENCE whose subject is THE USER. "
@@ -475,6 +503,7 @@ into a task.""",
                    "state's work was done with or on"],
      "reasoning": "how that evidence gets you to this state",
      "kind": "work, leisure or routine",
+     "emotion": {"feeling": "what they feel, in a few words", "about": "what it is about", "strength": "low, moderate, high or unclear", "tone": "meant, venting, joking, ironic or unclear", "trend": "rising, steady, easing, resolved or unclear", "evidence": [{"id": "the record's id", "quote": "their own words, as written, or what they did"}], "sure": "high, medium or low", "why": "how the evidence gets you there", "readings": [{"feeling": "another way it may have gone for them", "about": "what it is about", "strength": "low, moderate or high", "why": "what it rests on", "likely": "how likely, against the others"}]} - only where it shows,
      "items": [{"kind":"","type":"","type_new_why":"","text":"","quote":"","details":"","evidence":[],"who":[],"due":"","condition":""}],
      "people": [{"id":"","name":"","did":"","seen":[{"what":"","evidence":[]}],"user_wrote":[]}]}
   ]
@@ -485,8 +514,8 @@ into a task.""",
         # calendar half in one language and half in another does not match
         # itself. The rest of what it writes the user reads.
         "language": in_display() + in_english(
-            "the states - their title, detail, evidence and reasoning, and their items' text "
-            "and type (an item's quote keeps its own words)"),
+            "the states - their title, detail, evidence, reasoning and emotion, and their items' text "
+            "and type (an item's quote and an emotion's quote keep their own words)"),
     },
     "step_people": {
         "instruction": _people.INSTRUCTION,
@@ -501,173 +530,12 @@ into a task.""",
         # A person's tags are found by: one language.
         "language": in_display() + in_english("the tags you give a person"),
     },
-    "step_notify": {
-        "instruction": """DECIDE WHICH NOTIFICATIONS TO ADD, WHICH TO DISABLE, AND WHICH TO UPDATE.
-
-You are given the states written from the user's activity since you last
-looked, EACH WHOLE - what they were doing; its items (what someone has to act
-on, with its details, the words it rests on and the ids of the events they
-were read from); its people, evidence and sources - and EVERY ACTIVE
-NOTIFICATION FROM NOW ON, each with its id, when it pops up and why it was
-made, and what is WAITING FOR A TIME. Not the activity itself: the states are
-the reading of it. A state is a summary - the sentence that matters ("Message
-sent", "I'll send it Friday", the phone number) is often only in the full
-reading: `open_by_id` reads anything whose id you see, whole. Use it before
-closing on a guess.
-
-A NOTIFICATION IS AN INTERRUPTION, and the user pays for every one. Add one
-only when the states show a concrete reason they would want it at that moment
-and would be annoyed to have missed it. An empty list is the right answer most
-of the time. NEVER ADD WHAT IS ALREADY THERE: one about the same thing at about
-the same time is a duplicate however it is worded. But the same person is not
-the same reminder: "Reply to Prof. Okafor" today and "Find a time with Prof.
-Okafor" next month are two things at two times.
-
-TWO KINDS, one for each:
-  - "reminder": something for the user to DO (send the reply they said they
-    would, come back to the draft). They answer "Got it" (dismissed), "Add to
-    to-do" (onto their to-do list on the Overview - you see the open to-dos),
-    "Remind me later" (back in 30 minutes), or call it a bad notification.
-  - "notice": something to KNOW, nothing asked (a deadline is tomorrow, the
-    build has had time to finish). Answered with "OK".
-AN EVENT - a talk, a seminar, a meetup, a party (the user, 2026-11-09):
-  - they WILL PROBABLY GO: they registered, accepted, said they would come, or
-    it is part of their own work or held by people close to them who expect
-    them - a reminder or notice before it;
-  - it MAY INTEREST THEM and nothing says they will go (a page, a feed, a
-    newsletter, a mailing list): "type": "explore" - on the calendar quietly,
-    never popping up. When in doubt, this one.
-
-A PROMISE THE USER MADE IS THE FIRST THING TO LOOK FOR. When they wrote, sent
-or said they will do something later ("Happy to find a time next month",
-"I'll send it Friday"), add a reminder at that time - by then the email it was
-in is buried. Look in what they TYPED or SENT and in the states' details,
-which quote it. A LOOSE TIME becomes a moment, said in "why": "next month" is
-a weekday morning in its first full week; "next week" is Monday 9:00; "in a
-couple of months" a morning about eight weeks on. However far ahead, it is
-worth a reminder.
-
-WHEN: the moment it is useful (before the deadline, after the build should
-have finished, as the meeting is about to start), never one already past.
-
-""" + _HOW_TO_GIVE + """
-
-A NOTIFICATION CAN REPEAT only when the thing itself comes back on a schedule
-(a meeting every Monday at 10, a dose every eight hours): "repeat": {"every":
-1, "unit": "weeks"} (minutes, hours, days, weeks), ended by "until" (YYYY-MM-DD
-HH:MM on the same clock) or "count"; with neither it repeats until the user
-stops it, so leave both out only when nothing says it ends. "at_local" is the
-first time; days or weeks keep that time on the clock of its "zone". Never a
-series for one thing (the reply still to send, the deadline still to meet):
-leave "repeat" out for whatever happens once.
-
-WRITTEN FOR THE USER. The title is what they see first; the message one or two
-plain sentences. "why" is REQUIRED (one without it is not added) and shown
-under it, so it is written to them too: AT MOST 40 WORDS (in Chinese 80
-characters) - WHEN it happened or is due, WHERE, WHO and WHAT; never how the
-agent's records, steps or scheduler handled it. It is also what shows what was
-misread when they later reject it. A person is named as the user's contacts
-name them - not 学姐 when it is known who that is; else the user's own word.
-
-EXAMPLES worth adding:
-  - The user replied to Prof. Okafor's offer to meet with "happy to find a time
-    next month!" and sent it; "Reply to Prof. Okafor" is listed for this
-    afternoon - that is about replying, now done:
-      {"type": "reminder", "title": "Find a time with Prof. Okafor",
-       "message": "You told him you would write again next month to set up a chat about the research.",
-       "at_local": "Monday 2 November 09:00 as YYYY-MM-DD HH:MM", "zone": "user",
-       "why": "Their sent reply promises to find a time next month; the first full week of November starts on the 2nd, and nothing on the calendar is about it."}
-  - A colleague signing from the Berlin office: "Can we talk Thursday at 3pm?",
-    read by a user in New York:
-      {"type": "notice", "title": "Call with Jonas in ten minutes",
-       "message": "The call he proposed for Thursday 15:00 his time.",
-       "at_local": "Thursday 14:50 as YYYY-MM-DD HH:MM", "zone": "Europe/Berlin", "as_written": "Thursday at 3pm",
-       "why": "His email proposes Thursday 3pm; he writes from the Berlin office, so the time is Berlin's."}
-  Also: "I'll send the revised draft by Friday" - a reminder Friday 09:00; a
-  training run whose log says about forty minutes - a notice when it should be
-  done; a submission deadline tomorrow 23:59 on a page they read - a notice
-  this evening.
-NOT worth adding:
-  - Watching videos or reading the news: nothing asks for anything.
-  - What they are doing right now (the draft open, the form being filled):
-    left undone, a later look still sees it.
-  - An invitation or post they only read (a get-together in a channel, a poll,
-    a send-off): "explore" at most, never a reminder.
-  - A duplicate worded differently.
-  - What will be in front of them anyway before it matters.
-  - An offer of a summary ("Shall I sum up your day?"): never offered - the
-    Activator whose work it is writes it whole, unasked.
-
-DISABLE WHAT IS ALREADY DONE - otherwise it pops up telling them to do what is
-done. Close one only when the states show its thing HAS happened: "Finish
-your reply to Prof. Moreau" and the Gmail window read "Message sent"; "Submit
-the travel form by Friday" and its confirmation page was on screen. Do NOT
-close: an email opened with no sign of a reply (reading is not replying);
-something that did not come up at all (not seen done is not done - most are
-left as they are); a notice whose time has not come ("the call starts in ten
-minutes" is about the time). A closed one stays on the calendar with your
-reason, so the reason says what showed it done.
-
-UPDATE WHAT HAS NEW DETAILS, never add another about the same thing: the
-meeting's Zoom link came (the message with the link, the link in "details");
-the dentist moved from 10:00 to 11:30 (its time). Keep what still holds, add
-what is new, change what was corrected - only from the states, nothing
-invented. Each update says why and what shows it.
-
-""" + _PENDING_INSTRUCTION,
-        "returns": """{
-  "notifications": [
-    {"type": "reminder|notice",
-     "title": "short, what the user sees first",
-     "message": "one or two plain sentences for the user",
-     "at_local": "YYYY-MM-DD HH:MM on the clock of zone - when it pops up (the first time, if it repeats)",
-     "zone": "user, or the Region/City name of the place whose clock at_local is on (Europe/Paris), or UTC",
-     "as_written": "OPTIONAL: the time exactly as the source wrote it, when it came from one",
-     "place": "OPTIONAL: where it happens, exactly as the activity gave it - a room, a building, an address; an online one's link goes in the message",
-     "repeat": "OPTIONAL, only for something that itself comes back on a schedule: {\"every\": 1, \"unit\": \"minutes|hours|days|weeks\", \"until\": \"YYYY-MM-DD HH:MM on the same clock\" or \"count\": N}",
-     "why": "REQUIRED: the activity or state that calls for it, and why it is worth interrupting for then; not shown unless asked"}
-  ],
-  "closed": [
-    {"id": "a listed notification's id, exactly (task_...)",
-     "why": "one or two sentences for the user: what showed it was done",
-     "evidence": ["the ids of the events or states that show it"]}
-  ],
-  "updated": [
-    {"id": "a listed notification's id, exactly (task_...)",
-     "message": "OPTIONAL: the whole message as it should now read - what it said that still holds, and the new detail",
-     "title": "OPTIONAL: a corrected title",
-     "at_local": "OPTIONAL: its new time, YYYY-MM-DD HH:MM on the clock of zone, when it moved",
-     "zone": "with at_local: user, or the Region/City name of the place whose clock it is on, or UTC",
-     "as_written": "OPTIONAL: the new time exactly as the source wrote it",
-     "details": {"OPTIONAL - each new detail by name, e.g. link, place, agenda, phone, bring": "its value, exactly as the activity gave it"},
-     "why": "one or two sentences for the user: what is new, and where it came from",
-     "evidence": ["the ids of the events or states that show it"]}
-  ],
-  "pending": [
-    {"title": "short: what is waiting for a time, and with whom",
-     "detail": "one or two sentences: what was agreed, and what is still missing",
-     "people": ["the names of the people it is with"],
-     "evidence": ["the ids of the events or states that show it"]}
-  ],
-  "pending_resolved": [
-    {"id": "a waiting one's id, exactly (wait_...)",
-     "why": "where its time came from - the notification added for it"}
-  ],
-  "pending_dropped": [
-    {"id": "a waiting one's id, exactly (wait_...)",
-     "why": "what showed it is off"}
-  ]
-}""",
-        "wants_activity": True,
-        "language": in_display(),
-    },
+    # (THE NOTIFICATIONS STEP, "step_notify" - paused 2026-12-03, every notification now a thing's (agent/things/notices.py)
+    # - deleted with its code, the user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了".)
 }
-#: THE NOTIFICATIONS STEP READS THE STATES, NOT THE SCREEN (the user, 2026-12-01: "改" - replayed over 44 of its calls:
-#: as good, A 6 / C 6 / same 32, and 67% cheaper): the states given whole (`StateFloor.states_whole`).
-STEP_PROMPTS["step_notify"]["wants_activity"] = False
 
 
-#: Asked when a notification step 3 proposes looks like one already waiting
+#: Asked when something put on the calendar (agent/core/tools.py `same_check`) looks like one already waiting
 #: near the same time. The rule is the user's: a repeat is not created - but
 #: the model, having looked at both, may insist, and has to say why.
 SAME_NOTIFICATION_PROMPT = """IS THIS NOTIFICATION ALREADY SCHEDULED?
@@ -721,7 +589,7 @@ Return ONLY this JSON object:
 #: check a particular instruction is still given at all.
 SYSTEM_PROMPT = PREAMBLE + "\n\n" + "\n\n".join(
     STEP_PROMPTS[name]["instruction"] + "\n\n" + STEP_PROMPTS[name]["returns"]
-    for name in ("step_state", "step_people", "step_notify"))
+    for name in ("step_state", "step_people"))
 
 
 #: The steps that decide for themselves what they need to see.
@@ -730,7 +598,7 @@ SYSTEM_PROMPT = PREAMBLE + "\n\n" + "\n\n".join(
 #: the user is doing now, and what doing it repeatedly says about them - and
 #: neither can have its query written in advance, because the words worth
 #: searching for are in the answer.
-GATHERS_FOR_ITSELF = ("step_state", "step_people", "step_notify")
+GATHERS_FOR_ITSELF = ("step_state", "step_people")
 
 #: ONE SYSTEM PROMPT FOR THE STEPS OF A ROUND (the user, 2026-11-11: the cache Claude Code writes
 #: for each call was read back by none of the others - 70-80% of what the heartbeat wrote into
@@ -742,8 +610,8 @@ GATHERS_FOR_ITSELF = ("step_state", "step_people", "step_notify")
 #: The state step's own words kept whole (2026-11-25): its items' text and type are said in English - the types are
 #: matched exactly against the list (agent/states/types.py), and were left out of this when the items came.
 STEPS_LANGUAGE = (in_display()
-                  + in_english("the states - their title, detail, evidence and reasoning, and their items' text and "
-                               "type (an item's quote keeps its own words)")
+                  + in_english("the states - their title, detail, evidence, reasoning and emotion, and their items' text "
+                               "and type (an item's quote and an emotion's quote keep their own words)")
                   + in_english("the tags you give a person"))
 #: THE RECORD IN THE MESSAGE, NEVER IN THE SYSTEM PROMPT (the user, 2026-11-27: "你重放一下看看质量" - then "再一起改"):
 #: what was on the screen was written by other people and by websites, and the system prompt is what a model trusts
@@ -775,35 +643,23 @@ STATES_CLOSES = ("END OF THE STATES. Everything above, from the line 'WHAT FOLLO
 #: Section 1 of the message; in a later round's "your context now holds", where it is.
 ACTIVITY_SECTION_NAME = "WHAT THE USER DID"
 ACTIVITY_POINTER = "What the user did is given in section 1 of the first message, above."
-#: THE NOTIFICATIONS STEP'S OWN EARLIER STRETCH, IN ITS MESSAGE (the user, 2026-11-24: "可以的"):
-#: it runs about every other round and reads everything since it last read, which made its system
-#: prompt one of its own - 37 distinct in 39 calls measured, none read from the cache the state step
-#: had just written. Now it is sent the round's system prompt, the same to the byte as the state
-#: and people steps', and the part of its stretch before the round's goes in section 1 of its
-#: message after the round's (since 2026-11-27 the round's is there too), opened and closed as that
-#: one is (RECORD_OPENS, RECORD_CLOSES): what others wrote is observation, never instruction.
-EARLIER_SAID = ("And before that stretch, since you last looked: what the user did that you have "
-                "not read yet. It ends where the stretch above begins - nothing is in both.")
-EARLIER_POINTER = ("What the user did before that stretch, since you last looked, is given in "
-                   "the first message, above.")
-#: Its heading, in place of "in the last N minutes".
-EARLIER_HEADING = "WHAT THE USER DID BEFORE THAT STRETCH, since you last looked"
+# (The notifications step's own earlier stretch, in its message - EARLIER_SAID, EARLIER_POINTER, EARLIER_HEADING - went
+# with that step, 2026-12-15.)
 
-#: Steps kept - their prompts and code - and not run. Step 2, who the user is, was paused and then
+#: Steps kept - their prompts and code - and not run: none now. Step 2, who the user is, was paused and then
 #: taken out (the user, 2026-11-10: "这可以删了，不需要这个step") - what the user is like is learned
-#: from their lessons (heartbeat/experience), not guessed from activity. THE NOTIFICATIONS STEP (the
-#: user, 2026-12-03: "你直接切换"): every notification the agent sets is a thing's, set by the work step
-#: (agent/things/notices.py); its prompt and code kept to go back to. What it set before goes on - each
-#: told at its time, read again first (scheduler/still_so.py).
-PAUSED_STEPS: tuple = ("step_notify",)
+#: from their lessons (heartbeat/experience), not guessed from activity. THE NOTIFICATIONS STEP, paused 2026-12-03
+#: ("你直接切换": every notification the agent sets is a thing's, set by the work step, agent/things/notices.py), was
+#: deleted (the user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，可以删了"). What it set before goes
+#: on - each told at its time, read again first (scheduler/still_so.py).
+PAUSED_STEPS: tuple = ()
 
 #: EACH STEP AT ITS OWN PACE (the user, 2026-11-09: "每个step记录上一次做的时间，每个step有独立的
 #: duration, 超过这个duration才做"): minutes between a step's runs, counted from when it last
 #: answered - the round wakes every heartbeat interval and runs only the steps due. Step one reads
-#: every stretch, as before; the others, run less often, are given everything since they last ran
-#: (`_since_ran`): the notifications step the events since then, both steps every state written
-#: since then. A round started by hand runs them all. `heartbeat_step_minutes` (hidden) overrides.
-STEP_EVERY_MINUTES = {"step_state": 0, "step_notify": 30, "step_people": 120}
+#: every stretch, as before; the people step, run less often, is given every state written since it
+#: last ran (`_since_ran`). A round started by hand runs them all. `heartbeat_step_minutes` (hidden) overrides.
+STEP_EVERY_MINUTES = {"step_state": 0, "step_people": 120}
 #: A round a little early is not a round missed: rounds wake on the interval, not to the second.
 STEP_SLACK_MINUTES = 3
 #: Kept per step (internal setting): when it last answered, and the end of what it read.
@@ -817,7 +673,7 @@ MOST_STATES_SINCE = 80
 #: if it had answered "nothing" (`_nothing_new`). Measured over the 7 days before: step one was
 #: asked on windows with no events 108 times of 349, the notifications step 44 of 148 - every one
 #: answered "nothing". A round started by hand still asks every step, as it runs them all.
-SKIPPED_WHEN_EMPTY = ("step_state", "step_people", "step_notify")
+SKIPPED_WHEN_EMPTY = ("step_state", "step_people")
 #: The people step on an empty window: still asked once in this many hours since it was last
 #: asked - 3 of the 10 such calls measured merged or split contacts, from the contacts alone.
 PEOPLE_TIDY_EVERY_HOURS = 12
@@ -843,13 +699,8 @@ SUMMARISED_UNTIL = "heartbeat_summarised_until"
 #: next review reads new work. Kept where it can be seen; the most kept, STATE_FAILED_MOST.
 STATE_FAILED = "heartbeat_state_failed"
 STATE_FAILED_MOST = 50
-#: WHAT A LATE LOOK WROTE, for the notifications step of the next ordinary round (the user,
-#: 2026-11-06: a reminder to send a message came up an hour and a half after it was sent). A late
-#: look writes states and nothing else, and each ordinary round reads only its own stretch, so
-#: what was read late reached no step that could close a notification.
-READ_LATE = "heartbeat_read_late"
-#: The most kept for it, the latest: with the step off, nothing clears them.
-READ_LATE_MOST = 40
+# (READ_LATE - what a late look wrote, kept for the notifications step of the next round - went with that step,
+# 2026-12-15.)
 #: Closed for longer than this, the stretch from before is read ON ITS OWN -
 #: a late look, soon after the agent starts - rather than run together with
 #: what happens after, across a gap the reader could not see.
@@ -1328,21 +1179,12 @@ class StateFloor:
         #: Said in place of "in the last N minutes" at the head of the activity section - for a
         #: stretch that is not the last minutes ("" for the usual heading).
         self.heading = ""
-        #: ITS OWN EARLIER STRETCH, IN THE MESSAGE (the user, 2026-11-24: "可以的"): for the
-        #: notifications step run less often, what the user did after it last read and before
-        #: this round's stretch - a floor of its own, its activity fixed. The round's stretch stays
-        #: in the system prompt, the same to the byte as the other steps' (`_step_system`), so the
-        #: cache the state step wrote seconds before is read back; this goes in the message,
-        #: framed as the record in the system prompt is (RECORD_OPENS, RECORD_CLOSES). None for
-        #: every other step, and when it ran last round.
-        self.earlier: Optional["StateFloor"] = None
         #: Which of the states this same review wrote, by title. Not by id:
         #: they have none yet, because nothing reaches the calendar until
         #: every step has answered.
         self.states_new: set = set()
         #: THE STATES GIVEN WHOLE (the user, 2026-12-01: the steps after step one "只拿状态（完整内容，不是summary)"):
-        #: each with its items, its people, its evidence, sources and materials - for the notifications step and the
-        #: people step. `state_parts`: each written state's items and materials, by its id; `states_people`: its
+        #: each with its items, its people, its evidence, sources and materials - for the people step. `state_parts`: each written state's items and materials, by its id; `states_people`: its
         #: people shown with it (the people step has them in a section of their own).
         self.states_whole = False
         self.state_parts: Dict[str, Dict[str, Any]] = {}
@@ -1350,22 +1192,13 @@ class StateFloor:
         #: Only the states that name someone given whole; the rest by their title (the people step, on trial -
         #: PEOPLE_READS_NAMED_STATES).
         self.states_whole_named_only = False
-        #: The notifications already on the calendar, for the step that adds
-        #: them - None for every other step, which is not shown the section.
-        self.scheduled: Optional[List[str]] = None
-        #: The states late looks wrote since this step last ran, as lines.
-        self.read_late: List[str] = []
-        # (No lessons about the notifications for the step that adds them: the user,
-        # 2026-11-22 - it judges from what it reads.)
-        #: What is waiting for a time (pending.py), for the step that adds
-        #: notifications. None for every other step.
-        self.pending: Optional[List[str]] = None
+        # (The notifications already on the calendar, the states read late and what is waiting for a time - the
+        # notifications step's - went with that step, 2026-12-15.)
         #: The people already known and the user's changes to their
         #: contacts, for step 2 (connections/people.py). None for the rest.
         self.people: Optional[str] = None
         #: WHO IS IN THIS WINDOW - each WeChat chat's contact and the contacts
-        #: named in it - for the steps that write states and notifications
-        #: (people.named). None where there is no one, or no contacts.
+        #: named in it - for the step that writes states (people.named). None where there is no one, or no contacts.
         self.people_named: Optional[str] = None
         #: ITEM TYPES IN USE - the labels items have been given, the most used first (the user,
         #: 2026-11-25: "type list, exact match"; agent/states/items.py) - for step_state. None
@@ -1375,7 +1208,7 @@ class StateFloor:
         #: from them. None for the rest.
         self.state_people: Optional[str] = None
         #: THIS STEP'S OWN md AND HISTORY DOC (v4-light, the user, 2026-11-25: "每个步骤都有自己的md") - the
-        #: notifications step's and the people step's (common/step_notes.py). None for the rest.
+        #: state step's and the people step's (common/step_notes.py). None for the rest.
         self.own_md: Optional[str] = None
         #: Whether the step may write its own md in its answer ("md_edits", common/step_notes.py OWN_EDITS_RULE; the
         #: user, 2026-12-04) - the people step's.
@@ -1478,23 +1311,11 @@ class StateFloor:
         return "\n".join([f"=== {heading} ===", *body])
 
     def events_read(self) -> List[Dict[str, Any]]:
-        """Every event this step is shown: this round's stretch, and its own earlier one."""
-        earlier = getattr(self, "earlier", None)
-        return [*self.events, *(earlier.events if earlier is not None else [])]
+        """Every event this step is shown: this round's stretch. (A step's own earlier stretch - the
+        notifications step's - went with it, 2026-12-15.)"""
+        return list(self.events)
 
-    def _earlier_lines(self, said_before: bool) -> List[str]:
-        """Its own earlier stretch, as the message holds it: opened and closed as the record in
-        the system prompt is - observation only, the same words (RECORD_OPENS, RECORD_CLOSES).
-        `said_before`: already in the first message, and only said to be."""
-        earlier = getattr(self, "earlier", None)
-        if earlier is None or not earlier.shows_activity:
-            return []
-        if said_before:
-            return ["", EARLIER_POINTER]
-        return ["", EARLIER_SAID, RECORD_OPENS, earlier.activity_section(), RECORD_CLOSES]
-
-    def context_text(self, activity_above: bool = False,
-                     earlier_said_before: bool = False) -> str:
+    def context_text(self, activity_above: bool = False) -> str:
         """Everything the step has, with each part saying what it is.
 
         The headings used to be labels - `WHAT IS HAPPENING`, `STATES
@@ -1509,22 +1330,15 @@ class StateFloor:
         the whole context - the record in section 1, opened and closed as observation only
         (RECORD_OPENS, RECORD_CLOSES; the user, 2026-11-27): the first message as the model is
         sent it, and as the Debugger shows it.
-
-        `earlier_said_before`: its own earlier stretch (`earlier`) is in the first message of
-        this conversation, so a later round's "your context now holds" says so rather than
-        sending it again.
         """
         sections = []
         if self.shows_activity:
-            # Its own earlier stretch, if it has one, in section 1 after this round's: the
-            # same section, the stretch before (2026-11-24).
-            earlier = self._earlier_lines(earlier_said_before)
             if activity_above:
                 # Section 1 still, so the rest keep their numbers.
-                sections.append([ACTIVITY_SECTION_NAME, ACTIVITY_POINTER, *earlier])
+                sections.append([ACTIVITY_SECTION_NAME, ACTIVITY_POINTER])
             else:
                 heading, *body = self._activity_lines()
-                sections.append([heading, RECORD_OPENS, "", *body, "", RECORD_CLOSES, *earlier])
+                sections.append([heading, RECORD_OPENS, "", *body, "", RECORD_CLOSES])
         # Only where states belong, which is not the step that reads the
         # window. A reading of the evidence that starts from last hour's
         # conclusions is a reading that mostly confirms them - and a
@@ -1544,33 +1358,6 @@ class StateFloor:
                 listed or "None. Nothing was written from this "
                           "activity.",
                 *(["", STATES_CLOSES] if framed else []),
-            ])
-        if self.scheduled is not None:
-            sections.append([
-                f"NOTIFICATIONS ALREADY SCHEDULED, {len(self.scheduled)}",
-                "On the user's calendar now, each to pop up at its time. One "
-                "about the same thing at a nearby time is a duplicate.",
-                "",
-                "\n".join(self.scheduled) or "None.",
-            ])
-        if self.read_late:
-            sections.append([
-                f"READ LATE, {len(self.read_late)}",
-                "States written from a stretch read after it had passed, which this step has not "
-                "seen. They are not this window. What one shows may be what a listed notification "
-                "asks for, already done: a line is a summary, so open it by its id for what it "
-                "rests on, and disable the notification if it is done.",
-                "",
-                "\n".join(self.read_late),
-            ])
-        if self.pending is not None:
-            sections.append([
-                f"WAITING FOR A TIME, {len(self.pending)}",
-                "Agreed, its time not known yet - each with its id. Resolve one "
-                "when its time is seen, adding its notification; drop one that "
-                "is off.",
-                "",
-                "\n".join(self.pending) or "None.",
             ])
         if self.people_named:
             sections.append([
@@ -1634,10 +1421,7 @@ class StateFloor:
             out.append(self.late)
             out.append("")
         if self.every_minutes:
-            # Its own earlier stretch counted in: what it covers is both (2026-11-24).
-            earlier = getattr(self, "earlier", None)
-            covers = (self.minutes if earlier is None
-                      else round(self.minutes + earlier.minutes, 1))
+            covers = self.minutes
             out.append(
                 f"YOU ARE ASKED THIS EVERY {self.every_minutes:g} MINUTES. "
                 f"This review covers the last {covers:g} minutes, and "
@@ -1741,20 +1525,26 @@ class StateFloor:
                 if words and words != shown_words:
                     lines.append("    keywords from here: " + ", ".join(words))
                     shown_words = words
+                # Its own record beside it, when the entry stands for several (`_activity_since`).
+                own = f" ({read['id']})" if read.get("id") else ""
                 if event.get("event_type") == "assistant.message":
                     # A turn's further lines indented under it, so the next entry is not taken for one of them.
                     turn = str(read.get('text', '')).replace("\n", "\n      ")
-                    lines.append(f"    {read.get('at', '')}  {turn}")
+                    lines.append(f"    {read.get('at', '')}{own}  {turn}")
                 else:
-                    lines.append(f"    read at {read.get('at', '')}: {read.get('text', '')}")
+                    lines.append(f"    read at {read.get('at', '')}{own}: {read.get('text', '')}")
             # A FILE BY ITS PATH ALONE (the user, 2026-12-02: "提示里只给路径，加一句用 open_by_id 读全文"): what the
             # user read of it was on the screen, and is in the screen readings; its text is kept with the event.
             if data.get("content") and str(event.get("event_type") or "").startswith("filesystem."):
                 lines.append("    (its text is kept: open_by_id with its id reads it)")
             elif data.get("content"):
-                lines.append(f"    text: {data['content']}")
-            for other in data.get("also_read") or []:
-                lines.append(f"    also read: {other}")
+                own = f" ({data['content_id']})" if data.get("content_id") else ""
+                lines.append(f"    text{own}: {data['content']}")
+            others = list(data.get("also_read") or [])
+            others_ids = list(data.get("also_read_ids") or [])
+            for index, other in enumerate(others):
+                ident = others_ids[index] if index < len(others_ids) else ""
+                lines.append(f"    also read{f' ({ident})' if ident else ''}: {other}")
             if data.get("borrowed"):
                 # Said to be borrowed. It is what this window held when it
                 # was last read, which is usually what it held here and is
@@ -2044,20 +1834,14 @@ def _now_said() -> str:
             f"for example {here.replace(microsecond=0).isoformat()}.")
 
 
-def _when_said(entry: Dict[str, Any],
-               again: Any = None) -> Tuple[Optional[datetime], Dict[str, Any], str]:
-    """When a notification step 3 proposes is for: the moment, what it was
-    taken from, or why it could not be read - read as the chat's are, by
-    one reader with one rule for a zone (scheduler/core/given.py)."""
-    from ...scheduler.core.given import time_given
-    return time_given(entry, again)
-
+# (`_when_said` - when a notification step 3 proposed was for - went with that step, 2026-12-15; the one reader of
+# a time given is scheduler/core/given.py `time_given`.)
 
 
 def _how_many(produced: Any, kind: Any) -> int:
     """How many of one kind of thing a step ended up doing.
 
-    ``kind`` narrows a list that holds several: step three's actions are
+    ``kind`` narrows a list that holds several: a step's actions may be
     scheduling, notifying and noting in one list, and "3 actions" answers
     none of the three questions anybody has about it. It may be several
     words, because the same verdict is written down in more than one tense.
@@ -2088,30 +1872,6 @@ def _halves_answer(parts: Sequence[Tuple[Any, Any]], whole: Any) -> Any:
     return _answers.Answer(data=data, cut=False,
                            text="\n".join(answer.text for answer in taken),
                            response=taken[-1].response)
-
-
-def _notify_halves_answer(parts: Sequence[Tuple[Any, Any]], whole: Any) -> Any:
-    """The notifications step's answer when asked in halves: the lists of the halves answered
-    whole put together. None answered whole: the last half's answer, not whole."""
-    taken = [answer for _lines, answer in parts if answer.ok]
-    if not taken:
-        return parts[-1][1] if parts else whole
-    data: Dict[str, Any] = {}
-    for answer in taken:
-        for key, value in answer.data.items():
-            if isinstance(value, list):
-                data[key] = list(data.get(key) or []) + value
-            else:
-                data.setdefault(key, value)
-    return _answers.Answer(data=data, cut=False,
-                           text="\n".join(answer.text for answer in taken),
-                           response=taken[-1].response)
-
-
-def _read_late_id(line: str) -> str:
-    """The state id a read-late line begins with: "[state_...] ..."."""
-    text = str(line or "")
-    return text[1:text.index("]")] if text.startswith("[") and "]" in text else ""
 
 
 def _writer(response: Any) -> Dict[str, str]:
@@ -2272,12 +2032,12 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
 
 
 #: Each step's module (common/modules.py): one turned off, its step is not run.
-STEP_MODULES = {"step_people": "connections", "step_notify": "calendar"}
+STEP_MODULES = {"step_people": "connections"}
 
 
 def _step_on(config: Any, step: str) -> bool:
     from ...common.modules import enabled
-    return enabled(config, STEP_MODULES.get(step, "core"))
+    return enabled(config, STEP_MODULES.get(step, "agent_heartbeat"))
 
 
 class AgentHeartbeat:
@@ -2307,10 +2067,8 @@ class AgentHeartbeat:
         self.models = models
         self.scheduler = scheduler
         self.notifications = notifications
-        #: WHAT REVIEWS what step 3 and a trigger would change on the calendar before it is done
-        #: (the user, 2026-11-12; agent/outside_review.py): the application - its models, its
-        #: database, whose agent it is. Set by app.py; unset (a bare heartbeat), nothing reviews.
-        self.reviewer: Any = None
+        # (`reviewer` - what reviewed the notifications step's and the triggers' calendar changes - went with them,
+        # 2026-12-15.)
         #: STEP ONE'S STATES WRITTEN (the user, 2026-12-01: "改成心跳状态写好之后跑等待检查"): `on_states_written(ids)` -
         #: told at once, every round, whatever was written; set by the application (the waiting check).
         self.on_states_written: Optional[Callable[[List[str]], None]] = None
@@ -2668,30 +2426,8 @@ class AgentHeartbeat:
                     # by each, where a clock past midnight would say its times differently.
                     window.fix_activity()
                 found = copy.deepcopy(window)
-                ran_since = self._since_ran(item.id, round_bounds[0])
-                if item.id == "step_notify" and ran_since is not None \
-                        and STEP_PROMPTS["step_notify"].get("wants_activity"):
-                    # Run every other round or so: the events since it last ran, not this
-                    # stretch alone - what it skipped is still its to read. THE ROUND'S SYSTEM
-                    # PROMPT ALL THE SAME (the user, 2026-11-24: "可以的"): this stretch stays
-                    # where the other steps have it, the same bytes, so the cache the state step
-                    # wrote seconds before is read back; the part before it - from where it last
-                    # read to where this round's read begins, nothing in both - goes in its
-                    # message (`StateFloor.earlier`).
-                    try:
-                        found.earlier = self._earlier_stretch(task_id, window, ran_since,
-                                                              round_bounds[0])
-                        # Its reading on the trail too, after the round's, said as which.
-                        for row in (found.earlier.trail if found.earlier is not None else []):
-                            found.trail.append({**row, "stretch": "its own, before this "
-                                                                  "round's (in its message)"})
-                    except Exception:      # pragma: no cover - this stretch, then
-                        log.warning("the notifications step's own stretch could not be read",
-                                    exc_info=True)
-                        # Not known to be empty, then: never skipped (`_nothing_new`).
-                        found.unread_before = True
                 if item.id in GATHERS_FOR_ITSELF:
-                    if item.id in ("step_people", "step_notify"):
+                    if item.id == "step_people":
                         # Its states are not the ones already running: they
                         # are what this review is about to conclude, and
                         # they do not exist yet. Filled in below, once step
@@ -2738,8 +2474,6 @@ class AgentHeartbeat:
             answers_of: Dict[str, Any] = {}
             #: Step one asked again in halves: (the half's floor, its answer).
             state_parts: List[Tuple[Any, Any]] = []
-            #: The notifications step asked again in halves: (the read-late lines it had, answer).
-            notify_parts: List[Tuple[List[str], Any]] = []
             concluded: List[str] = []
             # THE STATES WRITTEN AS SOON AS STEP ONE HAS ANSWERED (the user, 2026-12-01: "为什么不能先把状态都写进去，有id
             # 了再跑别的呢"): the steps after it read them from the calendar, ids and all - never step one's answer
@@ -2768,8 +2502,6 @@ class AgentHeartbeat:
                                                  written_by=writers.get("step_state"))
                 if written:
                     report["states_written"] = written
-                    if self._window_fixed is not None:
-                        self._keep_read_late(written)
                 round_written[:] = list(written or [])
                 if callable(self.on_states_written):
                     try:
@@ -2791,27 +2523,11 @@ class AgentHeartbeat:
                 skipped = ""
                 try:
                     if item.id in GATHERS_FOR_ITSELF:
-                        if item.id == "step_notify":
-                            # Every active one from now on, the agent's own
-                            # checks among them, each with its id and why -
-                            # to add beside, and to disable from.
-                            found.scheduled = self._notifications_ahead(
-                                with_checks=True)
-                            found.read_late = self._read_late_lines()
-                            # And what is waiting for a time (pending.py).
-                            waiting = getattr(self, "pending", None)
-                            if waiting is not None:
-                                found.pending = waiting.lines()
-                            # NO LESSONS, NO NOTES OF ITS OWN (the user, 2026-11-22: "step 3 不需要做lesson
-                            # retrieval, 也不需要自己的md，他就让模型自己判断就行"): what is to be reminded of,
-                            # done, changed or waiting for a time, judged by the model from what it reads -
-                            # whether and when to say it is the information queue's, with its lessons.
-                        if item.id in ("step_state", "step_notify"):
+                        if item.id == "step_state":
                             # WHO IS IN THIS WINDOW, to name people by.
                             keeper = getattr(self, "connections", None)
                             if keeper is not None:
                                 try:
-                                    # Its own earlier stretch too, for the notifications step.
                                     read = found.events_read()
                                     found.people_named = _people.named(
                                         keeper, read, json.dumps(
@@ -2826,15 +2542,15 @@ class AgentHeartbeat:
                                         found.item_types = store.types_text()
                                     except Exception:
                                         log.warning("the item types could not be read", exc_info=True)
-                        if item.id in ("step_people", "step_notify"):
-                            # Its own md (v4-light): the notifications step's, the people step's.
+                                # NO md OF ITS OWN (the user, 2026-12-17: "state_step 取消.md"): the reflection
+                                # judges by the states - how they are written is this step's prompt alone.
+                        if item.id == "step_people":
+                            # Its own md (v4-light): the people step's.
                             notes_of = getattr(self, "step_notes", None)
                             if callable(notes_of):
                                 try:
-                                    found.own_md = str(notes_of(
-                                        "heartbeat_notify" if item.id == "step_notify" else "people").context()
-                                        or "") or None
-                                    found.own_md_writes = item.id == "step_people"
+                                    found.own_md = str(notes_of("people").context() or "") or None
+                                    found.own_md_writes = True
                                 except Exception:
                                     log.debug("a step's own md could not be read", exc_info=True)
                             # THE STATES AS WRITTEN, ids and all (step one's were written the moment it
@@ -2848,8 +2564,6 @@ class AgentHeartbeat:
                             # evidence, sources and materials; the activity itself not given.
                             found.states_whole = True
                             found.state_parts = self._state_parts(found.states)
-                            if item.id == "step_notify" and not STEP_PROMPTS["step_notify"].get("wants_activity"):
-                                found.shows_activity = False
                             if item.id == "step_people":
                                 # The people already known - those this window and its states
                                 # name, and each WeChat chat's contact, in full; the rest by
@@ -3001,22 +2715,6 @@ class AgentHeartbeat:
                         response = state_parts[-1][1].response or response
                         writers[item.id] = _writer(response)
                         step_row["written_by"] = writers[item.id]
-                if item.id == "step_notify" and not answer.ok:
-                    # The same, for what to notify of: what it was given in halves, once.
-                    try:
-                        notify_parts = self._notify_in_halves(
-                            item, shape, found, step_row, task_id, concluded)
-                    except ModelUnavailable as exc:
-                        report["blocked"] = True
-                        report["reason"] = str(exc)
-                        step_row["blocked"] = str(exc)
-                        step_row["phase"] = "blocked"
-                        break
-                    if notify_parts:
-                        answer = _notify_halves_answer(notify_parts, answer)
-                        response = notify_parts[-1][1].response or response
-                        writers[item.id] = _writer(response)
-                        step_row["written_by"] = writers[item.id]
                 answers_of[item.id] = answer
                 if not answer.ok:
                     step_row["not_taken"] = answer.why_not
@@ -3122,66 +2820,11 @@ class AgentHeartbeat:
                 except Exception:          # pragma: no cover - the round goes on
                     log.warning("could not link the WeChat chats", exc_info=True)
 
-            # REVIEWED BEFORE IT IS DONE (the user, 2026-11-12: "所有ai基于外面activity要操作我的
-            # calender ... 都要经过builder-reviewer 策略的evaluation"): what step 3 would change on
-            # the calendar - and the things it would keep waiting for a time - from what it read.
-            asked_notify = next((row for row in report.get("steps") or []
-                                 if row.get("id") == "step_notify"), {})
-            payload = self.reviewed_calendar(
-                payload, report, outside=str(asked_notify.get("prompt") or "")[-30000:],
-                what="the heartbeat's notifications step: reminders added to, changed on or "
-                     "closed on the user's calendar, from what it read of their activity",
-                task="heartbeat_notify", about=task_id)
-
-            # Step 3: the notifications, onto the calendar.
-            self._notify_writer = writers.get("step_notify") or {}
-            added = self._add_notifications(task_id,
-                                            payload.get("notifications"),
-                                            report)
-            if added:
-                report["notifications_scheduled"] = added
-
-            # What is waiting for a time: written, resolved, dropped.
-            waiting = getattr(self, "pending", None)
-            if waiting is not None:
-                try:
-                    report.update(waiting.apply(payload))
-                except Exception:          # pragma: no cover - the step stands
-                    log.warning("what is waiting for a time was not kept", exc_info=True)
-
-            # And what step 3 found already done, disabled.
-            closed = self._close_notifications(task_id, payload.get("closed"))
-            if closed:
-                report["notifications_closed"] = closed
+            # (Step 3, the notifications - reviewed, then added, closed, changed or kept waiting for a time on the
+            # calendar - deleted with that step, the user, 2026-12-15: "step_notify的代码你也可以检查一下，应该也是不用的，
+            # 可以删了".)
             # (The to-do list looked over here went with the list - the user, 2026-11-28.)
             # (The day's agenda gathered and planned here - deleted, the user, 2026-11-23: "好的".)
-            # Seen by the step: an answer was had, so they were in front of it. One cut off or
-            # unreadable was asked again in halves (`_notify_in_halves`); what is still not
-            # answered whole is let go too - not asked a third time - and said as failed in the
-            # report and the log (the user, 2026-11-07).
-            notify_answer = answers_of.get("step_notify")
-            if notify_answer is not None and self.config.get(READ_LATE, None):
-                waiting = list(self.config.get(READ_LATE, None) or [])
-                if notify_parts:
-                    lost = [_read_late_id(line) for lines, half in notify_parts
-                            if not half.ok for line in lines]
-                    lost = [one for one in lost if one]
-                    why = next((half.why_not for _lines, half in notify_parts if not half.ok), "")
-                else:
-                    lost = waiting if not notify_answer.ok else []
-                    why = notify_answer.why_not
-                if lost:
-                    report["read_late_failed"] = {"ids": lost, "why": why}
-                    log.warning("the notifications step failed (%s) on what was read late: %s",
-                                why, lost)
-                self.config.set(READ_LATE, [], internal=True)
-
-            # And what step 3 found new details for, filled in.
-            updated = self._update_notifications(task_id, payload.get("updated"),
-                                                 report)
-            if updated:
-                report["notifications_updated"] = updated
-            self.tell_did(report, "heartbeat")
 
             # LAST: the pictures taken in the stretch step 1 read that no
             # state linked. Nothing can refer to them now - a stage takes
@@ -3214,25 +2857,6 @@ class AgentHeartbeat:
             self._running.release()
 
     # -- step 1: the state calendar (section 34.1, as amended) --------------
-    def _keep_read_late(self, written: List[Dict[str, Any]]) -> None:
-        kept = [str(one) for one in (self.config.get(READ_LATE, None) or [])]
-        kept += [str(one["id"]) for one in written if one.get("id")]
-        self.config.set(READ_LATE, kept[-READ_LATE_MOST:], internal=True)
-
-    def _read_late_lines(self) -> List[str]:
-        """Each state a late look wrote, with its id, what it says and what it was seen by."""
-        ids = self.config.get(READ_LATE, None) or []
-        if not ids or self.states is None:
-            return []
-        lines = []
-        for state in sorted(self.states.by_ids(ids), key=lambda one: str(one.starts_at)):
-            evidence = (state.metadata or {}).get("evidence") or []
-            lines.append(f"[{state.id}] {_day(state.starts_at)} .. {_day(state.ends_at) or 'open'}  "
-                         f"{state.title}"
-                         + (f"\n    {state.detail}" if state.detail else "")
-                         + "".join(f"\n    seen: {one}" for one in evidence))
-        return lines
-
     def _write_states(self, task_id: str, requested: Any,
                       looked_at: Optional[Dict[str, Any]] = None,
                       written_by: Optional[Dict[str, str]] = None,
@@ -3353,6 +2977,9 @@ class AgentHeartbeat:
                 detail=str(entry.get("detail") or "")[:_items.DETAIL_MOST],
                 metadata={key: value for key, value in (
                     ("evidence", evidence), ("reasoning", reasoning),
+                    # HOW THE USER FEELS, as the step said it (the user, 2026-12-20: "当前state能不能说每个state的情绪？
+                    # 并且把和情绪相关的evidence也记下来"): kept as said - its ids made whole with the rest of the answer.
+                    ("emotion", entry.get("emotion") if isinstance(entry.get("emotion"), dict) else None),
                     ("sources", sources), ("minutes", minutes),
                     # Which review this came out of, and how much it had
                     # in front of it. Script, not model.
@@ -3519,225 +3146,9 @@ class AgentHeartbeat:
             log.warning("could not keep a state's materials", exc_info=True)
             return []
 
-    # -- step 2: who the user is (section 34.2) -----------------------------
-    #: The most notifications one run may add. A run that wants more is
-    #: reading the window as a to-do list, and every one is an interruption.
-    MOST_NOTIFICATIONS = 5
-
-    # NO LIMIT ON HOW FAR AHEAD. "I'll follow up in January" is a promise
-    # made in fifteen minutes of activity and kept months later, and a
-    # reminder for it is the reason to have reminders at all.
-
-    def _close_notifications(self, task_id: str, entries: Any
-                             ) -> List[Dict[str, Any]]:
-        """Step 4: the notifications already done, closed - not deleted.
-
-        Only ones the step was shown: an id it made up, or one that has
-        fired since, is refused rather than closing something it never
-        looked at. A closed one keeps its place on the calendar with the
-        reason, and the scheduler never runs anything that is not pending.
-        """
-        if not isinstance(entries, list) or self.scheduler is None:
-            return []
-        shown = set(getattr(self, "_open_notifications", set()) or ())
-        store = getattr(self.scheduler, "store", None)
-        out = []
-        for entry in entries[:20]:
-            if not isinstance(entry, dict):
-                continue
-            which = str(entry.get("id") or "").strip()
-            why = str(entry.get("why") or "").strip()
-            row = {"id": which, "why": why, "ok": False}
-            task = store.get(which) if store is not None and which else None
-            if which not in shown or task is None:
-                row["error"] = "not one of the notifications it was shown"
-            elif task.status != "pending":
-                row["error"] = f"it is {task.status} now, not waiting"
-            elif not why:
-                row["error"] = "no reason given, and a closed one shows it"
-            else:
-                evidence = [str(one) for one in entry.get("evidence") or []
-                            if str(one).strip()][:20]
-                metadata = dict(task.metadata or {})
-                metadata.update({
-                    "closed_by": "agent heartbeat, step 3 - which "
-                                 "notifications need to be added and "
-                                 "which disabled",
-                    "closed_reason": why,
-                    "closed_at": utcnow().isoformat(),
-                    "closed_evidence": evidence,
-                    "closed_in": task_id})
-                try:
-                    self.scheduler.update_task(which, status="closed",
-                                               lease_token=None,
-                                               metadata=metadata)
-                    row.update(ok=True, title=task.title,
-                               at=task.scheduled_at.isoformat()
-                               if task.scheduled_at else "")
-                    self.recorder.heartbeat_action(
-                        task_id, "closed a notification already done",
-                        f"{task.title}: {why}"[:300])
-                except Exception as exc:   # pragma: no cover - a write
-                    row["error"] = f"could not close it: {exc}"[:300]
-            out.append(row)
-        return out
-
-    def _update_notifications(self, task_id: str, entries: Any,
-                              report: Optional[Dict[str, Any]] = None
-                              ) -> List[Dict[str, Any]]:
-        """Step 3, its third part: a notification filled in with what has
-        come since it was made - the meeting's link, its new time - rather
-        than another added about the same thing.
-
-        As for closing: only one the step was shown and still waiting, and
-        with a reason. What it said before and after is kept on it
-        (metadata "updates"), the details by name ("details"), and the
-        message the user sees carries them."""
-        if not isinstance(entries, list) or self.scheduler is None:
-            return []
-        step_row = next((step for step in (report or {}).get("steps") or []
-                         if step.get("id") == "step_notify"), None)
-        shown = set(getattr(self, "_open_notifications", set()) or ())
-        store = getattr(self.scheduler, "store", None)
-        now = utcnow()
-        out = []
-        for entry in entries[:20]:
-            if not isinstance(entry, dict):
-                continue
-            which = str(entry.get("id") or "").strip()
-            why = str(entry.get("why") or "").strip()
-            row: Dict[str, Any] = {"id": which, "why": why, "ok": False}
-            task = store.get(which) if store is not None and which else None
-            if which not in shown or task is None:
-                row["error"] = "not one of the notifications it was shown"
-                out.append(row)
-                continue
-            if task.status != "pending":
-                row["error"] = f"it is {task.status} now, not waiting"
-                out.append(row)
-                continue
-            if not why:
-                row["error"] = "no reason given, and an update shows it"
-                out.append(row)
-                continue
-            payload = dict(task.task_payload or {})
-            metadata = dict(task.metadata or {})
-            before = {"title": task.title, "message": str(task.description or ""),
-                      "at": task.scheduled_at.isoformat() if task.scheduled_at else ""}
-            fields: Dict[str, Any] = {}
-            title = str(entry.get("title") or "").strip()
-            if title and title != task.title:
-                fields["title"] = title
-            raw = entry.get("details")
-            details = {str(k).strip(): str(v).strip()
-                       for k, v in (raw.items() if isinstance(raw, dict) else [])
-                       if str(k).strip() and str(v).strip()}
-            known = dict(metadata.get("details") or {})
-            new_details = {k: v for k, v in details.items() if known.get(k) != v}
-            message = str(entry.get("message") or "").strip()
-            if not message and new_details:
-                # Said in the message the user sees, not only kept by name.
-                lines = [before["message"], *(f"{k}: {v}" for k, v in new_details.items())]
-                message = chr(10).join(lines).strip()
-            if message and message != before["message"]:
-                fields["description"] = message
-                payload["message"] = message
-            when, said_time = None, {}
-            if entry.get("at_local") or entry.get("at"):
-                when, said_time, refused = _when_said(
-                    entry, self._zone_again(entry, step_row, report))
-                if when is None:
-                    row["error"] = refused
-                    out.append(row)
-                    continue
-            if when is not None:
-                when = max(when, now + timedelta(minutes=1))
-                if task.scheduled_at is None or abs(when - task.scheduled_at) >= timedelta(minutes=1):
-                    fields["scheduled_at"] = when
-                    # What the new time was taken from, as for a new one.
-                    metadata["time"] = said_time
-                    fields["timezone_name"] = said_time["zone"]
-            if not fields and not new_details:
-                row["error"] = "nothing new in it"
-                out.append(row)
-                continue
-            if new_details:
-                known.update(new_details)
-                metadata["details"] = dict(known)
-            after = {"title": fields.get("title", before["title"]),
-                     "message": fields.get("description", before["message"]),
-                     "at": fields["scheduled_at"].isoformat()
-                     if "scheduled_at" in fields else before["at"]}
-            evidence = [str(one) for one in entry.get("evidence") or []
-                        if str(one).strip()][:20]
-            metadata["updates"] = [*list(metadata.get("updates") or [])[-19:], {
-                "by": "agent heartbeat, step 3 - new details",
-                "at": now.isoformat(), "in": task_id, "why": why,
-                "evidence": evidence, "before": before, "after": after,
-                "details": new_details}]
-            try:
-                self.scheduler.update_task(which, task_payload=payload,
-                                           metadata=metadata, **fields)
-                row.update(ok=True, title=after["title"], at=after["at"],
-                           changed=sorted([*(key for key in fields if key != "timezone_name"),
-                                           *(["details"] if new_details else [])]))
-                self.recorder.heartbeat_action(
-                    task_id, "filled in a notification with new details",
-                    f"{after['title']}: {why}"[:300])
-            except Exception as exc:   # pragma: no cover - a write
-                row["error"] = f"could not update it: {exc}"[:300]
-            out.append(row)
-        return out
-
-    def _notifications_ahead(self, with_checks: bool = False) -> List[str]:
-        """The notifications on the calendar that have not popped up yet."""
-        store = getattr(self.scheduler, "store", None)
-        if store is None:
-            return []
-        try:
-            waiting = store.list(status="pending", start=utcnow())
-        except Exception:                 # the step goes on without them
-            log.debug("could not list the scheduled notifications",
-                      exc_info=True)
-            return []
-        out = []
-        self._open_notifications = set()
-        for task in waiting:
-            checks = (task.execution_type == "model_task"
-                      and (task.created_by == "heartbeat"
-                           or (task.metadata or {}).get("created_by")
-                           == "heartbeat"))
-            if task.execution_type != "notification" and not (
-                    with_checks and checks):
-                continue
-            kind = ("a check the agent will make" if checks else
-                    "notice" if (task.task_payload or {}).get("template")
-                    == PASSIVE else "reminder")
-            line = (f"- [{task.id}] {_day(task.scheduled_at)}  [{kind}]  "
-                    f"{task.title}: {str(task.description or '')}")
-            details = (task.metadata or {}).get("details") or {}
-            if details:
-                line += "\n    details: " + "; ".join(
-                    f"{k}: {v}" for k, v in details.items())
-            if with_checks:
-                why = str(task.reason or (task.metadata or {}).get(
-                    "rationale") or "")
-                if why:
-                    line += f"\n    made because: {why}"
-            out.append(line)
-            self._open_notifications.add(task.id)
-        return out
-
-    #: How far either side of a new notification's time one already waiting
-    #: is looked at as a possible repeat.
-    SAME_TIME_WITHIN = timedelta(minutes=30)
-    #: How far either side one already waiting may be the same thing (scheduler/core/same_thing.py, 2026-11-26).
-    SAME_DAY_WITHIN = timedelta(hours=24)
-
-    #: How alike two notifications' words must be to be checked: the share
-    #: of the shorter one's terms that the other also has.
-    ALIKE_AT = 0.5
-
+    # (Step 3's own - the notifications it added, closed and updated, those already on the calendar it was shown -
+    # went with it, the user, 2026-12-15. What follows is kept: the zone asked again, for step one's times; the
+    # is-it-the-same check, for whatever puts something on the calendar - agent/core/tools.py `same_check`.)
     @staticmethod
     def _alike(one: str, other: str) -> float:
         """How much of the shorter text's terms the longer one shares.
@@ -3753,20 +3164,6 @@ class AgentHeartbeat:
         if not mine or not theirs:
             return 0.0
         return len(mine & theirs) / min(len(mine), len(theirs))
-
-    def _waiting_notifications(self) -> List[Any]:
-        store = getattr(self.scheduler, "store", None)
-        if store is None:
-            return []
-        try:
-            return [task for task in store.list(
-                status="pending", start=utcnow() - self.SAME_TIME_WITHIN)
-                if task.execution_type == "notification"]
-        except Exception:
-            log.debug("could not list the scheduled notifications",
-                      exc_info=True)
-            return []
-
 
     def _zone_again(self, entry: Dict[str, Any], step_row: Optional[Dict[str, Any]],
                     report: Optional[Dict[str, Any]] = None) -> Any:
@@ -3949,259 +3346,8 @@ class AgentHeartbeat:
                      why=str(answered.get("why") or "").strip())
         return check
 
-    #: What step 3 and a trigger would do, as the review sees each: its key in the answer, its kind
-    #: - the kind is how app.py carries it out once the user approves what was held back.
-    CALENDAR_ACTIONS = {"notifications": "add_a_calendar_reminder",
-                        "updated": "change_a_calendar_reminder",
-                        "closed": "close_a_calendar_reminder",
-                        "pending": "keep_a_thing_waiting_for_a_time"}
-
-    def tell_did(self, report: Dict[str, Any], source: str) -> None:
-        """WHAT IT DID ON THE CALENDAR, IN THE AGENT'S REPORT (agent/reports.py, 2026-11-12): each
-        reminder added, changed or closed, with why."""
-        db = getattr(self.reviewer, "db", None)
-        if db is None:
-            return
-        from ...agent.reports import did
-        for key, words in (("notifications_scheduled", "Put on your calendar"),
-                           ("notifications_updated", "Changed on your calendar"),
-                           ("notifications_closed", "Closed on your calendar")):
-            for one in report.get(key) or []:
-                # Handed to the notification model as an "other" (`_add_notifications`): not on the calendar.
-                if not isinstance(one, dict) or not one.get("ok", True) or one.get("error") or one.get("others"):
-                    continue
-                title = str(one.get("title") or "")
-                if not title and one.get("id"):
-                    task = self.scheduler.store.get(str(one["id"])) if self.scheduler else None
-                    title = str(getattr(task, "title", "") or one["id"])
-                did(db, key, f"{words}: {title}", str(one.get("why") or one.get("reason") or ""),
-                    source=source, ref=str(one.get("task_id") or one.get("id") or ""))
-
-    def reviewed_calendar(self, payload: Dict[str, Any], report: Dict[str, Any], outside: Any,
-                          what: str, task: str, about: str = "") -> Dict[str, Any]:
-        """THE ANSWER AS IT MAY BE DONE: reviewed - sent back and revised at most once - then all
-        but what is blocked when let through, none of it when not. What is not done is said to
-        the user. A failing review lets nothing of it through."""
-        if self.reviewer is None or not any(payload.get(key) for key in self.CALENDAR_ACTIONS):
-            return payload
-        from ...agent import outside_review
-        try:
-            kept, verdict, held, blocked = outside_review.gate(
-                self.reviewer, payload, self.CALENDAR_ACTIONS, outside, what, task, about,
-                role="heartbeat")
-        except Exception:
-            log.exception("the calendar changes could not be reviewed: none made")
-            kept = dict(payload)
-            held = [dict(one, kind=kind) for key, kind in self.CALENDAR_ACTIONS.items()
-                    for one in payload.get(key) or [] if isinstance(one, dict)]
-            kept.update({key: [] for key in self.CALENDAR_ACTIONS})
-            blocked = []
-            verdict = {"ok": False, "read": False, "why": "The review failed, so nothing was done."}
-        report["review"] = {"ok": verdict.get("ok"), "read": verdict.get("read"),
-                            "why": verdict.get("why", ""), "held": len(held),
-                            "blocked": len(blocked)}
-        # HELD: KEPT FOR THE USER'S APPROVAL (agent/approvals.py, 2026-11-12) - told in their next
-        # summary, or at once when its time comes before it. BLOCKED: not done; said quietly.
-        approvals = getattr(self.reviewer, "approvals", None)
-        urgent = []                        # told here only with nothing to keep them in
-        for one in held:
-            if approvals is None:
-                urgent.append(one)
-                continue
-            # ITS TIME KEPT IN UTC (common/times.py): the place's clock it was given on, turned.
-            from ...scheduler.core.given import time_given as _time_given
-            moment, _note, _error = _time_given(one)
-            due = moment.isoformat() if moment is not None else str(one.get("at_local") or "")
-            approvals.hold(task, str(one.get("kind") or ""),
-                           str(one.get("title") or one.get("id") or ""), {"item": {
-                               key: value for key, value in one.items() if key != "kind"}},
-                           why=" ".join(part for part in (str(one.get("why") or ""),
-                                                          "Review: " + str(verdict.get("why") or ""))
-                                        if part.strip()),
-                           detail=str(one.get("message") or ""), due=due)
-        # NOT TOLD BY ITSELF (the user, 2026-11-13: "其它都取消"): what the review held is in the report.
-        if urgent or blocked:
-            log.info("the review held back %s of %s: in the report", len(urgent) + len(blocked), task)
-        return kept
-
-    def _add_notifications(self, task_id: str, entries: Any,
-                           report: Optional[Dict[str, Any]] = None, trigger: str = ""
-                           ) -> List[Dict[str, Any]]:
-        """Each notification step 3 asked for, as a task on the calendar. `trigger`: the Monitor's,
-        when one set this off, said on the notification when its time comes.
-
-        A notification task, set to interrupt, carrying which of the two
-        kinds it is: when its time comes the scheduler pops it up with that
-        kind's answers. Refused, and said so, when it is missing what the
-        user would read or has no time.
-
-        AND CHECKED AGAINST WHAT IS ALREADY THERE. One whose words are close
-        to a notification waiting within half an hour of it is shown to the
-        model beside those, and is not created if the model says it repeats
-        one - unless it insists, which it says why. Close in words and far
-        in time is not a repeat: a reminder three days ahead and another two
-        days ahead are both meant.
-        """
-        if not isinstance(entries, list) or self.scheduler is None:
-            return []
-        report = report if report is not None else {}
-        step_row = next((step for step in report.get("steps") or []
-                         if step.get("id") == "step_notify"), None)
-        now = utcnow()
-        waiting = self._waiting_notifications()
-        added: List[Dict[str, Any]] = []
-        for entry in entries[:self.MOST_NOTIFICATIONS]:
-            if not isinstance(entry, dict):
-                continue
-            title = str(entry.get("title") or "").strip()
-            message = str(entry.get("message") or "").strip()
-            place = " ".join(str(entry.get("place") or "").split())
-            kind = str(entry.get("type") or "reminder").strip().lower()
-            # AN EVENT THAT MAY INTEREST THEM (the user, 2026-11-09): on the calendar quietly.
-            explore = kind == "explore"
-            template = PASSIVE if kind in ("notice", PASSIVE) or explore else REMINDER
-            row: Dict[str, Any] = {"title": title, "type": "explore" if explore else "notice"
-                                   if template == PASSIVE else "reminder"}
-            if not title or not message:
-                added.append({**row, "ok": False,
-                              "error": "a notification needs a title and a "
-                                       "message"})
-                continue
-            when, said_time, refused = _when_said(
-                entry, self._zone_again(entry, step_row, report))
-            if when is None:
-                added.append({**row, "ok": False, "error": refused})
-                continue
-            # A moment that has just passed is read as "now": the call takes
-            # a while, and the point of it has not.
-            when = max(when, now + timedelta(minutes=1))
-            # IT MAY REPEAT, the user's decision - as a task the chat
-            # schedules may: the same rule, read the same way (every and a
-            # unit, or every_seconds; until or count to end it). One that
-            # cannot be read is refused, saying why, not made to run once.
-            repeat = entry.get("repeat") or entry.get("recurrence")
-            recurrence: Dict[str, Any] = {}
-            if repeat:
-                try:
-                    # On the clock of the zone its time is on.
-                    recurrence = parse_recurrence(repeat, zone=said_time["zone"])
-                except RecurrenceError as exc:
-                    added.append({**row, "ok": False,
-                                  "error": f"its repeat could not be read: {exc}"})
-                    continue
-                row["repeats"] = describe_recurrence(recurrence)
-            words = f"{title}\n{message}"
-            # MAYBE THE SAME THING, PUT TO THE MODEL (scheduler/core/same_thing.py; the user, 2026-11-26: "同一天，地点，人
-            # 有一个重合就判断，再加上关键词判断"): within a day of it, the same day, place or people, or most of the words.
-            from ...scheduler.core import same_thing
-            alike = same_thing.maybe_same(
-                title, message, when,
-                [task for task in waiting if abs(task.scheduled_at - when) <= self.SAME_DAY_WITHIN],
-                place=" ".join(str(entry.get("place") or "").split()))
-            reason = str(entry.get("why") or "").strip()
-            # NO REASON, NO NOTIFICATION. What it was made for is the one
-            # thing that shows, when the user deletes it or calls it a bad
-            # one, what the agent misread (calendar_nature.py).
-            if not reason:
-                added.append({**row, "ok": False,
-                              "error": "a notification needs a reason (\"why\")"})
-                continue
-            if alike:
-                check = self._is_it_the_same(
-                    {**row, "message": message}, when, alike, step_row)
-                report.setdefault("notification_checks", []).append(check)
-                if step_row is not None:
-                    step_row.setdefault("checks", []).append(check)
-                if not check["create"]:
-                    repeated = next((task.title for task in alike
-                                     if task.id == check.get("same_as")),
-                                    alike[0].title)
-                    added.append({**row, "ok": False,
-                                  "error": (f"already scheduled as "
-                                            f"\u201c{repeated}\u201d"
-                                            if check.get("same_as")
-                                            else check.get("why")
-                                            or "not checked"),
-                                  "checked": True})
-                    continue
-                if check.get("create_anyway"):
-                    reason = (reason + " - created although it resembles "
-                              "one already scheduled: "
-                              + check.get("why", "")).strip(" -")
-            # (The day's plan no longer decides whether it is told - deleted, the user, 2026-11-23.)
-            payload = {"message": message, "notify_user": not explore,
-                       "template": template}
-            # WHICH PART OF THE AGENT, not only "the heartbeat":
-            # the calendar says which step of which run put it
-            # there, beside the reason it gave.
-            metadata = {"created_by": "heartbeat",
-                        "heartbeat_task": task_id,
-                        **({"trigger": trigger} if trigger else {}),
-                        # (No lessons it followed: it is given none - the
-                        # user, 2026-11-22.)
-                        "written_by": dict(getattr(
-                            self, "_notify_writer", {}) or {}),
-                        "created_by_step": "agent heartbeat, step 3 - "
-                                           "what notifications need to "
-                                           "be added",
-                        "notification_type": row["type"],
-                        **({"event": "explore"} if explore else {}),
-                        # WHERE IT IS, KEPT (the user, 2026-11-09: "heartbeat 里如果有地点可以
-                        # 留下"): read by the day's agenda for the way there and back.
-                        **({"details": {"place": place}} if place else {}),
-                        # The time as a clock showed it, whose clock,
-                        # and what the source wrote: shown on the card.
-                        "time": said_time}
-            # LINKED TO NO TASK, IT GOES TO THE NOTIFICATION MODEL AS AN "OTHER", AT ONCE (the user, 2026-11-22:
-            # "heartbeat里的notification, 不能归到任何task的，要统一作为others deliver 给notification evaluator 判断"):
-            # it decides now / at the report / not at all / at its own time (then put here as it would have been).
-            # One linked to a task stays a timed reminder; a repeat and an event that may interest them stay too.
-            taking = getattr(self, "notification_candidate", None)
-            if callable(taking) and not explore and not recurrence:
-                try:
-                    other = taking({"title": title, "message": message, "why": reason, "kind": row["type"],
-                                    "place": place, "time": said_time,
-                                    "source": (f"instant trigger: {trigger}" if trigger
-                                               else "the heartbeat's notifications step"),
-                                    "schedule": {"title": title, "description": message,
-                                                 "scheduled_at": when.isoformat(), "task_payload": payload,
-                                                 "metadata": metadata, "timezone_name": said_time["zone"],
-                                                 "created_by": BY_HEARTBEAT, "reason": reason}})
-                except Exception:
-                    log.warning("the notification model could not take a notification; it stays timed",
-                                exc_info=True)
-                    other = None
-                if other:
-                    added.append({**row, "ok": True, "others": str(other.get("id") or ""),
-                                  "at": when.isoformat()})
-                    continue
-            try:
-                created = self.scheduler.create_task(ScheduledTask(
-                    title=title,
-                    description=message,
-                    scheduled_at=when,
-                    execution_type="notification",
-                    task_payload=payload,
-                    metadata=metadata,
-                    timezone_name=said_time["zone"],
-                    created_by=BY_HEARTBEAT,
-                    reason=reason,
-                    recurrence=recurrence,
-                ))
-            except Exception as exc:
-                log.exception("could not schedule a notification")
-                added.append({**row, "ok": False, "error": str(exc)[:200]})
-                continue
-            # What this run adds is checked against too: two proposals for
-            # one thing in one answer are a repeat as much as across runs.
-            waiting.append(created)
-            added.append({**row, "ok": True, "task_id": created.id,
-                          "at": when.isoformat(),
-                          **({"checked": True} if alike else {})})
-        if added:
-            self.recorder.heartbeat_action(
-                task_id, "scheduled notifications", json.dumps(added)[:800])
-        return added
+    # (CALENDAR_ACTIONS, `tell_did`, `reviewed_calendar` and `_add_notifications` - step 3's and the triggers' - went
+    # with them, 2026-12-15.)
 
     #: Which of the report's fields each step is answerable for.
     #:
@@ -4213,8 +3359,6 @@ class AgentHeartbeat:
                        ("state_analysis", "states_written")),
         "step_people": ("who is around the user, and what they are doing",
                         ("people_written",)),
-        "step_notify": ("what to notify the user of, and what is done",
-                        ("notifications_scheduled", "notifications_closed")),
     }
 
     #: Everything a step is able to do, whether or not it did any of it.
@@ -4232,8 +3376,9 @@ class AgentHeartbeat:
     CAN_DO = {
         "step_state": {
             "does": (("write a state on the calendar", "states_written", None),),
+            # (No step three: the notifications step deleted - the user, 2026-12-15: "改".)
             "cannot": "Step one only writes states. The people around the user are "
-                      "step two, and notifications are step three.",
+                      "step two; notifications are the work step's and the notification model's.",
             "nothing": "No state was written. Either nothing new was going "
                        "on, or what is going on was already on the calendar.",
         },
@@ -4245,18 +3390,6 @@ class AgentHeartbeat:
                       "nothing: only what the user had in front of them.",
             "nothing": "No one appeared in this window - or no one the user's "
                        "own changes to their contacts allow adding.",
-        },
-        "step_notify": {
-            "does": (("schedule a notification",
-                      "notifications_scheduled", None),
-                     ("disable a notification that is already done",
-                      "notifications_closed", None)),
-            "cannot": "This step only adds notifications and disables ones "
-                      "already done. It does not write states or touch "
-                      "memory, and it never deletes one.",
-            "nothing": "No notification was added or disabled. Interrupting "
-                       "has a cost, most windows give no reason to, and "
-                       "most waiting ones are not yet done.",
         },
     }
 
@@ -4446,48 +3579,6 @@ class AgentHeartbeat:
         log.warning("step one failed on the stretch %s to %s (%s): no states written from it, "
                     "and the reviews move on past it", start or "(its start)", until, why)
 
-    def _notify_in_halves(self, item: Any, shape: Dict[str, Any], whole: "StateFloor",
-                          step_row: Dict[str, Any], task_id: str,
-                          concluded: Optional[List[str]]) -> List[Tuple[List[str], Any]]:
-        """THE NOTIFICATIONS STEP ASKED AGAIN, SHORTER (the user, 2026-11-07): what it was given
-        to decide on - this review's states and what was read late - in two halves, each asked
-        once. The second is told what the first scheduled, so it does not schedule it again.
-        Each part: the read-late lines it had, and its answer. [] when there is one thing or
-        none: there is nothing to cut, and the whole is the failure."""
-        states = list(whole.states or [])
-        late = list(whole.read_late or [])
-        if len(states) + len(late) < 2:
-            return []
-        cut_states, cut_late = (len(states) + 1) // 2, len(late) // 2
-        halves = ((states[:cut_states], late[:cut_late]), (states[cut_states:], late[cut_late:]))
-        log.info("the notifications step asked again in halves: %d states, %d read late",
-                 len(states), len(late))
-        parts: List[Tuple[List[str], Any]] = []
-        rows: List[Dict[str, Any]] = []
-        step_row["halves"] = rows
-        told = list(concluded or [])
-        for some_states, some_late in halves:
-            half = copy.deepcopy(whole)
-            half.states, half.read_late = list(some_states), list(some_late)
-            half.restate_floor()
-            row: Dict[str, Any] = {"states": len(some_states), "read_late": len(some_late)}
-            rows.append(row)
-            response = self._ask_step_one(item, shape, half, row, task_id, told)
-            half_answer = _answers.read(response, parse=_extract_json)
-            row["answer"] = str(getattr(response, "text", "") or "")
-            row["not_taken"] = half_answer.why_not
-            for key in ("calls", "tokens_in", "tokens_out", "tokens_total"):
-                step_row[key] = int(step_row.get(key) or 0) + int(row.get(key) or 0)
-            parts.append((list(some_late), half_answer))
-            if half_answer.ok:
-                titles = [str(one.get("title") or "") for one in
-                          (half_answer.data.get("notifications") or []) if isinstance(one, dict)]
-                if titles:
-                    told = told + ["Already scheduled in this review, from the other part of "
-                                   "what it was given (do not schedule these again): "
-                                   + "; ".join(title for title in titles if title)]
-        return parts
-
     #: The shortest stretch step one is asked again in halves, and the fewest lines in it.
     HALVES_LEAST_MINUTES = 2.0
     HALVES_LEAST_EVENTS = 2
@@ -4608,42 +3699,24 @@ class AgentHeartbeat:
     def _nothing_new(self, step_id: str, found: Any, trigger: str) -> str:
         """Why this step need not be asked - "" when it must be. Only on a round by the clock, and
         only when everything the step is given that it could act on is empty: no activity in its
-        stretch (the events, the direct chat among them) and no states (for the people and
-        notifications steps: those written since it last ran and this round's) - and, for the
-        notifications step, nothing read late and no notification or check of the agent's coming
-        due before it looks again. What else it is given - the notifications further ahead, what
-        is waiting for a time, the contacts - it changes only on what the activity shows (its
-        instruction: closed when the activity shows it done, updated with new details from it,
-        waiting ones resolved or dropped on what is seen), so with no activity there is nothing to
-        act on: 44 of 44 such calls measured answered "nothing". The people step on an empty window
+        stretch (the events, the direct chat among them) and no states (for the people step: those
+        written since it last ran and this round's). The people step on an empty window
         is still asked once in PEOPLE_TIDY_EVERY_HOURS since it was last asked, to tidy its
-        contacts (merge, split) from the contacts alone."""
+        contacts (merge, split) from the contacts alone. (The notifications step's own checks
+        went with it, 2026-12-15.)"""
         if step_id not in SKIPPED_WHEN_EMPTY or trigger in EVERY_STEP_TRIGGERS:
             return ""
         # THE PEOPLE STEP WORKS FROM THE STATES' PEOPLE (the user, 2026-11-25): states that name no one are
         # nothing new to it - only its tidy, below.
         nobody = step_id == "step_people" and getattr(found, "state_people", None) is not None \
             and not found.state_people
-        # Its own earlier stretch counted (`StateFloor.earlier`): activity there is new to it. A step not shown the
-        # screen (the states alone - 2026-12-01) counts none of it.
+        # A step not shown the screen (the states alone - 2026-12-01) counts none of it.
         read = (found.events_read() if hasattr(found, "events_read") else found.events) \
             if getattr(found, "shows_activity", True) else []
-        if not nobody and (getattr(found, "unread_before", False) or read or found.states):
-            return ""
-        # What was read late - activity recorded after its window had passed - is new to every step, not only the
-        # notifications': the state step is never skipped over it.
-        if getattr(found, "read_late", None) and not nobody:
+        if not nobody and (read or found.states):
             return ""
         if step_id == "step_state":
             return "nothing new: no activity was recorded in its window"
-        if step_id == "step_notify":
-            if found.read_late:
-                return ""
-            ahead = max(self._step_every(step_id), self._window_minutes())
-            if self._due_before(utcnow() + timedelta(minutes=ahead)):
-                return ""
-            return (f"nothing new: no activity and no states since it last read, nothing read "
-                    f"late, and no notification coming due in the next {ahead:g} minutes")
         if step_id == "step_people":
             ran = self._ran(step_id)
             asked = _as_utc(ran.get("asked") or ran.get("at") or "")
@@ -4658,29 +3731,10 @@ class AgentHeartbeat:
                     f"{PEOPLE_TIDY_EVERY_HOURS} hours ago")
         return ""
 
-    def _due_before(self, until: datetime) -> bool:
-        """Whether a notification, or a check of the agent's, the notifications step is shown
-        (`_notifications_ahead`) comes due between now and `until`. True when it cannot be told."""
-        store = getattr(self.scheduler, "store", None)
-        if store is None:
-            return False
-        try:
-            soon = store.list(status="pending", start=utcnow(), end=until)
-        except Exception:                  # pragma: no cover - asked, then
-            log.debug("could not list the notifications coming due", exc_info=True)
-            return True
-        return any(task.execution_type == "notification"
-                   or (task.execution_type == "model_task"
-                       and (task.created_by == "heartbeat"
-                            or (task.metadata or {}).get("created_by") == "heartbeat"))
-                   for task in soon)
-
     #: What a step not asked is taken to have answered: "nothing", in the shape it answers in.
     NOTHING_ANSWERS = {
         "step_state": {"states": []},
         "step_people": {"people": []},
-        "step_notify": {"notifications": [], "closed": [], "updated": [], "pending": [],
-                        "pending_resolved": [], "pending_dropped": []},
     }
 
     def _as_if_nothing(self, step_id: str, why: str) -> Any:
@@ -4727,29 +3781,6 @@ class AgentHeartbeat:
         except ValueError:
             return None
         return then if then < round_since else None
-
-    def _earlier_stretch(self, task_id: str, window: "StateFloor", ran_since: datetime,
-                         round_since: datetime) -> Optional["StateFloor"]:
-        """THE NOTIFICATIONS STEP'S OWN EARLIER STRETCH (the user, 2026-11-24: "可以的"): what was
-        recorded from where it last read up to where this round's window was read from - so the
-        two together are the stretch it read before as one, with no gap and nothing in both: it
-        ends where the window's reading began (`window.since`, the moment its events were read
-        from), before it - the events are read [since, until), and the direct chat, read up to
-        and including its end elsewhere, here stops short of it (`open_end`). None when there
-        is no time between them. Its activity fixed, under a heading of its own
-        (EARLIER_HEADING)."""
-        split = _as_utc(window.since) or round_since
-        if ran_since >= split:
-            return None
-        kept_since = self._since
-        try:
-            earlier = self._state_floor(task_id, bounds=(ran_since, split), open_end=True)
-        finally:
-            # This round's, for anything after that reads it (`_state_floor`).
-            self._since = kept_since
-        earlier.heading = EARLIER_HEADING
-        earlier.fix_activity()
-        return earlier
 
     def _states_since(self, since: Optional[datetime]) -> List[Any]:
         """The states written since a step last ran, before this round's: what step one made of
@@ -5083,6 +4114,10 @@ class AgentHeartbeat:
                     continue
                 ident = ids[index] if index < len(ids) else ""
                 kept.append({"at": _clock(at[index] if index < len(at) else ""),
+                             # EACH TEXT BY ITS OWN RECORD (the user, 2026-12-20: "每条聊天消息的文字旁边直接标上它自己的编号"):
+                             # a group's ids were said on one line and its texts apart, so a step citing one could
+                             # only count its way to it - "may be off", the step said of its own citation.
+                             "id": ident if len(event.get("ids") or []) > 1 else "",
                              # Cut only by the safety bound - and then it says where the rest is.
                              "text": text[:room] + ((f"… (the rest: open_by_id {ident})" if ident else "…")
                                                     if len(text) > room else ""),
@@ -5093,8 +4128,12 @@ class AgentHeartbeat:
                 data["reads"] = list(reversed(kept))
             elif kept:
                 data["content"] = kept[0]["text"]
+                if kept[0]["id"]:
+                    data["content_id"] = kept[0]["id"]
                 if len(kept) > 1:
                     data["also_read"] = [one["text"] for one in kept[1:]]
+                    if any(one["id"] for one in kept[1:]):
+                        data["also_read_ids"] = [one["id"] for one in kept[1:]]
             elif event.get("borrowed"):
                 # A POINTER, NOT A COPY. What is lent is a reading of the same
                 # window from this same window of time - which is now shown
@@ -5284,6 +4323,11 @@ class AgentHeartbeat:
         # THE SAME FOR EVERY ROUND, AND FOR EVERY STEP: the preamble (`_step_system`). The Debugger
         # shows it here, with each round's "asked" row ("system").
         system_prompt = self._step_system(floor)
+        # WHO THEY ARE, FOR THE STATE STEP'S READING OF HOW THEY FEEL (agent/reflection/given.py STATE_KNOWS; the user,
+        # 2026-12-22, trial C10: "你试试" - "改吧"): the portrait after its system text - the people step not given it.
+        if item.id == "step_state":
+            from ...agent.reflection.given import for_the_state_step
+            system_prompt += for_the_state_step(getattr(self, "reflection_memory", None))
         step_row["system"] = system_prompt
         step_row["system_tokens"] = estimate_tokens(system_prompt)
         #: How much of the conversation earlier rounds have already shown.
@@ -5421,11 +4465,10 @@ class AgentHeartbeat:
             # API outright - which no test here would have found, because
             # they all stand in for the model rather than reaching one.
             # Its activity is in the first message, sent with every round: said to be there, not
-            # again here (2026-11-27). And its own earlier stretch with it (2026-11-24).
+            # again here (2026-11-27).
             results.append({"type": "text",
                             "text": "Your context now holds:\n"
-                                    + aliases.shorten(floor.context_text(activity_above=True,
-                                                                         earlier_said_before=True))})
+                                    + aliases.shorten(floor.context_text(activity_above=True))})
             messages.append({"role": "user", "content": results})
         else:
             # It kept asking. Reported rather than hidden: an answer given
@@ -5545,20 +4588,6 @@ class AgentHeartbeat:
                               for n in (answered.get("people") or [])
                               if isinstance(n, dict))
                     or "no one in this window")[:400]
-        if step_id == "step_notify":
-            asked = [n for n in answered.get("notifications") or []
-                     if isinstance(n, dict)]
-            closed = [c for c in answered.get("closed") or []
-                      if isinstance(c, dict)]
-            said = "; ".join(f"{n.get('type', '?')} at {n.get('at', '?')}: "
-                             f"{n.get('title', '')}" for n in asked[:6])
-            gone = "; ".join(f"disabled {c.get('id', '?')}: {c.get('why', '')}"
-                             for c in closed[:6])
-            filled = "; ".join(f"updated {u.get('id', '?')}: {u.get('why', '')}"
-                               for u in answered.get("updated") or []
-                               if isinstance(u, dict))
-            return ("; ".join(one for one in (said, gone, filled) if one)
-                    or "no notification added, disabled or updated")[:400]
         return ""
 
     @staticmethod

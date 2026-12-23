@@ -11,3 +11,6 @@ os.environ["PA_NO_DIALOGS"] = "1"
 # reaches a player that plays nothing (common/sound.py) - a test that wants
 # to know it was asked gives the run's owner a fake one.
 os.environ["PA_NO_SOUND"] = "1"
+
+# Nor is the testing browser downloaded when a test starts an agent (runtime/browser.py `Installer.keep`).
+os.environ["PA_NO_BROWSER_DOWNLOAD"] = "1"

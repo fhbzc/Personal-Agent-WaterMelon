@@ -54,7 +54,8 @@ class TheTabsTests(unittest.TestCase):
         # No Overview since v4-light (the user, 2026-11-25: "overview 现在不需要了") - a new one from 2026-12-03 ("你做一个新的
         # overview panel ... 里面是avatar的形象，然后有使用时长，和avatar的互动次数"), the Main panel's.
         # And the Achievements after the Report (the user, 2026-12-03: "再加一个panel，是成就系统").
-        self.assertEqual(result["out"]["tabs"], ["Overview", "Report", "Achievements", "Society", "Chat",
+        # No Chat (the user, 2026-12-15: "main panel里的chat panel删去，就靠那个按钮就行了").
+        self.assertEqual(result["out"]["tabs"], ["Overview", "Report", "Achievements", "Society",
                                                  "Settings"])  # no Calendar, no Record log (2026-12-03)
         self.assertEqual(result["out"]["hidden"], ["report"])
 

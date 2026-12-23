@@ -38,4 +38,4 @@ Sending a message to someone through one of your accounts still waits for your c
 
 ## Turning it off
 
-Settings > Functions > untick **Contacts**. Contacts are then no longer added or updated from your screen.
+Settings > Usage > untick **Contacts**. Contacts are then no longer added or updated from your screen.

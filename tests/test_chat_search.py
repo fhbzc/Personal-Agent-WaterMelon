@@ -30,8 +30,8 @@ class SearchRouteTests(unittest.TestCase):
         agent = TemporaryAgent()
         self.addCleanup(agent.cleanup)
         app = agent.app
-        harbour = app.conversations.create()
-        garden = app.conversations.create()
+        harbour = app.conversations.create(made_by="chat")
+        garden = app.conversations.create(made_by="chat")
         stamp = iter(f"2026-12-01T09:{n:02d}:00+00:00" for n in range(60))
         said = {}
         for conversation, role, words in [(harbour, "user", "When is the TIDE high?"),
@@ -48,6 +48,29 @@ class SearchRouteTests(unittest.TestCase):
         self.assertEqual((by[harbour]["before"], by[harbour]["found"], by[harbour]["after"]),
                          ("The ", "tide", " is high at noon."))
         self.assertEqual(build_routes(app)[("GET", "/api/conversations/search")](_asked(q="  "))["hits"], [])
+
+    def test_only_the_chats_own_listed_and_found(self) -> None:
+        """The user, 2026-12-15: "你主chat里的conversation和chat打开的要分开" - "chat里只认chat创建的会话": the side panel's
+        chat, its notifications, a reply to one of their messages, a card's - none listed or found among the chats; a
+        new chat's first message, or its "New chat", makes one of the chat's."""
+        agent = TemporaryAgent()
+        self.addCleanup(agent.cleanup)
+        app = agent.app
+        side, notes, chat = app.side_conversation(), app.notes_conversation(), app.conversations.create(made_by="chat")
+        reply = app.conversations.create(title="Reply to one message")
+        card = app.conversations.create(title="Bring the ferry tickets")
+        told = app.conversations.add_message(notes, "assistant", "The ferry leaves at the tide")
+        app.conversations.set_metadata(told["id"], {"thread": reply})
+        for conversation in (side, reply, chat, card):
+            app.conversations.add_message(conversation, "user", "When is the tide?")
+        routes = build_routes(app)
+        listed = {one["id"] for one in routes[("GET", "/api/conversations")](_asked())["conversations"]}
+        self.assertIn(chat, listed)
+        self.assertFalse(listed & {side, notes, reply, card}, "made elsewhere: not chats")
+        found = {one["conversation_id"] for one in routes[("GET", "/api/conversations/search")](_asked(q="tide"))["hits"]}
+        self.assertEqual(found, {chat})
+        made = routes[("POST", "/api/conversations")](_asked())["id"]
+        self.assertEqual(app.conversations.conversation(made)["made_by"], "chat", "its New chat")
 
 
 def _pop(stub: str, budget: int = 4000) -> dict:

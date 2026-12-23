@@ -64,6 +64,29 @@ class RawActivityIsLetGoByAgeTests(unittest.TestCase):
         self.assertEqual((said["events"], store.count_events()), (3, 1), "the rest the next time")
         self.assertEqual([one.id for one in store.events_by_ids([kept.id])], [kept.id])
 
+    def test_one_kept_for_good_stays_with_its_whole_page(self) -> None:
+        """2026-12-15 ("所有用过的都永久保存"; "或者被reflection改过"): an old record a task used, or one the
+        reflection gave words of its own, is never let go - nor the whole page it came with."""
+        from personalized_agent.common import long_text, used_results
+        store = self.app.raw_store
+        page = "A long page about the harbour ferries. " * 200
+        used = ListenerEvent(event_type="screen.text", source="test", timestamp=utcnow() - timedelta(days=90),
+                             application="Editor", data={"window_title": "Ferries", "text": "ferries",
+                                                         "full_text": page})
+        store.add_event(used)
+        worded = self._event(90)
+        gone = self._event(90)
+        used_results.record(self.app.db, "chat", "task_ferries",
+                            [{"type": "event", "id": used.id, "title": "Ferries"}])
+        self.app.db.execute("INSERT INTO search_overlays (type, id, doc, fields, at, why) VALUES (?, ?, ?, ?, ?, ?)",
+                            ("event", worded.id, "", json.dumps({"keywords": "harbour"}), utcnow().isoformat(), ""))
+        whole = store.events_by_ids([used.id])[0].data["full"]
+        self.app.db.execute("UPDATE long_texts SET at = ?", ((utcnow() - timedelta(days=90)).isoformat(),))
+        said = store.prune_older_than(30)
+        self.assertEqual(said["events"], 1)
+        self.assertEqual({one.id for one in store.events_by_ids([used.id, worded.id, gone.id])}, {used.id, worded.id})
+        self.assertIsNotNone(long_text.kept(self.app.db, whole))
+
     def test_what_points_at_a_raw_event_is_indexed(self) -> None:
         """A raw event deleted no longer has the WeChat tables read whole to unlink it."""
         names = {row["name"] for row in self.app.db.query(
@@ -97,7 +120,7 @@ class RawActivityIsLetGoByAgeTests(unittest.TestCase):
 
 
 class TheDefaultWindowTests(unittest.TestCase):
-    """Eight days: the Overview's week, and a day to spare for time zones."""
+    """Thirty days (2026-12-15; eight before): what the search finds can still be opened whole."""
 
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="pa-test-"))
@@ -114,14 +137,14 @@ class TheDefaultWindowTests(unittest.TestCase):
                                                          encoding="utf-8")
         return ConfigStore(self.dir, path=self.settings)
 
-    def test_it_is_eight(self) -> None:
-        self.assertEqual(schema.defaults()["raw_activity_keep_days"], 8)
+    def test_it_is_thirty(self) -> None:
+        self.assertEqual(schema.defaults()["raw_activity_keep_days"], 30)
 
     def test_the_old_default_written_to_the_file_moves_to_the_new(self) -> None:
         # Every value is written to the file, the defaults included - so an
         # installation that never touched this has 14 written down.
         self.assertEqual(self._open({"raw_activity_keep_days": 14})
-                         .get("raw_activity_keep_days"), 8)
+                         .get("raw_activity_keep_days"), 30)
 
     def test_the_heartbeats_settings_are_the_codes(self) -> None:
         # THE HEARTBEAT'S SETTINGS ARE THE CODE'S (schema.CHOSEN_BY_CODE, 96300b6): whatever the file holds - an old
@@ -129,7 +152,7 @@ class TheDefaultWindowTests(unittest.TestCase):
         for stored, chosen in (({"raw_activity_keep_days": 14}, None),
                                ({"raw_activity_keep_days": 14}, {"raw_activity_keep_days": 14}),
                                ({"raw_activity_keep_days": 30}, None), ({"raw_activity_keep_days": 0}, None)):
-            self.assertEqual(self._open(stored, chosen).get("raw_activity_keep_days"), 8, (stored, chosen))
+            self.assertEqual(self._open(stored, chosen).get("raw_activity_keep_days"), 30, (stored, chosen))
         config = self._open({"state_heartbeat_every_hours": 6.0}, chosen={"state_heartbeat_every_hours": 6.0})
         self.assertEqual(config.get("state_heartbeat_every_hours"),
                          schema.SCHEMA_BY_KEY["state_heartbeat_every_hours"].default)

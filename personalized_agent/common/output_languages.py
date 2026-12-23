@@ -31,7 +31,8 @@ from typing import Any, Dict, List, Optional, Tuple
 INTERNAL, DISPLAY, MIXED, UNSPECIFIED = "internal", "display", "mixed", "unspecified"
 # in_reply: the display language, unless the user's newest words are in another (common/languages.py; the user,
 # 2026-11-23) - a display rule.
-MAKERS = {"in_display": DISPLAY, "in_english": INTERNAL, "in_reply": DISPLAY}
+# in_material: the languages of what it is about - partly each (2026-12-22).
+MAKERS = {"in_display": DISPLAY, "in_english": INTERNAL, "in_reply": DISPLAY, "in_material": MIXED}
 _SKIP = {"languages.py", "output_languages.py"}
 
 #: Words that say a language inside a prompt, rather than through language=.

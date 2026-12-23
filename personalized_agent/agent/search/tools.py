@@ -10,7 +10,7 @@ as the model says ("要支持多种filter"; "允许模型设置or 或者and").""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ...models.base import ToolSpec
 from .index import INDEXED_KINDS, KINDS, LIVE_KINDS, SearchIndex
@@ -38,7 +38,10 @@ SPECS = {
         "say - \"any\" or \"all\":\n"
         "- words + words_mode (any by default; all: every keyword in it)\n"
         f"- kinds: what to give back - {', '.join(KINDS)} (any of them: \"only my things\" is [\"thing\"], \"only "
-        "contacts\" [\"person\"])\n"
+        "contacts\" [\"person\"]). A LINK (kind link) is a set of the user's things, contacts, messages, files or "
+        "examples often wanted together, made by the agent's reflection: its members come with it (\"links\": each "
+        "its type, id and title) - read them by their ids with the tool for their type. Links are searched whatever "
+        "the kinds asked, found by their own words\n"
         "- since / until: \"YYYY-MM-DD HH:MM\" on the user's clock (or ISO with its offset) - a state counts when "
         "its span from start to end meets them. WIDENED FOR YOU: two days either side (a span under two days, by "
         "itself) - \"last week\" remembered is often a few days off\n"
@@ -61,7 +64,8 @@ SPECS = {
         "(what happened to it, the latest), \"items\" (the news it was given); a contact's \"card\".\n"
         "With no words, the newest of what the filters ask for. Each answer: its id, kind, when (a state's \"until\" "
         "too - every time on the user's clock with its offset), source, people, tags, the words around the match and "
-        "its score. THE SAME WORDS SEEN AGAIN (a message read off the screen at each look) are one answer, with the "
+        "its score - and \"searched_as\" when the agent's reflection gave it words of its own for the search (a "
+        "title, a description, a category, keywords: it is matched by those, its own words are what is shown). THE SAME WORDS SEEN AGAIN (a message read off the screen at each look) are one answer, with the "
         "other times it was seen (\"also_at\"). THE FIRST TEN COME WITH WHAT IS AROUND THEM: some 150 characters "
         "before and after the match in its text, and for a message (WeChat, the agent's chat, a Society letter) the messages "
         "of its own conversation just before and after it (about as much) (\"before\", \"after\"; \"more_before\" / \"more_after\" "
@@ -102,6 +106,44 @@ class Searcher:
     def search(self, words: str = "", **kwargs: Any) -> List[Dict[str, Any]]:
         return self.index.search(words, live=self.live, **kwargs)
 
+    def facets(self, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """A LINK'S FACETS (agent/search/overlay.py; the user, 2026-12-16: "人，来源，标签让reflection建立的时候打上，
+        时间...根据他建立的字段的时间打上" - "好的"): its members' people, sources and tags put together, and the span of
+        their times ("from" the earliest, "to" the latest, in UTC) - each member read as the search keeps it; one not
+        found is left out. {} when none is found."""
+        from ...common.times import utc_text
+        people: List[str] = []
+        sources: List[str] = []
+        tags: Dict[str, List[str]] = {}
+        times: List[str] = []
+        for member in members or []:
+            ident = str((member or {}).get("id") or "") if isinstance(member, dict) else ""
+            if not ident or str(member.get("type") or "") == "link":
+                continue
+            one = self.index.read(ident)
+            if one is not None:
+                pairs = [part.partition(":") for part in str(one.get("tags") or "").split("|") if ":" in part]
+                mine = {key: value for key, _, value in pairs}
+            elif self.one is not None:
+                one = self.one(ident)
+                mine = {str(key): str(value) for key, value in ((one or {}).get("tags") or {}).items()}
+            if not one:
+                continue
+            people += [str(p) for p in one.get("people") or [] if str(p) and str(p) not in people]
+            source = " ".join(str(one.get("source") or "").split())
+            if source and source not in sources:
+                sources.append(source)
+            for key, value in mine.items():
+                value = " ".join(str(value).split())
+                if key and value and value not in tags.setdefault(key, []):
+                    tags[key].append(value)
+            times += [str(utc_text(when)) for when in (one.get("at"), one.get("ends")) if when]
+        times = sorted(when for when in times if when[:4].isdigit())
+        if not (people or sources or tags or times):
+            return {}
+        return {"people": people, "sources": sources, "tags": tags,
+                "from": times[0] if times else "", "to": times[-1] if times else ""}
+
     def read(self, doc_id: str, before: int = 0, after: int = 0) -> Optional[Dict[str, Any]]:
         said = self.index.read(doc_id, before=before, after=after)
         if said is None and self.one is not None:
@@ -111,6 +153,8 @@ class Searcher:
                         "people": list(mine.get("people") or []),
                         "tags": "|".join(f"{k}:{v}" for k, v in (mine.get("tags") or {}).items() if v),
                         "text": mine.get("text")}
+                if mine.get("links"):
+                    said["links"] = list(mine["links"])
         if said is not None:
             said.update(self.extras.of(str(said.get("kind") or ""), str(said.get("doc_id") or doc_id),
                                        SHOWN.get(str(said.get("kind") or ""), ())))

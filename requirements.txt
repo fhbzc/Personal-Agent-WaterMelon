@@ -24,6 +24,8 @@ openpyxl>=3.1           # the cells of a workbook the user opens or hands over
 svglib>=2.0             # a Play great piece's SVG drawn as a picture, for the model to look at (LGPL; agent/playpieces.py)
 reportlab>=4.0          # what svglib draws with (BSD)
 zstandard>=0.22         # a Codex session record it keeps packed (.jsonl.zst), unpacked to be read
+scikit-learn>=1.3       # the reflection's grouping: the records' words compared (agent/reflection/graph.py; no grouping without it)
+igraph>=0.11            # the reflection's grouping: its communities (agent/reflection/graph.py; no grouping without it)
 
 # Reading states by meaning rather than by which words they share (34.3).
 # Optional like everything else here: with no model on disk the state
@@ -33,8 +35,13 @@ numpy>=1.24              # scoring pairs of state vectors, in the agent's own pr
 onnxruntime>=1.17        # running all-MiniLM-L6-v2 locally, in its own process (was torch + transformers)
 tokenizers>=0.15         # the model's own tokeniser
 huggingface_hub>=0.20    # the model's files, downloaded once into the Hugging Face cache
+# Pictures' words on Windows (platform_layer/rapid_ocr.py): Chinese and English in one model, in its own process -
+# Windows' own OCR no longer (2026-12-22). Its models come with it; opencv-python with it, at a numpy 1 version.
+rapidocr-onnxruntime>=1.4; sys_platform == 'win32'
+opencv-python>=4.5,<4.12; sys_platform == 'win32'
 pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'  # per-pixel macOS avatar transparency
 pyobjc-framework-WebKit>=10.0; sys_platform == 'darwin'  # the Delegate work box in a panel of its own (ui/mac_panel.py)
+pyobjc-framework-UserNotifications>=10.0; sys_platform == 'darwin'  # the system's notifications (platform_layer/system_notice.py)
 
 # Watching a video in a piece of work (runtime/video.py): its frames and its
 # sound decoded by PyAV, what is said recognised by faster-whisper on the

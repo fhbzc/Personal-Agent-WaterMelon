@@ -249,9 +249,10 @@ def groups_listed(society: Any, args: Dict[str, Any]) -> Dict[str, Any]:
                             for one in shown["invitations"]]}
 
 
-def group_write(society: Any, args: Dict[str, Any], reviewed: bool = False) -> Dict[str, Any]:
+def group_write(society: Any, args: Dict[str, Any], reviewed: bool = False, run_id: str = "") -> Dict[str, Any]:
     """A WORK'S MESSAGE IN A GROUP - reviewed on the user's behalf first: by the work session's own reviewer
-    (`reviewed`), else here, as an act on the calendar is (site_calendar.agent_act). Not sent: {"error": why}."""
+    (`reviewed`), else here, as an act on the calendar is (site_calendar.agent_act) - given the user's own words
+    and the task of the work `run_id` (service.work_review_context). Not sent: {"error": why}."""
     groups = getattr(society, "site_groups", None)
     if groups is None:
         return {"error": "no Agents Society groups here"}
@@ -261,10 +262,17 @@ def group_write(society: Any, args: Dict[str, Any], reviewed: bool = False) -> D
     if not reviewed:
         from ..agent import outside_review
         name = (groups.group(group) or {}).get("name") or group
+        commands, known = "", {}
+        if run_id and callable(getattr(society, "work_review_context", None)):
+            try:
+                commands, known = society.work_review_context(run_id)
+            except Exception:
+                pass
         passed, why = outside_review.one_action(
             getattr(society, "app", None), {"kind": "group_message", "title": f"In the group {name}", "text": text},
             [], what="a message in one of the user's groups on the Agents Society, written by their agent on its own "
-                     "judgment: every member reads it at once", task="society_group_write", about=group)
+                     "judgment: every member reads it at once", task="society_group_write", about=group,
+            commands=commands, known=known)
         if not passed:
             return {"error": "not sent - the review on your user's behalf stopped it" + (f": {why}" if why else "")}
     try:

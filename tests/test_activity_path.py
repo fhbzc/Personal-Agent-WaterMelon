@@ -221,47 +221,6 @@ class PlayThreadsTests(unittest.TestCase):
         self.assertEqual(activitypath.painting_of(None, "k1"), "")
 
 
-class HeartbeatProjectsTests(unittest.TestCase):
-    """With no day of the window read by Play: the state heartbeat's projects."""
-
-    def test_a_branch_a_project_its_tasks_by_day_lit_by_the_activities_they_hold(self) -> None:
-        db = _Db()
-        db.add("state_tasks", ("p-1", json.dumps({"title": "Pottery studio website", "line_display": "A site for a studio"})),
-               ("p-2", json.dumps({"title": "Morning runs"})))
-        db.state("s1", "Editing the pottery site", "2026-11-20", 10)
-        db.state("s2", "Editing the pottery site again", "2026-11-20", 10, 10)
-        db.state("s3", "Running", "2026-11-21", 7)
-        db.add("event_activity", ("s2",))
-        db.run_task("t1", "p-1", "work", 50, "2026-11-20", ["s1", "s2"], "Pottery site header")
-        db.run_task("t2", "p-1", "work", 25, "2026-11-20", [], "Pottery site footer")
-        db.run_task("t3", "p-1", "leisure", 10, "2026-11-22")
-        db.run_task("t4", "p-2", "routine", 40, "2026-11-21", ["s3"])
-        db.run_task("t5", "", "work", 5, "2026-11-21")                          # in no project
-        db.add("state_run_tasks", ("t6", "live", "2026-11-22", "Put away", "", "", "", "work", "[]", 99,
-                                   at("2026-11-22"), at("2026-11-22", 13), "p-1"))
-        said = activitypath.path(db, None, weeks=2, now=NOW)
-        self.assertEqual(said["source"], "heartbeat")
-        site = _branch(said, "p-1")
-        self.assertEqual(site["title"], "Pottery studio website")
-        self.assertEqual(site["summary"], "A site for a studio")
-        self.assertEqual(site["trunk"], "work", "the kind it was most")
-        self.assertEqual([(n["day"], n["minutes"]) for n in site["nodes"]], [("2026-11-20", 75), ("2026-11-22", 10)],
-                         "a task put away not drawn")
-        first = site["nodes"][0]
-        self.assertEqual([m["title"] for m in first["marks"]], ["Pottery site header", "Pottery site footer"])
-        self.assertEqual((first["activities"], first["with_agent"], first["lit"]), (2, 1, True))
-        self.assertEqual(_branch(said, "p-2")["trunk"], "routine")
-        self.assertFalse(_branch(said, "p-2")["nodes"][0]["lit"])
-        loose = _branch(said, activitypath.MERGED + "work")
-        self.assertTrue(loose["merged"])
-        self.assertEqual(loose["minutes"], 5)
-
-    def test_nothing_kept_nothing_drawn(self) -> None:
-        said = activitypath.path(_Db(), None, now=NOW)
-        self.assertEqual((said["source"], said["branches"], said["keepsakes"]), ("", [], []))
-        self.assertEqual(said["weeks"], activitypath.WEEKS)
-
-
 class CapsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.play = _Play()
