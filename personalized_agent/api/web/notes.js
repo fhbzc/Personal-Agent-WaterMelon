@@ -7952,6 +7952,11 @@ const SIDE_STEP_WORDS = {
 };
 function sideStepWords(step) {
   const tool = String((step && step.tool) || "");
+  // THE EARLIER CONVERSATION FOLDED FIRST (agent_core `_past`; the user, 2026-12-23: "把"在总结前面 54 条消息"显示出来").
+  if (tool === "summarise_conversation") {
+    const count = String((step && step.about) || "").trim();
+    return count ? sideWords(`Summarising ${count} earlier messages`) : sideWords("Summarising earlier messages");
+  }
   const said = sideWords(SIDE_STEP_WORDS[tool] || tool.replace(/^mcp__[^_]+__/, "").replace(/_/g, " "));
   const about = String((step && step.about) || "").trim();
   return about ? `${said}: ${about.length > 40 ? `${about.slice(0, 39)}…` : about}` : said;
@@ -8608,12 +8613,16 @@ function sideUsageLine() {
   return $("#side-usage-line");
 }
 async function sideUsageBar() {
+  // ITS PLACE FIRST, NO RETRYING OF ITS OWN (the user, 2026-12-23: the drawer's page, which has no head, asked for the
+  // budget ten times a second - each call with no head began another "again in 2 s" that never ended, one more each
+  // minute and each time it woke; its memory grew all day - "好的"): no head, nothing asked; the minute's look and its
+  // waking (sideEvery, visibilitychange) put it there once the head is drawn.
+  const line = sideUsageLine();
+  if (!line) return;
   const old = $("#side-usage");
   if (old) { old.hidden = true; old.innerHTML = ""; }
   let said = null;
   try { said = await api.get("/api/usage/budget"); } catch (_err) { return; }
-  const line = sideUsageLine();
-  if (!line) { setTimeout(sideUsageBar, 2000); return; }      // the panel's head not drawn yet
   // WHAT IS RESUMED NOW THE ROOM IS BACK (the user, 2026-11-23: "你之前pause了之后，有token了要resume之前pause的activity"):
   // said briefly for a few minutes ("resumed", models/usage_budget.py), then gone as at normal.
   const resumed = (said && (said.resumed || {}).features) || [];

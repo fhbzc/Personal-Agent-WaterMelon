@@ -985,8 +985,13 @@ function playNightDraw(ctx, canvas, night, nights = null) {
                    null, at[2], line.kind, line.look || line.kind]);
     });
   }
-  // EACH LAND'S BEACONS (playBeaconsNear): what light they cast, too.
-  const beacons = playBeaconsNear(view);
+  // NO LIGHT UNDER THE FOG (the user, 2026-12-23: "没探过的地方灯光效果应该也没有"): the night is drawn over the fog
+  // (playFogDraw, play.js), so a lamp, a window, a beacon where the walker has never been would glow through it - only
+  // those on explored ground (the fog's own record, so the two always agree), and the walker's own always.
+  const explored = typeof playExplored === "function" ? playExplored() : null;
+  const seen = (x, y) => !explored || playIsExplored(explored, Math.floor(x), Math.floor(y));
+  const beacons = playBeaconsNear(view).filter((one) => seen(one.x, one.y));
+  for (let k = lights.length - 1; k > 0; k -= 1) if (!seen(lights[k][0], lights[k][1])) lights.splice(k, 1);
   // Each light a hole in the dark, soft at its edge - as bright and as far as its effect says this moment.
   const shown = lights.map((one) => {
     const [x, y, reach, own, region, kind, seed = 0, spot, heading, vehicle, body] = one;

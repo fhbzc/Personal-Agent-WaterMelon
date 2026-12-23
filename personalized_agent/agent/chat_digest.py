@@ -56,6 +56,11 @@ LOOK_EVERY_SECONDS = 60.0
 #: learned - then everything since, to the last turn. What is worth keeping at once the answer keeps itself
 #: (memory_write, given to every answer - agent/memory_files.py), as Claude Code does.
 QUIET_MINUTES, LEAST_NEW_ROUNDS = 45, 20
+#: FOLDED BEFORE IT IS NEEDED (the user, 2026-12-23: "后台提早做：空闲时只要对话超过上限的一定比例（比如 90%），就提前合并" -
+#: a turn waited 106 s for a fold, the conversation 75 characters short of its window for the 16 quiet hours before):
+#: past EARLY_SHARE of its window and its last message EARLY_QUIET_MINUTES old, it is folded now. Only once quiet so
+#: long: a fold writes its whole summary again, and one at every pause would come every few thousand characters.
+EARLY_SHARE, EARLY_QUIET_MINUTES = 0.9, 10
 #: Where it has learned to: the last message learned from (a setting kept for the application, never shown) - FOR EACH
 #: CONVERSATION ON ITS OWN, {conversation id: message id} (2026-12-08): since 2026-11-30 it learns from the chat and the
 #: notifications' conversation, and one mark for both sent each, after a restart, back to its summary point - the same
@@ -283,8 +288,9 @@ class ChatDigest:
         return ids.index(kept["through_id"]) + 1 if kept and kept.get("through_id") in ids else 0
 
     @staticmethod
-    def _quiet(turns: List[Dict[str, Any]]) -> bool:
-        """Whether the conversation's last message is QUIET_MINUTES old (or nothing was said in it)."""
+    def _quiet(turns: List[Dict[str, Any]], minutes: Optional[float] = None) -> bool:
+        """Whether the conversation's last message is `minutes` (QUIET_MINUTES) old (or nothing was said in it)."""
+        minutes = QUIET_MINUTES if minutes is None else minutes
         if not turns:
             return True
         from datetime import datetime, timezone
@@ -294,7 +300,7 @@ class ChatDigest:
             return True
         if at.tzinfo is None:
             at = at.replace(tzinfo=timezone.utc)
-        return (_now() - at).total_seconds() >= QUIET_MINUTES * 60
+        return (_now() - at).total_seconds() >= minutes * 60
 
     def _learn_new(self, conversation_id: str, turns: List[Dict[str, Any]]) -> bool:
         """LEARNED FROM, word for word (the user, 2026-11-17: "后台对这段内容进行学习（对总结部分的原文进行学习)") - what was
@@ -390,8 +396,12 @@ class ChatDigest:
         turn makes (agent_core `fold`), so the next turn finds it done - and the chat shown where it ends. Not while
         a turn of the conversation is being answered: that turn folds it itself. Whether it was."""
         from .core import agent_core
+        share = 1.0
         if not agent_core.fold_due(self.conversations, conversation_id, turns):
-            return False
+            if not (self._quiet(turns, EARLY_QUIET_MINUTES)
+                    and agent_core.fold_due(self.conversations, conversation_id, turns, EARLY_SHARE)):
+                return False
+            share = EARLY_SHARE
         held = getattr(self.agent, "_conversation_lock", None)
         lock = held(conversation_id) if callable(held) else None
         if lock is not None and not lock.acquire(blocking=False):
@@ -406,7 +416,8 @@ class ChatDigest:
 
             def summarise(prior: str, older: List[Dict[str, Any]], task_id: str, debug: Any = None) -> Any:
                 return self.agent._summary_read(prior, older, task_id, debug, cancelled=stop)
-            done = agent_core.fold(self.conversations, conversation_id, turns, summarise, new_id("digest"))
+            done = agent_core.fold(self.conversations, conversation_id, turns, summarise, new_id("digest"),
+                                   share=share)
         finally:
             if lock is not None:
                 lock.release()

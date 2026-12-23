@@ -662,6 +662,17 @@ class ChatWork:
                             "asked, created_at, routine, label, thing) VALUES (?, '', ?, '', ?, ?, ?, ?, ?, '', ?, ?)",
                             (ident, from_chat, named, thing["id"], str(thing.get("title") or ""), words[:20000],
                              _now(), label, thing["id"]))
+        # A THING DONE OR CLOSED, OPEN AGAIN (the user, 2026-12-23: 0.0.17 given to "上传插件 0.0.16", done since 12-21 - it
+        # stayed done while its run went on, and a chat begun anew took it for another matter and made a second; "是的"):
+        # more asked of it in the chat is as a change asked in the Work panel (`_changes`) - open, the chat's words why.
+        things = getattr(self.app, "things", None)
+        if things is not None and str(thing.get("status") or "") in ("done", "closed"):
+            try:
+                from .activity import _clip as clip
+                things.update(thing["id"], by="the chat, more asked of it", status="open",
+                              why=clip(f"more asked of it in the chat: {words}", 400))
+            except Exception:
+                log.warning("a thing given more in the chat could not be opened again", exc_info=True)
         said = self.app.work_stage.from_chat(thing["id"], named, said_words)
         if said.get("error"):
             return {"error": str(said["error"])[:300]}
@@ -2164,6 +2175,11 @@ class ChatWork:
         said = self.state(row)
         state = said["state"]
         if state in (STARTING, RUNNING):
+            return True
+        # MORE GIVEN, ITS RUN NOT BEGUN YET (the user, 2026-12-23: "上传插件 0.0.16 is done" said again at once, twice -
+        # the new word queued for room, the run read still the one that ended days before): nothing new to say till the
+        # run takes the word up; its end told then.
+        if said.get("queued"):
             return True
         # ALL IT COULD DO DONE FIRST, THEN ONE LIST (the user, 2026-12-04, its waits said three times in thirty seconds, a
         # list each time one more came: "不需要每多一件就给我发清单。他把自己能做好的所有东西都弄好之后给我发清单就行。因为前两张

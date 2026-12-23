@@ -161,6 +161,15 @@ class WorkSessions:
                 return {"queued": len(session["queued"])}
             why_not = self.fresh(session, now)
             if session and not why_not:
+                # WHAT THE CHAT HANDED IT, ON ITS TO-DO LIST AS IT IS CARRIED ON (WorkRuns.told_on_todos; the user,
+                # 2026-12-23: "停了再开始的时候要不要更新一下" - "好的") - only the chat's words, never a wait's or a restart's.
+                noting = getattr(getattr(self.engine, "work", None), "told_on_todos", None)
+                for item in order.get("items") or []:
+                    if str(item.get("woken_by") or "") == "chat" and item.get("instruction") and callable(noting):
+                        try:
+                            noting(str(session.get("run") or ""), str(item["instruction"]))
+                        except Exception:
+                            log.debug("the chat's words could not be put on the run's to-do list", exc_info=True)
                 said = self.engine.carry_on(dict(session, read_also=order.get("read_also") or []),
                                             self.carry_words(project, order), bool(order.get("urgent")))
                 if not said.get("error") and said.get("run"):

@@ -3956,6 +3956,21 @@ class WorkRuns:
                         (json.dumps(plan, ensure_ascii=False), run_id))
         return items[n]
 
+    def told_on_todos(self, run_id: str, words: str) -> bool:
+        """WORDS FROM THE CHAT A STOPPED RUN IS CARRIED ON WITH, ON ITS TO-DO LIST (the user, 2026-12-23: 0.0.17 given to a
+        run done since 12-21, its list still the old one, all done - "停了再开始的时候要不要更新一下" - "好的"): as words
+        handed to it while it goes are (`heard_meanwhile`), till its own next list (`todos_view`). Only while it does not
+        go - written before it is carried on. Whether they were."""
+        row = self.run(run_id)
+        if row is None or not str(words or "").strip() or self.run_going(run_id):
+            return False
+        plan = dict(row.get("plan") or {})
+        told = list(plan.get("todos_told") or [])[-(TODOS_TOLD_MOST - 1):]
+        plan["todos_told"] = told + [{"at": _now(), "text": _told_gist(words)}]
+        self.db.execute("UPDATE work_runs SET plan = ? WHERE id = ?",
+                        (json.dumps(plan, ensure_ascii=False), run_id))
+        return True
+
     def hide_run(self, run_id: str) -> bool:
         """A TRY REMOVED by the user (the to-do's Remove, 2026-10-31): not
         listed in its work again. Nothing is deleted - its files stay. Not

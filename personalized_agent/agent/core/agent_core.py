@@ -741,10 +741,28 @@ class AgentCore:
             return [], ""
         if _chars(turns) <= budgets(conversation_id)[0]:
             return _verbatim(turns), ""
-        given, summary = shown(self.conversations, conversation_id, turns, self._summary_read,
-                               task_id, debug,
-                               step=lambda detail: self._step(task_id, "Reading the conversation so far",
-                                                              detail))
+        # ON THE CHAT'S THINKING LINE TOO (the user, 2026-12-23: "把"在总结前面 54 条消息"显示出来，而不是只写"Thinking""
+        # - a turn waited 106 s on the fold, its line saying "Thinking… 97s"): told as a step of the turn, as a tool is
+        # (two_speed.tool_step), how many messages; done, the line thinks again.
+        folding = []
+
+        def step(detail: str, count: int = 0) -> None:
+            self._step(task_id, "Reading the conversation so far", detail)
+            if count and callable(self.on_tool_step):
+                folding.append(count)
+                try:
+                    self.on_tool_step("summarise_conversation", {"words": str(count)})
+                except Exception:
+                    log.debug("the fold could not be told to the thinking line", exc_info=True)
+        try:
+            given, summary = shown(self.conversations, conversation_id, turns, self._summary_read,
+                                   task_id, debug, step=step)
+        finally:
+            if folding and callable(self.on_tool_step):
+                try:
+                    self.on_tool_step("", {})
+                except Exception:
+                    log.debug("the fold's end could not be told to the thinking line", exc_info=True)
         return _verbatim(given), summary
 
     def _summarise(self, prior: str, older: List[Dict[str, Any]], task_id: str,
@@ -1704,10 +1722,11 @@ def fold_point(turns: List[Dict[str, Any]], conversation_id: Optional[str] = Non
     return _from_end(turns, budgets(conversation_id)[1])
 
 
-def fold_due(conversations: Any, conversation_id: str, turns: List[Dict[str, Any]]) -> bool:
+def fold_due(conversations: Any, conversation_id: str, turns: List[Dict[str, Any]], share: float = 1.0) -> bool:
     """Whether the conversation has outgrown its window: what was said since its summary (or all of
-    it, with none) no longer fits beside the summary."""
-    window = budgets(conversation_id)[0]
+    it, with none) no longer fits beside the summary. `share`: of the window - less than all of it, a
+    fold made before it is needed (the chat while quiet, agent/chat_digest.py)."""
+    window = int(budgets(conversation_id)[0] * share)
     if _chars(turns) <= window:
         return False
     cached, covered = _kept(conversations, conversation_id, turns)
@@ -1719,7 +1738,7 @@ def fold_due(conversations: Any, conversation_id: str, turns: List[Dict[str, Any
 
 def fold(conversations: Any, conversation_id: str, turns: List[Dict[str, Any]],
          summarise: Callable[..., Tuple[str, str]], task_id: str, debug: Any = None,
-         step: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+         step: Optional[Callable[[str, int], None]] = None, share: float = 1.0) -> Dict[str, Any]:
     """THE TURNS NEWLY PUSHED OUT OF THE WINDOW, MERGED INTO THE SUMMARY (the user, 2026-11-22) -
     when it is due (`fold_due`), else nothing is asked. `summarise(prior, older, task_id, debug)` is
     the model's merge (AgentCore._summary_read): given the summary so far and only those turns, never
@@ -1730,7 +1749,7 @@ def fold(conversations: Any, conversation_id: str, turns: List[Dict[str, Any]],
     in now, "failed": why a merge due did not happen ("" when it did or none was due)}."""
     cached, covered = _kept(conversations, conversation_id, turns)
     prior = str(cached["summary"]) if cached else ""
-    if not fold_due(conversations, conversation_id, turns):
+    if not fold_due(conversations, conversation_id, turns, share):
         return {"summary": prior, "through": covered, "folded": 0, "failed": ""}
     split = fold_point(turns, conversation_id)
     # A stretch at a time, at most FOLD_CHARS of it, its end where the user speaks next.
@@ -1747,7 +1766,7 @@ def fold(conversations: Any, conversation_id: str, turns: List[Dict[str, Any]],
             end = back
     older = turns[covered:end]
     if callable(step):
-        step(f"summarising {len(older)} earlier message{'s' if len(older) != 1 else ''}")
+        step(f"summarising {len(older)} earlier message{'s' if len(older) != 1 else ''}", len(older))
     summary, why = summarise(prior, older, task_id, debug)
     through = end
     if not summary and why and len(older) >= 2:
