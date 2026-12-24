@@ -10,7 +10,7 @@ habits, and in time works the way you would. All on your own computer.
 </p>
 
 <p align="center">
-<b>Download v0.4.0:</b> <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/latest/download/PersonalAgentWaterMelon-Setup-windows-x64.exe"><b>Windows</b></a> ·
+<b>Download v0.4.4:</b> <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/latest/download/PersonalAgentWaterMelon-Setup-windows-x64.exe"><b>Windows</b></a> ·
 <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/latest/download/PersonalAgentWaterMelon-macos.dmg"><b>macOS</b></a> ·
 <a href="https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/latest/download/PersonalAgentWaterMelon-linux-x86_64.deb"><b>Linux</b></a>
 <sub>(<a href="#install">other formats</a> · <a href="#versions">every version</a>)</sub>
@@ -477,11 +477,11 @@ Bug reports, ideas and pull requests are welcome.
 What each version changed is on its own release page; all of them are
 [here](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases).
 
-- [v0.4.4](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.4) - 2026-12-24
+- [v0.4.4](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.4) - 2026-12-24, release (the latest)
 - [v0.4.3](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.3) - 2026-12-23, pre-release
 - [v0.4.2](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.2) - 2026-12-13, pre-release
 - [v0.4.1](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.1) - 2026-12-11, pre-release
-- [v0.4.0](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.0) - 2026-11-21, release (the latest)
+- [v0.4.0](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.0) - 2026-11-21, release
 - [v0.3.12](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.3.12) - 2026-11-21, pre-release
 - [v0.3.11](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.3.11) - 2026-11-21, pre-release
 - [v0.3.10](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.3.10) - 2026-11-20, pre-release
