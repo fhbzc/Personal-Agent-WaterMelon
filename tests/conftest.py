@@ -14,3 +14,7 @@ os.environ["PA_NO_SOUND"] = "1"
 
 # Nor is the testing browser downloaded when a test starts an agent (runtime/browser.py `Installer.keep`).
 os.environ["PA_NO_BROWSER_DOWNLOAD"] = "1"
+
+# Nor is a test's agent put on the computer's list of installations, nor that list read, nor the browsers' host taken
+# over (platform_layer/installs.py, browser_extension.py `take_over_gone`).
+os.environ["PA_NO_SHARED_LIST"] = "1"

@@ -148,17 +148,37 @@ def build_installer() -> Path | None:
     return installer if installer.exists() else None
 
 
-def build(skip_installer: bool = False, fast: bool = False) -> int:
+#: The two halves of a build signed between them (the release, `--stage`): "app" the application alone, "package"
+#: its installer and portable archive from the application already built - signed by then. "all": both.
+STAGES = ("all", "app", "package")
+
+
+def build(skip_installer: bool = False, fast: bool = False, stage: str = "all") -> int:
     """Build the Windows artifact.
 
     ``fast`` is for iterating: it keeps PyInstaller's analysis cache and skips
     the installer and the portable archive, which are for shipping rather than
     for trying the application out.
+
+    ``stage`` (the user, 2026-12-23: the release signs the application - Azure
+    Artifact Signing - before it is packaged, so the installed program and the
+    one the quiet update takes up are the signed one): "app" stops once the
+    application is built; "package" packages the one built already.
     """
+    if stage not in STAGES:
+        raise BuildError(f"not a stage of the build: {stage}")
     require_native_platform(TARGET)
-    ensure_pyinstaller()
-    prepare_assets()
-    executable = build_executable(clean=not fast)
+    if stage == "package":
+        executable = dist_dir(TARGET) / EXE_NAME / f"{EXE_NAME}.exe"
+        if not executable.exists():
+            raise BuildError(f"nothing built to package: {executable} (build --stage app first)")
+    else:
+        ensure_pyinstaller()
+        prepare_assets()
+        executable = build_executable(clean=not fast)
+        if stage == "app":
+            print(f"\nWindows application built, to be signed before it is packaged:\n  {executable}")
+            return 0
     artifacts = [executable]
     installer = None if (skip_installer or fast) else build_installer()
     if installer:

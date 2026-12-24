@@ -47,6 +47,14 @@ answered that work is now said in the chat (DELEGATE_GONE), and nothing is kept 
 "LEARN" IS A MESSAGE NO MORE (the user, 2026-11-22: the learning takes nothing handed
 over): an older extension's is answered as not the agent's.
 
+EVERY WATERMELON ON THIS COMPUTER (the user, 2026-12-23: "为什么不是所有personal agent都可以共用extension" - "可以都送",
+"都存吧，每个打开都可以收到"): the browser starts one installation's program, which answers for all of them
+(installs.py lists them). A capture and the tab in front go to each - each running one at once, each that is off into
+its own queue - by each one's own settings; each is told the extension is in the browser; a form's order, the chat's
+asks of the page are looked for in each, an ask's answer given back to the one that asked; the extension pauses
+(private) only when every one is in private mode, and a page's full screen goes beside the side panel when one is
+pinned. Safari's messages, answered by the running agent (safari_extension.py), are handed on the same way.
+
 Only what the extension sends is read; nothing else is listened to.
 """
 
@@ -57,7 +65,8 @@ import logging
 import struct
 import sys
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional, Tuple
+from types import SimpleNamespace
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +126,14 @@ class AppLink:
             return None
         host = "127.0.0.1" if host in ("0.0.0.0", "") else host
         return cls(f"http://{host}:{port}", key, port) if key else None
+
+    @classmethod
+    def for_data_dir(cls, data_dir: Any) -> Optional["AppLink"]:
+        """Another installation's, by its data folder alone (installs.py) - its settings and key are where they are
+        in every installation (common/paths.py)."""
+        data_dir = Path(data_dir)
+        return cls.from_paths(SimpleNamespace(settings_file=data_dir / "settings" / "settings.json",
+                                              credentials_dir=data_dir / "credentials"))
 
     def post(self, path: str, body: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         import urllib.error
@@ -186,25 +203,91 @@ def forward_front(message: Dict[str, Any], data_dir: Path, link: Optional[AppLin
     return {"sent": "", **mark}
 
 
+def others(data_dir: Path) -> List[Path]:
+    """The other installations on this computer (installs.py) - none when they cannot be known."""
+    try:
+        from .installs import others as listed
+        return listed(data_dir)
+    except Exception:
+        log.debug("the other installations could not be known", exc_info=True)
+        return []
+
+
+def joined(saids: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """WHAT EACH INSTALLATION SAID OF ONE CAPTURE OR TAB, AS ONE (this one's first): an application's that kept it, else
+    one that took it, else one that queued it, else this one's; private only when every one is in private mode."""
+    if len(saids) == 1:
+        return saids[0]
+    first = (next((one for one in saids if one.get("sent") == "app" and one.get("kept") is not False), None)
+             or next((one for one in saids if one.get("sent") == "app"), None)
+             or next((one for one in saids if one.get("sent") == "queued"), None) or saids[0])
+    said = {key: value for key, value in first.items() if key != "private"}
+    if any("private" in one for one in saids):
+        said["private"] = all(one.get("private") for one in saids)
+    return said
+
+
+#: Which installation each ask the extension was handed came from: its answer given back there (`ask-done`).
+ASKED: Dict[str, Path] = {}
+
+
+def take_any_ask(data_dir: Path) -> Optional[Dict[str, Any]]:
+    """The oldest ask of this installation, else of another's - noted where it came from."""
+    from .web_forms import take_ask
+    for where in [Path(data_dir)] + others(data_dir):
+        ask = take_ask(where)
+        if ask:
+            if len(ASKED) > 200:
+                ASKED.clear()
+            ASKED[str(ask["id"])] = where
+            return ask
+    return None
+
+
+def _docked(data_dir: Path) -> Dict[str, Any]:
+    # WHETHER THE SIDE PANEL IS PINNED AND SHOWN - its strip of the screen held (dock.py keeps a note of it while
+    # it is, and takes it away when it is given back): a page's full screen goes beside it (fullscreen.js).
+    # Off in Settings > Display (extension_fullscreen, the user 2026-12-01): never "docked" - the browser's own.
+    if _settings(data_dir).get("extension_fullscreen", True) is False:
+        return {"ok": True, "docked": False}
+    note = Path(data_dir) / "side_panel_dock.json"
+    if not note.exists():
+        return {"ok": True, "docked": False}
+    # ON A MAC, THE ROOM BESIDE IT (ui/desktop.py _mac_pinned_note): the browser's window made that size at once.
+    try:
+        room = json.loads(note.read_text(encoding="utf-8")).get("room")
+    except (OSError, ValueError, AttributeError):
+        room = None
+    ok = isinstance(room, list) and len(room) == 4 and all(isinstance(one, int) for one in room)
+    return {"ok": True, "docked": True, **({"room": room} if ok else {})}
+
+
 def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
            link: Optional[AppLink] = None) -> Dict[str, Any]:
-    """What one message is answered. `link`: the running application (`AppLink`), where it may be reached."""
+    """What one message is answered - for every installation on this computer (`others`). `link`: this one's running
+    application (`AppLink`), where it may be reached."""
     kind = str(message.get("type") or "")
     if kind == "ping":
         from ..version import __version__
         from ..heartbeat.activity.web_records import private_now
-        # Whether the agent is in private mode: the extension then reads no page (background.js).
-        return {"ok": True, "version": __version__, "private": private_now(_settings(data_dir))}
+        # Whether the agent is in private mode - every one of them: the extension then reads no page (background.js).
+        private = all(private_now(_settings(where)) for where in [Path(data_dir)] + others(data_dir))
+        return {"ok": True, "version": __version__, "private": private}
     if kind == "here":
         from .browser_extension import from_store, mark_seen
-        mark_seen(data_dir, str(message.get("browser") or ""),
-                  store=from_store(caller, str(message.get("install") or "")),
-                  version=str(message.get("version") or ""))
+        for where in [Path(data_dir)] + others(data_dir):
+            mark_seen(where, str(message.get("browser") or ""),
+                      store=from_store(caller, str(message.get("install") or "")),
+                      version=str(message.get("version") or ""))
         return {"ok": True}
     if kind == "fill-ask":
-        # A PAGE JUST OPENED: the boxes the agent left it to fill, if it left any (fill.js).
+        # A PAGE JUST OPENED: the boxes an agent left it to fill, if one left any (fill.js).
         from .browser_extension import take_fill_order
-        order = take_fill_order(data_dir, str(message.get("url") or ""), keep=True)
+        order = None
+        for where in [Path(data_dir)] + others(data_dir):
+            order = take_fill_order(where, str(message.get("url") or ""), keep=True)
+            if order:
+                break
         return {"ok": True, **({"order": order} if order else {})}
     if kind == "fill-carry":
         # A FORM'S NEXT PAGE, A NEW PAGE (fill.js, Next pressed from the chat): what is left of it, an order for the
@@ -216,23 +299,12 @@ def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
     if kind == "fill-done":
         # IT FILLED BOXES OF IT: the order let go of. Until then it stays, for the form after a sign-in.
         from .browser_extension import finish_fill_order
-        return {"ok": finish_fill_order(data_dir, str(message.get("id") or ""))}
+        return {"ok": any(finish_fill_order(where, str(message.get("id") or ""))
+                          for where in [Path(data_dir)] + others(data_dir))}
     if kind == "side-docked":
-        # WHETHER THE SIDE PANEL IS PINNED AND SHOWN - its strip of the screen held (dock.py keeps a note of it while
-        # it is, and takes it away when it is given back): a page's full screen goes beside it (fullscreen.js).
-        # Off in Settings > Display (extension_fullscreen, the user 2026-12-01): never "docked" - the browser's own.
-        if _settings(data_dir).get("extension_fullscreen", True) is False:
-            return {"ok": True, "docked": False}
-        note = Path(data_dir) / "side_panel_dock.json"
-        if not note.exists():
-            return {"ok": True, "docked": False}
-        # ON A MAC, THE ROOM BESIDE IT (ui/desktop.py _mac_pinned_note): the browser's window made that size at once.
-        try:
-            room = json.loads(note.read_text(encoding="utf-8")).get("room")
-        except (OSError, ValueError, AttributeError):
-            room = None
-        ok = isinstance(room, list) and len(room) == 4 and all(isinstance(one, int) for one in room)
-        return {"ok": True, "docked": True, **({"room": room} if ok else {})}
+        # Pinned in one of them: beside it.
+        saids = [_docked(where) for where in [Path(data_dir)] + others(data_dir)]
+        return next((one for one in saids if one.get("docked")), saids[0])
     if kind == "visible":
         # AN OLDER EXTENSION'S "what can be seen" (0.0.3-0.0.8): a capture of the page's main text.
         message = {"type": "capture", "capture": {
@@ -241,18 +313,22 @@ def answer(message: Dict[str, Any], data_dir: Path, caller: str = "",
         kind = "capture"
     if kind == "capture":
         capture = message.get("capture") if isinstance(message.get("capture"), dict) else {}
-        return {"ok": True, **forward_capture(capture, data_dir, link)}
+        saids = [forward_capture(capture, data_dir, link)]
+        saids += [forward_capture(capture, where, AppLink.for_data_dir(where)) for where in others(data_dir)]
+        return {"ok": True, **joined(saids)}
     if kind == "tab-front":
-        return {"ok": True, **forward_front(message, data_dir, link)}
+        saids = [forward_front(message, data_dir, link)]
+        saids += [forward_front(message, where, AppLink.for_data_dir(where)) for where in others(data_dir)]
+        return {"ok": True, **joined(saids)}
     if kind == "take-ask":
         # SAFARI'S WAY TO THE CHAT'S ASKS (no line kept open to hand one down unasked - `_hand_asks`): asked for.
-        from .web_forms import take_ask
-        ask = take_ask(data_dir)
+        ask = take_any_ask(data_dir)
         return {"ok": True, **({"ask": {"push": ask["what"], "id": ask["id"], "order": ask.get("order") or {}}}
                                if ask else {})}
     if kind == "ask-done":
         from .web_forms import answered
-        return {"ok": answered(data_dir, str(message.get("id") or ""), message.get("answer"))}
+        ident = str(message.get("id") or "")
+        return {"ok": answered(ASKED.pop(ident, Path(data_dir)), ident, message.get("answer"))}
     if kind == "delegate":
         return {"ok": False, "error": DELEGATE_GONE}
     return {"ok": False, "error": f"not a message of the agent's: {kind or '(none)'}"}
@@ -286,12 +362,11 @@ ASKS_EVERY_SECONDS = 1.0
 
 
 def _hand_asks(data_dir: Path, outbound: BinaryIO, lock: Any, stop: Any) -> None:
-    """While the line is open: each ask the agent left, handed to the extension unasked (`push`) - taken by one
-    browser's line only."""
-    from .web_forms import take_ask
+    """While the line is open: each ask an agent left - any installation's (`take_any_ask`) - handed to the extension
+    unasked (`push`), taken by one browser's line only."""
     while not stop.wait(ASKS_EVERY_SECONDS):
         try:
-            ask = take_ask(data_dir)
+            ask = take_any_ask(data_dir)
         except Exception:
             log.debug("the agent's asks could not be looked at", exc_info=True)
             continue
@@ -334,4 +409,4 @@ def serve(data_dir: Path, inbound: Optional[BinaryIO] = None,
 
 
 __all__ = ["serve", "answer", "read_message", "write_message", "MOST_BYTES", "DELEGATE_GONE", "AppLink",
-           "forward_capture"]
+           "forward_capture", "others", "joined"]

@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
                              "every state it has inferred, each call's prompt - which "
                              "a build for someone not developing the agent has no "
                              "business carrying. Without it, a build carries them")
+    parser.add_argument("--stage", choices=("all", "app", "package"), default="all",
+                        help="Windows: build the application alone (app), or package the one "
+                             "built already (package) - the release signs it in between")
     parser.add_argument("--kill-running", action="store_true",
                         help="terminate a running built application that holds its own files")
     args = parser.parse_args(argv)
@@ -135,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     module = importlib.import_module(BUILDERS[target])
     try:
         if target == "windows":
-            return module.build(skip_installer=args.no_installer, fast=args.fast)
+            return module.build(skip_installer=args.no_installer, fast=args.fast, stage=args.stage)
         return module.build()
     except BuildError as exc:
         print(f"build failed: {exc}", file=sys.stderr)

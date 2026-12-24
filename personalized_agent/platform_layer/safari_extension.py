@@ -129,6 +129,30 @@ def write_link(base: str, key: str, home: Optional[Path] = None, platform: str =
         return False
 
 
+def hand_link_on(data_dir: Any, key: str, home: Optional[Path] = None, platform: str = sys.platform) -> bool:
+    """THIS AGENT STOPPING, ANOTHER STILL RUNNING (the user, 2026-12-23: every WaterMelon shares the extension): the
+    link, where it names this one, handed to another installation that answers (platform_layer/installs.py) - Safari
+    reaches it, and through it every one. None answering: left as it is (Safari says the agent is not running)."""
+    if platform != "darwin" or not key:
+        return False
+    try:
+        said = json.loads(link_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(said, dict) or said.get("key") != key:
+        return False                                   # another's already
+    from .installs import others
+    from .native_host import AppLink
+    for where in others(data_dir, platform, home):
+        link = AppLink.for_data_dir(where)
+        if link is None:
+            continue
+        reached, answered = link.post("/api/extension/message", {"message": {"type": "ping"}})
+        if reached and answered.get("ok"):
+            return write_link(link.base, link.key, home, platform)
+    return False
+
+
 # -- made on a Mac -------------------------------------------------------------------------------------------------
 def _run(command: List[str]) -> None:
     done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")

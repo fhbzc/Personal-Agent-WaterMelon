@@ -4700,7 +4700,14 @@ class AgentApplication:
         """THE BROWSER EXTENSION, INSTALLED ALREADY, KEPT AS THIS VERSION HAS IT
         (platform_layer/browser_extension.py, `keep_current`): its host names
         the stores' extensions too, and its folders are this version's -
-        nothing where it was never installed."""
+        nothing where it was never installed. And this installation put on
+        the list the extension's host reads (platform_layer/installs.py: every
+        WaterMelon here shares the extension)."""
+        try:
+            from .platform_layer import installs
+            installs.note(Path(self.paths.data_dir))
+        except Exception:     # pragma: no cover - put on it at the next start
+            log.info("could not put this installation on the shared list", exc_info=True)
         try:
             from .platform_layer import browser_extension
             from .platform_layer.autostart import launch_command

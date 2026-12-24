@@ -485,6 +485,68 @@ def remove(data_dir: Path, platform: str = sys.platform, home: Optional[Path] = 
         shutil.rmtree(folder(data_dir))
 
 
+def _program_of(launcher_file: Path) -> Optional[Path]:
+    """The program a launcher (`launcher`) starts - None when it cannot be read."""
+    try:
+        lines = [one.strip() for one in launcher_file.read_text(encoding="utf-8").splitlines() if one.strip()]
+    except (OSError, UnicodeDecodeError):
+        return None
+    line = lines[-1] if lines else ""
+    if line.startswith("exec "):
+        try:
+            words = shlex.split(line[5:])
+        except ValueError:
+            return None
+        return Path(words[0]) if words else None
+    if line.startswith('"'):
+        end = line.find('"', 1)
+        return Path(line[1:end]) if end > 1 else None
+    return Path(line.split(" ", 1)[0]) if line else None
+
+
+def _host_there(manifest_file: Path) -> bool:
+    """Whether the host a manifest names can still be started: the manifest, its launcher and the program it starts
+    all there."""
+    try:
+        said = json.loads(Path(manifest_file).read_text(encoding="utf-8"))
+        launcher_file = Path(str(said.get("path") or ""))
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not str(launcher_file) or not launcher_file.is_file():
+        return False
+    program = _program_of(launcher_file)
+    return bool(program and program.exists())
+
+
+def take_over_gone(data_dir: Path, command: List[str], platform: str = sys.platform,
+                   home: Optional[Path] = None, registry: Any = None) -> List[str]:
+    """THE HOST A BROWSER KNOWS, GONE - ANOTHER INSTALLATION'S, REMOVED OR MOVED (the user, 2026-12-23: every
+    WaterMelon shares the extension): this one's made known there instead, so the extension still reaches all of them
+    (native_host.py). Only where a WaterMelon's host was made known before (a registry key, a browser's file of it):
+    never where none was. The browsers taken over."""
+    taken: List[str] = []
+    if platform == "win32":
+        registry = registry or Registry()
+        for name, flavor, key in WINDOWS_KEYS:
+            named = registry.get(f"{key}\\{HOST}")
+            if not named or _host_there(Path(named)):
+                continue
+            path = launcher(data_dir, command, platform)
+            manifest_file = folder(data_dir) / "host" / f"{HOST}.{flavor}.json"
+            _write_json(manifest_file, host_manifest(flavor, path))
+            registry.set(f"{key}\\{HOST}", str(manifest_file))
+            taken.append(name)
+        return taken
+    home = Path(home or Path.home())
+    for name, flavor, base in (MAC_FOLDERS if platform == "darwin" else LINUX_FOLDERS):
+        target = _host_folder(flavor, home / base) / f"{HOST}.json"
+        if not target.exists() or _host_there(target):
+            continue
+        _write_json(target, host_manifest(flavor, launcher(data_dir, command, platform)))
+        taken.append(name)
+    return taken
+
+
 def keep_current(data_dir: Path, command: List[str], version: str, icon: Any = None,
                  platform: str = sys.platform, home: Optional[Path] = None,
                  registry: Any = None) -> List[str]:
@@ -495,7 +557,16 @@ def keep_current(data_dir: Path, command: List[str], version: str, icon: Any = N
     manifests (on Windows the files the registry names - the registry itself
     untouched; elsewhere only those already in a browser's folder) and the
     extension's folders. Never installed: nothing. The browsers it is known
-    to, as it stands."""
+    to, as it stands. First, a host the browsers know that is gone - another
+    installation's - taken over (`take_over_gone`; not under the tests,
+    PA_NO_SHARED_LIST: the computer's own registry and browsers untouched)."""
+    if not os.environ.get("PA_NO_SHARED_LIST"):
+        try:
+            taken = take_over_gone(data_dir, command, platform, home, registry)
+            if taken:
+                log.info("the browser extension's host, gone, taken over here: %s", ", ".join(taken))
+        except Exception:
+            log.debug("could not look whether the extension's host is gone", exc_info=True)
     if not folder(data_dir).exists():
         return []
     known = connected(data_dir, platform, home, registry)

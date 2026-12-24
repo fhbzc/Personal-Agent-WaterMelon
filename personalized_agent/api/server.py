@@ -473,6 +473,14 @@ class ApiServer:
             self._thread.join(timeout=5)
             self._thread = None
         log.info("api stopped")
+        # SAFARI'S LINK, NAMING THIS ONE, HANDED TO ANOTHER WATERMELON STILL RUNNING (safari_extension.py).
+        if sys.platform == "darwin":
+            try:
+                from ..platform_layer.safari_extension import hand_link_on
+                if hand_link_on(self.application.paths.data_dir, self.access.key):
+                    log.info("Safari's extension handed to another installation still running")
+            except Exception:
+                log.debug("Safari's link could not be handed on", exc_info=True)
 
     @property
     def started_at(self) -> str:

@@ -12,7 +12,10 @@ name: Release build
 # SHA256SUMS.txt, and a build-provenance attestation signed by GitHub, so
 # anyone can check which commit and which workflow made it:
 #   gh attestation verify <file> --repo <owner>/<repo>
-# The builds are not code-signed; signing secrets are used if ever added.
+# Code-signed where its secrets are set (the "release" environment): macOS
+# with its certificate and notarized; Windows with Azure Artifact Signing -
+# the application before it is packaged, then its installer. Without them,
+# as before: macOS signed ad hoc, Windows not signed.
 
 on:
   push:
@@ -71,6 +74,14 @@ jobs:
           - os: ubuntu-latest
             target: linux
     runs-on: ${{ matrix.os }}
+    env:
+      # WINDOWS SIGNED (Azure Artifact Signing) only where its account is set - the tag's run, in the "release"
+      # environment. Its secrets: AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (an app registration
+      # whose federated credential trusts this repository's "release" environment - no client secret), and
+      # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE (the account's region endpoint, the
+      # account, its certificate profile). The app registration has the "Artifact Signing Certificate Profile
+      # Signer" role on the profile.
+      WINDOWS_SIGNED: ${{ matrix.target == 'windows' && secrets.AZURE_SIGNING_ACCOUNT != '' && 'yes' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -163,11 +174,65 @@ jobs:
           security find-identity -v -p codesigning "$keychain"
 
       - name: Build the application, without the Debugger
+        if: env.WINDOWS_SIGNED != 'yes'
         env:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY || env.SIGN_AS }}
           MACOS_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE || env.NOTARY_PROFILE }}
           MACOS_NOTARY_KEYCHAIN: ${{ env.NOTARY_KEYCHAIN }}
         run: python build.py --platform ${{ matrix.target }} --skip-tests --no-debugger
+
+      # WINDOWS, SIGNED: the application built alone, signed - the program the installer installs and the quiet
+      # update takes up from the portable archive - then packaged, and the installer signed too.
+      - name: Build the Windows application, to be signed
+        if: env.WINDOWS_SIGNED == 'yes'
+        run: python build.py --platform windows --skip-tests --no-debugger --stage app
+      - name: Sign in to Azure (OpenID Connect, no secret kept)
+        if: env.WINDOWS_SIGNED == 'yes'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the Windows application
+        if: env.WINDOWS_SIGNED == 'yes'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\windows\PersonalAgentWaterMelon\PersonalAgentWaterMelon.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Package the signed Windows application
+        if: env.WINDOWS_SIGNED == 'yes'
+        run: python build.py --platform windows --skip-tests --no-debugger --stage package
+      - name: Sign the Windows installer
+        if: env.WINDOWS_SIGNED == 'yes'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\windows\PersonalAgentWaterMelon-Setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: The Windows signatures, checked
+        if: env.WINDOWS_SIGNED == 'yes'
+        shell: pwsh
+        run: |
+          $files = @("dist\windows\PersonalAgentWaterMelon\PersonalAgentWaterMelon.exe", "dist\windows\PersonalAgentWaterMelon-Setup.exe")
+          $zip = Get-ChildItem "dist\windows\PersonalAgentWaterMelon-*-windows-portable.zip" | Select-Object -First 1
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $inner = Join-Path $env:RUNNER_TEMP "portable-exe.exe"
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try { [System.IO.Compression.ZipFileExtensions]::ExtractToFile(($archive.Entries | Where-Object FullName -eq "PersonalAgentWaterMelon.exe"), $inner, $true) } finally { $archive.Dispose() }
+          foreach ($f in $files + $inner) {
+            $s = Get-AuthenticodeSignature $f
+            "{0}: {1} ({2})" -f $f, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne "Valid") { throw "not signed: $f" }
+          }
 
       - name: Release validation on a clean machine
         if: matrix.target != 'linux'

@@ -26,6 +26,8 @@ os.environ["PA_NO_SOUND"] = "1"
 os.environ["PA_NO_DIALOGS"] = "1"
 # Nor download the testing browser (runtime/browser.py `Installer.keep`) when a test starts an agent.
 os.environ["PA_NO_BROWSER_DOWNLOAD"] = "1"
+# Nor put on, or read, the computer's list of installations (platform_layer/installs.py).
+os.environ["PA_NO_SHARED_LIST"] = "1"
 
 
 # NOR OPEN A WINDOW ON THE SCREEN OF WHOEVER RUNS THEM. A file manager on a

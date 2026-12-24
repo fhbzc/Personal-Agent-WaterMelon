@@ -745,7 +745,7 @@ class TheSidePanelTests(unittest.TestCase):
 
     def test_its_edge_is_taken_where_it_is_seen_whatever_the_zoom(self) -> None:
         css = (WEB / "styles.css").read_text(encoding="utf-8")
-        self.assertIn(".side-grip { position: fixed; left: 0; top: 0; bottom: 0; width: calc(3px / var(--side-zoom, 1));",
+        self.assertIn(".side-grip { position: fixed; left: 0; top: 0; bottom: 0; width: calc(12px / var(--side-zoom, 1));",
                       css)
         # 2026-11-20: "放在白色线的中间，就应该变成缩放的形状" - as far again outside the line, a strip of the desktop's own
         desktop = (support.ROOT / "personalized_agent" / "ui" / "desktop.py").read_text(encoding="utf-8")
