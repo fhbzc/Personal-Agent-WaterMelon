@@ -477,7 +477,7 @@ Bug reports, ideas and pull requests are welcome.
 What each version changed is on its own release page; all of them are
 [here](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases).
 
-- [v0.4.4](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.4) - 2026-12-24, pre-release
+- [v0.4.4](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.4) - 2026-12-24
 - [v0.4.3](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.3) - 2026-12-23, pre-release
 - [v0.4.2](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.2) - 2026-12-13, pre-release
 - [v0.4.1](https://github.com/fhbzc/Personal-Agent-WaterMelon/releases/tag/v0.4.1) - 2026-12-11, pre-release
